@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { RegistryError, Transport } from '../core.ts'
 import { Client } from '../generated/discovery.ts'
 
@@ -85,4 +86,88 @@ test('Discovery accepts the fallback and compatible new problem types', async ()
   problem.type = prefix + 'invalid-request'
   await assert.rejects(client.call('getV1Services'), (error: unknown) =>
     error instanceof RegistryError && error.kind === 'unexpected' && error.problem === undefined)
+})
+
+test('Discovery classifies a problem by type, status and code, never by its prose', async () => {
+  const prefix = 'https://id.registrystack.org/problems/registry-discovery/'
+  const traceId = 'a'.repeat(32)
+  const problem: Record<string, unknown> = { type: prefix + 'invalid-request', title: 'Reworded title', status: 400,
+    detail: 'Reworded guidance from a compatible server.', code: 'request.invalid', traceId }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: problem.status as number, headers: {
+      'content-type': 'application/problem+json', traceparent: '00-' + traceId + '-' + 'b'.repeat(16) + '-01',
+    } }),
+  }))
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.invalid')
+  problem.code = 'request.query-too-long'
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.query-too-long'
+      && error.problem?.type === prefix + 'invalid-request' && error.traceId === traceId)
+  for (const code of ['service.unavailable', 'Not A Code', 7]) {
+    problem.code = code
+    await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'unexpected' && error.problem === undefined)
+  }
+  problem.type = prefix + 'future-limit'
+  problem.code = 'request.future-limit'
+  problem.title = 'x'.repeat(400)
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.future-limit'
+      && error.problem?.type === prefix + 'future-limit')
+})
+
+test('Discovery validates supplied codes on unrecognised problem types', async () => {
+  const type = 'https://id.registrystack.org/problems/registry-discovery/future-problem'
+  const problem: Record<string, unknown> = { type, status: 409, title: 'Future problem' }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: 409, headers: {
+      'content-type': 'application/problem+json',
+    } }),
+  }))
+
+  for (const code of ['', 'Request.future', 'request/future', 'request..future',
+    'request.future--limit', 'request.future\n', 'x'.repeat(129), 7, null]) {
+    problem.code = code
+    await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'unexpected'
+        && error.code === undefined && error.problem === undefined, JSON.stringify(code))
+  }
+  for (const code of ['request.future-limit.v2', 'request.invalid', 'x'.repeat(128), undefined]) {
+    problem.code = code
+    await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'refused'
+        && error.code === code && error.problem?.type === type, JSON.stringify(code))
+  }
+})
+
+test('Discovery requires a string title but classifies a reworded Problem', async (t) => {
+  const fixtures = JSON.parse(readFileSync(new URL(
+    '../../../crates/registry-discovery-client/tests/fixtures/http-responses.json', import.meta.url,
+  ), 'utf8')) as Array<{ name: string; status: number; mediaType: string; body: string; traceparents?: string[]; resolve?: boolean }>
+  for (const fixture of fixtures.filter(({ name }) => [
+    'reworded-title', 'missing-title', 'mistyped-title', 'status-mismatch',
+    'positional-search', 'positional-service', 'positional-resolution', 'positional-alternative',
+    'missing-search-items', 'missing-service-id', 'missing-resolve-alternatives',
+  ].includes(name))) {
+    await t.test(fixture.name, async () => {
+      const headers = new Headers({ 'content-type': fixture.mediaType })
+      for (const traceparent of fixture.traceparents ?? []) headers.append('traceparent', traceparent)
+      const client = new Client(new Transport({
+        baseUrl: 'https://directory.example',
+        fetch: async () => new Response(fixture.body, { status: fixture.status, headers }),
+      }))
+      const result = fixture.resolve
+        ? client.call('postV1EvidenceTypesResolve', { body: { requirementId: 'urn:example:requirement' } })
+        : client.call('getV1Services')
+      await assert.rejects(result, (error: unknown) => error instanceof RegistryError
+        && (fixture.name === 'reworded-title'
+          ? error.kind === 'refused' && error.code === 'request.invalid'
+            && error.problem?.title === undefined && error.problem?.detail === undefined && error.detail === undefined
+            && new TextDecoder().decode(error.raw) === fixture.body
+          : error.kind === 'unexpected' && error.problem === undefined))
+    })
+  }
 })

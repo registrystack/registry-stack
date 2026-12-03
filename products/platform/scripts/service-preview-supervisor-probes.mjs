@@ -115,15 +115,19 @@ if (!ready.ok) throw new Error('BReg was not ready.')
 await ready.body?.cancel()
 const authorization = await stat(preview.authorizationFile)
 if (!authorization.isFile() || (authorization.mode & 0o077) !== 0) throw new Error('Expected private authorization.')
-const server = createServer((_request, response) => response.writeHead(503).end())
+// The supervisor must observe a failed poll, and its pooled connection must
+// close so Node can exit with the listener still open and unreferenced.
+const server = createServer((_request, response) => response.writeHead(503, { connection: 'close' }).end())
+const firstProbe = new Promise(resolve => server.once('request', resolve))
 await new Promise((resolve, reject) => {
   server.once('error', reject)
   server.listen(port, '127.0.0.1', resolve)
 })
-server.unref()
 await writeFile(${JSON.stringify(marker)}, JSON.stringify({
   origin, breg: breg.baseUrl, runId, authorizationFile: preview.authorizationFile,
 }), { flag: 'wx' })
+await firstProbe
+server.unref()
 throw new Error('Synthetic preview initialization refusal.')
 `)
     await writeFile(join(dirname(entry), 'fail-startup.d.mts'), 'export {}\n')

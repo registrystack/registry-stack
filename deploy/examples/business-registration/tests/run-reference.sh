@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+refuse() {
+  printf 'Reference host proof refused. %s\n' "$1" >&2
+  exit 1
+}
+
+phase() {
+  printf 'Reference host phase: %s\n' "$1" >&2
+}
+
+candidate=false
+chromium_options=()
+if [[ ${1:-} == --candidate ]]; then
+  candidate=true
+  export REFERENCE_ARTIFACTS=${2:?Pass the absolute verified candidate stage directory}
+  receipt=${3:?Pass an absolute path for the proof receipt}
+  if [[ $# == 4 && $4 == --with-deps ]]; then
+    chromium_options+=(--with-deps)
+  elif [[ $# != 3 ]]; then
+    refuse 'Pass the stage and receipt paths, followed by optional --with-deps.'
+  fi
+  [[ "$REFERENCE_ARTIFACTS" == /* ]] || refuse 'Pass an absolute stage path.'
+  [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || refuse 'Use a Linux amd64 host.'
+  [[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
+  binding="$REFERENCE_ARTIFACTS/inputs.json"
+  profile=$(jq -er '.profile' "$binding")
+  unset REFERENCE_TEST_CHROMIUM
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+else
+  profile=${1:?Pass breg or casework}
+  export REFERENCE_ARTIFACTS=${2:?Pass the absolute directory containing the CI-profile or release-profile binaries}
+  playwright=${3:?Pass the absolute Playwright module path}
+  yaml=${4:?Pass the absolute YAML module path}
+  receipt=${5:?Pass an absolute path for the browser receipt}
+  [[ "$playwright" == /* && "$yaml" == /* ]] || refuse 'Pass absolute module paths.'
+fi
+case "$profile" in
+  breg | casework) ;;
+  *) refuse 'Choose breg or casework.' ;;
+esac
+[[ "$REFERENCE_ARTIFACTS" == /* && "$receipt" == /* && ! -e "$receipt" && ! -L "$receipt" ]] ||
+  refuse 'Use an absolute input directory and a new absolute receipt path.'
+
+binaries=(rstack breg bregctl registry-session)
+if [[ "$profile" == casework ]]; then binaries+=(casework caseworkctl); fi
+for bin in "${binaries[@]}"; do
+  [[ -x "$REFERENCE_ARTIFACTS/$bin" ]] || refuse "Missing executable $bin."
+done
+
+recipe=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/..")
+repo=$(realpath -- "$recipe/../../..")
+client="$repo/clients/typescript"
+export REFERENCE_UID REFERENCE_GID
+REFERENCE_UID=$(id -u)
+REFERENCE_GID=$(id -g)
+[[ "$REFERENCE_UID" != 0 ]] || refuse 'Run as a nonroot operator with sudo for disposable input ownership.'
+umask 077
+
+image_id() {
+  local name=$1 ref=$2
+  [[ "$ref" =~ ^ghcr\.io/registrystack/${name}-candidate@sha256:[a-f0-9]{64}$ &&
+    "${ref##*@sha256:}" != "$(printf '%064d' 0)" ]] ||
+    refuse "Expected a real private digest for $name."
+  docker image inspect "$ref" |
+    jq -er --arg ref "$ref" --arg source "$source" --arg version "$version" '
+      .[0] | select(.Os == "linux" and .Architecture == "amd64" and
+       (.RepoDigests | index($ref))) |
+      .Config.Labels as $labels |
+      select($labels["org.opencontainers.image.source"] == "https://github.com/registrystack/registry-stack" and
+             $labels["org.opencontainers.image.revision"] == $source and
+             $labels["org.opencontainers.image.version"] == $version) | .Id'
+}
+
+declare -A verified_images=()
+export REFERENCE_SESSION_DIGEST
+if "$candidate"; then
+  version=$(jq -er '.release.version' "$binding")
+  source=$(jq -er '.release.source_sha' "$binding")
+  for name in "${binaries[@]}" client.tgz; do
+    sha=$(jq -er --arg name "$name" '.assets[$name].sha256 | select(test("^[a-f0-9]{64}$"))' "$binding")
+    printf '%s  %s\n' "$sha" "$REFERENCE_ARTIFACTS/$name" | sha256sum --check --strict --quiet
+  done
+  image_names=(breg registry-session)
+  if [[ "$profile" == casework ]]; then image_names+=(casework); fi
+  for name in "${image_names[@]}"; do
+    ref=$(jq -er --arg name "$name" '.images[$name]' "$binding")
+    verified_images[$name]=$(image_id "$name" "$ref") ||
+      refuse "The local $name image differs from the candidate digest, platform, or OCI provenance."
+    case "$name" in
+      breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
+      registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
+      casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+    esac
+  done
+  REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
+else
+  # The local overlay runs the same shared CI-profile Session executable.
+  REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
+fi
+
+scratch=$(realpath -- "$(mktemp -d)")
+project=reference-${profile}-$(openssl rand -hex 8)
+export REFERENCE_CONFIG="$scratch/input"
+export REFERENCE_HOST_CLIENT="$scratch/host-client"
+export BUSINESS_BUNDLE="$scratch/bundle"
+export BUSINESS_BUNDLE_SHA256=preparing
+export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
+export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
+export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
+export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
+unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
+rstack="$REFERENCE_ARTIFACTS/rstack"
+compose_files=("$recipe/compose.yaml")
+if ! "$candidate"; then compose_files+=("$recipe/compose.local.yaml"); fi
+if [[ "$profile" == casework ]]; then compose_files+=("$recipe/casework/compose.yaml"); fi
+if "$candidate"; then
+  export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"
+  export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
+  export PLAYWRIGHT_BROWSERS_PATH="$scratch/chromium"
+  compose_files+=("$repo/release/scripts/candidate-host.compose.yaml")
+  if [[ "$profile" == casework ]]; then
+    compose_files+=("$repo/release/scripts/candidate-host-casework.compose.yaml")
+  fi
+fi
+compose=(docker compose --env-file /dev/null --project-name "$project")
+for path in "${compose_files[@]}"; do
+  compose+=(--file "$path")
+done
+run=("${compose[@]}" run -T --rm)
+up=("${compose[@]}" up --wait --wait-timeout 60 --no-build)
+down=("${compose[@]}" --profile setup down --volumes --remove-orphans)
+if "$candidate"; then
+  run+=(--pull never)
+  up+=(--pull never)
+else
+  down+=(--rmi local)
+fi
+
+proof_path="$scratch/browser-receipt.json"
+cleanup() {
+  local status=$? containers volumes networks proof
+  trap - EXIT
+  phase 'clean up preview resources'
+  bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
+  phase 'tear down Compose project'
+  "${down[@]}" || status=1
+  phase 'verify Compose teardown'
+  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
+    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
+    ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project"); then
+    printf 'Could not verify teardown of Compose project %s.\n' "$project" >&2
+    status=1
+  elif [[ -n "$containers$volumes$networks" ]]; then
+    printf 'Compose project %s still has resources.\n' "$project" >&2
+    status=1
+  fi
+  if ((status == 0)); then
+    phase 'finalize checked receipt'
+    proof=$(<"$proof_path") &&
+      sudo -n chown -R --no-dereference "$REFERENCE_UID:$REFERENCE_GID" "$scratch" &&
+      python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$scratch" &&
+      (set -C && printf '%s\n' "$proof" >"$receipt") || status=1
+  fi
+  if ((status == 0)) && ! "$candidate"; then cat "$receipt" || status=1; fi
+  if ((status == 0)); then phase 'complete'; fi
+  if ((status != 0)); then
+    printf 'Reference host proof failed. Inspect private inputs and logs in %s if retained.\n' "$scratch" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf 'Reference project %s, scratch directory %s\n' "$project" "$scratch" >&2
+
+preview="$scratch/preview"
+cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
+if "$candidate"; then
+  # The exact private candidate references are already present. The rendered
+  # model may add only public, digest-pinned support images.
+  model=$("${compose[@]}" --profile setup config --format json)
+  jq -e --arg breg "$CANDIDATE_BREG_IMAGE" --arg session "$CANDIDATE_SESSION_IMAGE" \
+    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" '
+    .services.breg.image == $breg and .services["breg-admin"].image == $breg and
+    .services.session.image == $session and
+    (if $profile == "casework" then
+      .services.casework.image == $casework and .services["casework-admin"].image == $casework
+     else (.services | has("casework") | not) end) and
+    ([.services[] | has("build") | not] | all) and
+    ([.services[].image | test("@sha256:[a-f0-9]{64}$")] | all)' <<<"$model" >/dev/null
+  image_refs=$(jq -er '.services[].image' <<<"$model" | sort -u)
+  while IFS= read -r image; do
+    if [[ "$image" != "$CANDIDATE_BREG_IMAGE" && "$image" != "$CANDIDATE_SESSION_IMAGE" &&
+      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" ]]; then
+      docker pull --platform linux/amd64 "$image"
+    fi
+  done <<<"$image_refs"
+
+  dependencies="$scratch/client"
+  install -d "$REFERENCE_HOST" "$dependencies"
+  cp "$recipe/"{package.json,package-lock.json,host.mjs} "$REFERENCE_HOST/"
+  cp "$client/"{package.json,package-lock.json} "$dependencies/"
+  npm --prefix "$REFERENCE_HOST" ci --omit=dev --ignore-scripts --no-audit --no-fund
+  npm --prefix "$dependencies" ci --ignore-scripts --no-audit --no-fund
+  node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
+  playwright="$dependencies/node_modules/playwright-core/index.mjs"
+  yaml="$dependencies/node_modules/yaml/dist/index.js"
+  archive="$REFERENCE_ARTIFACTS/client.tgz"
+else
+  archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
+  archive="$scratch/$archive"
+fi
+node --input-type=module - "$repo" "$preview" "$archive" "${version:-}" <<'JS'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [repo, preview, path, version] = process.argv.slice(2)
+const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
+  join(repo, 'products/platform/scripts/prepare-service-preview-locks.mjs')))
+const client = await previewClientArchive(path)
+if (version) assert.equal(client.version, version)
+await stagePreviewClient(preview, client, { pin: true })
+JS
+npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
+if ! "$rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"; then
+  jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
+  exit 1
+fi
+BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+
+install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
+install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay}
+ca="$scratch/reference-ca"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
+issue() {
+  local directory=$1 name=$2 san=$3
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" -keyout "$directory/$name.key" -out "$scratch/$name.csr" 2>>"$scratch/tls.log"
+  openssl x509 -req -in "$scratch/$name.csr" -CA "$ca.pem" -CAkey "$ca.key" -days 2 -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$san") -out "$directory/$name.crt" 2>>"$scratch/tls.log"
+}
+issue "$REFERENCE_CONFIG/app-tls" app IP:127.0.0.1
+issue "$REFERENCE_CONFIG/issuer-tls" issuer DNS:identity.reference.test
+issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
+chmod 0755 "$REFERENCE_CONFIG/trust"
+fixture="$recipe/tests/prepare-inputs.mjs"
+node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+# The host's register-business client, generated from the sealed project with the same bregctl.
+node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
+node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
+
+if "$candidate"; then
+  node_image=$(jq -er '.services.application.image' <<<"$model")
+  host_bundle_digest=$(docker run --rm --pull never --network none \
+    --user "$REFERENCE_UID:$REFERENCE_GID" \
+    --mount "type=bind,source=$REFERENCE_HOST,target=/app,readonly" \
+    --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+    "$node_image" node /app/host.mjs --digest /run/bundle)
+  [[ "$host_bundle_digest" == "$BUSINESS_BUNDLE_SHA256" ]] ||
+    refuse 'The host bundle digest differs from the preview export.'
+else
+  "${compose[@]}" build application
+fi
+
+for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
+  "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" >"$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
+done
+sudo -n chown -R 999:999 "$REFERENCE_CONFIG/postgres"
+sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
+"${up[@]}" postgres
+# Build the serving package from a separate TLS-backed schema-test database.
+rehearse() (
+  local -a rehearse_command=("${run[@]}")
+  if "$candidate"; then
+    export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"
+  else
+    rehearse_command+=(--volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro")
+  fi
+  "${rehearse_command[@]}" --volume "$scratch/rehearsal:/run/rehearsal" \
+    --volume "$preview/project:/run/project:ro" breg-admin "$@"
+)
+install -d "$scratch/rehearsal"
+rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
+rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
+rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json --output /run/rehearsal/build --format json >"$scratch/package.json"
+digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/package.json")
+cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
+
+identity_extra=()
+upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300)
+if [[ "$profile" == casework ]]; then
+  identity_extra=(--casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml")
+  upstreams+=(--upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501)
+fi
+generated="$scratch/identity"
+"$rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" --breg-production --expected-issuer https://identity.reference.test:9443 "${identity_extra[@]}" --output "$generated"
+install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
+install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
+install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
+install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, config, generated, profile] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const read = async path => parse(await readFile(path, 'utf8'))
+const base = await read(join(config, 'thunderid/bootstrap.yaml'))
+const deployment = await read(join(generated, 'deployment.yaml'))
+await writeFile(join(config, 'thunderid/deployment.yaml'), stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }))
+if (profile === 'casework') {
+  const policyPath = join(config, 'casework/project/casework.yaml')
+  const policy = await read(policyPath)
+  const receipt = await read(join(generated, 'identity-receipt.json'))
+  const producer = receipt.clients['casework-fixture-requester']
+  if (producer?.kind !== 'machine' || typeof producer.sub !== 'string' || !producer.sub) {
+    throw new Error('The identity generator did not bind the synthetic Casework producer.')
+  }
+  policy.trustedProducers.requester.subject = producer.sub
+  await writeFile(policyPath, stringify(policy))
+}
+JS
+session_file="$recipe/session.yaml"
+if [[ "$profile" == casework ]]; then
+  session_file="$REFERENCE_CONFIG/session.yaml"
+fi
+session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
+"${session[@]}" gateway envoy --posture production \
+  --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
+  "${upstreams[@]}" --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
+"${session[@]}" gateway envoy --posture production \
+  --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.json" \
+  --route-inventory-out "$REFERENCE_CONFIG/gateway/route-inventory.json" --checked-route businesses
+
+sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
+sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
+"${run[@]}" thunderid-setup
+
+if [[ "$profile" == casework ]]; then
+  # The stock first bootstrap creates the password flow. A second setup admits
+  # only this recipe's generated agent and its exact public key.
+  install -d "$REFERENCE_CONFIG/thunderid/agent-secrets"
+  sudo -n cp "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD" \
+    "$REFERENCE_CONFIG/thunderid/secrets/"{DB_CONFIG_PASSWORD,REGISTRAR_CLIENT_SECRET,REGISTRAR_PASSWORD,SECOND_REGISTRAR_PASSWORD,CASEWORK_ADMIN_CLIENT_SECRET,ADMIN_REVIEW_PASSWORD} \
+    "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/agent-secrets"
+  sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/agent-secrets"
+  agents=("$generated/registry-schema/agents/"*.yaml)
+  [[ ${#agents[@]} == 1 && -f "${agents[0]}" ]]
+  sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[0]}"
+  "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" --volume "${agents[0]}:/opt/thunderid/bootstrap/80-registry-agent.yaml:ro" thunderid-setup setup-casework
+  "$REFERENCE_ARTIFACTS/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production --output "$REFERENCE_CONFIG/casework/admin/package"
+  "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
+  "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
+fi
+"${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
+"${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
+stage_runtime() {
+  local product=$1 root="$REFERENCE_CONFIG/$1"
+  install -d "$root/runtime/secrets"
+  cp -R "$root/admin/package" "$root/runtime/package"
+  install -m 0600 "$root/admin/runtime.yaml" "$root/runtime/"
+  for name in runtime-database-url database-ca audit-key; do
+    install -m 0600 "$root/admin/secrets/$name" "$root/runtime/secrets/"
+  done
+  if [[ "$product" == breg ]]; then
+    install -m 0600 "$root/admin/secrets/cursor-key" "$root/runtime/secrets/"
+  fi
+}
+stage_runtime breg
+if [[ "$profile" == casework ]]; then stage_runtime casework; fi
+if ! "${up[@]}"; then
+  "${compose[@]}" ps --all
+  "${compose[@]}" logs --no-log-prefix issuer-ready gateway-check
+  exit 1
+fi
+if "$candidate"; then
+  for name in "${image_names[@]}"; do
+    svc=$name
+    if [[ "$name" == registry-session ]]; then svc=session; fi
+    container=$("${compose[@]}" ps --status running -q "$svc")
+    [[ -n "$container" ]] || refuse "The $svc container is not running."
+    [[ "$(docker inspect --format '{{.Image}}' "$container")" == "${verified_images[$name]}" ]] ||
+      refuse "The running $svc container differs from the verified image."
+  done
+fi
+cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
+
+# TLS requests through the published gateway reach both Session listeners.
+# The application shares the private loopback used by BReg and Casework.
+serving_ready() {
+  local status
+  local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
+    --max-time 2 --output /dev/null --write-out '%{http_code}')
+  status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
+  status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
+  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - "$profile" <<'JS'
+const endpoints = [
+  ['http://127.0.0.1:8100/ready', 200],
+  ['http://127.0.0.1:8200/', 200],
+  ['http://127.0.0.1:8300/functions/register-business', 405],
+]
+if (process.argv[2] === 'casework') endpoints.push(['http://127.0.0.1:8500/ready', 200])
+const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
+    })
+    return response.status === expected
+  } catch {
+    return false
+  }
+}))
+if (!ready.every(Boolean)) process.exitCode = 1
+JS
+}
+wait_for_serving() {
+  local deadline=$((SECONDS + 45))
+  while ((SECONDS < deadline)); do
+    if serving_ready; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+wait_for_serving || refuse "The $profile reference host did not become ready."
+
+bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
+phase 'run browser proof'
+browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
+  "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
+if [[ "$profile" == breg ]] && ! "$candidate"; then
+  # Bound the browser phase within the reference-host step's 15-minute budget.
+  browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
+fi
+if "${browser_command[@]}" >"$proof_path"; then
+  phase 'validate browser receipt'
+else
+  status=$?
+  printf 'Reference browser command failed (exit %d).\n' "$status" >&2
+  exit "$status"
+fi
+node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json"
+phase 'browser receipt validated'
+if "$candidate"; then
+  phase 'assemble candidate receipt'
+  gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
+  schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
+  proof_path="$scratch/proof.json"
+  jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
+    --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" '
+    . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
+         gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}' \
+    "$binding" >"$proof_path"
+fi

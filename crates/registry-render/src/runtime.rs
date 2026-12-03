@@ -340,21 +340,41 @@ fn default_shutdown_grace(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AuthenticationRuntime {
-    /// Secret reference to the shared API key, under a declared provider: one
-    /// static bearer credential that every request presents. It is supported for a
-    /// single trusted caller where no OIDC issuer is available. It never seals.
-    /// Every request carries the same key, so the audit records one fingerprint
-    /// for all calls and cannot tell callers apart. Omit when OIDC authentication
-    /// is configured.
+    /// Secret reference to the shared API key, under a declared provider.
+    /// Requires explicit development posture and a loopback API listener.
+    /// Every call shares one bearer credential and one audit fingerprint.
+    /// Omit when using OIDC, which is required for production and sealing.
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "registry_platform_config::SecretReference")
+        schemars(
+            with = "registry_platform_config::SecretReference",
+            extend("x-registry-development-only" = [RENDER_SHARED_API_KEY.code])
+        )
     )]
     #[serde(default, deserialize_with = "present_auth_member")]
-    pub api_key_ref: Option<String>,
+    pub api_key_ref: Option<Gated<SharedApiKeyReference>>,
     #[serde(default, deserialize_with = "present_auth_member")]
     #[cfg_attr(feature = "schema", schemars(with = "OidcRuntime"))]
     pub oidc: Option<OidcRuntime>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(transparent)]
+pub struct SharedApiKeyReference(pub(crate) String);
+
+static RENDER_SHARED_API_KEY: DevelopmentSetting = DevelopmentSetting {
+    code: "render.posture.shared-api-key",
+    key: "apiKeyRef",
+    summary: "Render accepts a shared bearer key for rendering",
+    production: "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Render access tokens.",
+};
+
+impl DevelopmentClass for SharedApiKeyReference {
+    const SETTINGS: &'static [&'static DevelopmentSetting] = &[&RENDER_SHARED_API_KEY];
+
+    fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
+        Some(&RENDER_SHARED_API_KEY)
+    }
 }
 
 fn present_auth_member<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -838,14 +858,14 @@ pub enum AssuranceProfile {
 static RENDER_LOCAL_ASSURANCE: DevelopmentSetting = DevelopmentSetting {
     code: "render.posture.local-assurance",
     key: "assuranceProfile",
-    summary: "seals use a local key file and are marked as test seals",
+    summary: "Seals use a local key file and are marked as test seals",
     production: "Configure assuranceProfile: production and sign through Transit.",
 };
 
 static RENDER_SEALS_NOT_SERVED: DevelopmentSetting = DevelopmentSetting {
     code: "render.posture.seals-not-served",
     key: "signing",
-    summary: "the bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
+    summary: "The bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
     production: "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
 };
 
@@ -1088,14 +1108,21 @@ pub fn load_with_positions(
     declared: DeclaredPosture,
 ) -> Result<(LoadedRuntimeConfig<RenderRuntime>, RuntimePositions), RenderProblem> {
     let (loaded, positions) = load_before_posture_decision(path, declared)?;
-    loaded.posture.decide(path).map_err(|error| {
+    decide_runtime_posture(&loaded.posture, path)?;
+    Ok((loaded, positions))
+}
+
+pub(crate) fn decide_runtime_posture(
+    posture: &PostureReport,
+    path: &Path,
+) -> Result<(), RenderProblem> {
+    posture.decide(path).map_err(|error| {
         RenderProblem::new(
             ProblemKind::RuntimeInvalid,
             "the runtime configuration was refused",
         )
         .with_diagnostics(error.diagnostics().to_vec())
-    })?;
-    Ok((loaded, positions))
+    })
 }
 
 /// Load the runtime's structure before evaluating its posture with its package.
@@ -1185,6 +1212,9 @@ fn read_runtime(
             declared.posture,
             check.defers("/listener/bind"),
             check.defers("/metricsListener/networkExposure"),
+            check
+                .authored_scalar("/authentication/apiKeyRef")
+                .map(|(reference, _)| reference),
         ) {
             let audit_deferred =
                 finding.pointer.starts_with("/audit") && check.defers("/audit/destination");
@@ -1462,6 +1492,7 @@ fn findings(
     posture: Posture,
     listener_deferred: bool,
     metrics_exposure_deferred: bool,
+    authored_key_ref: Option<&str>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     if !runtime.listener.bind_allowed() {
@@ -1537,10 +1568,27 @@ fn findings(
                 }
             }
         }
-        (None, Some(api_key_ref)) => {
-            if let Err(error) = runtime.secret_providers.check_reference("authentication.apiKeyRef", api_key_ref) { findings.push(block_finding(&error)); }
+        (None, Some(_)) => {
+            if !listener_deferred
+                && runtime.listener.bind_allowed()
+                && !runtime.listener.bind.socket_addr().ip().is_loopback()
+            {
+                findings.push(Finding {
+                    code: "render.runtime.shared-key-requires-loopback",
+                    pointer: "/listener/bind".to_owned(),
+                    message: "The shared API key requires a loopback listener.".to_owned(),
+                    action: "Bind the API listener to 127.0.0.1 or ::1, or configure authentication.oidc.".to_owned(),
+                });
+            }
+            // The authored reference can be checked without unlocking the gated value.
+            // Secret references never accept substitutions.
+            if let Some(reference) = authored_key_ref {
+                if let Err(error) = runtime.secret_providers.check_reference("authentication.apiKeyRef", reference) {
+                    findings.push(block_finding(&error));
+                }
+            }
         }
-        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc for the Render resource, or one shared API key in apiKeyRef; remove the other mode.".to_owned() }),
+        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc for the Render resource. For explicit loopback development, you can configure only authentication.apiKeyRef.".to_owned() }),
     }
     if let Err(error) = runtime.audit.settings() {
         findings.push(audit_finding(&error));
@@ -2314,14 +2362,17 @@ mod tests {
         source: PostureSource::Flag,
     };
 
-    fn load_text(home: &Path, text: &str) -> Result<RenderRuntime, RenderProblem> {
+    fn load_development_text(home: &Path, text: &str) -> Result<RenderRuntime, RenderProblem> {
+        load_text(home, text, DEVELOPMENT_POSTURE)
+    }
+
+    fn load_text(
+        home: &Path,
+        text: &str,
+        declared: DeclaredPosture,
+    ) -> Result<RenderRuntime, RenderProblem> {
         let file = home.join("runtime.yaml");
         std::fs::write(&file, text).expect("runtime file");
-        let declared = if text.lines().any(|line| line == "assuranceProfile: local") {
-            DEVELOPMENT_POSTURE
-        } else {
-            DEFAULT_POSTURE
-        };
         load_with_positions(&file, declared).map(|(loaded, _)| loaded.config)
     }
 
@@ -2335,8 +2386,16 @@ mod tests {
             .collect()
     }
 
-    fn refused(home: &Path, text: &str) -> RenderProblem {
-        let problem = load_text(home, text).expect_err("the runtime file is refused");
+    fn first_error(problem: &RenderProblem) -> &Diagnostic {
+        problem
+            .diagnostics
+            .iter()
+            .find(|finding| finding.severity == Severity::Error)
+            .expect("one refusing diagnostic")
+    }
+
+    fn refused(home: &Path, text: &str, declared: DeclaredPosture) -> RenderProblem {
+        let problem = load_text(home, text, declared).expect_err("the runtime file is refused");
         assert_eq!(problem.kind, ProblemKind::RuntimeInvalid);
         problem
     }
@@ -2362,7 +2421,8 @@ mod tests {
         std::fs::write(&path, minimal(&home)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        load(&path).expect("an owner-writable runtime in a private directory loads");
+        load_with_positions(&path, DEVELOPMENT_POSTURE)
+            .expect("an owner-writable runtime in a private directory loads");
     }
 
     #[cfg(unix)]
@@ -2404,7 +2464,9 @@ mod tests {
         let (_dir, home) = home();
         let file = home.join("runtime.yaml");
         std::fs::write(&file, minimal(&home)).expect("runtime file");
-        let (runtime, digest) = load(&file).expect("the minimal runtime loads");
+        let (loaded, _) =
+            load_with_positions(&file, DEVELOPMENT_POSTURE).expect("the minimal runtime loads");
+        let (runtime, digest) = (loaded.config, loaded.effective_digest);
         assert_eq!(runtime.listener.bind.socket_addr().port(), 8080);
         assert_eq!(runtime.package.root, PathBuf::from("/srv/render/package"));
         assert!(
@@ -2418,6 +2480,7 @@ mod tests {
                 "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1",
                 "apiVersion: render.registrystack.org/v1alpha1",
             ),
+            DEFAULT_POSTURE,
         );
         assert_eq!(
             codes(&problem),
@@ -2434,12 +2497,13 @@ mod tests {
                 "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1",
                 "apiVersion: registry.registrystack.org/render-runtime/v1alpha1",
             ),
+            DEFAULT_POSTURE,
         );
         assert_eq!(
             codes(&problem),
             [("config.retired-api-version", "/apiVersion")]
         );
-        let action = &problem.diagnostics[0].suggested_action;
+        let action = &first_error(&problem).suggested_action;
         for rename in [
             "id.registrystack.org/formats/render/runtime/v1alpha1",
             "listener.shutdownGraceMilliseconds",
@@ -2456,10 +2520,10 @@ mod tests {
     fn the_listener_bind_is_required() {
         let (_dir, home) = home();
         let text = minimal(&home).replace("listener:\n  bind: 127.0.0.1:8080\n", "");
-        let problem = refused(&home, &text);
-        assert_eq!(problem.diagnostics[0].code, "config.missing-key");
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
+        assert_eq!(first_error(&problem).code, "config.missing-key");
         assert!(
-            problem.diagnostics[0].message.contains("listener"),
+            first_error(&problem).message.contains("listener"),
             "{:?}",
             problem.diagnostics
         );
@@ -2535,7 +2599,7 @@ mod tests {
                 "Rename `auth` to `authentication`",
             ),
         ] {
-            let problem = refused(&home, &text);
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
             let removed = problem
                 .diagnostics
                 .iter()
@@ -2566,7 +2630,10 @@ mod tests {
                 ("render.runtime.invalid-audit-path", "/audit/path"),
             ),
         ] {
-            assert_eq!(codes(&refused(&home, &text)), [expected]);
+            assert_eq!(
+                codes(&refused(&home, &text, DEVELOPMENT_POSTURE)),
+                [expected]
+            );
         }
     }
 
@@ -2586,7 +2653,7 @@ mod tests {
                 ),
                 &format!("secretProviders:\n  {member}:\n"),
             );
-            let problem = refused(&home, &text);
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
             assert!(
                 codes(&problem).contains(&("config.null-value", pointer)),
                 "{member}: {:?}",
@@ -2602,7 +2669,7 @@ mod tests {
             "apiKeyRef: secret:file/api.key",
             "apiKeyRef: secret:env/RENDER_API_KEY",
         );
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [(
@@ -2611,18 +2678,19 @@ mod tests {
             )]
         );
         assert!(
-            problem.diagnostics[0]
+            first_error(&problem)
                 .message
                 .contains("secretProviders.environment"),
             "{}",
-            problem.diagnostics[0].message
+            first_error(&problem).message
         );
 
         let text = text.replace(
             "secretProviders:\n",
             "secretProviders:\n  environment: {}\n",
         );
-        load_text(&home, &text).expect("the declared environment provider admits the reference");
+        load_development_text(&home, &text)
+            .expect("the declared environment provider admits the reference");
 
         let text = minimal(&home).replace(
             &format!(
@@ -2631,7 +2699,7 @@ mod tests {
             ),
             "secretProviders: {}\n",
         );
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [
@@ -2656,15 +2724,17 @@ mod tests {
             ),
         )
         .expect("runtime file");
-        let (runtime, _) = load(&file).expect("a defaulted expression loads");
+        let (loaded, _) =
+            load_with_positions(&file, DEVELOPMENT_POSTURE).expect("a defaulted expression loads");
+        let runtime = loaded.config;
         assert_eq!(runtime.package.root, PathBuf::from("/srv/render/default"));
 
         let text = minimal(&home).replace(
             "apiKeyRef: secret:file/api.key",
             "apiKeyRef: ${RENDER_API_KEY_REF:-secret:file/api.key}",
         );
-        let problem = refused(&home, &text);
-        assert_eq!(problem.diagnostics[0].path, "/authentication/apiKeyRef");
+        let problem = refused(&home, &text, DEFAULT_POSTURE);
+        assert_eq!(first_error(&problem).path, "/authentication/apiKeyRef");
     }
 
     #[test]
@@ -2675,7 +2745,10 @@ mod tests {
         write_secret(&secrets.join("api.key"), b"from-the-declared-root");
         // A file beside the runtime file is not a secret root.
         write_secret(&home.join("audit.key"), b"beside-the-runtime-file");
-        let runtime = load_text(&home, &minimal(&home)).expect("runtime loads");
+        let file = home.join("runtime.yaml");
+        std::fs::write(&file, minimal(&home)).unwrap();
+        let (loaded, _) = load_with_positions(&file, DEVELOPMENT_POSTURE).unwrap();
+        let runtime = loaded.config;
         assert_eq!(
             resolve_secret(
                 &runtime,
@@ -2683,8 +2756,11 @@ mod tests {
                 runtime
                     .authentication
                     .api_key_ref
-                    .as_deref()
+                    .as_ref()
                     .expect("key mode")
+                    .get(loaded.development.as_ref())
+                    .map(|reference| reference.0.as_str())
+                    .unwrap()
             )
             .expect("declared root"),
             b"from-the-declared-root"
@@ -2700,7 +2776,7 @@ mod tests {
     #[test]
     fn the_audit_block_takes_the_shared_destination_shape() {
         let (_dir, home) = home();
-        let file = load_text(
+        let file = load_development_text(
             &home,
             &with_audit(
                 &home,
@@ -2718,7 +2794,7 @@ mod tests {
                 panic!("file is the default destination")
             }
         }
-        let stdout = load_text(&home, &with_audit(&home, "  destination: stdout\n"))
+        let stdout = load_development_text(&home, &with_audit(&home, "  destination: stdout\n"))
             .expect("a stdout destination loads");
         assert_eq!(
             stdout.audit.destination().expect("destination"),
@@ -2771,16 +2847,17 @@ mod tests {
                 "/audit/path",
             ),
         ] {
-            let problem = refused(&home, &with_audit(&home, audit));
+            let problem = refused(&home, &with_audit(&home, audit), DEVELOPMENT_POSTURE);
             assert_eq!(codes(&problem), [(code, pointer)], "{audit}");
         }
         // The message names the member as this file spells it.
         let problem = refused(
             &home,
             &with_audit(&home, "  destination: stdout\n  retentionDays: 7\n"),
+            DEVELOPMENT_POSTURE,
         );
         assert_eq!(
-            problem.diagnostics[0].message,
+            first_error(&problem).message,
             "audit.retentionDays applies only when audit.destination is file"
         );
     }
@@ -2795,17 +2872,19 @@ mod tests {
     #[test]
     fn container_private_exposure_is_explicit_and_still_refuses_public_addresses() {
         let (_dir, home) = home();
-        let text = minimal(&home).replace(
-            "bind: 127.0.0.1:8080",
-            "bind: 0.0.0.0:8080\n  networkExposure: container-private",
-        );
+        let text = minimal(&home)
+            .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+            .replace(
+                "bind: 127.0.0.1:8080",
+                "bind: 0.0.0.0:8080\n  networkExposure: container-private",
+            );
         assert!(
-            load_text(&home, &text).is_ok(),
+            load_text(&home, &text, DEFAULT_POSTURE).is_ok(),
             "container-private wildcard must load"
         );
         let public = text.replace("0.0.0.0:8080", "203.0.113.9:8080");
         assert!(
-            load_text(&home, &public).is_err(),
+            load_text(&home, &public, DEFAULT_POSTURE).is_err(),
             "public address stays refused"
         );
     }
@@ -2816,7 +2895,7 @@ mod tests {
         let oidc = OIDC_ONE_ISSUER;
         let text = minimal(&home).replace("apiKeyRef: secret:file/api.key", oidc);
         assert!(
-            load_text(&home, &text).is_ok(),
+            load_text(&home, &text, DEFAULT_POSTURE).is_ok(),
             "OIDC runtime loads without caller API key"
         );
         let both = text.replace(
@@ -2824,10 +2903,10 @@ mod tests {
             "authentication:\n  apiKeyRef: secret:file/api.key\n",
         );
         assert!(
-            load_text(&home, &both).is_err(),
+            load_development_text(&home, &both).is_err(),
             "no ambiguous authentication fallback"
         );
-        assert!(load_text(
+        assert!(load_development_text(
             &home,
             &minimal(&home).replace("apiKeyRef: secret:file/api.key", "{}")
         )
@@ -2852,8 +2931,8 @@ mod tests {
                 ""
             ),
         );
-        let runtime =
-            load_text(&home, &with_issuers(&home, &entries, "")).expect("two issuers load");
+        let runtime = load_text(&home, &with_issuers(&home, &entries, ""), DEFAULT_POSTURE)
+            .expect("two issuers load");
         let oidc = runtime.authentication.oidc.expect("oidc authentication");
         let ids: Vec<&str> = oidc.issuers.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["partners", "staff"]);
@@ -2864,7 +2943,7 @@ mod tests {
         let (_dir, home) = home();
         let old = "oidc:\n    issuer: https://issuer.example.test\n    audience: https://render.example.test\n    allowInsecureHttp: false\n    jwksSource:\n      type: discovery\n    allowedClients: [portal]\n    assertionIssuers:\n      portal: [https://assertion.example.test]";
         let text = minimal(&home).replace("apiKeyRef: secret:file/api.key", old);
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEFAULT_POSTURE);
         let mut removed: Vec<&str> = problem
             .diagnostics
             .iter()
@@ -2953,7 +3032,7 @@ mod tests {
                 &issuer_entry("main", "https://issuer.example.test", "[portal]", &writes),
                 "",
             );
-            let problem = refused(&home, &text);
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
             assert!(
                 codes(&problem)
                     .iter()
@@ -2972,7 +3051,7 @@ mod tests {
             ),
             "",
         );
-        let runtime = load_text(&home, &listed).expect("a listed authority loads");
+        let runtime = load_text(&home, &listed, DEFAULT_POSTURE).expect("a listed authority loads");
         let oidc = runtime.authentication.oidc.expect("oidc");
         let (_, entry) = oidc.issuers.iter().next().expect("one entry");
         assert_eq!(
@@ -3171,7 +3250,7 @@ mod tests {
             issuer_entry("beta", "https://id.example.test", "[batch]", ""),
         );
         let text = with_issuers(&home, &entries, "");
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEFAULT_POSTURE);
         let duplicate = problem
             .diagnostics
             .iter()
@@ -3190,7 +3269,7 @@ mod tests {
             issuer_entry("alpha", "https://id.example.test", "[portal]", ""),
             issuer_entry("beta", "https://login.partner.example", "[portal]", ""),
         );
-        let problem = refused(&home, &with_issuers(&home, &entries, ""));
+        let problem = refused(&home, &with_issuers(&home, &entries, ""), DEFAULT_POSTURE);
         assert!(
             codes(&problem).contains(&(
                 "platform.oidc.client-in-two-issuers",
@@ -3231,7 +3310,8 @@ mod tests {
     #[test]
     fn absent_scope_settings_read_the_two_defaults() {
         let (_dir, home) = home();
-        let runtime = load_text(&home, &with_issuers(&home, MAIN_ENTRY, "")).expect("loads");
+        let runtime =
+            load_text(&home, &with_issuers(&home, MAIN_ENTRY, ""), DEFAULT_POSTURE).expect("loads");
         let oidc = runtime.authentication.oidc.expect("oidc authentication");
         assert_eq!(oidc.render_scope().as_str(), "render:render");
         assert_eq!(oidc.seal_scope().as_str(), "render:seal");
@@ -3241,7 +3321,12 @@ mod tests {
     fn configured_scope_names_are_read_beside_the_issuers() {
         let (_dir, home) = home();
         let siblings = "    renderScope: documents:render\n    sealScope: documents:seal\n";
-        let runtime = load_text(&home, &with_issuers(&home, MAIN_ENTRY, siblings)).expect("loads");
+        let runtime = load_text(
+            &home,
+            &with_issuers(&home, MAIN_ENTRY, siblings),
+            DEFAULT_POSTURE,
+        )
+        .expect("loads");
         let oidc = runtime.authentication.oidc.expect("oidc authentication");
         assert_eq!(oidc.render_scope().as_str(), "documents:render");
         assert_eq!(oidc.seal_scope().as_str(), "documents:seal");
@@ -3256,7 +3341,10 @@ mod tests {
             "    sealScope: \"seal\\tdocuments\"\n",
         ] {
             let text = with_issuers(&home, MAIN_ENTRY, siblings);
-            assert!(load_text(&home, &text).is_err(), "{siblings}");
+            assert!(
+                load_text(&home, &text, DEFAULT_POSTURE).is_err(),
+                "{siblings}"
+            );
         }
     }
 
@@ -3267,7 +3355,7 @@ mod tests {
         let (_dir, home) = home();
         let oidc = OIDC_ONE_ISSUER;
         let text = minimal(&home).replace("apiKeyRef: secret:file/api.key", oidc);
-        assert!(load_text(&home, &text).is_ok());
+        assert!(load_text(&home, &text, DEFAULT_POSTURE).is_ok());
         for extra in ["  apiKeyRef: null\n", "  oidc: null\n"] {
             let base = if extra.contains("oidc") {
                 minimal(&home)
@@ -3275,7 +3363,7 @@ mod tests {
                 text.clone()
             };
             assert!(
-                load_text(
+                load_development_text(
                     &home,
                     &base.replace("authentication:\n", &format!("authentication:\n{extra}"))
                 )
@@ -3292,7 +3380,7 @@ mod tests {
             "fixture must replace the declared file root"
         );
         assert!(
-            load_text(&home, &relative).is_err(),
+            load_text(&home, &relative, DEFAULT_POSTURE).is_err(),
             "unused declared provider is still validated"
         );
     }
@@ -3327,8 +3415,11 @@ mod tests {
             "169.254.10.4:9090",
             "[fe80::1]:9090",
         ] {
-            let text = format!("{}metricsListener:\n  bind: \"{bind}\"\n", minimal(&home));
-            let problem = refused(&home, &text);
+            let text = format!(
+                "{}metricsListener:\n  bind: \"{bind}\"\n",
+                with_issuers(&home, MAIN_ENTRY, "")
+            );
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
             assert_eq!(
                 codes(&problem),
                 [(
@@ -3338,15 +3429,17 @@ mod tests {
                 "{bind}"
             );
             // CFG-SEC-3: the finding names the member, never its value.
-            assert!(!problem.diagnostics[0].message.contains(bind), "{bind}");
+            assert!(!first_error(&problem).message.contains(bind), "{bind}");
         }
         let text = format!(
             "{}metricsListener:\n  bind: 127.0.0.1:9108\n",
-            minimal(&home)
+            with_issuers(&home, MAIN_ENTRY, "")
         );
-        let runtime = load_text(&home, &text).expect("a private metrics listener is accepted");
+        let runtime = load_text(&home, &text, DEFAULT_POSTURE)
+            .expect("a private metrics listener is accepted");
         assert!(runtime.metrics_listener.is_some());
-        let runtime = load_text(&home, &minimal(&home)).expect("no metrics listener");
+        let runtime = load_text(&home, &with_issuers(&home, MAIN_ENTRY, ""), DEFAULT_POSTURE)
+            .expect("no metrics listener");
         assert!(runtime.metrics_listener.is_none());
     }
 
@@ -3356,12 +3449,13 @@ mod tests {
         let problem = refused(
             &home,
             &minimal(&home).replace("bind: 127.0.0.1:8080", "bind: 0.0.0.0:8080"),
+            DEVELOPMENT_POSTURE,
         );
         assert_eq!(
             codes(&problem),
             [("render.runtime.public-bind", "/listener/bind")]
         );
-        let diagnostic = &problem.diagnostics[0];
+        let diagnostic = first_error(&problem);
         let source = diagnostic.source.as_ref().expect("positioned");
         assert_eq!((source.line, source.column), (Some(4), Some(9)));
         // CFG-SEC-3: the finding names the member, never its value.
@@ -3384,7 +3478,7 @@ mod tests {
                 &format!("  bind: 127.0.0.1:8080\n  shutdownGraceMilliseconds: {grace}\n"),
             );
             assert_eq!(
-                codes(&refused(&home, &text)),
+                codes(&refused(&home, &text, DEVELOPMENT_POSTURE)),
                 [("config.out-of-range", "/listener/shutdownGraceMilliseconds")],
                 "grace {grace}"
             );
@@ -3399,13 +3493,14 @@ mod tests {
                 "  bind: 127.0.0.1:8080\n",
                 &format!("  bind: 127.0.0.1:8080\n  shutdownGraceMilliseconds: {grace}\n"),
             );
-            let runtime = load_text(&home, &text).expect("grace at the range end loads");
+            let runtime =
+                load_development_text(&home, &text).expect("grace at the range end loads");
             assert_eq!(
                 runtime.listener.shutdown_grace(),
                 Duration::from_millis(grace)
             );
         }
-        let runtime = load_text(&home, &minimal(&home)).expect("runtime loads");
+        let runtime = load_development_text(&home, &minimal(&home)).expect("runtime loads");
         assert_eq!(runtime.listener.shutdown_grace(), Duration::from_secs(30));
     }
 
@@ -3422,19 +3517,22 @@ mod tests {
             ("maximumConcurrentRenders", "0"),
             ("maximumConcurrentRenders", "65"),
         ] {
-            let text = format!("{}limits:\n  {limit}: {value}\n", minimal(&home));
+            let text = format!(
+                "{}limits:\n  {limit}: {value}\n",
+                with_issuers(&home, MAIN_ENTRY, "")
+            );
             let pointer = format!("/limits/{limit}");
             assert_eq!(
-                codes(&refused(&home, &text)),
+                codes(&refused(&home, &text, DEFAULT_POSTURE)),
                 [("config.out-of-range", pointer.as_str())],
                 "{limit} {value}"
             );
         }
         let text = format!(
             "{}limits:\n  renderTimeoutSeconds: 3600\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 67108864\n  maximumConcurrentRenders: 64\n",
-            minimal(&home)
+            with_issuers(&home, MAIN_ENTRY, "")
         );
-        let limits = load_text(&home, &text)
+        let limits = load_text(&home, &text, DEFAULT_POSTURE)
             .expect("limits at their maximum load")
             .limits;
         assert_eq!(limits.render_timeout(), Duration::from_secs(3600));
@@ -3446,7 +3544,7 @@ mod tests {
     #[test]
     fn omitted_limits_take_their_defaults() {
         let (_dir, home) = home();
-        let limits = load_text(&home, &minimal(&home))
+        let limits = load_text(&home, &with_issuers(&home, MAIN_ENTRY, ""), DEFAULT_POSTURE)
             .expect("runtime loads")
             .limits;
         assert_eq!(limits.render_timeout(), Duration::from_secs(20));
@@ -3472,7 +3570,7 @@ mod tests {
                 "  path: /var/lib/render/audit/render.jsonl\n",
                 "  destination: file\n",
             );
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [
@@ -3502,7 +3600,7 @@ mod tests {
             "{human}"
         );
         assert!(
-            human.ends_with("4 errors, 0 warnings in 1 file\n"),
+            human.ends_with("4 errors, 1 warning in 1 file\n"),
             "{human}"
         );
     }
@@ -3514,6 +3612,7 @@ mod tests {
         std::fs::write(
             &file,
             minimal(&home)
+                .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
                 .replace("127.0.0.1:8080", "\"${RENDER_CHECK_UNSET_BIND}\"")
                 .replace(
                     "/var/lib/render/audit/render.jsonl",
@@ -3542,13 +3641,17 @@ mod tests {
         let (_dir, home) = home();
         let declared = format!(
             "{}metricsListener:\n  bind: 0.0.0.0:9090\n  networkExposure: container-private\n",
-            minimal(&home)
+            with_issuers(&home, MAIN_ENTRY, "")
         );
-        let runtime = load_text(&home, &declared).expect("container-private permits the wildcard");
+        let runtime = load_text(&home, &declared, DEFAULT_POSTURE)
+            .expect("container-private permits the wildcard");
         assert!(runtime.metrics_listener_allowed());
-        let undeclared = format!("{}metricsListener:\n  bind: 0.0.0.0:9090\n", minimal(&home));
+        let undeclared = format!(
+            "{}metricsListener:\n  bind: 0.0.0.0:9090\n",
+            with_issuers(&home, MAIN_ENTRY, "")
+        );
         assert_eq!(
-            codes(&refused(&home, &undeclared)),
+            codes(&refused(&home, &undeclared, DEFAULT_POSTURE)),
             [(
                 "render.runtime.invalid-metrics-listener",
                 "/metricsListener/bind"
@@ -3557,10 +3660,10 @@ mod tests {
         for bind in ["203.0.113.4:9090", "169.254.10.4:9090", "0.0.0.0:8080"] {
             let text = format!(
                 "{}metricsListener:\n  bind: \"{bind}\"\n  networkExposure: container-private\n",
-                minimal(&home)
+                with_issuers(&home, MAIN_ENTRY, "")
             );
             assert_eq!(
-                codes(&refused(&home, &text)),
+                codes(&refused(&home, &text, DEFAULT_POSTURE)),
                 [(
                     "render.runtime.invalid-metrics-listener",
                     "/metricsListener/bind"
@@ -3574,9 +3677,12 @@ mod tests {
     fn a_metrics_refusal_names_its_cause_and_remedy() {
         let (_dir, home) = home();
         let refusal = |bind: &str| {
-            let text = format!("{}metricsListener:\n  bind: \"{bind}\"\n", minimal(&home));
-            let problem = refused(&home, &text);
-            let diagnostic = problem.diagnostics[0].clone();
+            let text = format!(
+                "{}metricsListener:\n  bind: \"{bind}\"\n",
+                with_issuers(&home, MAIN_ENTRY, "")
+            );
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
+            let diagnostic = first_error(&problem).clone();
             (diagnostic.message, diagnostic.suggested_action)
         };
         let (message, action) = refusal("203.0.113.4:9090");
@@ -3600,9 +3706,10 @@ mod tests {
         // The serving path states the same cause and remedy.
         let text = format!(
             "{}metricsListener:\n  bind: 127.0.0.1:9090\n",
-            minimal(&home)
+            with_issuers(&home, MAIN_ENTRY, "")
         );
-        let runtime = load_text(&home, &text).expect("a private metrics bind loads");
+        let runtime =
+            load_text(&home, &text, DEFAULT_POSTURE).expect("a private metrics bind loads");
         assert_eq!(runtime.check_metrics_listener(), Ok(()));
     }
 
@@ -3614,7 +3721,7 @@ mod tests {
             &file,
             format!(
                 "{}metricsListener:\n  bind: 0.0.0.0:9464\n  networkExposure: \"${{RENDER_CHECK_UNSET_EXPOSURE}}\"\n",
-                minimal(&home)
+                minimal(&home).replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
             ),
         )
         .expect("runtime file");
@@ -3630,7 +3737,9 @@ mod tests {
             &file,
             format!(
                 "{}metricsListener:\n  bind: 127.0.0.1:8080\n",
-                minimal(&home).replace("127.0.0.1:8080", "\"${RENDER_CHECK_UNSET_BIND}\"")
+                minimal(&home)
+                    .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+                    .replace("127.0.0.1:8080", "\"${RENDER_CHECK_UNSET_BIND}\"")
             ),
         )
         .expect("runtime file");
@@ -3647,7 +3756,9 @@ mod tests {
                 &file,
                 format!(
                     "{}metricsListener:\n  bind: \"{bind}\"\n",
-                    minimal(&home).replace("127.0.0.1:8080", "\"${RENDER_CHECK_UNSET_BIND}\"")
+                    minimal(&home)
+                        .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+                        .replace("127.0.0.1:8080", "\"${RENDER_CHECK_UNSET_BIND}\"")
                 ),
             )
             .expect("runtime file");
@@ -3731,7 +3842,8 @@ mod tests {
     #[test]
     fn a_signing_block_loads_with_its_defaults_and_accessors() {
         let (_dir, home) = home();
-        let runtime = load_text(&home, &signing_text(&home, SEAL)).expect("signing loads");
+        let runtime =
+            load_development_text(&home, &signing_text(&home, SEAL)).expect("signing loads");
         let seal = runtime.seal("ministry").expect("the seal is bound");
         assert_eq!(
             seal.signer,
@@ -3756,8 +3868,8 @@ mod tests {
     #[test]
     fn a_production_seal_loads_its_transit_signer() {
         let (_dir, home) = home();
-        let runtime =
-            load_text(&home, &signing_text(&home, TRANSIT_SEAL)).expect("a transit seal loads");
+        let runtime = load_text(&home, &signing_text(&home, TRANSIT_SEAL), DEFAULT_POSTURE)
+            .expect("a transit seal loads");
         let seal = runtime.seal("ministry").expect("the seal is bound");
         assert_eq!(
             runtime.assurance_profile(None).unwrap(),
@@ -3811,7 +3923,7 @@ mod tests {
             "",
         );
         let text = with_issuers(&home, &issuers, "") + "assuranceProfile:" + seal_part;
-        let runtime = load_text(&home, &text).expect("the documented seal loads");
+        let runtime = load_text(&home, &text, DEFAULT_POSTURE).expect("the documented seal loads");
         let seal = runtime.seal("ministry").expect("the seal is bound");
         assert_eq!(
             runtime.assurance_profile(None).unwrap(),
@@ -3828,7 +3940,8 @@ mod tests {
     fn a_production_runtime_never_signs_with_a_key_file() {
         let (_dir, home) = home();
         let text = signing_text_under(&home, Some("production"), SEAL);
-        let problem = refused(&home, &text);
+        let problem =
+            load_text(&home, &text, DEFAULT_POSTURE).expect_err("production refuses a local key");
         assert_eq!(
             codes(&problem),
             [(
@@ -3836,7 +3949,7 @@ mod tests {
                 "/signing/seals/ministry/signer/type"
             )]
         );
-        let diagnostic = &problem.diagnostics[0];
+        let diagnostic = first_error(&problem);
         assert!(
             diagnostic.message.contains("assuranceProfile: production"),
             "{}",
@@ -3862,7 +3975,7 @@ mod tests {
     fn a_local_runtime_never_signs_through_transit() {
         let (_dir, home) = home();
         let text = signing_text_under(&home, Some("local"), TRANSIT_SEAL);
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [(
@@ -3912,7 +4025,11 @@ mod tests {
     fn a_mismatch_is_refused_per_seal() {
         let (_dir, home) = home();
         let seals = format!("{SEAL}{}", TRANSIT_SEAL.replace("ministry", "spare"));
-        let problem = refused(&home, &signing_text_under(&home, Some("local"), &seals));
+        let problem = refused(
+            &home,
+            &signing_text_under(&home, Some("local"), &seals),
+            DEVELOPMENT_POSTURE,
+        );
         assert_eq!(
             codes(&problem),
             [(
@@ -3926,12 +4043,16 @@ mod tests {
     fn seals_need_an_assurance_profile() {
         let (_dir, home) = home();
         for seal in [SEAL, TRANSIT_SEAL] {
-            let problem = refused(&home, &signing_text_under(&home, None, seal));
+            let problem = refused(
+                &home,
+                &signing_text_under(&home, None, seal),
+                DEFAULT_POSTURE,
+            );
             assert_eq!(codes(&problem), [("config.missing-key", "")], "{seal}");
             assert!(
-                problem.diagnostics[0].message.contains("assuranceProfile"),
+                first_error(&problem).message.contains("assuranceProfile"),
                 "{}",
-                problem.diagnostics[0].message
+                first_error(&problem).message
             );
         }
     }
@@ -3939,7 +4060,8 @@ mod tests {
     #[test]
     fn a_runtime_without_seals_needs_no_assurance_profile() {
         let (_dir, home) = home();
-        let runtime = load_text(&home, &minimal(&home)).expect("a runtime without seals loads");
+        let runtime =
+            load_development_text(&home, &minimal(&home)).expect("a runtime without seals loads");
         assert!(runtime.assurance_profile.is_none());
         assert!(runtime.signing.is_none());
     }
@@ -3948,7 +4070,7 @@ mod tests {
     fn a_per_seal_trust_member_is_refused() {
         let (_dir, home) = home();
         let seal = format!("{SEAL}      trust: test-only\n");
-        let problem = refused(&home, &signing_text(&home, &seal));
+        let problem = refused(&home, &signing_text(&home, &seal), DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [("config.unknown-key", "/signing/seals/ministry/trust")]
@@ -3961,6 +4083,7 @@ mod tests {
         let problem = refused(
             &home,
             &signing_text_under(&home, Some("evidence-grade"), SEAL),
+            DEFAULT_POSTURE,
         );
         assert_eq!(
             codes(&problem),
@@ -3979,7 +4102,7 @@ mod tests {
             "secretProviders:\n",
             "secretProviders:\n  environment: {}\n",
         );
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem),
             [(
@@ -4035,7 +4158,7 @@ mod tests {
             ),
         ];
         for (seals, pointer) in cases {
-            let problem = refused(&home, &signing_text(&home, &seals));
+            let problem = refused(&home, &signing_text(&home, &seals), DEVELOPMENT_POSTURE);
             assert!(
                 problem
                     .diagnostics
@@ -4050,7 +4173,7 @@ mod tests {
     #[test]
     fn without_a_signing_block_sealing_is_off() {
         let (_dir, home) = home();
-        let runtime = load_text(&home, &minimal(&home)).expect("runtime loads");
+        let runtime = load_development_text(&home, &minimal(&home)).expect("runtime loads");
         assert!(runtime.signing.is_none());
         assert!(runtime.seal("ministry").is_none());
         let manifest = signing_manifest(&[("licence", Some("ministry"))]);
@@ -4247,7 +4370,7 @@ mod tests {
             ),
         ];
         for (seal, code, pointer) in cases {
-            let problem = refused(&home, &signing_text(&home, &seal));
+            let problem = refused(&home, &signing_text(&home, &seal), DEVELOPMENT_POSTURE);
             assert!(
                 codes(&problem).contains(&(code, pointer)),
                 "{code} {pointer}: {:?}\n{seal}",
@@ -4270,7 +4393,7 @@ mod tests {
             "https://tsa.example.test/tsr",
         ] {
             let seal = SEAL.replace("https://tsa.example.test/tsr", url);
-            load_text(&home, &signing_text(&home, &seal)).unwrap_or_else(|problem| {
+            load_development_text(&home, &signing_text(&home, &seal)).unwrap_or_else(|problem| {
                 panic!("{url}: {:?}", codes(&problem));
             });
         }
@@ -4282,7 +4405,7 @@ mod tests {
             "http://[::ffff:10.0.0.5]/tsr",
         ] {
             let seal = SEAL.replace("https://tsa.example.test/tsr", url);
-            let problem = refused(&home, &signing_text(&home, &seal));
+            let problem = refused(&home, &signing_text(&home, &seal), DEVELOPMENT_POSTURE);
             assert_eq!(
                 codes(&problem),
                 [(
@@ -4304,7 +4427,8 @@ mod tests {
                     "https://tsa.example.test/tsr\n        attemptTimeoutMilliseconds: {ms}\n"
                 ),
             );
-            let runtime = load_text(&home, &signing_text(&home, &seal)).expect("bound accepted");
+            let runtime =
+                load_development_text(&home, &signing_text(&home, &seal)).expect("bound accepted");
             let authority = runtime
                 .seal("ministry")
                 .unwrap()
@@ -4317,7 +4441,8 @@ mod tests {
             "      timestampAuthority:\n        url: https://tsa.example.test/tsr\n",
             "      withoutTimestamp: seal-stops-validating-when-certificate-expires\n",
         );
-        let runtime = load_text(&home, &signing_text(&home, &without)).expect("B-B is allowed");
+        let runtime =
+            load_development_text(&home, &signing_text(&home, &without)).expect("B-B is allowed");
         let seal = runtime.seal("ministry").unwrap();
         assert!(seal.timestamp_authority.is_none());
         assert_eq!(
@@ -4327,7 +4452,7 @@ mod tests {
         // A boolean or any other value is not the named acknowledgement.
         for value in ["true", "without-timestamp", "yes"] {
             let seal = without.replace("seal-stops-validating-when-certificate-expires", value);
-            let problem = refused(&home, &signing_text(&home, &seal));
+            let problem = refused(&home, &signing_text(&home, &seal), DEVELOPMENT_POSTURE);
             assert!(
                 problem
                     .diagnostics
@@ -4343,7 +4468,7 @@ mod tests {
     fn the_unrestricted_refusal_states_why_and_never_repeats_a_client() {
         let (_dir, home) = home();
         let seal = SEAL.replace("[records-service]", "[records-service, 'batch-*']");
-        let problem = refused(&home, &signing_text(&home, &seal));
+        let problem = refused(&home, &signing_text(&home, &seal), DEVELOPMENT_POSTURE);
         let diagnostic = problem
             .diagnostics
             .iter()
@@ -4366,6 +4491,7 @@ mod tests {
         let problem = refused(
             &home,
             &signing_text(&home, &SEAL.replace("[records-service]", "unrestricted")),
+            DEVELOPMENT_POSTURE,
         );
         assert!(
             problem
@@ -4376,7 +4502,7 @@ mod tests {
                 .message
                 .contains("never unrestricted"),
             "{}",
-            problem.diagnostics[0].message
+            first_error(&problem).message
         );
     }
 
@@ -4387,14 +4513,14 @@ mod tests {
             "allowedClients: [portal, records-service]",
             "allowedClients: unrestricted",
         );
-        load_text(&home, &text).expect("the seal narrows an unrestricted issuer");
+        load_development_text(&home, &text).expect("the seal narrows an unrestricted issuer");
     }
 
     #[test]
     fn signing_needs_oidc_and_refuses_the_shared_key() {
         let (_dir, home) = home();
         let text = format!("{}signing:\n  seals:\n{SEAL}", minimal(&home));
-        let problem = refused(&home, &text);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
         assert_eq!(
             codes(&problem)
                 .into_iter()
@@ -4416,9 +4542,13 @@ mod tests {
         let (_dir, home) = home();
         let oidc = OIDC_ONE_ISSUER;
         let base = minimal(&home).replace("apiKeyRef: secret:file/api.key", oidc);
-        let problem = refused(&home, &format!("{base}signing:\n  seals: {{}}\n"));
+        let problem = refused(
+            &home,
+            &format!("{base}signing:\n  seals: {{}}\n"),
+            DEFAULT_POSTURE,
+        );
         assert!(codes(&problem).contains(&("render.runtime.no-seals", "/signing/seals")));
-        let problem = refused(&home, &format!("{base}signing:\n"));
+        let problem = refused(&home, &format!("{base}signing:\n"), DEFAULT_POSTURE);
         assert!(
             codes(&problem).contains(&("config.null-value", "/signing")),
             "{:?}",
@@ -4430,6 +4560,7 @@ mod tests {
                 "{base}signing:\n  seals:\n    Ministry:\n{}",
                 SEAL.replace("    ministry:\n", "")
             ),
+            DEFAULT_POSTURE,
         );
         assert!(!problem.diagnostics.is_empty());
     }
@@ -4449,7 +4580,8 @@ mod tests {
             "secretProviders:\n",
             "secretProviders:\n  environment: {}\n",
         );
-        load_text(&home, &text).expect("a declared environment provider admits the reference");
+        load_development_text(&home, &text)
+            .expect("a declared environment provider admits the reference");
     }
 
     #[test]
@@ -4487,17 +4619,21 @@ mod tests {
         let first_seal = text.lines().position(|l| l == "    ministry:").unwrap() + 1;
         assert_eq!(source.line, Some(first_seal));
 
-        let runtime = load_text(&home, &signing_text(&home, SEAL)).unwrap();
+        let runtime = load_development_text(&home, &signing_text(&home, SEAL)).unwrap();
         let problem = validate_seal_bindings(&runtime, &manifest).expect_err("unbound seal");
         assert_eq!(problem.kind, ProblemKind::RuntimeInvalid);
-        assert_eq!(problem.diagnostics[0].code, "render.runtime.seal-not-bound");
+        assert_eq!(first_error(&problem).code, "render.runtime.seal-not-bound");
     }
 
     #[test]
     fn a_sealed_package_without_signing_requires_development() {
         let (_dir, home) = home();
         let file = home.join("runtime.yaml");
-        std::fs::write(&file, minimal(&home)).unwrap();
+        std::fs::write(
+            &file,
+            minimal(&home).replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER),
+        )
+        .unwrap();
         let manifest = signing_manifest(&[
             ("licence", Some("ministry")),
             ("permit", Some("regional")),
@@ -4551,7 +4687,7 @@ mod tests {
         let source = warning.source.as_ref().expect("positioned");
         assert_eq!(source.column, Some(5), "placed at the key of the seal");
 
-        let runtime = load_text(&home, &text).unwrap();
+        let runtime = load_development_text(&home, &text).unwrap();
         let warnings = validate_seal_bindings(&runtime, &manifest).expect("a warning serves");
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].severity, Severity::Warning);
@@ -4560,7 +4696,7 @@ mod tests {
     #[test]
     fn seal_for_resolves_the_bundle_declaration_through_the_runtime() {
         let (_dir, home) = home();
-        let runtime = load_text(&home, &signing_text(&home, SEAL)).unwrap();
+        let runtime = load_development_text(&home, &signing_text(&home, SEAL)).unwrap();
         let manifest = signing_manifest(&[("licence", Some("ministry")), ("notice", None)]);
         assert!(runtime.seal_for(&manifest, "licence").is_some());
         assert!(runtime.seal_for(&manifest, "notice").is_none());

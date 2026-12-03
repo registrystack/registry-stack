@@ -10,6 +10,7 @@ import unittest
 
 EXAMPLE = Path(__file__).resolve().parents[1]
 DOCKER = shutil.which("docker")
+SESSION_DIGEST = "sha256:" + "a" * 64
 
 
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
@@ -18,14 +19,56 @@ class ComposeReference(unittest.TestCase):
     def setUpClass(cls):
         if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
             raise unittest.SkipTest("The Docker Compose plugin is unavailable")
-        env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64)
-        rendered = subprocess.run(
-            [DOCKER, "compose", "-f", str(EXAMPLE / "compose.yaml"), "--profile", "setup",
-             "config", "--format", "json"], env=env, check=True, capture_output=True, text=True,
-        )
-        cls.compose = json.loads(rendered.stdout)
+        cls.compose = cls.render()
         cls.services = cls.compose["services"]
+
+    @staticmethod
+    def run_config(*overlays, session_digest=SESSION_DIGEST):
+        env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
+                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
+                   REFERENCE_HOST_CLIENT="/reference/host-client")
+        env.pop("REFERENCE_SESSION_IMAGE", None)
+        env.pop("REFERENCE_SESSION_DIGEST", None)
+        if session_digest is not None:
+            env["REFERENCE_SESSION_DIGEST"] = session_digest
+        files = [arg for path in ("compose.yaml", *overlays) for arg in ("-f", str(EXAMPLE / path))]
+        return subprocess.run(
+            [DOCKER, "compose", *files, "--profile", "setup", "config", "--format", "json"],
+            env=env, capture_output=True, text=True,
+        )
+
+    @classmethod
+    def render(cls, *overlays, session_digest=SESSION_DIGEST):
+        rendered = cls.run_config(*overlays, session_digest=session_digest)
+        if rendered.returncode:
+            raise AssertionError(rendered.stderr)
+        return json.loads(rendered.stdout)
+
+    def test_session_runs_the_published_image_by_digest_without_a_binary_mount(self):
+        session = self.services["session"]
+        self.assertEqual(session["image"], "ghcr.io/registrystack/registry-session@" + SESSION_DIGEST)
+        self.assertIsNone(session.get("entrypoint"))
+        self.assertEqual(session["working_dir"], "/")
+        self.assertNotIn("/opt/native/registry-session", {mount["target"] for mount in session["volumes"]})
+        self.assertNotIn("coordinator", self.services)
+
+    def test_session_image_has_no_floating_tag_default(self):
+        unset = self.run_config(session_digest=None)
+        self.assertNotEqual(0, unset.returncode)
+        self.assertIn("REFERENCE_SESSION_DIGEST", unset.stderr)
+        self.assertIn("verified release manifest", unset.stderr)
+        # A tag supplied in place of the digest renders only behind "@", where
+        # Docker refuses it as an invalid reference instead of resolving it.
+        tag = self.render(session_digest="v0.52.0")["services"]["session"]["image"]
+        self.assertEqual("ghcr.io/registrystack/registry-session@v0.52.0", tag)
+
+    def test_local_overlay_uses_the_staged_session_executable(self):
+        session = self.render("compose.local.yaml")["services"]["session"]
+        self.assertTrue(session["image"].startswith("ubuntu:24.04@sha256:"))
+        self.assertEqual(session["entrypoint"], ["/opt/native/registry-session"])
+        binary = next(mount for mount in session["volumes"] if mount["target"] == "/opt/native/registry-session")
+        self.assertEqual(binary["source"], "/reference/bin/registry-session")
+        self.assertTrue(binary["read_only"])
 
     def test_only_the_loopback_edge_publishes_ports(self):
         bindings = {name: service["ports"] for name, service in self.services.items() if service.get("ports")}
@@ -64,6 +107,8 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
         self.assertTrue(app["volumes"][0]["read_only"])
         self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
+        # The image takes the generated register-business client from its own build context.
+        self.assertEqual(app["build"]["additional_contexts"], {"host-client": "/reference/host-client"})
 
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):

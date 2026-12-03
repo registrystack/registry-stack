@@ -23,31 +23,31 @@ use crate::{ExplicitClass, ExplicitProductionSetting, PackageClients, RuntimeFil
 static JWT_ACCESS_TOKEN: ExplicitProductionSetting = ExplicitProductionSetting {
     code: "platform.posture.jwt-access-token",
     key: "accessTokenType",
-    summary: "admits access tokens typed JWT. ID tokens stay refused",
+    summary: "This setting admits access tokens typed JWT. ID tokens stay refused",
 };
 
 static SCOPE_CLAIM: ExplicitProductionSetting = ExplicitProductionSetting {
     code: "platform.posture.scope-claim",
     key: "scopeClaim",
-    summary: "reads scopes from a claim other than scope",
+    summary: "The service reads scopes from a claim other than scope",
 };
 
 static UNRESTRICTED_CLIENTS: ExplicitProductionSetting = ExplicitProductionSetting {
     code: "platform.posture.unrestricted-clients",
     key: "allowedClients",
-    summary: "admits a token from every client this issuer signs for",
+    summary: "This issuer entry admits a token from every client this issuer signs for",
 };
 
 static ISSUER_ACTOR_KIND: ExplicitProductionSetting = ExplicitProductionSetting {
     code: "platform.posture.issuer-actor-kind",
     key: "actorKind",
-    summary: "every token from this issuer is treated as the declared kind",
+    summary: "Every token from this issuer is treated as the declared kind",
 };
 
 static CLIENT_ACTOR_KINDS: ExplicitProductionSetting = ExplicitProductionSetting {
     code: "platform.posture.client-actor-kinds",
     key: "clientActorKinds",
-    summary: "tokens from the named clients are treated as the declared kinds",
+    summary: "Tokens from the named clients are treated as the declared kinds",
 };
 
 /// The claim names a scope claim may not take: they identify the caller, so

@@ -76,11 +76,20 @@ fn error(source: DiscoveryClientError) -> Error {
             "kind": "problem",
             "status": status,
             "problem": problem_name(problem),
+            "code": problem.code(),
             "message": "Discovery refused the request"
         }),
-        DiscoveryClientError::UnrecognizedProblem { status } => json!({
+        DiscoveryClientError::UnrecognizedProblem {
+            status,
+            problem_type,
+            code,
+            trace_id,
+        } => json!({
             "kind": "problem",
             "status": status,
+            "problemType": problem_type,
+            "code": code,
+            "traceId": trace_id,
             "message": "Discovery refused or failed the request with an unrecognized problem type"
         }),
         DiscoveryClientError::DevelopmentPeer => json!({

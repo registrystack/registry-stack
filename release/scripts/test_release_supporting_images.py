@@ -9,6 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SUPPORTING_IMAGES = {
+    "registry-session": {
+        "workdir": "/var/lib/registry-session",
+        "command": 'CMD ["--runtime-config", "/etc/registry-session/runtime.yaml"]',
+    },
     "breg-mcp": {
         "workdir": "/var/lib/breg-mcp",
         "command": 'CMD ["--runtime-config", "/etc/breg-mcp/runtime.yaml", "serve"]',
@@ -149,7 +153,8 @@ class SupportingReleaseImageTests(unittest.TestCase):
                 self.assertIn(f'"{name}"', collector)
                 self.assertIn(name, smoke.split("images=(", 1)[1].split(")", 1)[0])
                 self.assertIn(f'"{name}",', cleanup)
-                self.assertIn(f'"{name}-candidate",', cleanup)
+                if name != "registry-session":
+                    self.assertIn(f'"{name}-candidate",', cleanup)
 
 
 if __name__ == "__main__":

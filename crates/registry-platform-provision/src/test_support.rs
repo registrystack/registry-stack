@@ -33,3 +33,23 @@ pub async fn connect_verified(url: &str, ca_pem: &[u8], database: Option<&str>) 
         .await
         .unwrap_or_else(|error| panic!("cannot open a verified-TLS test session: {error}"))
 }
+
+/// A PEM bundle holding one freshly issued self-signed certificate, for a
+/// `caBundleRef` that print mode reads and accepts.
+#[must_use]
+pub fn ca_bundle_pem() -> String {
+    use base64::Engine as _;
+
+    let issued = rcgen::generate_simple_self_signed(vec!["db.example".to_owned()])
+        .expect("a self-signed test certificate");
+    let body = base64::engine::general_purpose::STANDARD.encode(issued.cert.der().as_ref());
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}

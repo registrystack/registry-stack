@@ -139,7 +139,10 @@
       "properties": {
         "apiKeyRef": {
           "$ref": "#/$defs/SecretReference",
-          "description": "Secret reference to the shared API key, under a declared provider: one\nstatic bearer credential that every request presents. It is supported for a\nsingle trusted caller where no OIDC issuer is available. It never seals.\nEvery request carries the same key, so the audit records one fingerprint\nfor all calls and cannot tell callers apart. Omit when OIDC authentication\nis configured."
+          "description": "Secret reference to the shared API key, under a declared provider.\nRequires explicit development posture and a loopback API listener.\nEvery call shares one bearer credential and one audit fingerprint.\nOmit when using OIDC, which is required for production and sealing.",
+          "x-registry-development-only": [
+            "render.posture.shared-api-key"
+          ]
         },
         "oidc": {
           "$ref": "#/$defs/OidcRuntime"

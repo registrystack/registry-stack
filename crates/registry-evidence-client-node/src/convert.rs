@@ -1113,25 +1113,28 @@ pub fn map_config_error(error: &ConfigError) -> Value {
     }
 }
 
-/// Map any [`EvidenceClientError`] to the stable JSON envelope described in
-/// the crate's `AGENTS.md`-linked design: `kind` and `message` always, plus
-/// whichever of `status`, `code`, `traceId`, `retryAfterSeconds`,
-/// `transportKind`, and `tokenKind` the variant carries. `code` is
-/// deliberately overloaded: a `Denied`/`Protocol` wire code, a
-/// `Token::Refused` OAuth code, and a `Verification` failure's own kind string
-/// all travel in the same member, since a caller branches on `kind` first and
-/// `code` only refines it. `tokenKind` is `Token`'s own analogous second
-/// discriminant: every `TokenError` carries one, from [`TokenError::kind`],
-/// alongside whichever further sub-fields (`transportKind`, `code`, `status`)
-/// that specific variant also carries.
-///
-/// Never included: response bytes, a credential, a header value, a selector
-/// value, or a subject binding. Every message here is `Display` text over
-/// fixed, non-secret reasons; none of the kinds can carry one of those.
+/// Map a client error to the public facade's fields. The Rust client supplies
+/// the status, Problem identifiers, trace and retry hint. The token and
+/// verification kinds use `code` for their own narrower error vocabulary.
+/// The message comes from the Rust error's redacted `Display` rendering.
 pub fn map_client_error(error: &EvidenceClientError) -> Value {
     let mut fields = Map::new();
     fields.insert("kind".to_owned(), Value::String(error.kind().to_owned()));
     fields.insert("message".to_owned(), Value::String(error.to_string()));
+    for (name, value) in [
+        ("status", error.status().map(Value::from)),
+        ("code", error.problem_code().map(Value::from)),
+        ("problemType", error.problem_type().map(Value::from)),
+        ("traceId", error.trace_id().map(Value::from)),
+        (
+            "retryAfterSeconds",
+            error.retry_after_seconds().map(Value::from),
+        ),
+    ] {
+        if let Some(value) = value {
+            fields.insert(name.to_owned(), value);
+        }
+    }
 
     match error {
         // Deliberately no `nonceKind` field: `NonceError::NotCanonical` is
@@ -1145,47 +1148,6 @@ pub fn map_client_error(error: &EvidenceClientError) -> Value {
                 "transportKind".to_owned(),
                 Value::String(kind.kind().to_owned()),
             );
-        }
-        EvidenceClientError::Denied {
-            status,
-            code,
-            trace_id,
-            retry_after_seconds,
-        } => {
-            fields.insert("status".to_owned(), Value::from(*status));
-            fields.insert("code".to_owned(), Value::String(code.clone()));
-            insert_trace_id(&mut fields, trace_id);
-            insert_retry_after(&mut fields, *retry_after_seconds);
-        }
-        EvidenceClientError::NotAvailable { trace_id } => {
-            insert_trace_id(&mut fields, trace_id);
-        }
-        EvidenceClientError::InvalidRequest {
-            status,
-            code,
-            trace_id,
-        }
-        | EvidenceClientError::Unavailable {
-            status,
-            code,
-            trace_id,
-        } => {
-            fields.insert("status".to_owned(), Value::from(*status));
-            fields.insert("code".to_owned(), Value::String(code.clone()));
-            insert_trace_id(&mut fields, trace_id);
-        }
-        EvidenceClientError::Protocol {
-            status,
-            code,
-            trace_id,
-            retry_after_seconds,
-        } => {
-            fields.insert("status".to_owned(), Value::from(*status));
-            if let Some(code) = code {
-                fields.insert("code".to_owned(), Value::String(code.clone()));
-            }
-            insert_trace_id(&mut fields, trace_id);
-            insert_retry_after(&mut fields, *retry_after_seconds);
         }
         EvidenceClientError::Verification(verification_error) => {
             fields.insert(
@@ -1223,18 +1185,6 @@ fn insert_token_fields(fields: &mut Map<String, Value>, error: &TokenError) {
         }
         // `TokenError` is `#[non_exhaustive]`.
         _ => {}
-    }
-}
-
-fn insert_trace_id(fields: &mut Map<String, Value>, trace_id: &Option<String>) {
-    if let Some(trace_id) = trace_id {
-        fields.insert("traceId".to_owned(), Value::String(trace_id.clone()));
-    }
-}
-
-fn insert_retry_after(fields: &mut Map<String, Value>, retry_after_seconds: Option<u64>) {
-    if let Some(seconds) = retry_after_seconds {
-        fields.insert("retryAfterSeconds".to_owned(), Value::from(seconds));
     }
 }
 

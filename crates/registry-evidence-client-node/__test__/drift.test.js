@@ -278,6 +278,7 @@ test('client.d.ts declares no EvidenceClientError field client.js never sets', (
     'kind',
     'status',
     'code',
+    'problemType',
     'traceId',
     'retryAfterSeconds',
     'transportKind',

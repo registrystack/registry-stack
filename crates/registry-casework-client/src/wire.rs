@@ -10,8 +10,105 @@
 use std::{collections::BTreeMap, marker::PhantomData};
 
 use registry_casework_core::ReviewPolicyClosure;
-use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{
+    de::{DeserializeOwned, IntoDeserializer},
+    Deserialize, Deserializer, Serialize, Serializer,
+};
 use serde_json::Value;
+
+// These readers run after duplicate-safe JSON parsing. Require the wire kind
+// before Serde can normalize positional objects or externally tagged units.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct ResponseObject<T>(T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for ResponseObject<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let object = serde_json::Map::deserialize(deserializer)?;
+        serde_json::from_value(Value::Object(object))
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn deserialize_string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(String::deserialize(deserializer)?.into_deserializer())
+}
+
+fn deserialize_optional_string_enum<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|value| T::deserialize(value.into_deserializer()))
+        .transpose()
+}
+
+// A nullable member can still be required on the wire. An explicit reader
+// prevents Serde from interpreting a missing member as None.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+fn present_duration_unit<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(deserializer).map(Some)
+}
+
+fn document_sha256<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let digest = String::deserialize(deserializer)?;
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(digest)
+    } else {
+        Err(serde::de::Error::custom("invalid document digest"))
+    }
+}
+
+fn download_method<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let method = String::deserialize(deserializer)?;
+    if method == "GET" {
+        Ok(method)
+    } else {
+        Err(serde::de::Error::custom("invalid download method"))
+    }
+}
+
+fn download_identifier<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("invalid download identifier"))
+    }
+}
+
+fn download_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let path = String::deserialize(deserializer)?;
+    if path.len() <= 8192
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.starts_with("/\\")
+        && !path.chars().any(char::is_control)
+    {
+        Ok(path)
+    } else {
+        Err(serde::de::Error::custom("invalid download path"))
+    }
+}
 
 pub(crate) trait ClientResponse: Sized {
     type Wire: serde::de::DeserializeOwned;
@@ -58,7 +155,7 @@ macro_rules! response_wire {
         }
 
         impl ClientResponse for $response {
-            type Wire = Validated<$response, $wire>;
+            type Wire = Validated<$response, ResponseObject<$wire>>;
 
             fn from_wire(wire: Self::Wire) -> Self {
                 wire.into_inner()
@@ -185,6 +282,17 @@ struct RoutingRuleWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewStageAsksPolicyWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer_within: Option<ResponseObject<ElapsedDurationWire>>,
+    #[serde(default, deserialize_with = "deserialize_string_enum")]
+    on_due: registry_casework_core::ReviewAskOnDue,
+    #[serde(default)]
+    pause_clocks: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewStagePolicyWire {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,13 +304,11 @@ struct ReviewStagePolicyWire {
     required_approvals: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcomes: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_enum")]
     negative_decisions: registry_casework_core::ReviewNegativeDecisionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    asks: Option<registry_casework_core::ReviewStageAsksPolicy>,
-    #[serde(default)]
+    asks: Option<ResponseObject<ReviewStageAsksPolicyWire>>,
     exclude_initiator: bool,
-    #[serde(default)]
     exclude_previous_stage_reviewers: bool,
 }
 
@@ -238,7 +344,7 @@ struct ReviewPolicyWire {
     context: ReviewContextPolicyWire,
     #[serde(default)]
     routing: Vec<RoutingRuleWire>,
-    stages: Vec<ReviewStagePolicyWire>,
+    stages: Vec<ResponseObject<ReviewStagePolicyWire>>,
     #[serde(default)]
     clocks: Vec<String>,
     retention: ReviewRetentionPolicyWire,
@@ -274,25 +380,37 @@ struct CalendarPolicyWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SubjectClockAnchorWire {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "deserialize_string_enum")]
     kind: registry_casework_core::SubjectClockAnchorType,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StageClockAnchorWire {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "deserialize_string_enum")]
     kind: registry_casework_core::StageClockAnchorType,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ElapsedDurationWire {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_duration_unit"
+    )]
     minutes: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_duration_unit"
+    )]
     hours: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_duration_unit"
+    )]
     days: Option<u32>,
 }
 
@@ -345,12 +463,12 @@ struct ClockStepWire {
 enum ClockPolicyWire {
     Subject {
         id: String,
-        anchor: SubjectClockAnchorWire,
-        after: ElapsedDurationWire,
+        anchor: ResponseObject<SubjectClockAnchorWire>,
+        after: ResponseObject<ElapsedDurationWire>,
     },
     Stage {
         id: String,
-        anchor: StageClockAnchorWire,
+        anchor: ResponseObject<StageClockAnchorWire>,
         calendar: String,
         after: WorkingDaysWire,
         due_time: String,
@@ -367,10 +485,10 @@ response_wire!(DescriptionWire => registry_casework_core::Description {
     project_id: String,
     policy_version: String,
     queues: Vec<QueueRecordWire>,
-    review_policies: Vec<ReviewPolicyWire>,
+    review_policies: Vec<ResponseObject<ReviewPolicyWire>>,
     context_providers: Vec<ReviewContextProviderPolicyWire>,
-    #[serde(default)] calendars: Vec<CalendarPolicyWire>,
-    #[serde(default)] clocks: Vec<ClockPolicyWire>,
+    calendars: Vec<ResponseObject<CalendarPolicyWire>>,
+    clocks: Vec<ResponseObject<ClockPolicyWire>>,
 });
 
 #[derive(Deserialize, Serialize)]
@@ -580,7 +698,7 @@ enum ReviewTaskStateWire {
 
 #[derive(Deserialize)]
 struct HeldStateWire {
-    holder: IssuerPrincipalWire,
+    holder: ResponseObject<IssuerPrincipalWire>,
 }
 
 impl<'de> Deserialize<'de> for ReviewTaskStateWire {
@@ -602,9 +720,10 @@ impl<'de> Deserialize<'de> for ReviewTaskStateWire {
         let held = object
             .remove("held")
             .ok_or_else(|| serde::de::Error::custom("missing held review task state"))?;
-        let held: HeldStateWire = serde_json::from_value(held).map_err(serde::de::Error::custom)?;
+        let ResponseObject(held) = serde_json::from_value::<ResponseObject<HeldStateWire>>(held)
+            .map_err(serde::de::Error::custom)?;
         Ok(Self::Held {
-            holder: held.holder,
+            holder: held.holder.0,
         })
     }
 }
@@ -647,9 +766,9 @@ struct ReviewDecisionReceiptWire {
 }
 
 response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
-    subject: SubjectBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
     requester_reference: String,
-    deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(deserialize_with = "required_nullable")] deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)] display_reference: Option<String>,
     task_id: uuid::Uuid,
@@ -663,20 +782,28 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
     #[serde(default)] staffing_diagnostic: Option<registry_casework_core::StaffingDiagnostic>,
     #[serde(default)] decided_by_caller: Option<bool>,
     #[serde(default)] decision_receipt: Option<ReviewDecisionReceiptWire>,
-    #[serde(default)] marker: Option<registry_casework_core::ReviewTaskMarker>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_enum")] marker: Option<registry_casework_core::ReviewTaskMarker>,
 });
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum ReviewAskWantWire {
+    Answer {},
+    Document {},
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewAskWire {
     ask_id: uuid::Uuid,
     request_id: uuid::Uuid,
-    subject: SubjectBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
     text: String,
-    wants: Vec<registry_casework_core::ReviewAskWant>,
+    wants: Vec<ResponseObject<ReviewAskWantWire>>,
     asked_at: chrono::DateTime<chrono::Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(deserialize_with = "deserialize_string_enum")]
     state: registry_casework_core::ReviewAskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -687,12 +814,12 @@ struct ReviewAskWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewTaskAskedWire {
-    task: ReviewTaskWire,
-    ask: ReviewAskWire,
+    task: ResponseObject<ReviewTaskWire>,
+    ask: ResponseObject<ReviewAskWire>,
 }
 
 impl ClientResponse for registry_casework_core::ReviewTaskAsked {
-    type Wire = Validated<Self, ReviewTaskAskedWire>;
+    type Wire = Validated<Self, ResponseObject<ReviewTaskAskedWire>>;
 
     fn from_wire(wire: Self::Wire) -> Self {
         wire.into_inner()
@@ -701,19 +828,56 @@ impl ClientResponse for registry_casework_core::ReviewTaskAsked {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewAnswerDownloadWire {
+    #[serde(deserialize_with = "download_method")]
+    method: String,
+    #[serde(deserialize_with = "download_identifier")]
+    operation: String,
+    #[serde(deserialize_with = "download_identifier")]
+    access_profile: String,
+    #[serde(deserialize_with = "download_path")]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewAnswerDocumentWire {
+    id: String,
+    #[serde(deserialize_with = "document_sha256")]
+    sha256: String,
+    content_type: String,
+    byte_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    download: Option<ResponseObject<ReviewAnswerDownloadWire>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewContextAnswerWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    documents: Vec<ResponseObject<ReviewAnswerDocumentWire>>,
+    answered_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewContextAskWire {
     ask_id: uuid::Uuid,
     task_id: uuid::Uuid,
     text: String,
-    wants: Vec<registry_casework_core::ReviewAskWant>,
+    wants: Vec<ResponseObject<ReviewAskWantWire>>,
     asked_at: chrono::DateTime<chrono::Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(deserialize_with = "deserialize_string_enum")]
     state: registry_casework_core::ReviewAskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    answer: Option<registry_casework_core::ReviewContextAnswer>,
+    answer: Option<ResponseObject<ReviewContextAnswerWire>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -937,21 +1101,116 @@ response_wire!(ReviewClockRecomputeResultWire => registry_casework_core::ReviewC
     tasks: Vec<ReviewClockRecomputeTaskWire>,
 });
 
-// The closure digest covers the complete policy and dependency graph. Decode
-// it strictly so an unknown governed member is never erased before `verify`.
+// Decode the original governed object through the closed core type. Shape
+// checks inspect the original JSON without projecting any digest-covered data.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct GovernedClosure(ReviewPolicyClosure);
+
+// These members can lose their original shape when the closed core supplies
+// defaults or omits default values on serialization.
+#[derive(Deserialize)]
+struct GovernedInboxShape {
+    #[serde(rename = "defaultPageSize")]
+    _default_page_size: usize,
+    #[serde(rename = "maximumCandidateScan")]
+    _maximum_candidate_scan: usize,
+    #[serde(rename = "maximumSourceReads")]
+    _maximum_source_reads: usize,
+    #[serde(rename = "maximumConcurrentSourceReads")]
+    _maximum_concurrent_source_reads: usize,
+    #[serde(rename = "pageDeadlineMilliseconds")]
+    _page_deadline_milliseconds: u64,
+}
+
+#[derive(Deserialize)]
+struct GovernedTemplateShape {
+    #[serde(
+        rename = "authorizationMode",
+        default,
+        deserialize_with = "deserialize_string_enum"
+    )]
+    _authorization_mode: registry_casework_core::TaskAuthorizationMode,
+}
+
+#[derive(Deserialize)]
+struct GovernedDependenciesShape {
+    #[serde(rename = "inbox")]
+    _inbox: ResponseObject<GovernedInboxShape>,
+    #[serde(rename = "contextProvider", deserialize_with = "required_nullable")]
+    _context_provider: Option<ResponseObject<registry_casework_core::ReviewContextProviderPolicy>>,
+    #[serde(rename = "clocks")]
+    _clocks: Vec<ResponseObject<ClockPolicyWire>>,
+    #[serde(rename = "taskTemplates")]
+    _task_templates: Vec<ResponseObject<GovernedTemplateShape>>,
+}
+
+impl<'de> Deserialize<'de> for GovernedClosure {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct ClosureShape {
+            #[serde(rename = "dependencies")]
+            _dependencies: ResponseObject<GovernedDependenciesShape>,
+            #[serde(rename = "identity")]
+            _identity: ResponseObject<registry_casework_core::ReviewPolicyIdentity>,
+            #[serde(rename = "stages")]
+            _stages: Vec<ResponseObject<ReviewStagePolicyWire>>,
+            #[serde(
+                rename = "resubmission",
+                default,
+                deserialize_with = "deserialize_string_enum"
+            )]
+            _resubmission: registry_casework_core::ReviewResubmissionPolicy,
+        }
+
+        let value = Value::Object(serde_json::Map::deserialize(deserializer)?);
+        ClosureShape::deserialize(&value).map_err(serde::de::Error::custom)?;
+        let closure = ReviewPolicyClosure::deserialize(&value).map_err(serde::de::Error::custom)?;
+        let named = serde_json::to_value(&closure).map_err(serde::de::Error::custom)?;
+        if !governed_shapes_match(&value, &named) {
+            return Err(serde::de::Error::custom(
+                "invalid governed policy response shape",
+            ));
+        }
+        Ok(Self(closure))
+    }
+}
+
+// Compare JSON kinds to the closed core contract across dependency objects
+// and enum fields. Optional members omitted by serialization keep the core's
+// omission rules. Neither the comparison nor the stage precheck supplies
+// values to the digest-bearing closure.
+fn governed_shapes_match(received: &Value, named: &Value) -> bool {
+    match (received, named) {
+        (Value::Object(received), Value::Object(named)) => received.iter().all(|(key, value)| {
+            named
+                .get(key)
+                .is_none_or(|named| governed_shapes_match(value, named))
+        }),
+        (Value::Array(received), Value::Array(named)) => {
+            received.len() == named.len()
+                && received
+                    .iter()
+                    .zip(named)
+                    .all(|(value, named)| governed_shapes_match(value, named))
+        }
+        _ => std::mem::discriminant(received) == std::mem::discriminant(named),
+    }
+}
+
 impl ClientResponse for ReviewPolicyClosure {
-    type Wire = ReviewPolicyClosure;
+    type Wire = GovernedClosure;
 
     fn from_wire(wire: Self::Wire) -> Self {
-        wire
+        wire.0
     }
 }
 
 impl ClientResponse for Vec<ReviewPolicyClosure> {
-    type Wire = Vec<ReviewPolicyClosure>;
+    type Wire = Vec<GovernedClosure>;
 
     fn from_wire(wire: Self::Wire) -> Self {
-        wire
+        wire.into_iter().map(|closure| closure.0).collect()
     }
 }
 
@@ -988,19 +1247,19 @@ enum ReviewTaskContextDataWire {
 pub(crate) struct ReviewTaskContextWire {
     task_id: uuid::Uuid,
     request_id: uuid::Uuid,
-    subject: SubjectBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
     requester_reference: String,
-    policy: PolicyBindingWire,
-    policy_closure: ReviewPolicyClosure,
+    policy: ResponseObject<PolicyBindingWire>,
+    policy_closure: GovernedClosure,
     #[serde(default)]
     result_constraints: Option<Value>,
     context: ReviewTaskContextDataWire,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    asks: Vec<ReviewContextAskWire>,
+    asks: Vec<ResponseObject<ReviewContextAskWire>>,
 }
 
 impl ClientResponse for registry_casework_core::ReviewTaskContext {
-    type Wire = Validated<Self, ReviewTaskContextWire>;
+    type Wire = Validated<Self, ResponseObject<ReviewTaskContextWire>>;
 
     fn from_wire(wire: Self::Wire) -> Self {
         wire.into_inner()
@@ -1010,6 +1269,21 @@ impl ClientResponse for registry_casework_core::ReviewTaskContext {
 #[cfg(test)]
 mod fix_round_tests {
     use super::*;
+
+    #[test]
+    fn stage_ask_policy_preserves_known_field_validation() {
+        type StageAsks =
+            Validated<registry_casework_core::ReviewStageAsksPolicy, ReviewStageAsksPolicyWire>;
+
+        for value in [
+            serde_json::json!({"onDue": null}),
+            serde_json::json!({"onDue": "future-action"}),
+            serde_json::json!({"answerWithin": {"hours": 1, "days": 1}}),
+            serde_json::json!({"answerWithin": {"hours": 0}}),
+        ] {
+            assert!(serde_json::from_value::<StageAsks>(value).is_err());
+        }
+    }
 
     #[test]
     fn absent_resubmission_stays_absent_on_the_client_wire() {

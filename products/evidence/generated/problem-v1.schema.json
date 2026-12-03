@@ -1,5 +1,5 @@
 {
-  "$comment": "Problem members are a closed safe shape. No request, authority, source, script, supported-value, subject-binding, candidate, or credential detail is returned.",
+  "$comment": "Problem members are a closed safe shape. No request, authority, source, script, supported-value, subject-binding, candidate, or credential detail is returned. This closed schema describes exactly what one release emits. A later minor release may add members, so a consumer ignores members it does not know instead of rejecting the response.",
   "$id": "https://registrystack.org/schemas/evidence/problem-v1.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,

@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -335,8 +334,11 @@ pub(crate) fn check_database(config: &DatabaseConfig) -> Result<(), ServeError> 
 }
 
 fn database_transport_error(error: registry_platform_config::DatabaseTransportError) -> ServeError {
+    let field = error
+        .url_member()
+        .map_or("database", |_| error.database_field());
     ServeError::Configuration(format!(
-        "database: {}: {error}; next: {}",
+        "{field}: {}: {error}; next: {}",
         error.code(),
         error.suggested_action()
     ))
@@ -350,10 +352,16 @@ pub(crate) fn pool(
 ) -> Result<Pool, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
     check_database(config)?;
-    let reference = if migration {
-        &config.migration_url_ref
+    let (reference, member) = if migration {
+        (
+            &config.migration_url_ref,
+            registry_platform_config::DatabaseMember::MigrationUrl,
+        )
     } else {
-        &config.runtime_url_ref
+        (
+            &config.runtime_url_ref,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+        )
     };
     let protected = resolver
         .resolve(reference)
@@ -364,6 +372,7 @@ pub(crate) fn pool(
         config,
         url,
         development,
+        member,
         &registry_platform_config::resolve_database_host,
     )?;
     let manager_config = ManagerConfig {
@@ -392,10 +401,12 @@ fn driver_config(
     config: &DatabaseConfig,
     url: &str,
     development: Option<&registry_platform_config::DevelopmentWitness>,
+    member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, bool), ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
-    let postgres = PgConfig::from_str(url).map_err(|_| invalid("the connection url is invalid"))?;
+    let postgres = registry_platform_postgres::parse_runtime_url(url, config, development)
+        .map_err(|error| database_transport_error(error.at_url(member)))?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(invalid("the connection url names no user or database"));
     }
@@ -427,20 +438,8 @@ fn tls_connector(
         let certificate = resolver
             .resolve_public_document(reference)
             .map_err(|_| invalid("the trusted root could not be resolved"))?;
-        let mut roots = rustls::RootCertStore::empty();
-        use rustls::pki_types::pem::PemObject as _;
-        let mut count = 0_usize;
-        for certificate in
-            rustls::pki_types::CertificateDer::pem_slice_iter(certificate.expose_secret())
-        {
-            roots
-                .add(certificate.map_err(|_| invalid("a trusted root was not valid PEM"))?)
-                .map_err(|_| invalid("a trusted root was refused"))?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(invalid("the trusted root held no certificate"));
-        }
+        let roots = registry_platform_postgres::pem_root_store(certificate.expose_secret())
+            .map_err(|error| invalid(error.message()))?;
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
@@ -2358,6 +2357,24 @@ audit: {retentionDays: 90}
     }
 
     #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config = static_key_runtime().database;
+        let (postgres, tls) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert!(tls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+    }
+
+    #[test]
     fn a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses() {
         // A fixed answer, so the test needs no particular `localhost` mapping
         // on the machine that runs it.
@@ -2379,6 +2396,7 @@ audit: {retentionDays: 90}
             &runtime.database,
             "postgresql://app@localhost:5433/adapter",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
         )
         .unwrap();

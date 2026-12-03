@@ -411,6 +411,12 @@ jobs:
             test "$(dist/image-bin/messagingctl --version)" = \
               "messagingctl ${REHEARSAL_VERSION}"
           fi
+          session_image_in_release="$(python3 release/scripts/release_roster.py \
+            session-image-in-release "${REHEARSAL_VERSION}")"
+          if [[ "${session_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-session --version)" = \
+              "registry-session ${REHEARSAL_VERSION}"
+          fi
           coordinator_in_release="$(python3 release/scripts/release_roster.py \
             coordinator-in-release "${REHEARSAL_VERSION}")"
           if [[ "${coordinator_in_release}" == true ]]; then

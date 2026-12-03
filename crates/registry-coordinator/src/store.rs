@@ -3534,7 +3534,13 @@ fn open_driver_config(
     tls: bool,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<tokio_postgres::Config> {
-    let config: tokio_postgres::Config = database_url.parse().map_err(unavailable)?;
+    // A caller-supplied connector may implement a custom verifier, so this
+    // low-level constructor cannot promise verify-full. The deployment path
+    // builds its own hostname-verifying connector.
+    let config =
+        registry_platform_postgres::parse_database_url(database_url, false).map_err(|error| {
+            CoordinatorError::new(error.code(), error.to_string()).suggest(error.suggested_action())
+        })?;
     let local = !config.get_hosts().is_empty()
         && config.get_hosts().iter().all(|host| match host {
             // The spelling is checked here; the shared check below

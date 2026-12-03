@@ -300,9 +300,9 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
             "'messagingctl', 'registry-render', 'coordinator', 'coordinatorctl', "
             "'adapter', 'adapterctl', "
-            "'registry-language-server'):\n"
+            "'registry-language-server', 'registry-session'):\n"
             "    path = target / binary\n"
-            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server'):\n"
+            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server', 'registry-session'):\n"
             "        version = (os.environ.get('FAKE_MANIFEST_VERSION') if binary == 'registry-manifest' else None) or os.environ.get('REGISTRY_NIGHTLY_TAG') or os.environ['REGISTRY_RELEASE_TAG']\n"
             "        if binary == 'registry-language-server':\n"
             "            version = version.removeprefix('v').split('-nightly.', 1)[0]\n"
@@ -392,6 +392,17 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
         }
         for relative in ("dist/bin", "dist/image-bin"):
             (self.root / relative).mkdir(parents=True)
+
+    def move_copied_coordinator_first_release(self, version: tuple[int, int, int]) -> None:
+        # Change only the copied test recipe's roster, including its child processes.
+        roster = self.scripts / "release_roster.py"
+        source = roster.read_text()
+        current = "COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)"
+        self.assertIn(current, source, "the copied roster no longer has the patched literal")
+        roster.write_text(source.replace(
+            current,
+            f"COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = {version!r}",
+        ))
 
     def run_payload(
         self,
@@ -623,13 +634,33 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             ).is_file()
         )
 
+    def test_numbered_session_image_reuses_the_standalone_binary(self) -> None:
+        for version in ("0.51.0", "0.52.0"):
+            with self.subTest(version=version):
+                result, calls = self.run_payload(version=version, group="core")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(
+                    1, sum("registry-session" in call["args"] for call in calls)
+                )
+                asset = self.root / f"dist/bin/registry-session-v{version}-linux-amd64"
+                image = self.root / "dist/image-bin/registry-session"
+                self.assertTrue(asset.is_file())
+                if version == "0.52.0":
+                    self.assertEqual(asset.read_bytes(), image.read_bytes())
+                else:
+                    self.assertFalse(image.exists())
+
+    def test_nightly_core_holds_the_coordinator_image_inputs(self) -> None:
+        nightly_tag = f"v0.52.0-nightly.20261202.{'1' * 40}"
+        result, _ = self.run_payload(version="0.52.0", group="core", nightly_tag=nightly_tag)
+        self.assertEqual(0, result.returncode, result.stderr)
+        binaries, images = self.staged()
+        self.assertIn(f"coordinator-{nightly_tag}-linux-amd64", binaries)
+        self.assertNotIn("coordinator", images)
+        self.assertNotIn("coordinatorctl", images)
+
     def test_core_stages_coordinator_only_from_its_first_release(self) -> None:
-        # Enable only the copied test recipe's roster, including its child processes.
-        roster = self.scripts / "release_roster.py"
-        roster.write_text(roster.read_text().replace(
-            "COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = None",
-            "COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 42, 0)",
-        ))
+        self.move_copied_coordinator_first_release((0, 42, 0))
         result, historical_calls = self.run_payload(version="0.40.0", group="core")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(
@@ -1026,12 +1057,7 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             self.assertFalse((merged / "image-bin" / binary).exists())
 
     def test_v0_42_merged_groups_stage_coordinator_in_the_core_shard(self) -> None:
-        # Enable only the copied test recipe's roster, including its child processes.
-        roster = self.scripts / "release_roster.py"
-        roster.write_text(roster.read_text().replace(
-            "COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = None",
-            "COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 42, 0)",
-        ))
+        self.move_copied_coordinator_first_release((0, 42, 0))
         self.assert_merged_groups_equivalent_to_all(
             "0.42.0", ("core", "breg", "casework", "scheduling", "messaging")
         )

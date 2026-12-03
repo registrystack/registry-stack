@@ -849,8 +849,8 @@ impl<'a> ProductRunner<'a> {
                 "productId": build.product.id,
                 "profile": build.product.profile,
                 "declarationDigest": build.declaration_digest,
-                "functionHost": self.function_host_input()?,
             });
+            self.add_preview_function_host(&mut run_preview)?;
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
@@ -1982,7 +1982,14 @@ impl<'a> ProductRunner<'a> {
     /// kept with the Coordinator state, like its issuer, because a live
     /// workflow binds the function host address.
     fn reserve_function_host(&mut self) -> Result<()> {
-        if self.input.plan.preview.is_none() || self.function_host.is_some() {
+        if self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .is_none_or(|preview| preview.function_names().next().is_none())
+            || self.function_host.is_some()
+        {
             return Ok(());
         }
         let state = self
@@ -2021,20 +2028,19 @@ impl<'a> ProductRunner<'a> {
                 continue;
             }
             let host = self.function_host.as_ref().with_context(|| {
-                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions in dev.yaml.")
+                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions or preview.coordinatorFunctions in dev.yaml.")
             })?;
             let function = connection["function"]
                 .as_str()
                 .with_context(|| format!("Coordinator connection {id} names no function"))?;
             let served = self.input.plan.preview.as_ref().is_some_and(|preview| {
                 preview
-                    .functions
-                    .iter()
+                    .function_names()
                     .any(|name| name.as_str() == function)
             });
             ensure!(
                 served,
-                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and dev.yaml preview.functions."
+                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and select it in dev.yaml preview.functions or preview.coordinatorFunctions."
             );
             let object = connection
                 .as_object_mut()
@@ -2049,7 +2055,23 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// The preview run input's function host member.
+    /// Include the host reservation when the preview serves any selected function.
+    fn add_preview_function_host(&self, run_preview: &mut Value) -> Result<()> {
+        if self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .context("missing preview routes")?
+            .function_names()
+            .next()
+            .is_some()
+        {
+            run_preview["functionHost"] = self.function_host_input()?;
+        }
+        Ok(())
+    }
+
     fn function_host_input(&self) -> Result<Value> {
         let host = self
             .function_host
@@ -5808,12 +5830,11 @@ mod tests {
             fs::write(root.join(name), "fixture").unwrap();
         }
         let node = root.join("node");
-        write_private(
+        crate::write_executable_fixture(
             &node,
-            format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n").as_bytes(),
+            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
         )
         .unwrap();
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
         let plan: ApplicationPlan = serde_json::from_value(json!({
             "client": "browser-client", "callbackPath": "/callback",
             "healthPath": "/health", "entry": "entry.js", "prepare": "prepare.js",
@@ -6115,7 +6136,7 @@ mod tests {
         let error = preflight_application_with_node(root.path(), &plan, &node)
             .err()
             .unwrap();
-        assert!(error.to_string().contains("Node 24 or newer"), "{error}");
+        assert!(error.to_string().contains("Node 24 or newer"), "{error:#}");
     }
 
     const APPLICATION_FIXTURE_PORT: &str = "APPLICATION_FIXTURE_PORT";
@@ -6508,6 +6529,61 @@ mod tests {
     }
 
     #[test]
+    fn a_coordinator_only_preview_reserves_the_host_and_binds_the_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut input = function_runner_input(Some(&[]));
+        input.plan.preview = Some(
+            serde_json::from_value(json!({
+                "actor": "tester", "page": "/", "breg": {}, "functions": [],
+                "coordinatorFunctions": ["draft-notice"]
+            }))
+            .unwrap(),
+        );
+        let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        runner.reserve_function_host().unwrap();
+        let host = runner.function_host.as_ref().unwrap();
+        let mut run_preview = json!({});
+        runner.add_preview_function_host(&mut run_preview).unwrap();
+        assert_eq!(
+            run_preview["functionHost"],
+            json!({"port": host.port, "keyFile": root.path().join(FUNCTION_HOST_KEY)})
+        );
+        let config = coordinator_config(&runner, root.path(), &package).unwrap();
+        let drafts = &config["connections"]["drafts"];
+        assert_eq!(
+            drafts["baseUrl"],
+            format!("http://127.0.0.1:{}/", host.port)
+        );
+        assert_eq!(drafts["hostKeyRef"], secret_ref(FUNCTION_HOST_KEY));
+        assert!(drafts.get("authorization").is_none());
+    }
+
+    #[test]
+    fn a_function_free_preview_skips_host_reservation_and_refuses_a_coordinator_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(
+            Arc::new(function_runner_input(Some(&[]))),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        let mut run_preview = json!({});
+        runner.add_preview_function_host(&mut run_preview).unwrap();
+        assert!(run_preview.get("functionHost").is_none());
+        assert!(runner.function_host.is_none());
+        assert!(!root.path().join(FUNCTION_HOST_KEY).exists());
+        let error = coordinator_config(&runner, root.path(), &package)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("preview.functions"), "{error}");
+    }
+
+    #[test]
     fn a_service_function_the_preview_does_not_serve_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let package = function_project(root.path());
@@ -6692,7 +6768,7 @@ mod tests {
     fn breg_config_binds_two_url_hook_destinations_from_the_inventory() {
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("bregctl");
-        fs::write(&tool, r#"#!/bin/sh
+        crate::write_executable_fixture(&tool, r#"#!/bin/sh
 [ "$1 $2 $3 $4" = "--format json explain events" ] || exit 9
 cat <<'INVENTORY'
 {"ok":true,"explanation":{"deliveries":[
@@ -6702,8 +6778,6 @@ cat <<'INVENTORY'
 ]}}
 INVENTORY
 "#).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
         let mut input = breg_input(false);
         input.binaries.insert(
             Product::Breg,
@@ -6798,14 +6872,11 @@ INVENTORY
 
     #[test]
     fn external_hook_ids_must_match_the_inventory_exactly() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("bregctl");
-        fs::write(&tool, r#"#!/bin/sh
+        crate::write_executable_fixture(&tool, r#"#!/bin/sh
 printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared","classificationCeiling":"public","attemptTimeoutMs":2000,"maximumAttempts":4}]}}'
 "#).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
         let mut input = breg_input(false);
         input.binaries.insert(
             Product::Breg,

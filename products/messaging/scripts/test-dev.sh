@@ -64,13 +64,27 @@ if [[ "$delivered" != 1 ]]; then
 fi
 dev_log "Mailpit holds 1 message"
 
-callbacks=$(curl --silent --show-error --fail-with-body "$dev_metrics" |
-  python3 -c 'import sys
+# The callback commits the delivery status before recording its metric.
+deadline=$((SECONDS + settle_seconds))
+callbacks=
+while :; do
+  remaining=$((deadline - SECONDS))
+  if ((remaining <= 0)); then
+    break
+  fi
+  callbacks=$(curl --silent --show-error --fail-with-body --max-time "$remaining" "$dev_metrics" |
+    python3 -c 'import sys
 for line in sys.stdin:
     if line.startswith("messaging_provider_callbacks_total{outcome=\"applied\"}"):
         print(line.split()[-1])')
+  if [[ "$callbacks" == 1 ]]; then
+    break
+  fi
+  sleep 0.5
+done
 if [[ "$callbacks" != 1 ]]; then
-  printf 'test-dev: %s signed callbacks were applied, expected 1\n' "${callbacks:-no}" >&2
+  printf 'test-dev: after %s seconds, observed %s applied signed callbacks, expected exactly 1\n' \
+    "$settle_seconds" "${callbacks:-no count for}" >&2
   exit 1
 fi
 dev_log "1 signed delivery callback applied"

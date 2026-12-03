@@ -5,7 +5,35 @@ use registry_discovery::{
     EvidenceTypeResolveResponse, ResolvedAlternative, ServiceKind, ServiceRecord,
     ServiceSearchResponse,
 };
-use serde::Deserialize;
+use std::{fmt, marker::PhantomData};
+
+use serde::{
+    de::{value::MapAccessDeserializer, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
+
+/// Deserialize a named JSON object without accepting positional struct input.
+pub(crate) struct Named<T>(pub(crate) T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Named<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NamedVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for NamedVisitor<T> {
+            type Value = Named<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a named object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Named)
+            }
+        }
+
+        deserializer.deserialize_map(NamedVisitor(PhantomData))
+    }
+}
 
 /// These wire models deliberately omit `deny_unknown_fields`: response objects
 /// may gain additive members in a compatible server release. Known members
@@ -18,7 +46,7 @@ pub(crate) struct EvidenceTypeResolveWire {
     #[serde(default)]
     jurisdiction: Option<String>,
     mapping_revision: String,
-    alternatives: Vec<ResolvedAlternativeWire>,
+    alternatives: Vec<Named<ResolvedAlternativeWire>>,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +67,7 @@ impl From<EvidenceTypeResolveWire> for EvidenceTypeResolveResponse {
             alternatives: value
                 .alternatives
                 .into_iter()
-                .map(ResolvedAlternative::from)
+                .map(|Named(alternative)| alternative.into())
                 .collect(),
         }
     }
@@ -60,7 +88,7 @@ impl From<ResolvedAlternativeWire> for ResolvedAlternative {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceSearchWire {
     catalog_revision: String,
-    items: Vec<ServiceRecordWire>,
+    items: Vec<Named<ServiceRecordWire>>,
 }
 
 #[derive(Deserialize)]
@@ -98,7 +126,11 @@ impl From<ServiceSearchWire> for ServiceSearchResponse {
     fn from(value: ServiceSearchWire) -> Self {
         Self {
             catalog_revision: value.catalog_revision,
-            items: value.items.into_iter().map(ServiceRecord::from).collect(),
+            items: value
+                .items
+                .into_iter()
+                .map(|Named(service)| service.into())
+                .collect(),
         }
     }
 }

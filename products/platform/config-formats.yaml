@@ -2563,7 +2563,7 @@ formats:
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
         whenOmitted: closed
-      - pointer: /authentication/apiKeyRef
+      - pointer: /authentication
         whenOmitted: refused
       - pointer: /authentication/oidc/issuers/*/allowedClients
         whenOmitted: refused

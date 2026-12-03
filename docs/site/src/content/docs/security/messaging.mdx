@@ -63,10 +63,14 @@ closed set of 45 names such as `token-signature`, `scope`, `actor-kind`, `access
 label. A verifier that cannot reach its key source counts under `key-source-unavailable`. Each
 refusal also writes one `request refused` log line with `failed_check` and the request's trace id
 when it has one, at most five lines per check per minute, with `suppressed` counting what a window
-held back. Where an operator can fix the cause in configuration, the line carries a fixed remedy
-that names the setting, for example `accessProfiles` for `access-profile` or
-the issuer entry's `scopeClaim` for `scope`. Neither the counter nor the line holds a token, claim,
-client, subject, scope or identifier. In production you can distinguish the checks that caused
+held back. Where an operator can fix the cause in configuration or the token, the line carries a
+fixed remedy that names the setting or claim, for example `accessProfiles` for `access-profile`,
+the issuer entry's `scopeClaim` for `scope`, the token's `aud` claim and the entry's `audience` for
+`token-audience`, or the token's `exp` claim for an expired token.
+Neither the counter nor the line holds the presented token or the caller's claim values,
+client identifier, subject identifier, or supplied scope. For a scope refusal, the operator
+line can name the configured claim key, required scope and access profile.
+In production you can distinguish the checks that caused
 refusals through the private metrics and logs. In development a JSON refusal body also carries
 `failedCheck`.
 

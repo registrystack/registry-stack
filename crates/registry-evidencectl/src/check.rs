@@ -51,7 +51,7 @@ pub(crate) fn target_explicit_settings(
                         pointer: Some(clients_pointer),
                         line: position.map(|position| position.line),
                         column: position.map(|position| position.column),
-                        summary: "admits a token from every client this issuer signs for"
+                        summary: "This issuer entry admits a token from every client this issuer signs for"
                             .to_owned(),
                     });
                 } else {
@@ -217,7 +217,7 @@ static LOCAL_ASSURANCE: registry_platform_config::DevelopmentSetting =
     registry_platform_config::DevelopmentSetting {
         code: "evidence.posture.local-assurance",
         key: "assuranceProfile",
-        summary: "local assurance permits locally held signing keys",
+        summary: "Local assurance permits locally held signing keys",
         production: "Build a production or evidence-grade package with a Transit signer.",
     };
 

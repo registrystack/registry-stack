@@ -49,6 +49,9 @@ does not admit the runtime artifacts, which follow their own roster gates.
 its image-specific security evidence join. They remain held until that evidence
 is ready. ``COORDINATOR_BINARY_FIRST_RELEASE`` independently adds the runtime,
 operator CLI, and installer in v0.44.0. Client facades are governed independently.
+``COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE`` holds the Coordinator image out of
+nightlies until its release advisory baseline is reviewed. A nightly never
+carries the image ahead of the numbered release.
 
 ``ADAPTER_FIRST_RELEASE`` decides when the Registry Adapter binaries join the
 Stack train: the ``adapter`` facade, the ``adapterctl`` author tool and their
@@ -70,8 +73,10 @@ it is releasable.
 
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-session`` binary in the native platform builds, from v0.51.0. It is
-a standalone release asset that ``rstack`` does not install. Its image and
-the frozen nightly inventories are independent of this gate.
+a standalone release asset that ``rstack`` does not install.
+``SESSION_IMAGE_FIRST_RELEASE`` adds the Session image, built from that
+canonical Linux amd64 executable, from v0.52.0. The image and the frozen
+nightly inventories are independent of the binary gate.
 
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
 release first builds the Python client wheels against the Python 3.11 stable
@@ -110,11 +115,14 @@ COORDINATOR_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 44, 0)
 # Held until native facade and packaging checks pass; no image or binary inference.
 RENDER_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 
-COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = None
+COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
+# Held until the Coordinator release advisory baseline is reviewed.
+COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
+SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
 
 COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
@@ -281,6 +289,19 @@ def coordinator_in_release(version: tuple[int, int, int]) -> bool:
     return first_release is not None and tuple(version) >= first_release
 
 
+def coordinator_nightly_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether a nightly at base ``version`` carries the Coordinator image.
+
+    The constants are read at call time so tests can patch them.
+    """
+    first_release = COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE
+    return (
+        coordinator_in_release(version)
+        and first_release is not None
+        and tuple(version) >= first_release
+    )
+
+
 def documents_in_release(version: tuple[int, int, int]) -> bool:
     """Return whether the release at ``version`` ships Registry Document Store.
 
@@ -297,6 +318,11 @@ def session_in_release(version: tuple[int, int, int]) -> bool:
     """
     first_release = SESSION_FIRST_RELEASE
     return first_release is not None and tuple(version) >= first_release
+
+
+def session_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the release ships the Session image and its evidence."""
+    return tuple(version) >= SESSION_IMAGE_FIRST_RELEASE
 
 
 def coordinator_binaries_in_release(version: tuple[int, int, int]) -> bool:
@@ -457,12 +483,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     coordinator.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     coordinator.set_defaults(in_release=coordinator_in_release)
+    coordinator_nightly_image = commands.add_parser(
+        "coordinator-nightly-image-in-release",
+        help="print true when a nightly at the base version carries the Coordinator image, else false",
+    )
+    coordinator_nightly_image.add_argument("version", type=version_argument, help="release version as X.Y.Z")
+    coordinator_nightly_image.set_defaults(in_release=coordinator_nightly_image_in_release)
     documents = commands.add_parser(
         "documents-in-release",
         help="print true when the release version ships Registry Document Store, else false",
     )
     documents.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     documents.set_defaults(in_release=documents_in_release)
+    session_image = commands.add_parser("session-image-in-release")
+    session_image.add_argument("version", type=version_argument)
+    session_image.set_defaults(in_release=session_image_in_release)
     render = commands.add_parser(
         "render-in-release",
         help="print true when the release version ships Registry Render, else false",

@@ -1143,7 +1143,7 @@ mod tests {
         let warning = |pointer: &str| {
             format!(
                 "warning[discovery.posture.loopback-catalog-url] {} {pointer}\n  \
-                 the index advertises an address on the reader's own machine; production refuses it\n  \
+                 The index advertises an address on the reader's own machine; production refuses it\n  \
                  next: Publish HTTPS URLs on non-loopback hosts.\n",
                 index.display()
             )

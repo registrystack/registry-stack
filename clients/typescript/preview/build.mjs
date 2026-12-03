@@ -114,12 +114,16 @@ async function stagePreview(plan, directory) {
     throw new Error('The preview output must resolve below the UI project.')
   }
   const policy = previewPolicy(plan.preview)
-  const entries = Object.entries(plan.functions)
-  if (!entries.length || entries.some(([name]) => !localId.test(name)) ||
-    [...policy.functions].some(name => !Object.hasOwn(plan.functions, name))) {
+  if (!plan.functions || typeof plan.functions !== 'object' || Array.isArray(plan.functions)) {
     throw new Error('Declare each preview function in the service inventory.')
   }
-  for (const [name, path] of entries) {
+  const inventory = Object.entries(plan.functions)
+  const selected = new Set([...policy.functions, ...policy.coordinatorFunctions])
+  if ((!selected.size && inventory.length) || inventory.some(([name]) => !localId.test(name)) ||
+    [...selected].some(name => !Object.hasOwn(plan.functions, name))) {
+    throw new Error('Declare each preview function in the service inventory.')
+  }
+  for (const [name, path] of inventory) {
     if (path !== join(project, 'functions', name, 'index.ts')) {
       throw new Error('Preview function paths must match their declared entries.')
     }
@@ -136,7 +140,7 @@ async function stagePreview(plan, directory) {
   const stagedUi = join(staged, relative(project, ui))
   await mkdir(staged, { mode: 0o700 })
   await copySource(ui, stagedUi, output)
-  await copySource(join(project, 'functions'), join(staged, 'functions'))
+  if (inventory.length) await copySource(join(project, 'functions'), join(staged, 'functions'))
   await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
 
   const installedModules = join(project, 'node_modules')
@@ -154,10 +158,26 @@ async function stagePreview(plan, directory) {
     await symlink(clientPackage, join(stagedModules, 'client'), 'dir')
   }
   return {
-    entries: entries.map(([name, path]) => [name, join(staged, relative(project, path))]),
+    entries: inventory.filter(([name]) => selected.has(name))
+      .map(([name, path]) => [name, join(staged, relative(project, path))]),
     pageEntry: join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
     staged, staticOutput, policy,
   }
+}
+
+// The bundle manifest. It leaves out the BReg project's absolute path, so the
+// bytes do not depend on where the project was built.
+export function previewManifest(plan, functions, staticOutput) {
+  const { project: _project, ...product } = plan.product
+  return JSON.stringify({
+    version: versionLine,
+    declarationDigest: plan.declarationDigest,
+    product,
+    routeProducts: plan.routeProducts ?? [],
+    preview: plan.preview,
+    functions,
+    staticOutput,
+  }) + '\n'
 }
 
 export async function buildPreview(plan, directory) {
@@ -180,6 +200,7 @@ export async function buildPreview(plan, directory) {
 
   const browser = await bundle({
     absWorkingDir: staged,
+    preserveSymlinks: true,
     entryPoints: [pageEntry],
     outfile: join(staticOutput, 'app.js'),
     format: 'iife',
@@ -196,6 +217,12 @@ export async function buildPreview(plan, directory) {
     throw new Error('The preview output is missing the configured HTML page.')
   }
   await bundle({
+    // Resolve paths from the staged project, and keep the staged
+    // node_modules link rather than its target, so the module comments name
+    // only staged paths: the same wherever the run directory and the project
+    // checkout are, and free of host directories.
+    absWorkingDir: staged,
+    preserveSymlinks: true,
     entryPoints: {
       run: join(artifactDirectory, 'run.mjs'),
       configure: join(artifactDirectory, 'configure.mjs'),
@@ -207,13 +234,7 @@ export async function buildPreview(plan, directory) {
     platform: 'node',
     target: 'node24',
   })
-  await writeFile(join(directory, 'manifest.json'), JSON.stringify({
-    version: versionLine,
-    declarationDigest: plan.declarationDigest,
-    product: plan.product,
-    routeProducts: plan.routeProducts ?? [],
-    preview: plan.preview,
-    functions: entries.map(([name]) => name),
-    staticOutput: relative(directory, staticOutput),
-  }) + '\n', { flag: 'wx', mode: 0o600 })
+  await writeFile(join(directory, 'manifest.json'),
+    previewManifest(plan, entries.map(([name]) => name), relative(directory, staticOutput)),
+    { flag: 'wx', mode: 0o600 })
 }

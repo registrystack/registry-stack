@@ -156,9 +156,17 @@ The other blocks are checked, so a deployment written now keeps its meaning when
 - `secretProviders` declares the secret providers, such as `file.root`.
   A reference to an undeclared provider is refused.
 - `database.runtimeUrlRef` is the secret reference to the PostgreSQL URL the runtime connects with.
-  The connection always uses TLS and verifies the server certificate and its host name; an `sslmode` in the URL does not change that.
 - `database.migrationUrlRef` is the secret reference to the PostgreSQL URL that `documentsctl apply` connects with to apply the schema, record the package in the activation ledger, and grant the runtime role.
-  The runtime never uses it, and it requires TLS like the runtime URL.
+  Only the operator commands use this reference.
+- `database.transport` selects the transport for both URLs.
+  With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
+  set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
+  hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
+  Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
+  the configured plaintext transport.
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+
 - `database.caBundleRef` is an optional secret reference to a PEM bundle of the CA certificates that sign the database certificate, for a private CA.
   When it is set, these are the only roots trusted; when it is omitted, the system's trusted roots are used.
 - `database.testOnlyPlaintext` is accepted only by builds with the `postgres-test` feature, for the PostgreSQL test suites.

@@ -200,6 +200,7 @@ export class CaseworkClientError extends Error {
    */
   readonly outcomeUnknown: boolean
   readonly code?: CaseworkProblemCode
+  readonly problemType?: string
   readonly detail?: string
   readonly status?: SafeInteger
   readonly traceId?: string

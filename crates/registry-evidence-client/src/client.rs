@@ -61,7 +61,8 @@ use crate::{
     retained::RetainedEvidenceVerification,
     token::TokenProvider,
     wire::{
-        EvidenceRequestBatchResponseItemWire, EvidenceRequestBatchResponseWire, JwksDocumentWire,
+        decode_definitions_response, decode_response_object, EvidenceRequestBatchResponseItemWire,
+        EvidenceRequestBatchResponseWire, JwksDocumentWire,
     },
 };
 use registry_platform_crypto::PrivateJwk;
@@ -996,7 +997,7 @@ impl EvidenceClient {
         let body = read_bounded(response, self.config.max_metadata_bytes)
             .await
             .map_err(|error| EvidenceClientError::transport(outbound::read_failure_kind(&error)))?;
-        let value = decode_response_json::<T::Wire>(&body)
+        let value = decode_response_object::<T::Wire>(&body)
             .map(T::from_wire)
             .map_err(|_| metadata_protocol_failure())?;
         Ok(PublicDocument {
@@ -1083,7 +1084,12 @@ impl EvidenceClient {
     /// for a request already in flight.
     pub async fn discover(&self) -> Result<EvidenceDefinitionsDocument, EvidenceClientError> {
         let (document, trace_id): (EvidenceDefinitionsDocument, _) = self
-            .get_json(DEFINITIONS_PATH, JSON_MEDIA_TYPE, Credential::Required)
+            .get_json(
+                DEFINITIONS_PATH,
+                JSON_MEDIA_TYPE,
+                Credential::Required,
+                decode_definitions_response,
+            )
             .await?;
         // These types would accept a later document that happened to fit them, and
         // the relying party would then author requests for a shape whose meaning
@@ -1112,7 +1118,12 @@ impl EvidenceClient {
         // there is nothing to gain by presenting the relying party's credential
         // to fetch it.
         let (document, _trace_id): (JwksDocumentWire, _) = self
-            .get_json(JWKS_PATH, JWKS_MEDIA_TYPE, Credential::None)
+            .get_json(
+                JWKS_PATH,
+                JWKS_MEDIA_TYPE,
+                Credential::None,
+                decode_response_object,
+            )
             .await?;
         Ok(document.into())
     }
@@ -1274,7 +1285,7 @@ impl EvidenceClient {
         response: &RawEvidenceRequestBatchResponse,
         now: DateTime<Utc>,
     ) -> Result<VerifiedEvidenceRequestBatch, EvidenceClientError> {
-        let envelope: EvidenceRequestBatchResponseWire = decode_response_json(&response.body)
+        let envelope: EvidenceRequestBatchResponseWire = decode_response_object(&response.body)
             .map_err(|_| batch_protocol_failure(response.trace_id.clone()))?;
         if envelope.schema != EVIDENCE_REQUEST_BATCH_SCHEMA_V1
             || envelope.response_type
@@ -1402,11 +1413,12 @@ impl EvidenceClient {
     /// The response trace identifier is returned beside the document, so a
     /// caller that refuses the parsed document still has the one value the
     /// problem contract calls safe for support correlation.
-    async fn get_json<T: serde::de::DeserializeOwned>(
+    async fn get_json<T>(
         &self,
         path: &str,
         media_type: &str,
         credential: Credential,
+        decode: fn(&[u8]) -> Result<T, ()>,
     ) -> Result<(T, Option<String>), EvidenceClientError> {
         let url = self.endpoint(path)?;
         let request = self
@@ -1417,13 +1429,12 @@ impl EvidenceClient {
         let body = self
             .expect_success(response, media_type, self.config.max_metadata_bytes)
             .await?;
-        let document =
-            decode_response_json(&body.body).map_err(|_| EvidenceClientError::Protocol {
-                status: StatusCode::OK.as_u16(),
-                code: None,
-                trace_id: body.trace_id.clone(),
-                retry_after_seconds: None,
-            })?;
+        let document = decode(&body.body).map_err(|_| EvidenceClientError::Protocol {
+            status: StatusCode::OK.as_u16(),
+            code: None,
+            trace_id: body.trace_id.clone(),
+            retry_after_seconds: None,
+        })?;
         Ok((document, body.trace_id))
     }
 
@@ -1552,11 +1563,6 @@ impl EvidenceClient {
         }
         Ok(RawEvidenceResponse { body, trace_id })
     }
-}
-
-fn decode_response_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ()> {
-    let value = registry_platform_canonical_json::parse_json_strict(body).map_err(|_| ())?;
-    serde_json::from_value(value).map_err(|_| ())
 }
 
 /// A relying party that requests holder-bound credentials and does not verify
@@ -1922,6 +1928,7 @@ mod tests {
         },
         outbound::read_failure_kind,
         prepare::{ChannelPolicy, EvidenceRequestSpec, SubjectExpectations, SubjectRequest},
+        problem::PROBLEM_MEDIA_TYPE,
         request::SelectorValue,
         response_format::EvidenceResponseFormat,
         token::StaticToken,
@@ -1944,6 +1951,257 @@ mod tests {
     /// A canonical lower-case W3C trace context for HTTP fixtures.
     const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
     const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseBodies {
+        additive: String,
+        duplicate: String,
+        missing_required: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseFixtures {
+        definitions: ResponseBodies,
+        definitions_without_modes: String,
+        request_batch: ResponseBodies,
+        holder_batch: ResponseBodies,
+        problems: Vec<ProblemFixture>,
+        wrong_shapes: Vec<WrongShapeFixture>,
+    }
+
+    #[derive(Deserialize)]
+    struct WrongShapeFixture {
+        target: OrdinaryResponse,
+        name: String,
+        body: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    enum OrdinaryResponse {
+        Definitions,
+        RequestBatch,
+        HolderBatch,
+        Jwks,
+    }
+
+    #[derive(Deserialize)]
+    struct ProblemFixture {
+        name: String,
+        status: u16,
+        body: String,
+        kind: String,
+        code: Option<String>,
+        #[serde(rename = "problemType")]
+        problem_type: Option<String>,
+    }
+
+    fn response_fixtures() -> ResponseFixtures {
+        serde_json::from_str(include_str!(
+            "../../../products/platform/fixtures/client-response-tolerance/evidence.json"
+        ))
+        .expect("the shared Evidence response fixtures are valid")
+    }
+
+    #[tokio::test]
+    async fn shared_ordinary_response_fixtures_use_the_public_decoders() {
+        let fixtures = response_fixtures();
+        let fixture = signed_evidence();
+        let server = MockServer::start().await;
+        let definitions = fixtures.definitions;
+        for (body, accepted) in [
+            (definitions.additive, true),
+            (definitions.duplicate, false),
+            (definitions.missing_required, false),
+        ] {
+            let client = discovery_client(&server, &fixture, body).await;
+            match client.discover().await {
+                Ok(document) if accepted => {
+                    assert_eq!(document.schema, EVIDENCE_DEFINITIONS_SCHEMA_V1);
+                    assert!(document.definitions.is_empty());
+                }
+                Err(EvidenceClientError::Protocol { status: 200, .. }) if !accepted => {}
+                other => panic!("unexpected definitions result: {other:?}"),
+            }
+            server.reset().await;
+        }
+
+        let client = client_for(&server.uri(), &fixture);
+        let batch = fixtures.request_batch;
+        for (body, accepted) in [
+            (batch.additive, true),
+            (batch.duplicate, false),
+            (batch.missing_required, false),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/evidence/batch"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("traceparent", TRACEPARENT)
+                        .set_body_raw(body, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let prepared = client.prepare_batch(request_batch_spec(2)).unwrap();
+            match client.request_and_verify_batch(&prepared).await {
+                Ok(verified) if accepted => assert!(matches!(
+                    verified.items(),
+                    [
+                        VerifiedEvidenceRequestBatchItem::NotAvailable,
+                        VerifiedEvidenceRequestBatchItem::NotAvailable
+                    ]
+                )),
+                Err(EvidenceClientError::Protocol { status: 200, .. }) if !accepted => {}
+                other => panic!("unexpected request batch result: {other:?}"),
+            }
+            server.verify().await;
+            server.reset().await;
+        }
+
+        let holder = fixtures.holder_batch;
+        let parsed = SdJwtVcBatchResponse::parse(holder.additive.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.credentials(),
+            ["credential-for-key-0", "credential-for-key-1"]
+        );
+        for body in [holder.duplicate, holder.missing_required] {
+            assert!(matches!(
+                SdJwtVcBatchResponse::parse(body.as_bytes()),
+                Err(EvidenceClientError::Protocol { status: 200, .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_discovery_defaults_omitted_binding_mode_and_channel() {
+        let server = MockServer::start().await;
+        let fixture = signed_evidence();
+        let client = discovery_client(
+            &server,
+            &fixture,
+            response_fixtures().definitions_without_modes,
+        )
+        .await;
+        let document = client.discover().await.unwrap();
+        let [definition] = document.definitions.as_slice() else {
+            panic!("expected one discovery definition");
+        };
+        assert_eq!(definition.subject_binding_mode, None);
+        assert_eq!(definition.channel, None);
+        assert_eq!(definition.own_channel(), ChannelKind::Source);
+    }
+
+    #[tokio::test]
+    async fn shared_ordinary_responses_refuse_wrong_json_types() {
+        let fixture = signed_evidence();
+        let server = MockServer::start().await;
+        let client = client_for(&server.uri(), &fixture);
+        let mut missed = Vec::new();
+        for case in response_fixtures().wrong_shapes {
+            let result = if matches!(case.target, OrdinaryResponse::HolderBatch) {
+                SdJwtVcBatchResponse::parse(case.body.as_bytes()).map(|_| ())
+            } else {
+                let (verb, route, media) = match case.target {
+                    OrdinaryResponse::Definitions => ("GET", DEFINITIONS_PATH, JSON_MEDIA_TYPE),
+                    OrdinaryResponse::RequestBatch => (
+                        "POST",
+                        EVIDENCE_BATCH_PATH,
+                        EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
+                    ),
+                    OrdinaryResponse::Jwks => ("GET", JWKS_PATH, JWKS_MEDIA_TYPE),
+                    OrdinaryResponse::HolderBatch => unreachable!(),
+                };
+                Mock::given(method(verb))
+                    .and(path(format!("/{route}")))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .insert_header("traceparent", TRACEPARENT)
+                            .set_body_raw(case.body, media),
+                    )
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let result = match case.target {
+                    OrdinaryResponse::Definitions => client.discover().await.map(|_| ()),
+                    OrdinaryResponse::RequestBatch => {
+                        let prepared = client.prepare_batch(request_batch_spec(2)).unwrap();
+                        client.request_and_verify_batch(&prepared).await.map(|_| ())
+                    }
+                    OrdinaryResponse::Jwks => client.fetch_jwks().await.map(|_| ()),
+                    OrdinaryResponse::HolderBatch => unreachable!(),
+                };
+                server.verify().await;
+                server.reset().await;
+                result
+            };
+            if !matches!(
+                result,
+                Err(EvidenceClientError::Protocol { status: 200, .. })
+            ) {
+                missed.push(case.name);
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "expected protocol refusals for {missed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_problem_fixtures_use_status_fallback_and_redacted_diagnostics() {
+        let fixture = signed_evidence();
+        let server = MockServer::start().await;
+        let client = client_for(&server.uri(), &fixture);
+        for expected in response_fixtures().problems {
+            Mock::given(method("POST"))
+                .and(path("/v1/evidence"))
+                .respond_with(
+                    ResponseTemplate::new(expected.status)
+                        .insert_header("traceparent", TRACEPARENT)
+                        .insert_header("retry-after", "2")
+                        .set_body_raw(expected.body, PROBLEM_MEDIA_TYPE),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let prepared = client
+                .prepare(spec(SubjectExpectations::AcceptFirstUse))
+                .unwrap();
+            let error = client.send(&prepared).await.unwrap_err();
+            assert_eq!(error.kind(), expected.kind, "{}", expected.name);
+            assert_eq!(error.trace_id(), Some(TRACE_ID), "{}", expected.name);
+            assert_eq!(error.status(), Some(expected.status), "{}", expected.name);
+            assert_eq!(
+                error.problem_code(),
+                expected.code.as_deref(),
+                "{}",
+                expected.name
+            );
+            assert_eq!(
+                error.problem_type(),
+                expected.problem_type,
+                "{}",
+                expected.name
+            );
+            assert_eq!(
+                error.retry_after_seconds(),
+                (expected.status == 429).then_some(2)
+            );
+            let diagnostics = format!("{error} {error:?}");
+            assert!(!diagnostics.contains("Example problem"));
+            if let Some(uri) = expected.problem_type {
+                assert!(!diagnostics.contains(&uri), "{}", expected.name);
+            }
+            if let Some(code) = expected.code.filter(|code| code.contains("future-")) {
+                assert!(!diagnostics.contains(&code), "{}", expected.name);
+            }
+            server.verify().await;
+            server.reset().await;
+        }
+    }
 
     #[tokio::test]
     async fn response_posture_follows_the_peer_policy() {

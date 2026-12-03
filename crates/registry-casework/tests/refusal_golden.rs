@@ -625,6 +625,20 @@ fn assert_one_value_free_line(case: &Case, logs: &CapturedDiagnosticLogs, tokens
         "{}",
         case.name
     );
+    let expected_remedy = match case.name {
+        "wrong-audience" => Some("aud claim"),
+        "expired" => Some("exp claim"),
+        _ => None,
+    };
+    if let Some(claim) = expected_remedy {
+        assert!(
+            fields["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains(claim)),
+            "{}: the operator diagnostic names the token claim",
+            case.name
+        );
+    }
     if case.check == "scope" {
         // A scope refusal names what the operator declared, never the scopes
         // the token held.

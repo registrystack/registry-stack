@@ -4,10 +4,9 @@
 //! Nothing in this module echoes the URL, the password or a driver message
 //! into an error. Errors name the rule that failed or the SQLSTATE.
 
-use std::{future::Future, str::FromStr, time::Duration};
+use std::{future::Future, time::Duration};
 
 use registry_platform_config::{DatabaseTransport, HostResolver};
-use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use tokio_postgres::{
     config::{Host, SslMode},
     Client, Config,
@@ -53,7 +52,7 @@ pub enum AdminConfigError {
     #[error("the PostgreSQL admin URL must not override its endpoint or credentials in the query")]
     QueryOverridesEndpoint,
     #[error(
-        "the PostgreSQL admin URL sslmode must be require, verify-ca, or verify-full for \
+        "the PostgreSQL admin URL sslmode must be require or verify-full for \
          verified-tls, or disable for loopback-plaintext"
     )]
     UnsupportedSslMode,
@@ -96,6 +95,7 @@ impl AdminConfigError {
                 "platform.provision.admin-ca-invalid"
             }
             Self::UnsupportedTransport => "platform.provision.transport-unsupported",
+            Self::UnsupportedSslMode => "platform.database.unsupported-sslmode",
             _ => "platform.provision.admin-url-invalid",
         }
     }
@@ -160,12 +160,12 @@ pub fn admin_config_with_resolver(
     for (key, value) in parsed.query_pairs() {
         match key.as_ref() {
             "sslmode" => match (transport, value.as_ref()) {
-                (DatabaseTransport::VerifiedTls, "require" | "verify-ca" | "verify-full") => {}
+                (DatabaseTransport::VerifiedTls, "require" | "verify-full") => {}
                 (DatabaseTransport::VerifiedTls, _) => {
                     return Err(AdminConfigError::UnsupportedSslMode);
                 }
                 (DatabaseTransport::LoopbackPlaintext, "disable") => {}
-                (DatabaseTransport::LoopbackPlaintext, "require" | "verify-ca" | "verify-full") => {
+                (DatabaseTransport::LoopbackPlaintext, "require" | "verify-full") => {
                     return Err(AdminConfigError::SslModeDisagreesWithTransport);
                 }
                 (DatabaseTransport::LoopbackPlaintext, _) => {
@@ -181,21 +181,23 @@ pub fn admin_config_with_resolver(
         }
     }
 
-    // tokio-postgres does not parse verify-ca or verify-full, and provisioning
-    // sets its own TLS mode, so the checked sslmode is not passed on.
-    let mut sanitized = parsed.clone();
-    let kept: Vec<(String, String)> = parsed
-        .query_pairs()
-        .filter(|(key, _)| key != "sslmode")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    if kept.is_empty() {
-        sanitized.set_query(None);
-    } else {
-        sanitized.query_pairs_mut().clear().extend_pairs(kept);
-    }
-    let mut config =
-        Config::from_str(sanitized.as_str()).map_err(|_| AdminConfigError::InvalidQueryValue)?;
+    let mut config = registry_platform_postgres::parse_database_url(
+        parsed.as_str(),
+        transport == DatabaseTransport::VerifiedTls,
+    )
+    .map_err(|error| {
+        if matches!(
+            error,
+            registry_platform_config::DatabaseTransportError::Url(
+                registry_platform_config::DatabaseUrlError::Invalid,
+                _
+            )
+        ) {
+            AdminConfigError::InvalidQueryValue
+        } else {
+            AdminConfigError::UnsupportedSslMode
+        }
+    })?;
     config.keepalives_idle(KEEPALIVE_IDLE);
     if config.get_hosts().len() != 1
         || !matches!(config.get_hosts().first(), Some(Host::Tcp(_)))
@@ -351,18 +353,8 @@ fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect, AdminConfig
     }
 
     if let Some(pem) = ca_pem {
-        let mut roots = rustls::RootCertStore::empty();
-        let mut count = 0usize;
-        for certificate in CertificateDer::pem_slice_iter(pem) {
-            let certificate = certificate.map_err(|_| AdminConfigError::CaInvalid)?;
-            roots
-                .add(certificate)
-                .map_err(|_| AdminConfigError::CaInvalid)?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(AdminConfigError::CaInvalid);
-        }
+        let roots = registry_platform_postgres::pem_root_store(pem)
+            .map_err(|_| AdminConfigError::CaInvalid)?;
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
@@ -495,7 +487,7 @@ mod tests {
 
     #[test]
     fn url_rules_are_named_and_never_echo_the_url() {
-        let cases: [(&str, AdminConfigError); 9] = [
+        let cases = [
             ("not a url", AdminConfigError::NotParseable),
             ("mysql://a:b@h/db", AdminConfigError::NotAPostgresUrl),
             (
@@ -515,6 +507,10 @@ mod tests {
                 AdminConfigError::UnsupportedSslMode,
             ),
             (
+                "postgresql://a:secret-pw@h/db?sslmode=verify-ca",
+                AdminConfigError::UnsupportedSslMode,
+            ),
+            (
                 "postgresql://a:secret-pw@h/db?sslrootcert=/x",
                 AdminConfigError::SslRootCertInUrl,
             ),
@@ -531,7 +527,12 @@ mod tests {
             let error = refused(url);
             // The CA is checked after the URL, so a URL rule is what fires first.
             assert_eq!(error, expected, "{url}");
-            assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+            let code = if expected == AdminConfigError::UnsupportedSslMode {
+                "platform.database.unsupported-sslmode"
+            } else {
+                "platform.provision.admin-url-invalid"
+            };
+            assert_eq!(error.code(), code);
             assert!(!error.to_string().contains("secret-pw"));
             assert!(!format!("{error:?}").contains("secret-pw"));
         }
@@ -695,7 +696,12 @@ mod tests {
                 &fail_resolve,
             )
             .expect_err("disagreeing or weak sslmode is refused");
-            assert_eq!(error.code(), "platform.provision.admin-url-invalid");
+            let expected = if matches!(mode, "require" | "verify-full") {
+                AdminConfigError::SslModeDisagreesWithTransport
+            } else {
+                AdminConfigError::UnsupportedSslMode
+            };
+            assert_eq!(error, expected, "{mode}");
             assert!(!error.to_string().contains("secret-pw"));
         }
 

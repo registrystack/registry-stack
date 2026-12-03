@@ -1,5 +1,5 @@
 {
-  "$comment": "Results are positional and one-for-one with the request. Available members are ordinary signed flattened JWS responses. Singular unavailable conditions become evidence-not-available. Mixed and all-unavailable envelopes return HTTP 200. Every other failure aborts the outer request, and a response above 1048576 serialized bytes is never released.",
+  "$comment": "Results are positional and one-for-one with the request. Available members are ordinary signed flattened JWS responses. Singular unavailable conditions become evidence-not-available. Mixed and all-unavailable envelopes return HTTP 200. Every other failure aborts the outer request, and a response above 1048576 serialized bytes is never released. This closed schema describes exactly what one release emits. A later minor release may add members, so a consumer ignores members it does not know instead of rejecting the response.",
   "$defs": {
     "evidence-result": {
       "additionalProperties": false,

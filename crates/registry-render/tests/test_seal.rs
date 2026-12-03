@@ -379,7 +379,7 @@ fn runtime_check_requires_declared_development_for_local_assurance() {
     let runtime = dir.path().join("runtime.yaml");
     let config = |profile| {
         format!(
-        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener: {{bind: '127.0.0.1:8080'}}\npackage: {{root: /srv/render/package}}\nsecretProviders: {{file: {{root: /srv/render/secrets}}}}\nauthentication: {{apiKeyRef: 'secret:file/api.key'}}\naudit: {{destination: stdout}}\nassuranceProfile: {profile}\n"
+        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener: {{bind: '127.0.0.1:8080'}}\npackage: {{root: /srv/render/package}}\nsecretProviders: {{file: {{root: /srv/render/secrets}}}}\nauthentication: {{oidc: {{issuers: {{main: {{issuer: 'https://issuer.example.test', audience: 'urn:render:test', allowedClients: [portal]}}}}}}}}\naudit: {{destination: stdout}}\nassuranceProfile: {profile}\n"
     )
     };
     fs::write(&runtime, config("local")).unwrap();

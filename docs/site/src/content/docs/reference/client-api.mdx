@@ -45,7 +45,7 @@ beginning with Registry Stack v0.38.0</DocsetProduct>; the `scheduling` namespac
 beginning with Registry Stack v0.40.0. The `coordinator` namespace is selected
 from v0.44.0. Published v0.43.0 packages have no Coordinator namespace. Runtime
 binary and image availability are separate release prerequisites: the binaries ship from v0.44.0
-and the image is held.
+and the image ships from v0.52.0.
 Python requires version 3.11 or later and the wheels use the
 Python 3.11 stable ABI (`abi3-py311`), so a later Python imports the same file. Node requires version 24.11
 or later. Both packages select a native build for Linux amd64 with glibc, Linux arm64 with glibc, or
@@ -449,8 +449,12 @@ Python raises `discovery.DiscoveryClientError` and Node throws the same named cl
 `capability-mismatch`, `local-acceptance-refused`, `selection-changed`, `transport`, `problem`,
 `protocol`, and `client`. Rust returns the matching `DiscoveryClientError` variants.
 
-For kind `problem`, `problem` is one of `invalid-request`, `not-found`, `result-bound-exceeded`,
-`unavailable`, or `unknown`.
+For kind `problem`, a problem the client knows sets `problem` to `invalid-request`, `not-found`,
+`result-bound-exceeded`, or `unavailable`, and `code` to that problem's code. A problem the client
+does not recognise, either a newer type or a known type with a newer code, leaves `problem` unset
+and carries its type (`problemType` in Node, `problem_type` in Python) and, when the server
+supplied one, its `code`. The TypeScript client's `RegistryError.code` is the response's `code`
+member, so it stays unset for a Discovery problem body that carries no code.
 
 {/* Evidence: crates/registry-stack-client-node/discovery/client.d.ts,
     crates/registry-discovery-client-py/python/registry_discovery_client/__init__.pyi,

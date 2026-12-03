@@ -741,14 +741,14 @@ pub type EvidenceBundle = Bundle;
 pub static LOCAL_ASSURANCE: DevelopmentSetting = DevelopmentSetting {
     code: "evidence.posture.local-assurance",
     key: "assuranceProfile",
-    summary: "local assurance permits locally held signing keys",
+    summary: "Local assurance permits locally held signing keys",
     production: "Build a production or evidence-grade package with a Transit signer.",
 };
 
 static CREDENTIAL_FREE_SOURCE: DevelopmentSetting = DevelopmentSetting {
     code: "evidence.posture.credential-free-source",
     key: "authentication",
-    summary: "a credential-free source connection provides no client authentication",
+    summary: "A credential-free source connection provides no client authentication",
     production: "Bind an mtlsIdentity or configure an authenticated endpoint.",
 };
 

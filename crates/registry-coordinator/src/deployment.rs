@@ -582,7 +582,14 @@ async fn open_named(
         &runtime.database,
         url,
         runtime.development.as_ref(),
-        &|error| runtime.database_transport_error(error),
+        &|error| {
+            let member = if migration {
+                registry_platform_config::DatabaseMember::MigrationUrl
+            } else {
+                registry_platform_config::DatabaseMember::RuntimeUrl
+            };
+            runtime.database_transport_error(error.at_url(member))
+        },
         &registry_platform_config::resolve_database_host,
     )?;
     let tls = if verified_tls {
@@ -609,9 +616,8 @@ fn driver_config(
     transport_error: &dyn Fn(registry_platform_config::DatabaseTransportError) -> CoordinatorError,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(tokio_postgres::Config, bool)> {
-    let postgres: tokio_postgres::Config = url
-        .parse()
-        .map_err(|_| fail("supply a valid PostgreSQL connection URL"))?;
+    let postgres = registry_platform_postgres::parse_runtime_url(url, database, development)
+        .map_err(transport_error)?;
     database
         .check(cfg!(feature = "postgres-test"))
         .map_err(transport_error)?;
@@ -625,10 +631,10 @@ fn driver_config(
     if postgres.get_ssl_mode() != tokio_postgres::config::SslMode::Require {
         return Err(CoordinatorError::new(
             "database-tls-required",
-            "verified TLS requires sslmode=require in the database URL",
+            "verified TLS requires sslmode=require or sslmode=verify-full in the database URL",
         )
         .at("runtime.yaml", "database.runtimeUrlRef")
-        .suggest("Add sslmode=require for a TLS database, or set database.transport: loopback-plaintext for PostgreSQL on this host."));
+        .suggest("Add sslmode=verify-full for a TLS database, or set database.transport: loopback-plaintext for PostgreSQL on this host."));
     }
     Ok((postgres, true))
 }
@@ -641,16 +647,19 @@ fn tls(
         let value = secrets
             .resolve_public_document(r)
             .map_err(|_| fail("make the database TLS root available"))?;
-        use rustls::pki_types::pem::PemObject as _;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(value.expose_secret()) {
-            roots
-                .add(cert.map_err(|_| fail("supply valid PEM certificates"))?)
-                .map_err(|_| fail("supply valid PEM certificates"))?;
-        }
-        if roots.is_empty() {
-            return Err(fail("supply at least one trusted database root"));
-        }
+        let roots =
+            registry_platform_postgres::pem_root_store(value.expose_secret()).map_err(|error| {
+                match error {
+                    registry_platform_postgres::PemRootsError::NoCertificate => {
+                        fail("supply at least one trusted database root")
+                    }
+                    registry_platform_postgres::PemRootsError::TooLarge
+                    | registry_platform_postgres::PemRootsError::InvalidPem
+                    | registry_platform_postgres::PemRootsError::UnusableCertificate => {
+                        fail("supply valid PEM certificates")
+                    }
+                }
+            })?;
         Ok(tokio_postgres_rustls::MakeRustlsConnect::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
@@ -1142,6 +1151,30 @@ mod tests {
     };
     use crate::definition::Definition;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config = registry_platform_config::DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            test_only_plaintext: false,
+            transport: None,
+        };
+        let (postgres, tls) = super::driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            &|error| panic!("the TLS URL is refused: {error}"),
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert!(tls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+    }
 
     #[test]
     fn a_loopback_name_reaches_the_store_as_numeric_loopback_addresses() {

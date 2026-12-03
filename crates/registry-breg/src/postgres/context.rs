@@ -1648,6 +1648,54 @@ fn validate_snapshot_boundaries(
     }
 }
 
+/// Validate the full target authority for an Invoke before inspecting any
+/// prospective Create, including claims on fields left to the write.
+pub(crate) fn validate_invoke_target_boundaries(
+    registry: &CompiledRegistry,
+    action: &crate::model::CompiledAction,
+    claims: &ActionClaimContext,
+    target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
+) -> Result<()> {
+    claims.validate()?;
+    let grant = action
+        .permissions
+        .iter()
+        .find(|grant| {
+            grant.profile_id == claims.access_profile()
+                && grant.operations.contains(&Operation::Invoke)
+        })
+        .ok_or_else(invalid_context)?;
+    for target in grant.entity_target_locks() {
+        let actual = target_authority
+            .get(&target.entity_id)
+            .ok_or_else(invalid_context)?;
+        validate_target_boundaries(registry, &target.entity_id, actual, &target.row_boundaries)?;
+    }
+    Ok(())
+}
+
+/// Whether a create's row satisfies the row boundaries the request itself
+/// decides, before generated identifiers are allocated. A boundary on a
+/// generated field is left to the write, which checks the allocated value.
+pub(crate) fn create_row_matches_request_boundaries(
+    entity: &crate::model::CompiledEntity,
+    row: &serde_json::Map<String, Value>,
+    record_id: Uuid,
+    boundaries: &[RowBoundaryContext],
+) -> Result<bool> {
+    let decided = boundaries
+        .iter()
+        .filter(|boundary| {
+            entity
+                .fields
+                .get(boundary.field())
+                .is_none_or(|field| field.generate.is_none())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    snapshot_matches_boundaries(entity, row, record_id, &decided)
+}
+
 pub(crate) fn snapshot_matches_boundaries(
     entity: &crate::model::CompiledEntity,
     row: &serde_json::Map<String, Value>,
@@ -2849,6 +2897,28 @@ mod tests {
             mismatched_fields,
         )
         .is_err());
+    }
+
+    #[test]
+    fn invoke_target_claims_must_match_the_compiled_boundary_type() {
+        let registry = compiled_action_context_registry();
+        let action = &registry.actions().actions[0];
+        let claims = ActionClaimContext::new(
+            action.id.clone(),
+            "principal".into(),
+            "contact-registrar".into(),
+            Some("contact-registration".into()),
+            BTreeSet::new(),
+        )
+        .unwrap();
+        for (claim, valid) in [("zone-a".to_owned(), true), ("a".repeat(65), false)] {
+            let authority =
+                BTreeMap::from([("household".to_owned(), vec![equals("jurisdiction", &claim)])]);
+            assert_eq!(
+                validate_invoke_target_boundaries(&registry, action, &claims, &authority).is_ok(),
+                valid
+            );
+        }
     }
 
     #[test]

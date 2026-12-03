@@ -56,7 +56,14 @@ curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${
 ```
 
 The installer keeps the macOS FIPS libraries beside their executables.
-The binary release does not imply that the Coordinator container image has been released; its image-specific security evidence is a separate gate.
+For v0.52.0 and later, use `ghcr.io/registrystack/coordinator` pinned to the
+digest in your verified release manifest. Mount your runtime configuration at
+`/etc/registry-coordinator/runtime.yaml`, supply its referenced secrets and
+packages, and mount the audit directory writable by UID 65532. The image
+includes `coordinatorctl`, available by overriding the entrypoint.
+
+{/* Evidence: release/scripts/release_roster.py COORDINATOR_FIRST_RELEASE;
+    release/docker/Dockerfile.coordinator. */}
 Install `coordinator` and `coordinatorctl` from one source version, at absolute paths.
 
 {/* Evidence: release/scripts/release_roster.py COORDINATOR_BINARY_FIRST_RELEASE;
@@ -215,7 +222,13 @@ Back up each key file under custody separate from the database.
 
 The database URLs are secrets too.
 `database.runtimeUrlRef` names the runtime role's URL and `database.migrationUrlRef` the migration role's URL; only `apply` resolves the migration URL.
-Institutional connections use `sslmode=require`.
+With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
+set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
+hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
+Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
+the configured plaintext transport.
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
 Coordinator verifies the database certificate against the system roots, or against `database.caBundleRef` for a private root.
 
 Enter each URL at a hidden prompt, so its password stays out of shell history.
@@ -267,7 +280,7 @@ Without a `deployment` block, `provision` creates the role the runtime URL names
 Run it as a PostgreSQL administrator that can create roles and databases (`CREATEROLE` and `CREATEDB`).
 It needs no superuser.
 Put the administrator URL in a file or an environment variable, never on the command line.
-By default the connection uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise, with `sslmode` omitted or set to `require`, `verify-ca`, or `verify-full`.
+By default the connection uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise, with `sslmode` omitted or set to `require` or `verify-full`.
 When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or set to `disable`.
 The administrator URL must name the same host and port as the two product URLs, or `provision` refuses it as `platform.provision.target-mismatch`.
 It must also name a database other than the product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.

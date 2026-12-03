@@ -802,6 +802,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn authentication_schema_marks_the_shared_api_key_as_development_only() {
+        let documents = schema_documents().unwrap();
+        let runtime: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        assert_eq!(
+            runtime["$defs"]["AuthenticationRuntime"]["properties"]["apiKeyRef"]
+                ["x-registry-development-only"],
+            json!(["render.posture.shared-api-key"])
+        );
+    }
+
     fn signing_runtime_document() -> Value {
         json!({
             "apiVersion": RUNTIME_API_VERSION,
@@ -1297,7 +1308,15 @@ mod tests {
                 "render.runtime.undeclared-secret-provider",
             ),
         ] {
-            let document = with(&example, pointer, Some(json!(value)));
+            let document = if pointer == "/authentication/apiKeyRef" {
+                with(
+                    &example,
+                    "/authentication",
+                    Some(json!({"apiKeyRef": value})),
+                )
+            } else {
+                with(&example, pointer, Some(json!(value)))
+            };
             assert!(validator.is_valid(&document), "schema: {document}");
             std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
             let codes = check_runtime(&path, false, None)
@@ -1305,7 +1324,15 @@ mod tests {
                 .into_iter()
                 .map(|diagnostic| diagnostic.code)
                 .collect::<Vec<_>>();
-            assert_eq!(codes, [code], "{pointer}: {value}");
+            if pointer == "/authentication/apiKeyRef" {
+                assert_eq!(
+                    codes,
+                    ["render.posture.shared-api-key", code],
+                    "{pointer}: {value}"
+                );
+            } else {
+                assert_eq!(codes, [code], "{pointer}: {value}");
+            }
         }
         let documents = schema_documents().unwrap();
         let runtime: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();

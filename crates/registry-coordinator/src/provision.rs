@@ -11,11 +11,16 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use registry_platform_config::{DeclaredPosture, PostureReport, SecretResolver};
+use registry_platform_config::{
+    DatabaseMember, DeclaredPosture, PostureReport, SecretError, SecretResolver,
+};
 use registry_platform_provision::cli::{
     provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
-use registry_platform_provision::{ProductDatabase, SchemaLayout};
+use registry_platform_provision::{
+    read_ca_bundle, secret_refusal, secret_refusal_code, url_not_text_refusal, ProductDatabase,
+    SchemaLayout,
+};
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
@@ -68,50 +73,40 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     let resolver = runtime
         .secret_providers
         .resolver(runtime.development.as_ref())
-        .map_err(|_| {
-            vec![*refusal(
+        .map_err(|error| {
+            vec![Diagnostic::error(
+                secret_refusal_code(&error),
                 "/secretProviders",
-                "the secret providers could not be set up",
-                "Correct the secretProviders block of the runtime file.",
+                error.to_string(),
+                error.suggested_action(),
             )]
         })?;
     let database = &runtime.database;
     let migration_url = secret_text(
         &resolver,
+        DatabaseMember::MigrationUrl,
         &database.migration_url_ref,
-        "/database/migrationUrlRef",
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     let runtime_url = secret_text(
         &resolver,
+        DatabaseMember::RuntimeUrl,
         &database.runtime_url_ref,
-        "/database/runtimeUrlRef",
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     if let Some(deployment) = &runtime.deployment {
-        require_runtime_role(&runtime_url, &deployment.runtime_role)
-            .map_err(|diagnostic| vec![*diagnostic])?;
+        require_runtime_role(
+            &runtime_url,
+            &deployment.runtime_role,
+            provision_transport(database),
+        )
+        .map_err(|diagnostic| vec![*diagnostic])?;
     }
-    let ca_pem = match &database.ca_bundle_ref {
-        Some(reference) => Some(
-            registry_platform_config::DatabaseMember::CaBundle
-                .read(&resolver, reference)
-                .map_err(|error| {
-                    vec![*refusal(
-                        "/database/caBundleRef",
-                        &registry_platform_config::describe_secret_failure(
-                            "database.caBundleRef",
-                            reference,
-                            &error,
-                        ),
-                        error.suggested_action(),
-                    )]
-                })?
-                .expose_secret()
-                .to_vec(),
-        ),
-        None => None,
-    };
+    let ca_pem = database
+        .ca_bundle_ref
+        .as_deref()
+        .map(|reference| {
+            read_ca_bundle(&resolver, "database", reference).map_err(|refused| vec![*refused])
+        })
+        .transpose()?;
     Ok(ProvisionInput {
         product: ProductDatabase {
             product: "coordinator",
@@ -133,15 +128,27 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
 
 /// `apply` grants to `deployment.runtimeRole` and the service requires its
 /// connection to log in as that role, so a runtime URL naming another user
-/// would provision a role neither of them uses. A URL with no user, or one
-/// that does not parse, gets its own message. The diagnostic names the
-/// configured role, never the URL.
-fn require_runtime_role(runtime_url: &str, expected: &str) -> Result<(), Box<Diagnostic>> {
-    let user = runtime_url
-        .trim()
-        .parse::<tokio_postgres::Config>()
-        .ok()
-        .and_then(|config| config.get_user().map(str::to_owned));
+/// would provision a role neither of them uses. The platform parser reports
+/// invalid URLs. A parsed connection string without a user gets the role
+/// mismatch code and a message that names only the configured role.
+fn require_runtime_role(
+    runtime_url: &str,
+    expected: &str,
+    transport: registry_platform_config::DatabaseTransport,
+) -> Result<(), Box<Diagnostic>> {
+    let config = registry_platform_postgres::parse_database_url(
+        runtime_url.trim(),
+        transport == registry_platform_config::DatabaseTransport::VerifiedTls,
+    )
+    .map_err(|error| {
+        Box::new(Diagnostic::error(
+            error.code(),
+            "/database/runtimeUrlRef",
+            error.to_string(),
+            error.suggested_action(),
+        ))
+    })?;
+    let user = config.get_user().map(str::to_owned);
     match user.as_deref() {
         Some(user) if user == expected => Ok(()),
         Some(_) => Err(Box::new(Diagnostic::error(
@@ -165,27 +172,15 @@ fn require_runtime_role(runtime_url: &str, expected: &str) -> Result<(), Box<Dia
 
 fn secret_text(
     resolver: &SecretResolver,
+    member: DatabaseMember,
     reference: &str,
-    pointer: &str,
-) -> Result<Zeroizing<String>, Box<Diagnostic>> {
-    let secret = resolver.resolve(reference).map_err(|error| {
-        refusal(
-            pointer,
-            &registry_platform_config::describe_secret_failure(
-                &pointer.trim_start_matches('/').replace('/', "."),
-                reference,
-                &error,
-            ),
-            error.suggested_action(),
-        )
-    })?;
-    let text = std::str::from_utf8(secret.expose_secret()).map_err(|_| {
-        refusal(
-            pointer,
-            "the referenced secret is not UTF-8 text",
-            "Supply a UTF-8 PostgreSQL URL.",
-        )
-    })?;
+) -> Result<Zeroizing<String>, Vec<Diagnostic>> {
+    let refused = |error: &SecretError| vec![secret_refusal("database", member, error)];
+    let secret = member
+        .read(resolver, reference)
+        .map_err(|error| refused(&error))?;
+    let text = std::str::from_utf8(secret.expose_secret())
+        .map_err(|_| vec![url_not_text_refusal("database", member)])?;
     Ok(Zeroizing::new(text.to_owned()))
 }
 

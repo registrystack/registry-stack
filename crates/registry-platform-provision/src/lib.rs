@@ -21,6 +21,8 @@ mod admin;
 pub mod cli;
 mod execute;
 mod plan;
+#[cfg(feature = "cli")]
+mod refusal;
 pub mod sql;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -44,4 +46,9 @@ pub use plan::{
 #[cfg(feature = "cli")]
 pub use cli::{
     provision_transport, run_provision, run_provision_in_section, ProvisionArgs, ProvisionInput,
+};
+#[cfg(feature = "cli")]
+pub use refusal::{
+    ca_bundle_refusal, ca_bundle_refusal_code, read_ca_bundle, secret_refusal, secret_refusal_code,
+    url_not_text_refusal,
 };

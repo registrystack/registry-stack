@@ -152,11 +152,11 @@ from the package root, with one subclass per stable kind:
 `ConfigurationError`, `NonceError`, `TokenError`, `TransportError`,
 `DeniedError`, `NotAvailableError`, `InvalidRequestError`, `UnavailableError`,
 `ProtocolError`, `VerificationError`. Every
-instance carries `kind`; `status`, `code`, `trace_id`,
-`retry_after_seconds`, `transport_kind` (on a `TransportError`, and on a
-`TokenError` whose `token_kind` is `"transport"`), and `token_kind` (only on a
-`TokenError`) are set as attributes only when the underlying failure carries
-them. `str(error)` is human prose, not JSON: read it, do not parse it.
+instance carries `kind`. `status`, `code`, `problem_type`, `trace_id`,
+`retry_after_seconds`, `transport_kind`, and `token_kind` are filled in from
+the underlying failure. A structurally valid future Problem keeps its
+identifiers as structured attributes and uses the existing HTTP status
+category. Read `str(error)` as human prose and branch on `kind`.
 
 HTTP 401, 403, and 429 map to `denied`; 422 maps to `not-available`; other
 contract-valid 4xx responses map to `invalid-request`; and contract-valid 5xx

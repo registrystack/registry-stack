@@ -1,0 +1,199 @@
+{
+  "definitions": {
+    "additive": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[],\"futureMember\":{\"hint\":true}}",
+    "duplicate": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[],\"futureMember\":{\"hint\":true,\"hint\":false}}",
+    "missingRequired": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"futureMember\":{\"hint\":true}}"
+  },
+  "requestBatch": {
+    "additive": "{\"schema\":\"registry.evidence-request-batch/v1\",\"type\":\"EvidenceRequestBatchResponse\",\"items\":[{\"result\":\"evidence-not-available\",\"futureMember\":{\"hint\":true}},{\"result\":\"evidence-not-available\"}],\"futureBatchMember\":{\"version\":2}}",
+    "duplicate": "{\"schema\":\"registry.evidence-request-batch/v1\",\"type\":\"EvidenceRequestBatchResponse\",\"items\":[{\"result\":\"evidence-not-available\",\"futureMember\":{\"hint\":true,\"hint\":false}},{\"result\":\"evidence-not-available\"}],\"futureBatchMember\":{\"version\":2}}",
+    "missingRequired": "{\"schema\":\"registry.evidence-request-batch/v1\",\"type\":\"EvidenceRequestBatchResponse\",\"futureBatchMember\":{\"version\":2}}"
+  },
+  "holderBatch": {
+    "additive": "{\"schema\":\"registry.sd-jwt-vc-batch-envelope/v1\",\"type\":\"SdJwtVcBatchEnvelope\",\"credentials\":[\"credential-for-key-0\",\"credential-for-key-1\"],\"futureMember\":{\"hint\":true}}",
+    "duplicate": "{\"schema\":\"registry.sd-jwt-vc-batch-envelope/v1\",\"type\":\"SdJwtVcBatchEnvelope\",\"credentials\":[\"credential-for-key-0\",\"credential-for-key-1\"],\"futureMember\":{\"hint\":true,\"hint\":false}}",
+    "missingRequired": "{\"schema\":\"registry.sd-jwt-vc-batch-envelope/v1\",\"type\":\"SdJwtVcBatchEnvelope\",\"futureMember\":{\"hint\":true}}"
+  },
+  "problems": [
+    {
+      "name": "future conflict",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future-conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future-conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "invalid-request",
+      "code": "request.future-conflict",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/request/future-conflict"
+    },
+    {
+      "name": "future unprocessable request",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/evidence/future-unavailable\",\"title\":\"Example problem title\",\"status\":422,\"detail\":\"Example problem detail.\",\"code\":\"evidence.future-unavailable\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "not-available",
+      "code": "evidence.future-unavailable",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/evidence/future-unavailable"
+    },
+    {
+      "name": "future rate limit",
+      "status": 429,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/evidence/future-rate-limit\",\"title\":\"Example problem title\",\"status\":429,\"detail\":\"Example problem detail.\",\"code\":\"evidence.future-rate-limit\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "denied",
+      "code": "evidence.future-rate-limit",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/evidence/future-rate-limit"
+    },
+    {
+      "name": "future service failure",
+      "status": 503,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/service/future-unavailable\",\"title\":\"Example problem title\",\"status\":503,\"detail\":\"Example problem detail.\",\"code\":\"service.future-unavailable\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "unavailable",
+      "code": "service.future-unavailable",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/service/future-unavailable"
+    },
+    {
+      "name": "reworded registered refusal",
+      "status": 403,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/evidence/denied\",\"title\":\"Example problem title\",\"status\":403,\"detail\":\"Example problem detail.\",\"code\":\"evidence.denied\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "denied",
+      "code": "evidence.denied",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
+    },
+    {
+      "name": "registered code with a different status",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/evidence/denied\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"evidence.denied\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "registered code with a different type",
+      "status": 403,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential\",\"title\":\"Example problem title\",\"status\":403,\"detail\":\"Example problem detail.\",\"code\":\"evidence.denied\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "invalid code spelling",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future_conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future_conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "repeated reason hyphen",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future--conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future--conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "trailing reason hyphen",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future-conflict-\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future-conflict-\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "repeated family hyphen",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/future--request/conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"future--request.conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "trailing family hyphen",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/future-request-/conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"future-request-.conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "missing required title",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future-conflict\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future-conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "duplicate ignored member",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future-conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future-conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"hint\":true,\"hint\":false}}",
+      "kind": "protocol"
+    },
+    {
+      "name": "registered development assertion refusal",
+      "status": 401,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion\",\"title\":\"Example problem title\",\"status\":401,\"detail\":\"Example problem detail.\",\"code\":\"platform.task-grant.development-assertion\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}",
+      "kind": "denied",
+      "code": "platform.task-grant.development-assertion",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion"
+    },
+    {
+      "name": "development assertion code with wrong status",
+      "status": 403,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion\",\"title\":\"Example problem title\",\"status\":403,\"detail\":\"Example problem detail.\",\"code\":\"platform.task-grant.development-assertion\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}",
+      "kind": "protocol"
+    },
+    {
+      "name": "development assertion code with wrong type",
+      "status": 401,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/platform/task/development-assertion\",\"title\":\"Example problem title\",\"status\":401,\"detail\":\"Example problem detail.\",\"code\":\"platform.task-grant.development-assertion\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}",
+      "kind": "protocol"
+    },
+    {
+      "name": "future qualified conflict",
+      "status": 409,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-evidence/request/future-family/conflict\",\"title\":\"Example problem title\",\"status\":409,\"detail\":\"Example problem detail.\",\"code\":\"request.future-family.conflict\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}",
+      "kind": "invalid-request",
+      "code": "request.future-family.conflict",
+      "problemType": "https://id.registrystack.org/problems/registry-evidence/request/future-family/conflict"
+    }
+  ],
+  "wrongShapes": [
+    {
+      "target": "definitions",
+      "name": "object-valued assurance profile",
+      "body": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":{\"local\":null},\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[],\"futureMember\":{\"hint\":true}}"
+    },
+    {
+      "target": "definitions",
+      "name": "positional definition",
+      "body": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[[\"status\",\"urn:example:status\",\"urn:example:revision\",\"criterion\",null,\"urn:example:type\",\"urn:example:purpose\",[\"signed-jws\"],[],[],[]]],\"futureMember\":{\"hint\":true}}"
+    },
+    {
+      "target": "definitions",
+      "name": "object-valued definition kind",
+      "body": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[{\"handle\":\"status\",\"requirement\":\"urn:example:status\",\"configurationRevision\":\"urn:example:revision\",\"kind\":{\"criterion\":null},\"evidenceType\":\"urn:example:type\",\"purpose\":\"urn:example:purpose\",\"responseFormats\":[\"signed-jws\"],\"referenceFrameworks\":[],\"subjects\":[],\"concepts\":[]}],\"futureMember\":{\"hint\":true}}"
+    },
+    {
+      "target": "requestBatch",
+      "name": "positional request batch",
+      "body": "[\"registry.evidence-request-batch/v1\",\"EvidenceRequestBatchResponse\",[{\"result\":\"evidence-not-available\",\"futureMember\":{\"hint\":true}},{\"result\":\"evidence-not-available\"}]]"
+    },
+    {
+      "target": "requestBatch",
+      "name": "object-valued request batch type",
+      "body": "{\"schema\":\"registry.evidence-request-batch/v1\",\"type\":{\"EvidenceRequestBatchResponse\":null},\"items\":[{\"result\":\"evidence-not-available\",\"futureMember\":{\"hint\":true}},{\"result\":\"evidence-not-available\"}],\"futureBatchMember\":{\"version\":2}}"
+    },
+    {
+      "target": "requestBatch",
+      "name": "positional flattened JWS in request batch",
+      "body": "{\"schema\":\"registry.evidence-request-batch/v1\",\"type\":\"EvidenceRequestBatchResponse\",\"items\":[{\"result\":\"evidence\",\"evidence\":[\"a\",\"b\",\"c\"]},{\"result\":\"evidence-not-available\"}],\"futureBatchMember\":{\"version\":2}}"
+    },
+    {
+      "target": "holderBatch",
+      "name": "positional holder batch",
+      "body": "[\"registry.sd-jwt-vc-batch-envelope/v1\",\"SdJwtVcBatchEnvelope\",[\"credential-for-key-0\",\"credential-for-key-1\"]]"
+    },
+    {
+      "target": "jwks",
+      "name": "positional published JWKS",
+      "body": "[[]]"
+    },
+    {
+      "target": "jwks",
+      "name": "non-object published JWK",
+      "body": "{\"keys\":[[]]}"
+    },
+    {
+      "target": "definitions",
+      "name": "null subjectBindingMode",
+      "body": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[{\"handle\":\"status\",\"requirement\":\"urn:example:status\",\"configurationRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"kind\":\"criterion\",\"evidenceType\":\"urn:example:type\",\"purpose\":\"fixture-routing\",\"responseFormats\":[\"signed-jws\"],\"referenceFrameworks\":[\"urn:example:framework\"],\"subjects\":[{\"role\":\"subject\",\"cardinality\":\"one\",\"selector\":{\"profile\":\"fixture-reference\",\"valueOrigin\":\"request\",\"fields\":[{\"type\":\"date\",\"name\":\"reference\"}]}}],\"concepts\":[{\"handle\":\"status\",\"concept\":\"urn:example:concept:status\",\"required\":true,\"form\":{\"type\":\"boolean\"}}],\"subjectBindingMode\":null}],\"maximumHolderBoundBatchSize\":1}"
+    },
+    {
+      "target": "definitions",
+      "name": "null channel",
+      "body": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[{\"handle\":\"status\",\"requirement\":\"urn:example:status\",\"configurationRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"kind\":\"criterion\",\"evidenceType\":\"urn:example:type\",\"purpose\":\"fixture-routing\",\"responseFormats\":[\"signed-jws\"],\"referenceFrameworks\":[\"urn:example:framework\"],\"subjects\":[{\"role\":\"subject\",\"cardinality\":\"one\",\"selector\":{\"profile\":\"fixture-reference\",\"valueOrigin\":\"request\",\"fields\":[{\"type\":\"date\",\"name\":\"reference\"}]}}],\"concepts\":[{\"handle\":\"status\",\"concept\":\"urn:example:concept:status\",\"required\":true,\"form\":{\"type\":\"boolean\"}}],\"channel\":null}],\"maximumHolderBoundBatchSize\":1}"
+    }
+  ],
+  "definitionsWithoutModes": "{\"schema\":\"registry.evidence-definitions/v1\",\"assuranceProfile\":\"local\",\"audience\":\"urn:example:client:audience:relying-party\",\"issuedBy\":\"urn:example:client:issuer\",\"providedBy\":\"urn:example:client:provider\",\"definitions\":[{\"handle\":\"status\",\"requirement\":\"urn:example:status\",\"configurationRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"kind\":\"criterion\",\"evidenceType\":\"urn:example:type\",\"purpose\":\"fixture-routing\",\"responseFormats\":[\"signed-jws\"],\"referenceFrameworks\":[\"urn:example:framework\"],\"subjects\":[{\"role\":\"subject\",\"cardinality\":\"one\",\"selector\":{\"profile\":\"fixture-reference\",\"valueOrigin\":\"request\",\"fields\":[{\"type\":\"date\",\"name\":\"reference\"}]}}],\"concepts\":[{\"handle\":\"status\",\"concept\":\"urn:example:concept:status\",\"required\":true,\"form\":{\"type\":\"boolean\"}}]}],\"maximumHolderBoundBatchSize\":1}"
+}

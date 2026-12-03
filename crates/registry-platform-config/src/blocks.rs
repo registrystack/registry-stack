@@ -368,8 +368,33 @@ impl StrictSecretProvidersConfig {
 /// it is never repeated: the member path and a fixed reason are named. The
 /// resolved bytes and opened path never appear either. The reference parameter
 /// stays so a caller keeps one call shape; it is not read.
+///
+/// For a refused file or public document the sentence ends with the error's
+/// fix, because a runtime refusal carries no separate fix field. A caller that
+/// reports [`SecretError::suggested_action`] beside the message uses
+/// [`describe_secret_reason`] instead.
 #[must_use]
 pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretError) -> String {
+    let reason = describe_secret_reason(field, error);
+    match error {
+        SecretError::UnsafeFile(_)
+        | SecretError::UnsafePublicDocument(_)
+        | SecretError::PrivateKeyInPublicDocument => {
+            format!("{reason}. {}", error.suggested_action())
+        }
+        SecretError::InvalidReference
+        | SecretError::ProviderDisabled
+        | SecretError::InvalidProviderConfiguration
+        | SecretError::Unavailable
+        | SecretError::Read
+        | SecretError::InvalidValue => reason,
+    }
+}
+
+/// [`describe_secret_failure`] without the fix, for a diagnostic that reports
+/// [`SecretError::suggested_action`] in its own field.
+#[must_use]
+pub fn describe_secret_reason(field: &str, error: &SecretError) -> String {
     let reason = match error {
         SecretError::InvalidReference => {
             "it is not an exact secret:env/NAME or secret:file/name reference".to_owned()
@@ -381,26 +406,13 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
         SecretError::Unavailable => {
             "no readable secret of that name exists under the configured provider".to_owned()
         }
-        SecretError::UnsafeFile(check) => format!(
-            "{} ({}). {}",
-            check.message(),
-            check.code(),
-            check.suggested_action()
-        ),
-        SecretError::UnsafePublicDocument(check) => format!(
-            "{} ({}). {}",
-            check.public_message(),
-            check.code(),
-            check.public_suggested_action()
-        ),
-        SecretError::PrivateKeyInPublicDocument => format!(
-            "the public document holds a PEM private key block. {}",
-            error.suggested_action()
-        ),
-        SecretError::PublicDocumentNotText => format!(
-            "the public document is not UTF-8 text. {}",
-            error.suggested_action()
-        ),
+        SecretError::UnsafeFile(check) => format!("{} ({})", check.message(), check.code()),
+        SecretError::UnsafePublicDocument(check) => {
+            format!("{} ({})", check.public_message(), check.code())
+        }
+        SecretError::PrivateKeyInPublicDocument => {
+            "the public document holds a PEM private key block".to_owned()
+        }
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
             "the secret value must be non-empty text of at most {MAX_SECRET_BYTES} bytes \
@@ -461,16 +473,16 @@ impl DatabaseMember {
     }
 
     /// Read the member's reference with the rule the member takes. A CA
-    /// bundle is a public document read as text, so bytes that are not UTF-8
-    /// are [`SecretError::PublicDocumentNotText`]. Its certificates are
-    /// parsed where the connection is configured, not here.
+    /// bundle is a public document; its certificates are read by
+    /// `registry_platform_postgres::pem_roots` where it is used, so the bytes
+    /// are returned as they are.
     pub fn read(
         self,
         resolver: &SecretResolver,
         reference: &str,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => utf8_text(resolver.resolve_public_document(reference)?),
+            Self::CaBundle => resolver.resolve_public_document(reference),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
         }
     }
@@ -482,17 +494,10 @@ impl DatabaseMember {
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => utf8_text(resolver.resolve_public_document_reference(reference)?),
+            Self::CaBundle => resolver.resolve_public_document_reference(reference),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
         }
     }
-}
-
-fn utf8_text(document: ProtectedSecret) -> Result<ProtectedSecret, SecretError> {
-    if std::str::from_utf8(document.expose_secret()).is_err() {
-        return Err(SecretError::PublicDocumentNotText);
-    }
-    Ok(document)
 }
 
 impl fmt::Display for DatabaseMember {
@@ -578,11 +583,87 @@ pub enum DatabaseHost {
     Unix,
 }
 
+/// TLS policy for PostgreSQL connection-string diagnostics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseSslModePolicy {
+    /// Only settings compatible with plaintext are accepted.
+    Plaintext,
+    /// The caller accepts the driver modes without interpreting verify-full.
+    DriverModes,
+    /// A verified TLS connector accepts verify-full in URL form.
+    VerifiedUrl,
+    /// A verified TLS connector received a keyword connection string.
+    VerifiedKeywords,
+}
+
+/// Value-free PostgreSQL connection string refusals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseUrlError {
+    /// The connection string could not be parsed.
+    Invalid,
+    /// The spelling is unsupported by this connection-string form or policy.
+    UnsupportedSslMode(DatabaseSslModePolicy),
+    /// A verify-full URL has another sslmode parameter.
+    DuplicateSslMode,
+    /// The URL requests TLS and the selected transport uses plaintext.
+    SslModeTransportMismatch,
+}
+
+impl DatabaseUrlError {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "platform.database.invalid-url",
+            Self::UnsupportedSslMode(_) => "platform.database.unsupported-sslmode",
+            Self::DuplicateSslMode => "platform.database.duplicate-sslmode",
+            Self::SslModeTransportMismatch => "platform.database.sslmode-transport-mismatch",
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "the PostgreSQL connection URL is invalid",
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedUrl) => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, require, and verify-full"
+            }
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::Plaintext) => {
+                "unsupported PostgreSQL sslmode; accepted values for plaintext are disable and prefer"
+            }
+            Self::UnsupportedSslMode(_) => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, and require"
+            }
+            Self::DuplicateSslMode => "the PostgreSQL URL must specify sslmode only once",
+            Self::SslModeTransportMismatch => "the PostgreSQL sslmode disagrees with the plaintext transport",
+        }
+    }
+
+    #[must_use]
+    pub const fn suggested_action(self) -> &'static str {
+        match self {
+            Self::Invalid => "Supply a valid PostgreSQL connection URL.",
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedUrl) => {
+                "Set sslmode to verify-full or require. Verified TLS checks the server certificate and hostname."
+            }
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedKeywords) => {
+                "Write the connection as a postgresql:// URL to use verify-full."
+            }
+            Self::UnsupportedSslMode(_) => "Use a supported sslmode or omit it.",
+            Self::DuplicateSslMode => "Keep only one sslmode query parameter.",
+            Self::SslModeTransportMismatch => {
+                "Set the transport to verified-tls, or remove sslmode from the connection URL to use the configured plaintext transport."
+            }
+        }
+    }
+}
+
 /// Why a database transport was refused. No variant repeats a configured
 /// value, except that `BracketedHost` names the IP address literal it
 /// refuses: never a name, a port or a credential.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DatabaseTransportError {
+    /// The runtime or migration connection string was refused.
+    Url(DatabaseUrlError, Option<DatabaseMember>),
     /// A host is not one the plaintext transport permits.
     HostMismatch(DatabaseTransport),
     /// The transport is development-only and the caller holds no witness.
@@ -599,10 +680,48 @@ pub enum DatabaseTransportError {
 }
 
 impl DatabaseTransportError {
+    /// Attach the configuration member to a URL refusal.
+    #[must_use]
+    pub fn at_url(self, member: DatabaseMember) -> Self {
+        match self {
+            Self::Url(error, _) => Self::Url(error, Some(member)),
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn url_member(self) -> Option<DatabaseMember> {
+        match self {
+            Self::Url(_, member) => member,
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn database_pointer(self) -> &'static str {
+        match self.url_member() {
+            Some(DatabaseMember::RuntimeUrl) => "/database/runtimeUrlRef",
+            Some(DatabaseMember::MigrationUrl) => "/database/migrationUrlRef",
+            Some(DatabaseMember::CaBundle) => "/database/caBundleRef",
+            None => "/database/transport",
+        }
+    }
+
+    #[must_use]
+    pub fn database_field(self) -> &'static str {
+        match self.url_member() {
+            Some(DatabaseMember::RuntimeUrl) => "database.runtimeUrlRef",
+            Some(DatabaseMember::MigrationUrl) => "database.migrationUrlRef",
+            Some(DatabaseMember::CaBundle) => "database.caBundleRef",
+            None => "database.transport",
+        }
+    }
+
     /// The stable code of the refusal (CFG-DIAG-3).
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::Url(error, _) => error.code(),
             Self::HostMismatch(_) => "platform.database.transport-host-mismatch",
             Self::DevelopmentOnly(refused) => refused.setting.code,
             Self::Conflict => "platform.database.transport-conflict",
@@ -615,6 +734,7 @@ impl DatabaseTransportError {
     #[must_use]
     pub const fn suggested_action(&self) -> &'static str {
         match self {
+            Self::Url(error, _) => error.suggested_action(),
             Self::HostMismatch(DatabaseTransport::PrivateNetworkPlaintext) => {
                 "Name a Unix socket, a loopback address, a private-network address or a name that resolves only to such addresses, or write database.transport: verified-tls."
             }
@@ -631,11 +751,12 @@ impl DatabaseTransportError {
             }
         }
     }
-}
 
-impl fmt::Display for DatabaseTransportError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
+    /// The value-free description shared by runtime and CLI diagnostics.
+    #[must_use]
+    pub const fn message(&self) -> &'static str {
+        match self {
+            Self::Url(error, _) => error.message(),
             Self::HostMismatch(_) => {
                 "a database host is not one the configured plaintext transport permits"
             }
@@ -644,14 +765,28 @@ impl fmt::Display for DatabaseTransportError {
             }
             Self::Conflict => "database.transport and database.testOnlyPlaintext are both set",
             Self::TestOnlyPlaintext => "database.testOnlyPlaintext is accepted only by test builds",
-            Self::BracketedHost(address) => {
-                return write!(
-                    formatter,
-                    "the database host [{address}] is written in brackets in a keyword connection string"
-                );
+            Self::BracketedHost(_) => {
+                "the database host is an IP address written in brackets in a keyword connection string"
             }
-        };
-        formatter.write_str(text)
+        }
+    }
+}
+
+impl From<DatabaseUrlError> for DatabaseTransportError {
+    fn from(error: DatabaseUrlError) -> Self {
+        Self::Url(error, None)
+    }
+}
+
+impl fmt::Display for DatabaseTransportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::BracketedHost(address) = self {
+            return write!(
+                formatter,
+                "the database host [{address}] is written in brackets in a keyword connection string"
+            );
+        }
+        formatter.write_str(self.message())
     }
 }
 
@@ -670,6 +805,20 @@ impl DatabaseConfig {
             return Err(DatabaseTransportError::TestOnlyPlaintext);
         }
         Ok(())
+    }
+
+    /// The named transport, defaulting to verified TLS, before checking hosts.
+    pub fn declared_transport(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<DatabaseTransport, DatabaseTransportError> {
+        match &self.transport {
+            None => Ok(DatabaseTransport::VerifiedTls),
+            Some(gated) => gated
+                .get(witness)
+                .copied()
+                .map_err(DatabaseTransportError::DevelopmentOnly),
+        }
     }
 
     /// The transport the connection uses, once `hosts` are known, and under a
@@ -739,12 +888,7 @@ pub(crate) fn permitted_transport_with(
     witness: Option<&DevelopmentWitness>,
     resolve: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
 ) -> Result<PermittedTransport, DatabaseTransportError> {
-    let transport = match &config.transport {
-        None => DatabaseTransport::VerifiedTls,
-        Some(gated) => *gated
-            .get(witness)
-            .map_err(DatabaseTransportError::DevelopmentOnly)?,
-    };
+    let transport = config.declared_transport(witness)?;
     check_database_hosts(transport, hosts, resolve)
 }
 

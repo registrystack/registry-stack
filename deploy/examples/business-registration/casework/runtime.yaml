@@ -1,0 +1,28 @@
+apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1
+kind: CaseworkRuntimeConfig
+identity:
+  databaseId: reference-casework
+package:
+  root: /run/casework/package
+listener:
+  bind: 127.0.0.1:8500
+  tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/casework/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:standalone-decision
+        allowedClients: [business-registrar, casework-admin, casework-fixture-requester]
+audit:
+  path: /var/lib/casework/audit.jsonl
+  hashKeyRef: secret:file/audit-key

@@ -150,9 +150,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, or coordinator}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, or registry-session}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -218,8 +218,9 @@ exclude its image, binaries, installers, and client namespace.
 is held out of every release while `DOCUMENTS_FIRST_RELEASE` is `None`.
 `SESSION_FIRST_RELEASE` adds the `registry-session` binary for Linux amd64,
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
-`session` release unit, not an `rstack` component, and has no image or
-installer.
+`session` release unit, not an `rstack` component, and has no installer.
+The Registry Session and Registry Coordinator images join the numbered roster
+from `v0.52.0`.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to
@@ -351,39 +352,33 @@ version stays in the package and every applied run reports it again. GitHub
 documents one route for this limit, a GitHub Support request, so removing
 the version is a decision to file one, not a tooling change.
 
-### Coordinator onboarding
+### Session and Coordinator image onboarding
 
-Coordinator's unified client roster is independent of its runtime image hold.
-`COORDINATOR_CLIENT_FIRST_RELEASE` selects client packaging; it does not prove
-that the binary pair or image has been published. Keep the runtime image hold
-until its own onboarding and advisory checks pass, and use the release manifest
-to identify assets actually shipped.
+The image roster starts with v0.52.0. Use the release manifest to find the
+images and exact digests published for a release.
 
-For a first Coordinator image, complete steps 3 and 4 above for `coordinator`
-and `coordinator-candidate`. The final package must be public, its candidate
-package private, and repository Actions must have the required package access.
-Only after the private identity exists may `coordinator-candidate` join
-`CANDIDATE_PACKAGES` and its test. Keep `coordinator` in `PUBLIC_PACKAGES`.
-A missing-baseline rehearsal does not relax these ownership prerequisites.
-
-Then use one clean, committed baseline-bootstrap branch with the intended
-Coordinator runtime image roster and the existing `release-rehearsal.yml`
-workflow. Supply `unit=stack`, the intended `version`, an explicit
-`coordinator-baseline-bootstrap-...` request ID, and `advisory_evidence=true`;
-omit `release_id`. This dispatch has no publication permission. The canonical
-Linux evidence job and evidence-only workflow must succeed. The ordinary strict
-rehearsal remains unavailable while
-`release/security/coordinator-advisory-baseline.json` is missing. Do not
-substitute a macOS binary, another service's fingerprint, or an unreviewed
-placeholder baseline.
-
-Review that job's exact source, OCI config and digest, native Syft and Grype
-reports, exported rootfs, and exposure reports for both
-`/usr/local/bin/coordinator` and `/usr/local/bin/coordinatorctl`. Author the
-first baseline and update its existing live-pin tests through the reviewed
-procedure below. Keep advisory acceptance and package visibility decisions
-with the release owner. Once the baseline is reviewed, rerun strict onboarding
-and the read-only rehearsal on that prepared branch before removing the image hold.
+1. Complete the package bootstrap above for `registry-session` and
+   `coordinator`. Make the final packages public, keep the candidate packages
+   private, and grant this repository Actions access to both pairs.
+2. After bootstrap, add the two private identities to `CANDIDATE_PACKAGES`,
+   its tests, and the matching pin in `check-gates-inventory.py`. Both final
+   names are in `PUBLIC_PACKAGES`. Missing-baseline rehearsal still checks these
+   identities.
+3. Dispatch the hosted evidence-only rehearsal from a clean, committed branch
+   with the intended v0.52.0 roster. Use `unit=stack`, `version=0.52.0`, a
+   unique `host-images-baseline-bootstrap-...` request ID, and
+   `advisory_evidence=true`. Omit `release_id`. This run has no publication
+   permission. Do not substitute a macOS binary, another service's
+   fingerprint, or an unreviewed placeholder baseline.
+4. Review the exact source, OCI config and digest, Syft and Grype reports,
+   exported rootfs and exposure evidence for both images. Review the
+   `registry-session`, `coordinator` and `coordinatorctl` executables. Author
+   the two v4 baselines from that evidence and review any exception separately.
+   Keep advisory acceptance and package visibility decisions with the release
+   owner.
+5. Run strict onboarding and the read-only rehearsal. The normal candidate
+   builds each image once and binds its digest and security evidence. Promote
+   those exact digests and run `verify-public`.
 
 ### Mirror the pinned BuildKit image
 
@@ -451,7 +446,7 @@ browser and edge package is `@registrystack/client`. Their product namespaces ca
 version-selected APIs: `discovery`, `evidence`, and `breg` from v0.26.1,
 `casework` from v0.30.0, `messaging` from v0.38.0, and `scheduling` from
 v0.40.0. The client roster selects `coordinator` from v0.44.0; this is
-independent of the Coordinator runtime image hold and is not proof of
+independent of the Coordinator runtime image and is not proof of
 publication. Check that version's actual release manifest and package assets. Releases through
 v0.38.0 also carry a `relay` namespace; v0.39.0 removes it. The
 product-specific native bindings are build inputs, not additional public
@@ -1197,6 +1192,56 @@ workflow then:
 - Runs the release payload checks.
 - Seals a candidate manifest and bundle that remain promotable for seven days.
 - Attests the manifest and bundle after re-verifying their bytes.
+- For Stack candidates that ship the Session image, runs the
+  business-registration Compose host in separate BReg and Casework jobs with
+  read-only permissions. Both use the same candidate attempt's attested BReg
+  and Session image digests, and the Casework profile also uses its Casework
+  image digest. The candidate Session CLI generates and checks the gateway.
+  The browser build uses the sealed web client tarball and BReg serves the
+  package sealed from a separate production-posture schema test. The Casework
+  browser checks that the same reviewer reads both products with one Session
+  sign-in, verifies the two role refusals, and checks for browser Authorization
+  headers. Each job retains its checked receipt for two days. Promotion
+  requires a successful candidate workflow run.
+
+### Replay the candidate reference host locally
+
+Use a clean checkout at the protected candidate source, the compact artifact
+from the exact successful run attempt, and an authenticated GitHub CLI with
+read access to its attestations. On a disposable Linux amd64 Docker host with
+Node.js 24 and noninteractive sudo, choose a new absolute staging directory.
+The host needs the Compose v2 plugin, Chromium's system libraries and unused
+loopback ports 8443 and 9443. Set `PROFILE` to `breg` or `casework`. To replay
+both, run one profile at a time with a fresh stage and receipt path for each.
+
+```sh
+python3 release/scripts/candidate_host_inputs.py verify \
+  --profile "$PROFILE" \
+  --source-sha "$CANDIDATE_SOURCE" --version "$CANDIDATE_VERSION" \
+  --release-id "$CANDIDATE_RELEASE_ID" --run-id "$CANDIDATE_RUN_ID" \
+  --run-attempt "$CANDIDATE_RUN_ATTEMPT" \
+  --manifest "$ARTIFACT/release-candidate-manifest.json" \
+  --bundle "$ARTIFACT/registry-stack-v${CANDIDATE_VERSION}-candidate.tar.gz" \
+  --output "$STAGE"
+```
+
+With read access to the private candidate packages, pull the exact
+references from `jq -er '.images[]' "$STAGE/inputs.json"` for
+`linux/amd64`. Then run the staged driver with no GitHub credentials in its
+environment.
+
+```sh
+bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
+  "$STAGE" "$RECEIPT"
+```
+
+Use a new absolute receipt path. The driver checks the local image digests and
+OCI source labels, runs the production-posture reference host with synthetic
+users and verifies the browser result. It writes the receipt only after
+teardown succeeds. The receipt binds the candidate, preview bundle, checked
+BReg package and gateway configuration to the selected profile's browser
+result. The Casework receipt also binds the Casework image and both Casework
+executables to the same manifest and candidate attempt.
 
 ### Renew an image advisory fingerprint
 

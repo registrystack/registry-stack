@@ -1,0 +1,24 @@
+# Used with deploy/examples/business-registration/compose.yaml.
+services:
+  session:
+    image: ${CANDIDATE_SESSION_IMAGE:?Set the verified Session candidate image reference}
+  breg:
+    image: ${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}
+    entrypoint: [/usr/local/bin/breg]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  breg-admin:
+    image: ${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}
+    entrypoint: [/usr/local/bin/bregctl]
+    volumes: !override
+      - ${CANDIDATE_BREG_ADMIN_DIR:?Set the BReg admin input directory}:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  application:
+    build: !reset null
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    entrypoint: [node, /app/host.mjs]
+    volumes:
+      - ${REFERENCE_HOST:?Set the staged reference host directory}:/app:ro

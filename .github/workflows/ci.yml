@@ -47,6 +47,7 @@ env:
     bregctl_wasm_in_rust
     casework_postgres
     scheduling_postgres
+    scheduling_managed_journey
     evidence_doctor
     evidence_contracts
     evidence_assurance
@@ -77,6 +78,8 @@ env:
     breg_evidence_composition
     acceptance_journeys
     identifiers
+    ci_binaries
+    reference_host_smoke
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -111,6 +114,7 @@ jobs:
       platform_coverage: ${{ steps.filter.outputs.platform_coverage }}
       platform_hygiene: ${{ steps.filter.outputs.platform_hygiene }}
       deployment: ${{ steps.filter.outputs.deployment }}
+      reference_host_smoke: ${{ steps.filter.outputs.reference_host_smoke }}
       config_conformance: ${{ steps.filter.outputs.config_conformance }}
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
@@ -119,6 +123,7 @@ jobs:
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
       scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
+      scheduling_managed_journey: ${{ steps.filter.outputs.scheduling_managed_journey }}
       evidence_doctor: ${{ steps.filter.outputs.evidence_doctor }}
       evidence_contracts: ${{ steps.filter.outputs.evidence_contracts }}
       evidence_assurance: ${{ steps.filter.outputs.evidence_assurance }}
@@ -149,6 +154,7 @@ jobs:
       breg_evidence_composition: ${{ steps.filter.outputs.breg_evidence_composition }}
       acceptance_journeys: ${{ steps.filter.outputs.acceptance_journeys }}
       identifiers: ${{ steps.filter.outputs.identifiers }}
+      ci_binaries: ${{ steps.filter.outputs.ci_binaries }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -316,6 +322,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
 
       - name: Test deployment contracts
         shell: bash
@@ -676,6 +687,12 @@ jobs:
 
       - name: Keep rstack a plain bootstrap launcher
         run: python3 products/platform/scripts/check-rstack-dependencies.py
+
+      - name: Test the Session dependency boundary check
+        run: python3 -m unittest products/platform/scripts/test_check_session_dependencies.py
+
+      - name: Enforce the Session dependency boundary
+        run: python3 products/platform/scripts/check-session-dependencies.py
 
   platform-fuzz:
     name: Platform fuzz smoke (${{ matrix.group }})
@@ -1528,6 +1545,9 @@ jobs:
       - name: Self-test the Messaging vendor-neutrality gate
         run: products/messaging/scripts/test-check-vendor-neutrality.sh
 
+      - name: Self-test the Messaging role-assignment check
+        run: products/messaging/scripts/test-check-role-assignment.sh
+
       - name: Enforce Messaging vendor neutrality
         run: products/messaging/scripts/check-vendor-neutrality.sh
 
@@ -1574,6 +1594,10 @@ jobs:
         env:
           MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
         run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh
+      - name: Verify the native Messaging role assignment that rstack dev check reads
+        env:
+          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
+        run: products/messaging/scripts/check-role-assignment.sh
       - name: Verify migrations, readiness, and the served runtime
         env:
           MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
@@ -2757,6 +2781,9 @@ jobs:
       - name: Test release image build command
         run: python3 -m unittest release/scripts/test_build_release_image.py
 
+      - name: Test candidate reference host inputs and workflow
+        run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_candidate_host_smoke.py
+
       - name: Test release candidate manifest and promotion verifier
         run: python3 -m unittest release/scripts/test_release_candidate.py
 
@@ -3830,6 +3857,25 @@ jobs:
           --expected products/platform/journeys/expected-failures-thunderid.yaml --strict
           --out "${RUNNER_TEMP}/journeys/own-provider-thunderid"
 
+      # The managed Scheduling task-authority journey reuses this leg's image
+      # pull and binary builds: a strict ThunderID run whose rstack dev
+      # Scheduling runtime is bound to one live Casework task authority. The
+      # product script fails unless the run proves all four outcomes and
+      # leaves no container behind.
+      - name: Install uv for the managed Scheduling journey
+        if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.scheduling_managed_journey == 'true'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+
+      - name: Run the managed Scheduling task-authority journey
+        if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.scheduling_managed_journey == 'true'
+        run: >-
+          uv run --no-project --with PyYAML==6.0.2
+          products/scheduling/scripts/run_managed_task_authority_journey.py
+          --bin-dir "${GITHUB_WORKSPACE}/target/debug"
+          --out "${RUNNER_TEMP}/journeys/scheduling-managed"
+
       - name: Run the rstack dev journey
         if: matrix.leg == 'rstack-dev'
         run: >-
@@ -4351,6 +4397,11 @@ jobs:
           cargo build --locked --bins --features registry-breg/runtime
           -p registry-rstack -p registry-breg -p registry-bregctl
           -p registry-casework -p registry-caseworkctl -p registry-coordinator
+          -p registry-session
+
+      - name: Check service preview browser route parity
+        if: needs.changes.outputs.service_previews == 'true'
+        run: node --test clients/typescript/preview/tests/route-parity.mjs
 
       - name: Install Chromium for previews
         if: needs.changes.outputs.service_previews == 'true'
@@ -4433,6 +4484,121 @@ jobs:
         working-directory: clients/typescript
         run: npm run test:live -- --require-deno
 
+  ci-binaries:
+    name: Shared CI-profile binaries
+    needs: changes
+    if: needs.changes.outputs.ci_binaries == 'true'
+    runs-on: ubuntu-24.04
+    # Builds once the binaries several jobs run, and publishes them as one
+    # artifact, so each consumer downloads instead of compiling. The CI
+    # profile keeps the build short; release-profile binaries are proven by
+    # the nightly release workflow.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci --bins --features registry-breg/runtime \
+            -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
+            -p registry-casework -p registry-caseworkctl
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          for binary in rstack registry-session breg bregctl casework caseworkctl; do
+            install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
+          done
+          # A tar keeps the executable bits an artifact upload would drop.
+          tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .
+
+      - name: Upload the shared CI-profile binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  reference-host-smoke:
+    name: Reference host smoke (${{ matrix.profile }})
+    needs: [changes, ci-binaries]
+    if: needs.changes.outputs.reference_host_smoke == 'true'
+    runs-on: ubuntu-24.04
+    # Both profiles run the binaries the ci-binaries job built once, so
+    # neither compiles. Release-profile binaries are proven by the release
+    # workflows.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [breg, casework]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Download the shared CI-profile binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
+
+      - name: Build the preview client and install Chromium
+        run: |
+          set -euo pipefail
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
+          npm --prefix "$client" run build
+          node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+      - name: Run the reference host and verify its browser receipt
+        timeout-minutes: 15
+        env:
+          REFERENCE_PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
+            node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs"
+          REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
+            node --test "$recipe/tests/build-host-client.test.mjs"
+          bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
+            "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Upload the checked browser receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-host-${{ matrix.profile }}-receipt
+          path: ${{ runner.temp }}/reference-host-receipt.json
+          if-no-files-found: error
+
   ci-result:
     name: CI result
     if: always()
@@ -4487,6 +4653,8 @@ jobs:
       - typescript-live
       - release-linux-node-clients
       - deployment
+      - reference-host-smoke
+      - ci-binaries
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -4538,6 +4706,8 @@ jobs:
               "acceptance-journeys": "acceptance_journeys",
               "adapter-openbao": "adapter_openbao",
               "deployment": "deployment",
+              "reference-host-smoke": "reference_host_smoke",
+              "ci-binaries": "ci_binaries",
           }
           selection = jobs["changes"].get("outputs", {})
           for name, output in selected_by.items():

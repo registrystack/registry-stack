@@ -77,20 +77,26 @@ services:
 
   session:
     <<: *native
+    # The Session service holds people's tokens, so it runs only the image digest
+    # recorded in the verified release manifest, never a tag resolved at pull time.
+    image: ghcr.io/registrystack/registry-session@${REFERENCE_SESSION_DIGEST:?Set REFERENCE_SESSION_DIGEST to the registry-session image digest (sha256:...) in the verified release manifest}
     network_mode: service:edge
-    entrypoint: [/opt/native/registry-session]
+    working_dir: /
     command: [--runtime-config, /run/reference/session.yaml, --posture, production]
     environment:
       SSL_CERT_FILE: /run/trust/https-ca.pem
     volumes:
       - ./session.yaml:/run/reference/session.yaml:ro
-      - ${REFERENCE_ARTIFACTS}/registry-session:/opt/native/registry-session:ro
       - ${REFERENCE_CONFIG}/session/secrets:/run/session-secrets:ro
       - ${REFERENCE_CONFIG}/session/audit:/var/lib/session
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
 
   application:
-    build: .
+    build:
+      context: .
+      # The register-business client the recipe step generated, never the function bundle.
+      additional_contexts:
+        host-client: ${REFERENCE_HOST_CLIENT:?Set REFERENCE_HOST_CLIENT}
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     network_mode: service:upstreams
     read_only: true

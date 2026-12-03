@@ -765,6 +765,22 @@ driver_files() {
 		journey_reached t1
 		journey_edit_file "$dir/alpha.yaml" 'cd: 2' 'cd: 20' --concepts issuer
 		;;
+	decisions)
+		printf '%s\n' '# starter guidance' 'audience: old' 'scopeClaim: scope' >"$dir/alpha.yaml"
+		journey_count documentation-words 40
+		journey_step start --typed '' -- printf 'generated fixture'
+		journey_edit_file "$dir/alpha.yaml" \
+			$'# starter guidance\naudience: old\nscopeClaim: scope' \
+			$'# starter guidance\naudience: chosen\nscopeClaim: scope' --concepts audience
+		journey_edit_file "$dir/alpha.yaml" 'scopeClaim: scope' 'scopeClaim: scope'
+		journey_reached t1
+		journey_write_file "$dir/alpha.yaml" --append < <(printf 'hook: sink\n')
+		;;
+	recipe)
+		journey_read_recipe rstack-dev rstack-dev breg
+		journey_reached t1
+		journey_read_recipe breg-keep
+		;;
 	outside)
 		journey_write_file "$JOURNEY_OUT/alpha.yaml" </dev/null
 		;;
@@ -777,7 +793,9 @@ driver_files() {
 	journey_pass call
 	journey_pass stop
 	journey_reached t2
-	journey_count errors-that-say-what-to-change 2
+	journey_diagnostic wrong-audience verified
+	journey_diagnostic missing-scope verified
+	journey_diagnostic missing-scope verified
 	journey_count identity-provider-changes
 	journey_cell_end
 }
@@ -813,8 +831,13 @@ driver_replay() {
 		done <<<"$steps"
 		if [[ "$kind" == pass && ${REPLAY_COUNTERS:-0} != 0 ]]; then
 			journey_reached t1
-			journey_reached t2
-			journey_count errors-that-say-what-to-change "$((REPLAY_COUNTERS == 1 ? 3 : 0))"
+			if [[ "$product" == breg ]]; then
+				journey_reached t2
+			elif [[ "$product" == casework ]]; then
+				journey_diagnostic missing-scope unverified
+				journey_diagnostic missing-scope verified
+				journey_diagnostic missing-scope unverified
+			fi
 		fi
 		journey_cell_end
 	done
@@ -1304,6 +1327,8 @@ concepts:
     meaning: The file a product reads when it starts.
   - id: issuer
     meaning: The identity provider that signs the tokens a product accepts.
+  - id: audience
+    meaning: The resource the reader chooses for a token.
 YAML
 	cat >"$dir/first-hour-pass-rule.yaml" <<'YAML'
 # lib.sh reads only readerTimeModel; the flow mapping below is outside the
@@ -2012,10 +2037,32 @@ case_files() {
 	check_equal "both concepts are counted" 'runtime-file issuer' "$(json '.total.concepts | join(" ")' "$cell")"
 	check_equal "t1 snapshots the lines written by then" 3 "$(json '.passRule."lines-written-to-t1"' "$cell")"
 	check_equal "and the concepts met by then" 1 "$(json '.passRule."concepts-met-to-t1"' "$cell")"
-	check_equal "journey_count adds to the errors that say what to change" 2 "$(json '.passRule."errors-that-say-what-to-change"' "$cell")"
+	check_equal "counter 10 counts each verified live control only once" 2 "$(json '.passRule."errors-that-say-what-to-change"' "$cell")"
 	check_equal "and to the identity-provider changes" 1 "$(json '.passRule."identity-provider-changes"' "$cell")"
 	check_equal "the reader time to t1 follows the model (18/200 + 3*30/60 + 1*60/60)" 2.59 "$(json '.passRule."reader-time-to-t1-modelled"' "$cell")"
 	check_equal "the reader time to t2 follows the model (24/200 + 4*30/60 + 2*60/60)" 4.12 "$(json '.passRule."reader-time-to-t2-modelled"' "$cell")"
+
+	begin_case reader-decisions
+	drive 0 SCENARIO=files FILES_MODE=decisions -- --product alpha
+	cell="$out/alpha/cell.json"
+	check_equal "an automated step records output without charging a command" 0 "$(json '.toT1.steps' "$cell")"
+	check_equal "unchanged starter lines are free and the changed line counts" 1 "$(json '.toT1.linesWritten' "$cell")"
+	check_equal "only the newly authored line contributes typing" 17 "$(json '.toT1.charactersTyped' "$cell")"
+	check_equal "the audience choice counts" audience "$(json '.total.concepts | join(" ")' "$cell")"
+	check_equal "reading still contributes to the reader model" 1.79 "$(json '.passRule."reader-time-to-t1-modelled"' "$cell")"
+
+	check_equal "an adopter-authored append adds only the new line" 2 "$(json '.total.linesWritten' "$cell")"
+	check_equal "append stays in the already touched file" 1 "$(json '.total.filesTouched' "$cell")"
+	check_equal "new and existing text both remain in the file" \
+		$'# starter guidance\naudience: chosen\nscopeClaim: scope\nhook: sink' "$(contents "$out/work/alpha/alpha.yaml")"
+
+	begin_case recipe-reading
+	drive 0 SCENARIO=files FILES_MODE=recipe -- --product alpha
+	cell="$out/alpha/cell.json"
+	check_equal "read sections are recorded once at the measured endpoint" 'rstack-dev breg' "$(json '.toT1.readingSections | join(" ")' "$cell")"
+	check_equal "the next endpoint adds only its own reading" 'rstack-dev breg breg-keep' "$(json '.toT2.readingSections | join(" ")' "$cell")"
+	check "maintained prose contributes measured input" test "$(json '.toT1.documentationWords' "$cell")" -gt 0
+	check "T2 reading adds words beyond T1" test "$(json '.toT2.documentationWords' "$cell")" -gt "$(json '.toT1.documentationWords' "$cell")"
 
 	begin_case file-refusals
 	drive 3 SCENARIO=files FILES_MODE=outside -- --product alpha
@@ -2058,15 +2105,21 @@ case_real_tables() {
 	begin_case real-table-missing-first-hour-measurements
 	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
 	check_equal "every functional cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
-	check "the log reports the first-hour verdict" has "breg first-hour comparison: NOT MET" "$last_err"
-	check_equal "the projected verdict is visible" "NOT MET" "$(json .verdict "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "absent planted-error measurement is missing" missing "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "missing T2 is reported" missing "$(json '.counters["reader-time-to-t2-modelled"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check "the log reports the separate verdicts" has "breg first-hour effort: UNAVAILABLE, diagnostics: MET, machine time: UNAVAILABLE" "$last_err"
+	check_equal "missing measured T2 with a maintained recipe is reported" missing "$(json '.counters["reader-time-to-t2-modelled"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check_equal "the summary carries the sanitized measurements and verdicts unchanged" true \
+		"$(jq -e --slurpfile receipt "$out/public-cell-receipts/breg/cell.json" '.cells[] | select(.product == "breg") | .firstHour == $receipt[0]' "$out/summary.json")"
+	check_equal "Discovery public index has an inapplicable T2" inapplicable-public-index \
+		"$(json '.cells[] | select(.product == "discovery") | .firstHour.t2Recipe' "$out/summary.json")"
 
-	begin_case real-table-outside-first-hour-threshold
-	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay REPLAY_COUNTERS=2 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
-	check_equal "measured zero is below the required minimum" outside-threshold "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "measured zero remains visible" 0 "$(json '.counters["errors-that-say-what-to-change"].actual' "$out/public-cell-receipts/breg/cell.json")"
+	begin_case real-table-first-hour-diagnostic-deduplication
+	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay REPLAY_COUNTERS=1 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
+	check_equal "verified live evidence survives repeated observations of the same control" 1 \
+		"$(json '.passRule["errors-that-say-what-to-change"]' "$out/casework/cell.json")"
+	check_equal "the public receipt credits the control once, with both sources" 2 \
+		"$(json '.diagnosticEvidence.credits["missing-scope"] | length' "$out/public-cell-receipts/casework/cell.json")"
+	check_equal "counter 10 is the number of distinct verified controls" 3 \
+		"$(json '.counters["errors-that-say-what-to-change"].actual' "$out/public-cell-receipts/casework/cell.json")"
 }
 
 cleanup_work() {

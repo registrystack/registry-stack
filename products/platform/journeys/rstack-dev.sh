@@ -436,8 +436,7 @@ write_keep() {
 		path=/v1/messages
 		body=$CALL_BODY
 		field='.id'
-		options+=(--expect-status 202
-			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json '$body' $url$path")
+		options+=(--expect-status 202)
 		;;
 	scheduling)
 		local config
@@ -462,11 +461,17 @@ write_keep() {
 
 	esac
 	local saved_id
-	printf '%s\n' "$body" | journey_write_file "$work/keep-body.json"
-	local step=keep write_path=$path
+	case "$product" in
+	coordinator | messaging) printf '%s\n' "$body" >"$work/keep-body.json" ;;
+	*) journey_write_file "$work/keep-body.json" <<<"$body" ;;
+	esac
+	local step=keep write_path=$path reader_url
 	[[ "$product" != breg ]] || step=hook
 	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
-	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
+	printf -v reader_url '%q' "$url$write_path"
+	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id \
+		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $reader_url" \
+		"$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
 	breg | coordinator | messaging) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
@@ -504,8 +509,10 @@ run_url() {
 # registered as a secret and is never written to a saved file.
 issue_token() {
 	local step=$1 run=$2 person=$3 variable=$4 status=0 header_file line
-	journey_step "$step" --concepts test-person,header-file,short-lived-token \
-		--typed "rstack dev token $run --as $person" -- rstack_dev token "$run" --as "$person" || status=$?
+	local -a reader_options=(--concepts "test-person,header-file,short-lived-token"
+		--typed "rstack dev token $run --as $person")
+	if [[ "${5:-}" == control ]]; then reader_options=(--typed ''); fi
+	journey_step "$step" "${reader_options[@]}" -- rstack_dev token "$run" --as "$person" || status=$?
 	[[ $status -eq 0 ]] || return "$status"
 	header_file=$(jq -er '.credentials[0].header_file' "$JOURNEY_STEP_STDOUT") ||
 		journey_harness_failure "the token report names no header file; see $JOURNEY_STEP_STDOUT"
@@ -515,32 +522,47 @@ issue_token() {
 	journey_secret_register "token-$variable" "$variable"
 }
 
-# Scope fixtures share an inert scope so both signed tokens remain access
-# tokens. Their only authorization difference is the required staff scope.
+# Reuse the generated staff identity. Current plans narrow its derived scopes
+# with a token fixture. Released plans with direct grants use a shared inert scope.
 prepare_casework_scope_probe() {
 	perl -0pi -e '
+		if ($runtime) {
+			if ($role_based) {
+				my $scope = qr/^(  staff:\n(?:^ {4}[^\n]*\n)*?    requiredScopes: \[)casework:staff\]$/m;
+				s/$scope/${1}casework:staff, casework:diagnostic-control]/ or die "expected generated Casework staff scopes\n";
+			}
+			next;
+		}
+		$runtime = 1;
 		my $entry = qr/^  staff:\n((?:^ {4}[^\n]*\n)+)/m;
 		!/^  staff-missing-scope:/m && /$entry/ or die "expected a generated staff plan entry\n";
 		my $staff = $1;
 		my $control = $staff;
 		my $required = "        - casework:staff\n";
 		my $shared = "        - casework:diagnostic-control\n";
-		$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
-		$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		$role_based = ($staff =~ /^    roles:/m);
+		if ($role_based) {
+			$control .= "    tokenFixtures:\n      casework:\n        scopes: [casework:diagnostic-control]\n";
+		} else {
+			$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
+			$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		}
 		s/$entry/  staff:\n$staff  staff-missing-scope:\n$control/;
-	' "$1"
+	' "$@"
 }
 
 record_casework_scope_probe() {
 	# shellcheck disable=SC2034 # issue_token and --bearer use control by name.
 	local run=$1 url=$2 path=$3 work=$4 control='' trace
-	issue_token call "$run" staff-missing-scope control ||
+	issue_token call "$run" staff-missing-scope control control ||
 		journey_harness_failure "cannot issue the Casework missing-scope control"
-	journey_http call --expect-status 403 --bearer control GET "$url$path" ||
+	journey_http call --typed '' --expect-status 403 --bearer control GET "$url$path" ||
 		journey_harness_failure "Casework did not refuse the missing-scope control with HTTP 403"
-	journey_count errors-that-say-what-to-change 0
 	trace=$(jq -er 'select(.code == "profile.not-authorized" and .failedCheck == "scope")
-		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
+		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || {
+		journey_diagnostic missing-scope unverified
+		return 0
+	}
 	# shellcheck disable=SC2016 # jq binds $trace.
 	if journey_poll 5 -- jq -Rse --arg trace "$trace" '
 		first(split("\n")[] | fromjson? | .fields |
@@ -548,7 +570,9 @@ record_casework_scope_probe() {
 				and .scope_claim == "scope" and .required_scope == "casework:staff") |
 			{trace_id, failed_check, scope_claim, required_scope})' \
 		"$STATE_DIR/$run/logs/casework-runtime.log" >"$work/casework-scope-diagnostic.json"; then
-		journey_count errors-that-say-what-to-change
+		journey_diagnostic missing-scope verified
+	else
+		journey_diagnostic missing-scope unverified
 	fi
 }
 
@@ -574,6 +598,7 @@ walk_product() {
 		journey_cell_end
 		return 0
 	fi
+	journey_read_recipe rstack-dev "$product"
 	journey_workdir "$product" work
 	project=$work/project
 
@@ -620,7 +645,7 @@ walk_product() {
 			perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
 		fi
 		if [[ "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
-			prepare_casework_scope_probe "$project/dev.yaml" ||
+			prepare_casework_scope_probe "$project/dev.yaml" "$project/casework.yaml" ||
 				journey_harness_failure "cannot prepare the Casework missing-scope control"
 		fi
 		;;
@@ -689,7 +714,7 @@ walk_product() {
 		printf '%s\n' "$CALL_BODY" >"$work/call-body.json"
 		call_options+=(--expect-status 200 --header 'Content-Type: application/json' --header 'Idempotency-Key: send-a-reminder-sms'
 			--data-file "$work/call-body.json" --capture '.id | strings | select(length > 0)' message_id --concepts idempotency-key
-			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:send-a-reminder-sms' --json '$CALL_BODY' $url$CALL_PATH")
+			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:send-a-reminder-sms' --json @call-body.json $url$CALL_PATH")
 		;;
 	esac
 	journey_http call "${call_options[@]}" "$CALL_METHOD" "$url$CALL_PATH" || status=$?
@@ -711,6 +736,9 @@ walk_product() {
 
 	# The BReg and Documents writes also test retention after restart.
 	case "$product" in
+	breg | coordinator | documents | messaging) journey_read_recipe "$product-keep" ;;
+	esac
+	case "$product" in
 	breg)
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
@@ -720,7 +748,7 @@ walk_product() {
 			sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
 			journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
 				journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
-			journey_http hook GET "$sink" || unexpected_answer hook
+			journey_http hook --typed '' GET "$sink" || unexpected_answer hook
 			breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
 				journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
 		fi
@@ -769,18 +797,21 @@ walk_product() {
 			journey_harness_failure "the keep start of $product did not skip every authored journey"
 		issue_token keep "$RUN" "$KEEP_PERSON" token2
 		local -a keep_options=(--bearer token2)
-		local method=GET
+		local method=GET keep_url
 		if [[ "$product" == casework ]]; then
 			KEEP_PATH+='?accessProfile=requester'
 		fi
+		keep_url="$(run_url "$product")$KEEP_PATH"
 		if [[ "$product" == adapter ]]; then
 			# The sole write route returns its retained response for the
 			# same request and key even with the upstream offline.
 			method=POST
-			keep_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-keep' --data-file "$work/keep-body.json")
+			keep_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-keep'
+				--data-file "$work/keep-body.json"
+				--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $keep_url")
 		fi
 		status=0
-		journey_http keep "${keep_options[@]}" "$method" "$(run_url "$product")$KEEP_PATH" || status=$?
+		journey_http keep "${keep_options[@]}" "$method" "$keep_url" || status=$?
 		if [[ $status -ne 0 ]]; then
 			if [[ "$JOURNEY_HTTP_STATUS" == 404 ]]; then
 				journey_fail keep journey.keep.state-lost
@@ -804,7 +835,7 @@ walk_product() {
 			journey_reached t1
 		fi
 		if [[ -n "$audit" ]]; then
-			journey_step keep -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
+			journey_step keep --typed '' -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
 		fi
 		# These paths have written and read back a record across a restart.
 		# BReg and Documents also delivered an observer hook before the restart.
@@ -913,7 +944,7 @@ check_managed_hook() {
 	local product=$1 sink=$2 expected=$3
 	journey_poll 45 -- signed_hook_received "$sink" "$expected" ||
 		journey_harness_failure "the local $product hook sink did not receive the expected event"
-	journey_http hook GET "$sink" || unexpected_answer hook
+	journey_http hook --typed '' GET "$sink" || unexpected_answer hook
 	signed_hook_matches "$expected" "$JOURNEY_STEP_STDOUT" ||
 		journey_harness_failure "the local $product hook receipt did not contain the expected event"
 }
@@ -931,21 +962,22 @@ documents_ready_hook() {
 	local pdf=$work/retained.pdf reserve=$work/document-reserve.json
 	local digest document='' version='' upload='' ready_event sink
 	managed_hook_url documents sink
-	journey_write_file "$pdf" < <(printf '%%PDF-1.7\n%%%%EOF\n')
+	printf '%%PDF-1.7\n%%%%EOF\n' >"$pdf"
 	digest=$(perl -MDigest::SHA -e 'print "sha256:", Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$pdf") ||
 		journey_harness_failure "cannot digest the synthetic document"
-	journey_write_file "$reserve" < <(
-		jq -cn --arg digest "$digest" --argjson length "$(wc -c <"$pdf")" \
-			'{policyId:"institutional-custody", custodian:{subject:"starter-citizen"},
-			 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}'
-	)
+	jq -cn --arg digest "$digest" --argjson length "$(wc -c <"$pdf")" \
+		'{policyId:"institutional-custody", custodian:{subject:"starter-citizen"},
+		 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}' >"$reserve" ||
+		journey_harness_failure "cannot prepare the document reservation"
 	journey_http hook --expect-status 201 --bearer "$bearer" --header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-document-reservation' --data-file "$reserve" \
+		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json $origin/v1/documents" \
 		--capture .uploadPath upload --capture .document.id document --capture .document.version.id version \
 		POST "$origin/v1/documents" || unexpected_answer hook
 	[[ "$upload" =~ ^/v1/uploads/[0-9a-f-]+/content$ ]] ||
 		journey_harness_failure "the document reservation returned an invalid upload path"
 	journey_http hook --expect-status 200 --bearer "$bearer" --header 'Content-Type: application/pdf' \
+		--typed "curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf $origin$upload" \
 		--data-file "$pdf" PUT "$origin$upload" || unexpected_answer hook
 	ready_event=$(jq -cn --arg document "$document" --arg version "$version" --arg digest "$digest" \
 		'{source:"urn:registrystack:documents:civil-registry-documents", type:"document-version-ready",

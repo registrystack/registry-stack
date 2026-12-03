@@ -1,4 +1,6 @@
-use registry_casework_core::{ReviewValidationError, ReviewValidationReason};
+use registry_casework_core::{
+    ReviewValidationError, ReviewValidationReason, CASEWORK_PROBLEM_TYPE_BASE,
+};
 use registry_casework_core::{
     ABSENCE_COVER_CYCLE_PROBLEM, ABSENCE_INVALID_PERIOD_PROBLEM, ABSENCE_OVERLAP_PROBLEM,
     ABSENCE_SELF_COVER_PROBLEM, ACCESS_PROFILE_AMBIGUOUS_PROBLEM, AUTHENTICATION_REFUSED_PROBLEM,
@@ -35,7 +37,13 @@ pub enum CaseworkProtocolFailure {
     Status,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy)]
+pub(crate) enum ProblemSource {
+    Casework,
+    Review,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CaseworkProblemCode {
     AbsenceCoverCycle,
@@ -245,6 +253,33 @@ impl CaseworkProblemCode {
             SOURCE_BAD_GATEWAY_PROBLEM => Self::SourceBadGateway,
             _ => Self::Unknown(value.to_owned()),
         }
+    }
+
+    pub(crate) fn checked(
+        status: u16,
+        value: &str,
+        type_uri: &str,
+        source: ProblemSource,
+    ) -> Option<Self> {
+        let code = Self::parse(value);
+        let expected_status = code.expected_status();
+        if !(400..600).contains(&status)
+            || expected_status.is_some_and(|expected| expected != status)
+        {
+            return None;
+        }
+        // The shared Review reader validates other providers' identifiers.
+        // Apply the Casework binding to its own namespace and known codes.
+        if (matches!(source, ProblemSource::Casework)
+            || expected_status.is_some()
+            || type_uri.starts_with(CASEWORK_PROBLEM_TYPE_BASE))
+            && (!valid_casework_problem_code(value)
+                || type_uri.strip_prefix(CASEWORK_PROBLEM_TYPE_BASE)
+                    != Some(value.replace('.', "/").as_str()))
+        {
+            return None;
+        }
+        Some(code)
     }
 
     /// The one status Casework answers this code under, or `None` for a code
@@ -468,6 +503,31 @@ impl CaseworkProblemCode {
     }
 }
 
+/// Match the dotted code grammar in the Registry Stack identifier catalogue.
+/// The exact derived type URI is bounded by the fixed prefix and this code.
+fn valid_casework_problem_code(code: &str) -> bool {
+    code.len() <= 128
+        && code.contains('.')
+        && code.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase)
+                && segment.split('-').all(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                })
+        })
+}
+
+impl fmt::Debug for CaseworkProblemCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
 impl fmt::Display for CaseworkProblemCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -477,7 +537,7 @@ impl fmt::Display for CaseworkProblemCode {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum CaseworkClientError {
     #[error(
@@ -495,11 +555,12 @@ pub enum CaseworkClientError {
     Problem {
         status: u16,
         code: CaseworkProblemCode,
+        /// Validated Problem type URI for explicit machine access.
+        problem_type: Option<String>,
         /// Curated human detail for a recognized, exactly validated problem.
         detail: Option<String>,
         trace_id: Option<String>,
-
-        validation: Option<ReviewValidationError>,
+        validation: Option<Box<ReviewValidationError>>,
     },
     #[error("Registry Casework returned an invalid response")]
     Protocol {
@@ -509,6 +570,49 @@ pub enum CaseworkClientError {
     },
 }
 
+impl fmt::Debug for CaseworkClientError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DevelopmentPeer => formatter.write_str("DevelopmentPeer"),
+            Self::Configuration { reason } => formatter
+                .debug_struct("Configuration")
+                .field("reason", reason)
+                .finish(),
+            Self::InvalidRequest { reason } => formatter
+                .debug_struct("InvalidRequest")
+                .field("reason", reason)
+                .finish(),
+            Self::Transport { kind } => formatter
+                .debug_struct("Transport")
+                .field("kind", kind)
+                .finish(),
+            Self::Problem {
+                status,
+                code,
+                detail,
+                trace_id,
+                ..
+            } => formatter
+                .debug_struct("Problem")
+                .field("status", status)
+                .field("code", code)
+                .field("detail", detail)
+                .field("trace_id", trace_id)
+                .finish_non_exhaustive(),
+            Self::Protocol {
+                status,
+                failure,
+                trace_id,
+            } => formatter
+                .debug_struct("Protocol")
+                .field("status", status)
+                .field("failure", failure)
+                .field("trace_id", trace_id)
+                .finish(),
+        }
+    }
+}
+
 impl CaseworkClientError {
     pub(crate) fn configuration(reason: &'static str) -> Self {
         Self::Configuration { reason }
@@ -516,6 +620,23 @@ impl CaseworkClientError {
 
     pub(crate) fn invalid_request(reason: &'static str) -> Self {
         Self::InvalidRequest { reason }
+    }
+
+    pub(crate) fn validated_problem(
+        status: u16,
+        code: CaseworkProblemCode,
+        problem_type: String,
+        trace_id: String,
+        validation: Option<Box<ReviewValidationError>>,
+    ) -> Self {
+        Self::Problem {
+            status,
+            detail: code.expected_text().map(|(_, detail)| detail.to_owned()),
+            code,
+            problem_type: Some(problem_type),
+            trace_id: Some(trace_id),
+            validation,
+        }
     }
 
     /// Classify a mutation failure for exact-key recovery decisions.
@@ -612,6 +733,7 @@ impl CaseworkClientError {
                 trace_id,
             },
             ReviewClientError::Problem { status, problem } => {
+                let problem_type = problem.problem_type().to_owned();
                 let registry_review_client::ReviewProblem {
                     code,
                     title: _,
@@ -619,18 +741,18 @@ impl CaseworkClientError {
                     trace_id,
                     validation,
                 } = *problem;
-                let code = CaseworkProblemCode::parse(code.as_str());
-                let expected_text = code.expected_text();
-                if code
-                    .expected_status()
-                    .is_some_and(|expected| expected != status)
-                {
+                let Some(code) = CaseworkProblemCode::checked(
+                    status,
+                    code.as_str(),
+                    &problem_type,
+                    ProblemSource::Review,
+                ) else {
                     return Self::Protocol {
                         status,
                         failure: CaseworkProtocolFailure::Problem,
                         trace_id: Some(trace_id),
                     };
-                }
+                };
                 let validation = match validation {
                     None => None,
                     Some(validation) => {
@@ -685,21 +807,14 @@ impl CaseworkClientError {
                                 }
                             }
                         };
-                        Some(ReviewValidationError {
+                        Some(Box::new(ReviewValidationError {
                             path: validation.path,
                             reason,
                             allowed: Box::default(),
-                        })
+                        }))
                     }
                 };
-                Self::Problem {
-                    status,
-                    code,
-                    detail: expected_text.map(|(_, detail)| detail.to_owned()),
-                    trace_id: Some(trace_id),
-
-                    validation,
-                }
+                Self::validated_problem(status, code, problem_type, trace_id, validation)
             }
             _ => Self::Protocol {
                 status: 0,
@@ -719,6 +834,7 @@ mod tests {
         let refusal = CaseworkClientError::Problem {
             status: 409,
             code: CaseworkProblemCode::ReviewSubmissionConflict,
+            problem_type: None,
             detail: None,
             trace_id: None,
 
@@ -744,6 +860,7 @@ mod tests {
         CaseworkClientError::Problem {
             status,
             code,
+            problem_type: None,
             detail: None,
             trace_id: None,
 

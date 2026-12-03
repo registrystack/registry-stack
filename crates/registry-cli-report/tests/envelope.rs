@@ -175,7 +175,7 @@ fn explicit_line(pointer: &str, line: Option<usize>) -> ExplicitSettingLine {
         pointer: Some(pointer.to_owned()),
         line,
         column: line.map(|_| 7),
-        summary: "admits access tokens typed JWT. ID tokens stay refused".to_owned(),
+        summary: "This setting admits access tokens typed JWT. ID tokens stay refused".to_owned(),
     }
 }
 
@@ -205,12 +205,12 @@ fn explicit_settings_follow_the_posture_as_their_own_list_and_never_as_a_diagnos
                 "pointer": "/authentication/oidc/issuers/staff/accessTokenType",
                 "line": 12,
                 "column": 7,
-                "summary": "admits access tokens typed JWT. ID tokens stay refused"
+                "summary": "This setting admits access tokens typed JWT. ID tokens stay refused"
             },
             {
                 "code": "platform.posture.jwt-access-token",
                 "pointer": "/authentication/oidc/issuers/partners/accessTokenType",
-                "summary": "admits access tokens typed JWT. ID tokens stay refused"
+                "summary": "This setting admits access tokens typed JWT. ID tokens stay refused"
             }
         ])
     );
@@ -246,11 +246,11 @@ fn an_explicit_setting_line_names_its_file_and_leaves_out_an_unknown_pointer() {
                 "pointer": "/oidc/issuers/staff/accessTokenType",
                 "line": 4,
                 "column": 7,
-                "summary": "admits access tokens typed JWT. ID tokens stay refused"
+                "summary": "This setting admits access tokens typed JWT. ID tokens stay refused"
             },
             {
                 "code": "platform.posture.jwt-access-token",
-                "summary": "admits access tokens typed JWT. ID tokens stay refused"
+                "summary": "This setting admits access tokens typed JWT. ID tokens stay refused"
             }
         ])
     );

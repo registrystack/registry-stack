@@ -799,10 +799,10 @@ impl RuntimeConfig {
         &self,
         error: registry_platform_config::DatabaseTransportError,
     ) -> CoordinatorError {
-        let field = if self.database.test_only_plaintext {
+        let field = if self.database.test_only_plaintext && error.url_member().is_none() {
             "database.testOnlyPlaintext"
         } else {
-            "database.transport"
+            error.database_field()
         };
         CoordinatorError::new(error.code(), error.to_string())
             .at("runtime.yaml", field)

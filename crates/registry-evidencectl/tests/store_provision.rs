@@ -152,6 +152,74 @@ fn a_shared_url_reference_is_refused_without_resolving_it() {
 }
 
 #[test]
+fn an_unset_url_secret_is_refused_at_its_member() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let output = evidencectl()
+        .args([
+            "--format",
+            "json",
+            "provision",
+            "--print-sql",
+            "--runtime-config",
+        ])
+        .arg(config(directory.path(), "status"))
+        .env(
+            "EVIDENCE_TEST_STORE_MIGRATION",
+            "postgresql://migration:synthetic-canary@db.example.test/store",
+        )
+        .output()
+        .expect("plan provisioning");
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "platform.provision.secret-unavailable"
+    );
+    assert_eq!(report["diagnostics"][0]["path"], "/database/runtimeUrlRef");
+}
+
+#[test]
+fn a_ca_bundle_without_a_certificate_is_refused_in_print_mode() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let path = config(directory.path(), "status");
+    let document = std::fs::read_to_string(&path).expect("read test configuration");
+    std::fs::write(
+        &path,
+        document.replace(
+            "database:\n",
+            "database:\n  caBundleRef: secret:env/EVIDENCE_TEST_STORE_CA\n",
+        ),
+    )
+    .expect("add the CA reference");
+    let endpoint =
+        |role: &str| format!("postgresql://{role}:synthetic-canary@db.example.test/store");
+    let output = evidencectl()
+        .args([
+            "--format",
+            "json",
+            "provision",
+            "--print-sql",
+            "--runtime-config",
+        ])
+        .arg(&path)
+        .env("EVIDENCE_TEST_STORE_MIGRATION", endpoint("migration"))
+        .env("EVIDENCE_TEST_STORE_RUNTIME", endpoint("runtime"))
+        .env(
+            "EVIDENCE_TEST_STORE_CA",
+            "a bundle that holds no certificate",
+        )
+        .output()
+        .expect("plan provisioning");
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "platform.provision.ca-bundle-no-certificate"
+    );
+    assert_eq!(report["diagnostics"][0]["path"], "/database/caBundleRef");
+}
+
+#[test]
 fn provisioning_plans_split_roles_and_leaves_migration_separate() {
     let directory = tempfile::tempdir().expect("private test directory");
     for store in ["status", "oid4vci"] {

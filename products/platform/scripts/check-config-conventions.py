@@ -2306,6 +2306,48 @@ class Lint:
 
     # Source lint ----------------------------------------------------------------
 
+    def setting_summaries(self) -> None:
+        """Check the prose shared by posture reports and notices."""
+        setting = re.compile(
+            r"\b(?P<declaration>struct\s+)?(?:ExplicitProductionSetting|DevelopmentSetting)\s*\{"
+        )
+        literal = re.compile(
+            r'\s*(?:"(?P<ordinary>(?:[^"\\]|\\.)*)"'
+            r'|r(?P<hashes>#{0,255})"(?P<raw>.*?)"(?P=hashes))',
+            re.DOTALL,
+        )
+        for directory, _ in self.rust.crates.values():
+            paths = sorted((directory / "src").rglob("*.rs"))
+            for path, code in conformance.production_code(paths).items():
+                matches = list(setting.finditer(code))
+                if not matches:
+                    continue
+                text = path.read_text(encoding="utf-8")
+                for match in matches:
+                    if match["declaration"]:
+                        continue
+                    opening = match.end() - 1
+                    end = conformance.matching_brace(code, opening)
+                    body = code[opening + 1:end]
+                    # The setting declarations have a key. Report projections
+                    # with the same type name carry a pointer instead.
+                    if not re.search(r"\bkey\s*:", body):
+                        continue
+                    field = re.search(r"\bsummary\s*:", body)
+                    if field is None:
+                        continue
+                    start = opening + 1 + field.end()
+                    value = literal.match(text, start, end)
+                    summary = (value["ordinary"] or value["raw"] or "") if value else ""
+                    if summary[:1].isupper() and not summary.rstrip().endswith("."):
+                        continue
+                    line = text.count("\n", 0, opening + 1 + field.start()) + 1
+                    location = path.relative_to(self.root).as_posix()
+                    self.report.errors.append(
+                        f"{location}:{line}: Setting summary must start with an uppercase letter "
+                        "and omit the trailing period."
+                    )
+
     def source_rules(self) -> None:
         seen: set[tuple[Path, str]] = set()
         for entry in self.formats:
@@ -2762,6 +2804,7 @@ def run(root: Path, base: str | None = None, strict: bool = False) -> Report:
     lint.quantity_units()
     lint.retired_spellings()
     lint.source_rules()
+    lint.setting_summaries()
     entries = lint.load_register()
     lint.reconcile(entries, strict)
     lint.ratchet(entries, base)

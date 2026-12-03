@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -13,6 +13,7 @@ import { editAfterBuild, editBeforeCapture, failedStart } from './service-previe
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+const referenceHost = fileURLToPath(new URL('../../../deploy/examples/business-registration/', import.meta.url))
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 
 async function command(program, args, env = process.env) {
@@ -200,6 +201,35 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
+async function functionFreeBusiness(browser, url) {
+  const page = await browser.newPage()
+  try {
+    await page.goto(url.href)
+    assert.equal(await page.title(), 'Function-free registration')
+    const result = await page.evaluate(async () => {
+      const prefix = '/registry/businesses/v1'
+      const registrationNumber = 'BR-BROWSER-FUNCTION-FREE-001'
+      const headers = { 'Registry-Client': 'page', 'Content-Type': 'application/json' }
+      const action = await fetch(prefix + '/actions/register-business', {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'register-function-free-browser' },
+        body: JSON.stringify({ input: { legalName: 'Function Free Cooperative', registrationNumber } }),
+      })
+      const records = await fetch(prefix + '/records/businesses', { headers })
+      const { items } = await records.json()
+      const unavailable = await fetch('/api/functions/register-business', { method: 'POST', headers })
+      return {
+        actionStatus: action.status, listStatus: records.status, functionStatus: unavailable.status,
+        matches: items.filter(record => record.domainData.registrationNumber === registrationNumber).length,
+      }
+    })
+    assert.deepEqual(result, { actionStatus: 200, listStatus: 200, functionStatus: 404, matches: 1 })
+    return result
+  } finally {
+    await page.close()
+  }
+}
+
 // Same-origin gateway call as that actor's page would make it.
 async function actorCall(origin, path, init = {}) {
   const response = await fetch(new URL(path, origin), {
@@ -311,13 +341,20 @@ async function permitRetry(page, applicantUrl) {
 // the run record the assessment and the decision in BReg. A second run whose
 // start the browser tampers with reviews and decides only the record the
 // Coordinator read.
-async function permitReview(browser, url, report) {
+async function permitReview(browser, url, report, coordinatorOnly) {
   const actors = report.previewActors
   assert.deepEqual(Object.keys(actors ?? {}), ['applicant', 'neighbour', 'officer'])
   const [applicantUrl, neighbourUrl, officerUrl] = ['applicant', 'neighbour', 'officer'].map(name => loopback(actors[name]))
   assert.equal(applicantUrl.href, url.href)
   assert.equal(new Set([applicantUrl.origin, neighbourUrl.origin, officerUrl.origin]).size, 3)
   assert.ok(report.substitutions.includes('per-actor gateway origin (development)'))
+  if (coordinatorOnly) {
+    const refused = await actorCall(applicantUrl, '/api/functions/digest-application', {
+      method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
+    })
+    assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
+    assert.deepEqual(refused.body, { message: 'Unknown preview route' })
+  }
   for (const path of ['/', '/app.js', '/service.css']) {
     const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
       const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(8_000), redirect: 'error' })
@@ -536,6 +573,117 @@ async function exercise(browser, url, journey) {
   }
 }
 
+async function exportBundle({ rstack, devArgs, env, project, output, state }) {
+  await mkdir(state, { recursive: true, mode: 0o700 })
+  const report = JSON.parse(await command(rstack, devArgs('export-preview', project, '--output', output),
+    { ...env, RSTACK_DEV_STATE_DIR: state }))
+  assert.equal(report.status, 'exported')
+  assert.equal(report.output, output)
+  assert.match(report.bundleDigest, /^[0-9a-f]{64}$/u)
+  assert.deepEqual(await readdir(state), [], 'The export left its build directory behind.')
+  return report
+}
+
+async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch }) {
+  const before = await treeDigest(project)
+  const output = join(scratch, 'export-page-only')
+  const state = join(scratch, 'export-page-only-state')
+  const report = await exportBundle({ rstack, devArgs, env, project, output, state })
+  const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+  assert.deepEqual(manifest.functions, [])
+  assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
+  assert.equal(manifest.declarationDigest, report.declarationDigest)
+  const staticOutput = 'project/web/dist'
+  assert.equal(manifest.staticOutput, staticOutput)
+  const files = ['manifest.json', ...['app.js', 'index.html', 'service.css'].map(name => `${staticOutput}/${name}`)]
+  assert.deepEqual(report.files, files)
+  const entries = (await readdir(output, { recursive: true, withFileTypes: true })).map(entry => {
+    const path = relative(output, join(entry.parentPath, entry.name))
+    assert.ok(files.includes(path) ? entry.isFile() : entry.isDirectory(), `Unexpected bundle entry type for ${path}.`)
+    return path
+  })
+  assert.deepEqual(entries.sort(), [...files, 'project', 'project/web', staticOutput].sort())
+  // The bundle digest hashes the compact JSON array of file hashes in path byte order.
+  const hashes = await Promise.all(files.map(async file => [file, sha256(await readFile(join(output, file)))]))
+  assert.equal(sha256(JSON.stringify(hashes)), report.bundleDigest)
+  assert.equal(await treeDigest(project), before, 'The export modified the authored project.')
+  return { exported: true, bundleDigest: report.bundleDigest }
+}
+
+// Export the business-registration preview twice, from two copies of the
+// project at different paths and from state directories at different depths,
+// and require identical bytes, one digest, no host path in any exported file,
+// a refused existing output, and a reference host that serves the bundle as
+// exported under the digest rstack printed.
+export async function exportPreview({ rstack, devArgs, env, project, copy, scratch, bregctl }) {
+  const before = await treeDigest(project)
+  const exports = []
+  for (const [name, source, state] of [
+    ['first', project, join(scratch, 'export-first-state')],
+    ['second', copy, join(scratch, 'export', 'deeper', 'second-state')],
+  ]) {
+    const output = join(scratch, `export-${name}`)
+    const report = await exportBundle({ rstack, devArgs, env, project: source, output, state })
+    exports.push({ output, report })
+  }
+  const [first, second] = exports
+  assert.equal(first.report.bundleDigest, second.report.bundleDigest)
+  assert.deepEqual(first.report.files, second.report.files)
+  for (const file of first.report.files) {
+    assert.ok((await readFile(join(first.output, file))).equals(await readFile(join(second.output, file))), file)
+  }
+  const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
+  assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
+  const hostPaths = [scratch, basename(scratch), homedir(), project, copy]
+  for (const { output, report } of exports) {
+    for (const file of report.files) {
+      const text = await readFile(join(output, file), 'latin1')
+      for (const path of hostPaths) assert.ok(!text.includes(path), `${file} names the host path ${path}.`)
+      // A bundler path comment that climbs out of the staged project names
+      // the host's directories.
+      assert.doesNotMatch(text, /^\s*\/\/ (?:\.\.\/)+/mu, `${file} has a path comment outside the build.`)
+    }
+  }
+  await assert.rejects(command(rstack, devArgs('export-preview', project, '--output', first.output), env))
+  const withoutPreview = fileURLToPath(new URL('../../breg/examples/minimal/', import.meta.url))
+  const refusal = join(scratch, 'export-without-preview')
+  await assert.rejects(execute(rstack, devArgs('export-preview', withoutPreview, '--output', refusal), { env }),
+    error => JSON.parse(error.stdout).error.message.includes('declares no preview'))
+  await assert.rejects(stat(refusal), { code: 'ENOENT' })
+  assert.equal(await treeDigest(project), before, 'The export modified the authored project.')
+
+  const host = join(scratch, 'reference-host')
+  await mkdir(host)
+  for (const name of ['package.json', 'package-lock.json', 'host.mjs']) {
+    await cp(join(referenceHost, name), join(host, name))
+  }
+  await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
+  const generated = join(scratch, 'reference-host-client')
+  await command(process.execPath, [join(referenceHost, 'tests', 'build-host-client.mjs'), project, generated],
+    { ...env, RSTACK_BREGCTL_BIN: bregctl })
+  await cp(join(generated, 'host-client.mjs'), join(host, 'host-client.mjs'))
+
+  const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
+  assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
+  const served = await startHost(first.output, first.report.bundleDigest,
+    { functionsPort: 0, pagesPort: 0, report: () => {} })
+  try {
+    const page = await fetch(served.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
+    assert.equal(page.status, 200)
+    const staticOutput = JSON.parse(manifest).staticOutput
+    assert.ok(Buffer.from(await page.arrayBuffer()).equals(await readFile(join(first.output, staticOutput, 'index.html'))))
+    const anonymous = await fetch(new URL('/functions/register-business', served.functionsOrigin), {
+      method: 'POST',
+      signal: AbortSignal.timeout(2_000),
+    })
+    assert.equal(anonymous.status, 401, 'The exported function must require a caller in the reference host.')
+  } finally {
+    await served.close()
+  }
+  return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
+}
+
 async function main() {
   const inputs = process.argv.slice(2)
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
@@ -594,23 +742,27 @@ async function main() {
       url = loopback(report.preview ?? report.application)
       assert.equal(loopback(status.preview ?? status.application).href, url.href)
       const marker = join(dirname(report.logs), 'application-preview-function-origin')
-      privateOrigin = await readPrivateOrigin(marker)
-      assert.notEqual(privateOrigin.origin, url.origin)
-      const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
-        method: 'POST',
-        signal: AbortSignal.timeout(2_000),
-        redirect: 'error',
-      })
-      assert.equal(anonymous.status, 401, 'The private function must require a caller.')
-      await anonymous.body?.cancel()
-      const wrongOrigin = await fetch(new URL(`/api/functions/${functionName}`, url), {
-        method: 'POST',
-        headers: { Origin: 'https://other.invalid', 'Registry-Client': 'page' },
-        signal: AbortSignal.timeout(2_000),
-        redirect: 'error',
-      })
-      assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
-      await wrongOrigin.body?.cancel()
+      if (functionName === null) {
+        await assert.rejects(stat(marker), { code: 'ENOENT' })
+      } else {
+        privateOrigin = await readPrivateOrigin(marker)
+        assert.notEqual(privateOrigin.origin, url.origin)
+        const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
+          method: 'POST',
+          signal: AbortSignal.timeout(2_000),
+          redirect: 'error',
+        })
+        assert.equal(anonymous.status, 401, 'The private function must require a caller.')
+        await anonymous.body?.cancel()
+        const wrongOrigin = await fetch(new URL(`/api/functions/${functionName}`, url), {
+          method: 'POST',
+          headers: { Origin: 'https://other.invalid', 'Registry-Client': 'page' },
+          signal: AbortSignal.timeout(2_000),
+          redirect: 'error',
+        })
+        assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
+        await wrongOrigin.body?.cancel()
+      }
       result = await drive(browser, url, journey, report)
     } finally {
       const stopped = await dev('stop', report.run_id, '--clean')
@@ -622,7 +774,7 @@ async function main() {
       keepScratch = false
     }
     const actorOrigins = Object.values(report.previewActors ?? {}).map(loopback)
-    for (const address of [url, privateOrigin, ...actorOrigins]) {
+    for (const address of [url, ...(privateOrigin ? [privateOrigin] : []), ...actorOrigins]) {
       await assert.rejects(fetch(address, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
     }
     assert.equal(await treeDigest(project), before, 'Preview modified the authored project.')
@@ -631,8 +783,28 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    let pageOnlyResult
+    if (!managed) {
+      const pageOnly = await installProject('business-registration', 'function-free-business-registration')
+      const service = join(pageOnly, 'service.yaml')
+      const plan = join(pageOnly, 'dev.yaml')
+      await rm(join(pageOnly, 'functions'), { recursive: true })
+      await writeFile(service, (await readFile(service, 'utf8')).replace('functions: [register-business]\n', ''))
+      await writeFile(plan, (await readFile(plan, 'utf8')).replace(
+        '  functions: [register-business]', '    post: [/v1/actions/register-business]\n  functions: []',
+      ))
+      await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
+      const exported = await exportPageOnlyPreview({ rstack, devArgs, env, project: pageOnly, scratch })
+      const { result } = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
+      pageOnlyResult = { name: 'function-free-business-registration', ...result, ...exported }
+    }
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
+    const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
+    const bregctl = managed
+      ? join(roots[0], 'current', 'components', 'breg', 'bregctl', 'bregctl')
+      : env.RSTACK_BREGCTL_BIN ?? 'bregctl'
+    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch, bregctl })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
@@ -643,8 +815,23 @@ async function main() {
     let permit
     if (!skipPermit) {
       const permitProject = await installProject('permit-review')
+      // Exercise the new authoring and binding only with the source build.
+      // Managed candidate runs use the examples and capabilities they shipped.
+      if (!managed) {
+        const plan = join(permitProject, 'dev.yaml')
+        await writeFile(plan, (await readFile(plan, 'utf8')).replace(
+          '  functions: [assess-permit, digest-application]',
+          '  functions: []\n  coordinatorFunctions: [assess-permit, digest-application]',
+        ))
+        const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
+        await writeFile(digest, (await readFile(digest, 'utf8')).replace(
+          'async (request) => handleDigest(request)',
+          'async (request, _client, caller) => caller === "coordinator" && !request.headers.has("authorization")'
+            + ' ? handleDigest(request) : new Response(null, { status: 403 })',
+        ))
+      }
       permit = await runProject(permitProject, 'assess-permit', null, undefined,
-        (browser, url, _journey, report) => permitReview(browser, url, report))
+        (browser, url, _journey, report) => permitReview(browser, url, report, !managed))
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
     }
 
@@ -654,7 +841,10 @@ async function main() {
       permit
         ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
+      exported,
     ]
+
+    if (pageOnlyResult) results.push(pageOnlyResult)
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
@@ -699,7 +889,9 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error.message)
-  process.exitCode = 1
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error.message)
+    process.exitCode = 1
+  })
+}

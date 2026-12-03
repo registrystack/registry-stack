@@ -16,7 +16,7 @@ is version 7, with no in-place migration from earlier layouts.
 Build the Coordinator service, operator CLI, client, and client bindings from source using
 the [deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package) and the client crate instructions. Release packaging includes the
 `coordinator` and `coordinatorctl` binaries and their installer, and the `coordinator` namespace of
-the unified Node.js and Python client packages, from v0.44.0. The container image remains held.
+the unified Node.js and Python client packages, from v0.44.0. The container image joins numbered releases from v0.52.0.
 The [archive-based tutorial](https://docs.registrystack.org/dev/tutorials/review-an-application-and-send-a-notice/)
 uses those release assets.
 

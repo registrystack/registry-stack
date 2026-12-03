@@ -1,5 +1,6 @@
 """Run the Node reference host's own tests from the deployment suite."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,6 +9,8 @@ import unittest
 
 
 EXAMPLE = Path(__file__).resolve().parents[1]
+# The host tests take the binding from the client source, as the generated host client bundles it.
+HOLDER_MODULE = EXAMPLE.parents[2] / "clients" / "typescript" / "holder-function.ts"
 NODE = shutil.which("node")
 NPM = shutil.which("npm")
 
@@ -25,7 +28,10 @@ class ReferenceHost(unittest.TestCase):
                 [NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
                 [NPM, "test"],
             ):
-                result = subprocess.run(command, cwd=work, capture_output=True, text=True)
+                result = subprocess.run(
+                    command, cwd=work, capture_output=True, text=True,
+                    env=dict(os.environ, REFERENCE_HOLDER_MODULE=str(HOLDER_MODULE)),
+                )
                 self.assertEqual(
                     result.returncode, 0, f"{' '.join(command[1:])} failed:\n{result.stdout}\n{result.stderr}"
                 )

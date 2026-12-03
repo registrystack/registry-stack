@@ -30,6 +30,11 @@ use uuid::Uuid;
 const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 type HistoryObservations = Arc<Mutex<Vec<(String, HeaderMap)>>>;
 
+fn direct_response_additions() -> Value {
+    serde_json::from_str(include_str!("fixtures/direct-response-additions.json"))
+        .expect("direct response fixtures")
+}
+
 #[tokio::test]
 async fn separate_human_source_credential_is_explicit_per_call_and_never_retained() {
     let observations = Arc::new(Mutex::new(Vec::<(String, HeaderMap)>::new()));
@@ -81,7 +86,7 @@ async fn separate_human_source_credential_is_explicit_per_call_and_never_retaine
 
 #[tokio::test]
 async fn ordinary_nested_response_members_are_ignored() {
-    let description = json!({
+    let mut description = json!({
         "projectId": "client-fixture",
         "policyVersion": "1",
         "queues": [{"id": "reviews", "label": "Reviews", "futureQueueMember": true}],
@@ -94,11 +99,12 @@ async fn ordinary_nested_response_members_are_ignored() {
             "stages": [{
                 "id": "review", "queue": "reviews", "decidingProfiles": ["staff"],
                 "requiredApprovals": 1, "outcomes": ["approved"],
+                "excludeInitiator": false, "excludePreviousStageReviewers": false,
                 "publicProgressCode": "initial-verification",
                 "futureStageMember": true
             }, {
                 "id": "confirm", "queue": "reviews", "decidingProfiles": ["staff"],
-                "requiredApprovals": 1
+                "requiredApprovals": 1, "excludeInitiator": false, "excludePreviousStageReviewers": false
             }],
             "retention": {
                 "terminalRetentionDays": 30,
@@ -128,6 +134,9 @@ async fn ordinary_nested_response_members_are_ignored() {
         "clocks": [],
         "futureDescriptionMember": {"safeToIgnore": true}
     });
+    description["reviewPolicies"][0]["stages"][0]["asks"] = direct_response_additions()
+        ["description"]["reviewPolicies"][0]["stages"][0]["asks"]
+        .clone();
     let directory = json!({
         "revision": 3,
         "teams": [{
@@ -207,6 +216,12 @@ async fn ordinary_nested_response_members_are_ignored() {
     assert_eq!(returned.value.review_policies[0].id, "registry-correction");
     let stages = &returned.value.review_policies[0].stages;
     assert_eq!(stages[0].outcomes, Some(vec!["approved".to_owned()]));
+    let asks = stages[0].asks.as_ref().expect("stage ask policy");
+    assert_eq!(
+        asks.answer_within,
+        Some(registry_casework_core::ElapsedDuration::Hours(1))
+    );
+    assert!(asks.pause_clocks);
     assert_eq!(
         stages[0]
             .public_progress_code
@@ -3396,6 +3411,193 @@ async fn review_validation_headers_preserve_only_path_and_closed_reason() {
 }
 
 #[tokio::test]
+async fn ask_responses_require_their_contract_shapes() {
+    let fixtures: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/ask-response-shapes.json")).unwrap();
+    let respond = |State(responses): State<Arc<Mutex<VecDeque<Value>>>>| async move {
+        let fixture = responses.lock().unwrap().pop_front().unwrap();
+        let status = StatusCode::from_u16(fixture["status"].as_u64().unwrap() as u16).unwrap();
+        let media = if status.is_success() {
+            "application/json"
+        } else {
+            "application/problem+json"
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", media.parse().unwrap());
+        headers.insert("traceparent", TRACEPARENT.parse().unwrap());
+        for (name, value) in fixture["headers"].as_object().unwrap() {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.as_str().unwrap().parse().unwrap(),
+            );
+        }
+        (
+            status,
+            headers,
+            fixture["body"].as_str().unwrap().to_owned(),
+        )
+    };
+    let responses = Arc::new(Mutex::new(VecDeque::from(fixtures.clone())));
+    let app = Router::new()
+        .route("/v1/casework", get(respond))
+        .route("/v1/review-policies", get(respond))
+        .route("/v1/review-policies/{policy}", get(respond))
+        .route("/v1/review-tasks/{task}/context", get(respond))
+        .route("/v1/review-tasks/{task}/asks", post(respond))
+        .with_state(responses.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse(&format!("http://{address}/")).unwrap(),
+    ))
+    .unwrap();
+    let token = BearerToken::new("one-call-secret").unwrap();
+    for fixture in fixtures {
+        let auth = CaseworkAuth::new(&token, "staff");
+        let task = Uuid::from_u128(1);
+        let route = fixture["route"].as_str().unwrap();
+        let name = &fixture["name"];
+        let result = match route {
+            "context" => client.review_task_context(auth, task).await.map(|_| ()),
+            "ask" => client
+                .ask_applicant(auth, task, 2, "ask-1", &the_ask())
+                .await
+                .map(|_| ()),
+            "description" => client.description(auth).await.map(|_| ()),
+            "policy" => client.review_policy(auth, "review").await.map(|_| ()),
+            "policies" => client.review_policies(auth).await.map(|_| ()),
+            _ => panic!("unexpected fixture route {route}"),
+        };
+        if fixture["accepted"] == true {
+            result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            continue;
+        }
+        let error = result.expect_err(name.as_str().unwrap());
+        if fixture["status"] == 400 {
+            let debug = format!("{error:?}");
+            let CaseworkClientError::Problem {
+                validation: Some(validation),
+                ..
+            } = error
+            else {
+                panic!("{name}: {debug}")
+            };
+            assert_eq!(validation.path, "$.remote-path-canary");
+            assert_eq!(validation.allowed.as_ref(), ["remote-value-canary"]);
+            assert!(!debug.contains("remote-path-canary"));
+            assert!(!debug.contains("remote-value-canary"));
+        } else {
+            assert!(
+                matches!(
+                    error,
+                    CaseworkClientError::Protocol {
+                        status: 200,
+                        failure: CaseworkProtocolFailure::Body,
+                        ..
+                    }
+                ),
+                "{name}: {error:?}"
+            );
+            if route == "ask" {
+                assert!(error.is_outcome_unknown(), "{name}");
+            }
+        }
+    }
+    assert!(responses.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn direct_and_review_problem_boundaries_share_raw_http_fixtures() {
+    let fixtures: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/problem-responses.json")).unwrap();
+    let responses = fixtures
+        .iter()
+        .flat_map(|fixture| [fixture.clone(), fixture.clone()])
+        .collect::<VecDeque<_>>();
+    let respond = |State(responses): State<Arc<Mutex<VecDeque<Value>>>>| async move {
+        let fixture = responses.lock().unwrap().pop_front().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/problem+json".parse().unwrap());
+        headers.insert("traceparent", TRACEPARENT.parse().unwrap());
+        for (name, value) in fixture["headers"].as_object().unwrap() {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.as_str().unwrap().parse().unwrap(),
+            );
+        }
+        (
+            StatusCode::from_u16(fixture["status"].as_u64().unwrap() as u16).unwrap(),
+            headers,
+            fixture["body"].as_str().unwrap().to_owned(),
+        )
+    };
+    let app = Router::new()
+        .route("/v1/casework", get(respond))
+        .route("/v1/review-results", get(respond))
+        .with_state(Arc::new(Mutex::new(responses)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse(&format!("http://{address}/")).unwrap(),
+    ))
+    .unwrap();
+    let token = BearerToken::new("one-call-secret").unwrap();
+    for fixture in fixtures {
+        let auth = || CaseworkAuth::new(&token, "requester");
+        for (route, error) in [
+            ("direct", client.description(auth()).await.unwrap_err()),
+            (
+                "delegated",
+                client
+                    .review_results(auth(), &Default::default())
+                    .await
+                    .unwrap_err(),
+            ),
+        ] {
+            let name = &fixture["name"];
+            let diagnostic = format!("{error} {error:?}");
+            assert!(!diagnostic.contains("Synthetic future"), "{route} {name}");
+            let status = fixture["status"].as_u64().unwrap() as u16;
+            if fixture[route] == true {
+                let body: Value = serde_json::from_str(fixture["body"].as_str().unwrap()).unwrap();
+                assert_eq!(error.is_outcome_unknown(), status >= 500, "{route} {name}");
+                let CaseworkClientError::Problem {
+                    status: actual_status,
+                    code,
+                    problem_type: Some(problem_type),
+                    trace_id: Some(trace_id),
+                    validation: None,
+                    ..
+                } = error
+                else {
+                    panic!("expected structured Problem for {route} {name}: {diagnostic}");
+                };
+                assert_eq!(actual_status, status);
+                assert_eq!(code.code(), body["code"].as_str().unwrap());
+                assert_eq!(problem_type, body["type"].as_str().unwrap());
+                assert_eq!(trace_id, body["traceId"].as_str().unwrap());
+                if matches!(code, CaseworkProblemCode::Unknown(_)) {
+                    assert!(!diagnostic.contains(code.code()), "{route} {name}");
+                    assert!(!diagnostic.contains(&problem_type), "{route} {name}");
+                    assert!(!format!("{code:?}").contains(code.code()), "{route} {name}");
+                }
+            } else {
+                assert!(
+                    matches!(error, CaseworkClientError::Protocol {
+                    status: actual_status, ..
+                } if actual_status == status),
+                    "{route} {name}: {diagnostic}"
+                );
+            }
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn unknown_future_problem_code_remains_a_safe_typed_problem() {
     let app = Router::new().route("/v1/casework", get(unknown_problem_response));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -3412,19 +3614,85 @@ async fn unknown_future_problem_code_remains_a_safe_typed_problem() {
     .expect("client");
     let token = BearerToken::new("one-call-secret").expect("fixture token");
     let result = client.description(CaseworkAuth::new(&token, "staff")).await;
+    let error = result.expect_err("problem response");
     assert_eq!(
-        result.as_ref().expect_err("problem response").to_string(),
+        error.to_string(),
         "Registry Casework refused the request (HTTP 409, problem unknown)"
     );
+    assert!(!error.is_outcome_unknown());
+    assert!(!format!("{error:?}").contains("Synthetic future"));
     assert!(matches!(
-        result,
-        Err(CaseworkClientError::Problem {
+        error,
+        CaseworkClientError::Problem {
             status: 409,
             code: CaseworkProblemCode::Unknown(code),
+            problem_type: Some(problem_type),
             detail: None,
-            ..
-        }) if code == "review.future-safe"
+            trace_id: Some(trace_id),
+            validation: None,
+        } if code == "review.future-safe"
+            && problem_type == direct_response_additions()["problem"]["type"].as_str().unwrap()
+            && trace_id == "0123456789abcdef0123456789abcdef"
     ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn future_problem_requires_a_bounded_registered_identifier_shape() {
+    let app = Router::new().route(
+        "/v1/casework",
+        get(
+            |State(problems): State<Arc<Mutex<VecDeque<String>>>>| async move {
+                (
+                    StatusCode::CONFLICT,
+                    [
+                        ("content-type", "application/problem+json"),
+                        ("traceparent", TRACEPARENT),
+                    ],
+                    problems.lock().unwrap().pop_front().expect("next fixture"),
+                )
+            },
+        ),
+    );
+    let mut unmatched_type = direct_response_additions()["problem"].clone();
+    unmatched_type["type"] =
+        json!("https://id.registrystack.org/problems/registry-casework/review/other");
+    let bounded_code = format!("review.future.{}", "a".repeat(114));
+    let problems = [
+        problem_json(&bounded_code, 409),
+        problem_json("undotted", 409),
+        problem_json("review.future--code", 409),
+        problem_json(&format!("review.{}", "a".repeat(122)), 409),
+        unmatched_type.to_string(),
+    ];
+    let invalid_count = problems.len() - 1;
+    let app = app.with_state(Arc::new(Mutex::new(VecDeque::from(problems))));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse(&format!("http://{address}/")).unwrap(),
+    ))
+    .unwrap();
+    let token = BearerToken::new("one-call-secret").unwrap();
+
+    assert!(matches!(
+        client.description(CaseworkAuth::new(&token, "staff")).await,
+        Err(CaseworkClientError::Problem {
+            code: CaseworkProblemCode::Unknown(code),
+            ..
+        }) if code == bounded_code
+    ));
+    for _ in 0..invalid_count {
+        assert!(matches!(
+            client.description(CaseworkAuth::new(&token, "staff")).await,
+            Err(CaseworkClientError::Protocol {
+                status: 409,
+                failure: CaseworkProtocolFailure::Problem,
+                ..
+            })
+        ));
+    }
     server.abort();
 }
 
@@ -3636,7 +3904,7 @@ async fn unknown_problem_response() -> impl IntoResponse {
             ("content-type", "application/problem+json"),
             ("traceparent", TRACEPARENT),
         ],
-        problem_json("review.future-safe", 409),
+        direct_response_additions()["problem"].to_string(),
     )
 }
 
@@ -3697,6 +3965,7 @@ fn enrich_tasks(value: &mut Value) {
                 );
                 object.insert("requesterReference".into(), json!("record-1"));
                 object.insert("createdAt".into(), json!("2026-10-14T00:00:00Z"));
+                object.entry("deadlineAt").or_insert(Value::Null);
                 object.insert("futureTaskMember".into(), json!({"safeToIgnore": true}));
                 if let Some(Value::Object(state)) = object.get_mut("state") {
                     if let Some(Value::Object(held)) = state.get_mut("held") {
@@ -3758,7 +4027,7 @@ fn asked_body(task_id: Uuid, revision: i64, marker: Option<&str>, ask_state: &st
                 "digest":ContentDigest::for_bytes(b"record-1")
             },
             "text": "Send the signed form.",
-            "wants": [{"kind": "answer"}],
+            "wants": [{"kind": "answer", "futureWantMember": true}],
             "askedAt": "2026-10-14T00:00:00.000000Z",
             "state": ask_state,
             "futureAskMember": true,
@@ -3902,21 +4171,49 @@ async fn review_task_context_carries_the_asks_and_tasks_the_marker() {
         }),
         json!({"mode": "submitted", "snapshot": {"summary": "Frozen review"}}),
     );
-    body["asks"] = json!([{
-        "askId": Uuid::from_u128(11),
-        "taskId": Uuid::nil(),
-        "text": "Send the signed form.",
-        "wants": [{"kind": "document"}],
-        "askedAt": "2026-10-14T00:00:00Z",
-        "state": "answered",
-        "answeredAt": "2026-10-14T01:00:00Z",
-    }]);
-    let context = serve_context(body).await.expect("context with asks").value;
+    body["asks"] = direct_response_additions()["asks"].clone();
+    let context = serve_context(body.clone())
+        .await
+        .expect("context with asks")
+        .value;
     assert_eq!(context.asks.len(), 1);
     assert_eq!(
         context.asks[0].state,
         registry_casework_client::ReviewAskState::Answered
     );
+    assert_eq!(
+        context.asks[0].wants,
+        vec![
+            registry_casework_client::ReviewAskWant::Answer {},
+            registry_casework_client::ReviewAskWant::Document {},
+        ]
+    );
+    let answer = context.asks[0].answer.as_ref().expect("source answer");
+    assert_eq!(answer.text.as_deref(), Some("Synthetic answer"));
+    let document = &answer.documents[0];
+    assert_eq!(document.id, "document-1");
+    assert_eq!(document.byte_size, 42);
+    assert_eq!(
+        document.download.as_ref().expect("download").path,
+        "/documents/document-1"
+    );
+
+    for (pointer, invalid_value) in [
+        ("/asks/0/wants/0/kind", json!("future-want")),
+        ("/asks/0/answer/documents/0/byteSize", json!("42")),
+        ("/asks/0/answer/documents/0/download/path", Value::Null),
+    ] {
+        let mut invalid = body.clone();
+        *invalid.pointer_mut(pointer).expect("known fixture field") = invalid_value;
+        assert!(matches!(
+            serve_context_rejection(invalid).await,
+            CaseworkClientError::Protocol {
+                status: 200,
+                failure: CaseworkProtocolFailure::Body,
+                ..
+            }
+        ));
+    }
 }
 
 #[tokio::test]

@@ -97,5 +97,5 @@ journeys:
             initialResult: passed
         expect:
           outcome: refusal
-          status: 412
-          problemCode: precondition.failed
+          status: 403
+          problemCode: write.outside-boundary

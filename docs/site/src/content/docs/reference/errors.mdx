@@ -52,13 +52,33 @@ A closed client rejects extensions unless its owning contract explicitly accepts
 
 Discovery preserves its problem type URIs and adds the codes `request.invalid`, `request.not-found`, `request.result-bound-exceeded`, and `service.unavailable`, a fixed `detail`, and `traceId`.
 Its indeterminate 503 carries no guessed retry interval.
-Its client classifies a problem by HTTP status and the original `type`, `title`, and `status` trio; a supplied `code` must agree for known problem types.
-Additive members, `detail`, `traceId`, and the response `traceparent` are opaque to classification.
-The entire problem body is bounded at 4 KiB.
-Unknown future Discovery problem types keep a bounded, status-only fallback.
+Discovery clients require a string `title`, and the server can reword it freely.
+The document's `status` must match the HTTP status.
+For a known `type`, the HTTP status must match that type and a supplied known `code` must match the same problem.
+Legacy documents may omit `code`.
+A valid future Discovery type or a valid future code under a known type yields an unrecognized Problem with its HTTP status, type, and supplied code.
+Future types must use the Discovery problem URI prefix and a lowercase kebab-case suffix of at most 128 ASCII characters.
+Future codes may contain one or more dot-separated lowercase kebab-case segments, with at most 128 ASCII characters total.
 
-{/* Evidence: crates/registry-discovery-client/src/client.rs request.result-bound-exceeded;
-    crates/registry-discovery/src/openapi.rs request.result-bound-exceeded. */}
+Rust, Node.js, and Python classify the Problem even if trace data is missing, malformed, or mismatched.
+For an unrecognized Problem, they retain a trace ID when the body's `traceId` matches a valid response `traceparent`.
+TypeScript requires this correlation for a known type and whenever a Problem with an unfamiliar type supplies either trace field.
+The native clients bound the problem body at 4 KiB.
+
+Structured errors discard the server's `title` and `detail`.
+Read unfamiliar identifiers explicitly from Rust's `UnrecognizedProblem` fields, Node.js's `problemType` and `code`, or Python's `problem_type` and `code`.
+Rust Debug, Node.js default inspection and JSON serialization, and Python's string and repr output omit these identifiers.
+Read the optional native trace with Rust's `trace_id()`, Node.js's `traceId`, or Python's `trace_id`.
+In TypeScript, read the identifiers from the structured `problem`.
+The transport error's explicit `raw` accessor exposes the original response bytes.
+
+Persisted selections have a closed shape and require explicit local acceptance before use.
+
+{/* Evidence: crates/registry-discovery-client/src/client.rs problem_from_response(), strict_decode();
+    crates/registry-discovery-client/src/selection.rs accept_service_selection();
+    crates/registry-discovery/src/openapi.rs request.result-bound-exceeded;
+    clients/typescript/generate.ts matchesTrace();
+    clients/typescript/core.ts raw. */}
 
 Render uses the same core with its own vocabulary and extensions.
 Its `code` values are `render.<reason>`, and its type base is its own released `https://render.registrystack.org/problems`.
@@ -201,6 +221,35 @@ states what each check accepts.
 | `platform.secret-file.world-readable` | Users outside the file's owner and group can read the secret file. | Remove access for others: mode `0400` or `0600` for a file the runtime user owns, `0440` for a root-owned file. On Kubernetes, set the secret volume's `defaultMode` to `0440` and the pod's `securityContext.fsGroup` to the runtime user's group. |
 | `platform.secret-file.group-access` | The secret file's group has access the rule does not allow. | Use mode `0400` or `0600` for a file the runtime user owns. Group read is accepted only on a root-owned file (`0440` or `0640`) read by a non-root runtime. |
 | `platform.secret-file.mode-bits` | The secret file has an execute, setuid, setgid or sticky bit, or its owner cannot read it. | Set mode `0400` or `0600`. |
+
+## Provision secret codes
+
+When a `provision` tool cannot read a database member's secret or public document, it reports
+one of these `platform.provision.*` codes at the member's pointer: `/database/runtimeUrlRef`,
+`/database/migrationUrlRef` or `/database/caBundleRef`, or under `/store` for
+`adapterctl job-provision`. A refusal to set up the secret providers carries the same code at
+`/secretProviders`, except in `bregctl`, which reports it as a refused runtime file. Every provision
+tool uses the same code for the same member refusal. The message names
+the member and the reason, never a reference or a value, and `suggestedAction` names the fix once.
+
+| Code | Meaning |
+| --- | --- |
+| `platform.provision.secret-reference-invalid` | The member is not an exact `secret:env/NAME` or `secret:file/name` reference. |
+| `platform.provision.secret-provider-disabled` | The reference names a provider the runtime file does not enable. |
+| `platform.provision.secret-providers-invalid` | The secret provider configuration is invalid. |
+| `platform.provision.secret-unavailable` | No readable secret of that name exists under the configured provider. |
+| `platform.provision.secret-file-unsafe` | The secret file fails a [secret file check](#secret-file-codes); the message names its `platform.secret-file.*` code. |
+| `platform.provision.public-document-unsafe` | The CA bundle's file fails a public-document check; the message names its `platform.secret-file.*` code. |
+| `platform.provision.public-document-private-key` | The CA bundle holds a PEM private key block. |
+| `platform.provision.secret-unreadable` | The secret could not be read. |
+| `platform.provision.secret-value-invalid` | The secret or CA bundle is empty, larger than 64 KiB, or holds a NUL byte, or a URL secret is not UTF-8 text. |
+| `platform.provision.ca-bundle-no-certificate` | The CA bundle holds no PEM certificate. |
+| `platform.provision.ca-bundle-invalid-pem` | A PEM block in the CA bundle is not valid. |
+| `platform.provision.ca-bundle-unusable-certificate` | A certificate in the CA bundle cannot be used as a trusted root. |
+
+A `provision` tool reads the CA bundle's certificates as the runtime does, in print mode as well as
+apply mode. Text outside the certificate blocks is ignored in any encoding, a leading byte-order
+mark is skipped, and blocks that are not certificates are skipped.
 
 ## Retired Relay codes
 

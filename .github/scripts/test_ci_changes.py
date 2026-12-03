@@ -23,6 +23,9 @@ from unittest.mock import patch
 import yaml
 
 from ci_changes import (
+    CI_BINARIES,
+    CI_BINARY_CONSUMERS,
+    CI_BINARY_PACKAGES,
     RSTACK_DEV_HOST_PACKAGES,
     BREG_CONTRACTS_LANES,
     BREG_TUTORIAL_INPUTS,
@@ -730,6 +733,7 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
+            "ci-binaries",
         }
         direct = {
             name
@@ -743,9 +747,12 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner.
-        self.assertLessEqual(slots, 21)
-        self.assertEqual(21, slots)
+        # The deployment and Evidence doctor jobs each use one runner. The
+        # shared binary builder starts in the first wave too, because the
+        # jobs that run its binaries, such as the two reference-host
+        # profiles, wait for it.
+        self.assertLessEqual(slots, 22)
+        self.assertEqual(22, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -955,6 +962,8 @@ class CiChangesTest(unittest.TestCase):
             "typescript-live",
             "release-linux-node-clients",
             "deployment",
+            "reference-host-smoke",
+            "ci-binaries",
             "ci-result",
         }
         self.assertEqual(expected_jobs, set(self.workflow_jobs))
@@ -1042,6 +1051,8 @@ class CiChangesTest(unittest.TestCase):
                 "typescript-live",
                 "release-linux-node-clients",
                 "deployment",
+                "reference-host-smoke",
+                "ci-binaries",
             ),
         }
         for name, expected in aggregate_needs.items():
@@ -1087,12 +1098,15 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
+            "ci-binaries",
         }
         self.assertEqual(
             final_needs,
-            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"typescript-live"}),
+            previous_final_needs.difference({"rust-result"}).union(
+                rust_needs, {"typescript-live", "reference-host-smoke"}
+            ),
         )
-        self.assertEqual(50, len(final_needs))
+        self.assertEqual(52, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1461,6 +1475,7 @@ class CiChangesTest(unittest.TestCase):
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
             "deployment": "deployment",
+            "reference-host-smoke": "reference_host_smoke",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -1794,6 +1809,51 @@ class CiChangesTest(unittest.TestCase):
         unrelated = classify(self.workspace, ("crates/registry-scheduling/src/lib.rs",))
         self.assertFalse(unrelated["messaging_contracts"])
         self.assertFalse(unrelated["messaging_postgres"])
+
+    def test_rstack_dev_change_runs_the_native_messaging_role_check(self) -> None:
+        # The check is an ignored registry-rstack-dev test that needs the
+        # messagingctl the Messaging PostgreSQL job already builds. messagingctl
+        # links registry-rstack-dev, so a change on either side selects that job.
+        for path in (
+            "crates/registry-rstack-dev/src/dev_facts.rs",
+            "products/messaging/scripts/check-role-assignment.sh",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["messaging_postgres"])
+        unrelated = classify(
+            self.workspace, ("crates/registry-scheduling/src/lib.rs",), pull_request=True
+        )
+        self.assertFalse(unrelated["messaging_postgres"])
+
+    def test_messaging_role_check_runs_on_the_built_messagingctl(self) -> None:
+        script = "products/messaging/scripts/check-role-assignment.sh"
+        steps = self.workflow_jobs["messaging-postgres"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        carriers = [index for index, run in enumerate(runs) if script in run]
+        self.assertEqual(1, len(carriers))
+        step = steps[carriers[0]]
+        self.assertEqual(script, step["run"])
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(
+            "${{ github.workspace }}/target/debug/messagingctl",
+            step["env"]["MESSAGINGCTL_BIN"],
+        )
+        builds = [
+            index
+            for index, run in enumerate(runs)
+            if run.startswith("cargo build") and "-p registry-messagingctl" in run
+        ]
+        self.assertTrue(builds and builds[0] < carriers[0])
+        self_test = "products/messaging/scripts/test-check-role-assignment.sh"
+        self.assertIn(
+            self_test,
+            [
+                str(step.get("run", ""))
+                for step in self.workflow_jobs["messaging-contracts"]["steps"]
+            ],
+        )
 
     def test_document_store_product_and_core_select_its_own_gates(self) -> None:
         for path in (
@@ -3009,6 +3069,25 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["platform_hygiene"])
 
+    def test_session_dependency_gate_runs_for_manifest_and_gate_changes(self) -> None:
+        for path in (
+            "Cargo.toml",
+            "crates/registry-session/Cargo.toml",
+            "crates/registry-breg/Cargo.toml",
+            "products/platform/scripts/check-session-dependencies.py",
+            "products/platform/scripts/test_check_session_dependencies.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["platform_hygiene"])
+
+        steps = self.workflow_jobs["platform-hygiene"]["steps"]
+        commands = [step["run"] for step in steps if "run" in step]
+        fixture_test = "python3 -m unittest products/platform/scripts/test_check_session_dependencies.py"
+        gate = "python3 products/platform/scripts/check-session-dependencies.py"
+        self.assertIn(fixture_test, commands)
+        self.assertIn(gate, commands)
+        self.assertLess(commands.index(fixture_test), commands.index(gate))
+
     def test_documentation_alone_skips_platform_hygiene(self) -> None:
         for path in (
             "products/platform/README.md",
@@ -3178,6 +3257,30 @@ class CiChangesTest(unittest.TestCase):
             self.workspace, ("crates/registry-bregctl/src/apply_lifecycle.rs",), pull_request=True
         )
         self.assertTrue(outputs["deployment"])
+
+    def test_reference_host_binding_inputs_run_the_deployment_tests(self) -> None:
+        for path in (
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/core.ts",
+            "clients/typescript/version.ts",
+            "clients/typescript/generated-client-version.ts",
+            "clients/typescript/package.json",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["deployment"])
+                self.assertFalse(outputs["rust"])
+        outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
+        self.assertFalse(outputs["deployment"])
+
+    def test_deployment_pins_node_before_running_the_reference_host_wrapper(self) -> None:
+        steps = self.workflow_jobs["deployment"]["steps"]
+        setup = next(step for step in steps if step.get("name") == "Setup Node")
+        self.assertTrue(setup["uses"].startswith("actions/setup-node@"))
+        self.assertEqual("24.11.0", setup["with"]["node-version"])
+        contracts = next(step for step in steps if step.get("name") == "Test deployment contracts")
+        self.assertIn("unittest discover", contracts["run"])
+        self.assertLess(steps.index(setup), steps.index(contracts))
 
     def test_evidence_code_and_product_contracts_select_its_shards_and_drift_gate(self) -> None:
         # A runtime change reaches the real Evidence router consumers, including
@@ -4173,12 +4276,118 @@ on:
                 )
                 self.assertLessEqual(packages, set(selected))
 
+    def test_service_preview_route_parity_selects_both_gateway_sources(self) -> None:
+        for path in (
+            "clients/typescript/preview/tests/route-parity.mjs",
+            "clients/typescript/preview/tests/route-parity-fixtures.mjs",
+            "crates/registry-session/src/gateway/verify.rs",
+            "deploy/examples/business-registration/edge.yaml",
+            "deploy/examples/business-registration/session.yaml",
+            "products/platform/examples/service-previews/permit-review/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["service_previews"])
+                self.assertTrue(outputs["typescript_clients"])
+        steps = self.workflow_jobs["typescript-clients"]["steps"]
+        parity = next(step for step in steps if step.get("name") == "Check service preview browser route parity")
+        self.assertIn("needs.changes.outputs.service_previews", parity["if"])
+        self.assertIn("route-parity.mjs", parity["run"])
+        build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
+        self.assertIn("-p registry-session", build["run"])
+        self.assertLess(steps.index(build), steps.index(parity))
+
+    def test_reference_host_changes_require_both_browser_profiles(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/casework/compose.yaml",
+            "clients/typescript/browser.ts",
+            "clients/typescript/core.ts",
+            "clients/typescript/tsconfig.browser.json",
+            "crates/registry-session/src/signin.rs",
+            "crates/registry-casework/src/lib.rs",
+            "crates/registry-breg/src/lib.rs",
+            "products/platform/examples/service-previews/business-registration/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
+        job = self.workflow_jobs["reference-host-smoke"]
+        self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
+        self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
+        # Both profiles run the shared CI-profile binaries; neither compiles.
+        self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
+        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        for step in job["steps"]:
+            self.assertNotIn("cargo", step.get("run", ""))
+        unpack = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Unpack the shared CI-profile binaries"
+        )
+        self.assertIn(
+            'tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"', unpack
+        )
+        script = Path("deploy/examples/business-registration/tests/run-reference.sh").read_text()
+        self.assertIn(
+            "Pass the absolute directory containing the CI-profile or release-profile binaries",
+            script,
+        )
+        run = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Run the reference host and verify its browser receipt"
+        )
+        logical_lines = run.replace("\\\n", "").splitlines()
+        commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
+        # Pin the sequence so an earlier successful exit cannot bypass either check.
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["client=$GITHUB_WORKSPACE/clients/typescript"],
+            [
+                "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
+                "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
+            ],
+            [
+                "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
+                "node", "--test", "$recipe/tests/build-host-client.test.mjs",
+            ],
+            [
+                "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
+                "$RUNNER_TEMP/ci-binaries",
+                "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+
+    def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
+        # registry-rstack-dev pins the digest of this fixture, which the
+        # reference host pins too.
+        outputs = classify(
+            self.workspace,
+            ("deploy/examples/business-registration/tests/bundle/manifest.json",),
+            pull_request=True,
+        )
+        self.assertIn("registry-rstack-dev", outputs["rust_packages"])
+        self.assertTrue(outputs["deployment"])
+        unrelated = classify(
+            self.workspace,
+            ("deploy/examples/business-registration/README.md",),
+            pull_request=True,
+        )
+        self.assertNotIn("registry-rstack-dev", unrelated["rust_packages"])
+
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",
+            "clients/typescript/registry-generate.js",
             "clients/typescript/preview/host.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            # The end-to-end export check serves the bundle with the reference host.
+            "deploy/examples/business-registration/host.mjs",
+            "deploy/examples/business-registration/package.json",
+            "deploy/examples/business-registration/package-lock.json",
+            "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
@@ -4790,6 +4999,110 @@ on:
                 pull_request=True,
             )["acceptance_journeys"]
         )
+
+    def test_scheduling_managed_journey_routing(self) -> None:
+        # Scheduling, the shared task-grant code it links, the rstack dev
+        # runner, Casework and the ThunderID fixture select the managed journey
+        # in the merge queue, and selecting it selects the acceptance journeys
+        # whose ThunderID leg runs it. It never selects scheduling-postgres.
+        for package in (
+            "registry-scheduling",
+            "registry-schedulingctl",
+            "registry-platform-oidc",
+            "registry-platform-authcommon",
+            "registry-rstack",
+            "registry-rstack-dev",
+            "registry-casework",
+            "registry-thunderid-tooling",
+        ):
+            path = f"{self.workspace.roots[package]}/Cargo.toml"
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["acceptance_journeys"])
+
+        edgeless = Workspace(without_dependency_edges(self.metadata))
+        for path in (
+            "products/platform/journeys/own-provider.sh",
+            "products/platform/journeys/projects/composed_fixtures.py",
+            "products/platform/journeys/expected-failures-thunderid.yaml",
+            "products/scheduling/scripts/run_managed_task_authority_journey.py",
+            "crates/registry-thunderid-tooling/thunderid-version.json",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(edgeless, (path,))
+                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["acceptance_journeys"])
+        # The ThunderID pin selects only the journey, which no longer starts
+        # scheduling-postgres.
+        pinned = classify(edgeless, ("crates/registry-thunderid-tooling/thunderid-version.json",))
+        self.assertTrue(pinned["scheduling_managed_journey"])
+        self.assertFalse(pinned["scheduling_postgres"])
+
+        # Unrelated products and the Keycloak-only inputs do not select it.
+        for path in (
+            "crates/registry-messaging/Cargo.toml",
+            "products/platform/journeys/keycloak/realm.json",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(classify(edgeless, (path,))["scheduling_managed_journey"])
+        # Review defers it with the rest of the integration tier.
+        self.assertFalse(
+            classify(
+                self.workspace,
+                ("crates/registry-scheduling/Cargo.toml",),
+                pull_request=True,
+            )["scheduling_managed_journey"]
+        )
+        self.assertTrue(
+            classify(
+                self.workspace,
+                ("crates/registry-scheduling/Cargo.toml",),
+                pull_request=True,
+                ci_full=True,
+            )["scheduling_managed_journey"]
+        )
+
+    def test_thunderid_leg_runs_the_managed_journey_when_selected(self) -> None:
+        job = self.workflow_jobs["acceptance-journeys"]
+        steps = job["steps"]
+        names = [step.get("name") for step in steps]
+        selected = (
+            "matrix.leg == 'own-provider-thunderid' && "
+            "needs.changes.outputs.scheduling_managed_journey == 'true'"
+        )
+        install = names.index("Install uv for the managed Scheduling journey")
+        run = names.index("Run the managed Scheduling task-authority journey")
+        # It reuses the leg's image pull, binary build and fixture build, and
+        # follows the leg's own ThunderID journey.
+        for earlier in (
+            "Pull the ThunderID issuer image",
+            "Build the journey binaries",
+            "Build the ThunderID journey fixture",
+            "Run the ThunderID own-provider journey",
+        ):
+            self.assertLess(names.index(earlier), install)
+        self.assertLess(install, run)
+        for index in (install, run):
+            with self.subTest(step=names[index]):
+                self.assertEqual(selected, steps[index]["if"])
+                self.assertNotIn("continue-on-error", steps[index])
+        build = shlex.split(folded_command(steps[names.index("Build the journey binaries")]))
+        for package in (
+            "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
+            "registry-scheduling", "registry-schedulingctl", "registry-rstack",
+        ):
+            self.assertIn(package, build)
+        words = shlex.split(folded_command(steps[run]))
+        self.assertIn("products/scheduling/scripts/run_managed_task_authority_journey.py", words)
+        self.assertEqual("${GITHUB_WORKSPACE}/target/debug", words[words.index("--bin-dir") + 1])
+
+        # scheduling-postgres keeps its 30-minute limit and runs no journey.
+        postgres = self.workflow_jobs["scheduling-postgres"]
+        self.assertEqual(30, postgres["timeout-minutes"])
+        self.assertFalse(any(
+            "run_managed_task_authority_journey" in step.get("run", "") for step in postgres["steps"]
+        ))
 
     def test_acceptance_journeys_job_runs_each_leg_in_ratchet_mode(self) -> None:
         job = self.workflow_jobs["acceptance-journeys"]
@@ -6230,6 +6543,107 @@ class ClassificationInputsTest(unittest.TestCase):
             str(self.ROOT / "products/platform/scripts/check_dev_runner_reach.py")
         )
         self.assertEqual(gate["DEV_RUNNER_HOSTS"], RSTACK_DEV_HOST_PACKAGES)
+
+
+class SharedBinariesTest(unittest.TestCase):
+    """One job builds the CI-profile binaries that other jobs run."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = Path(__file__).resolve().parents[2]
+        cls.jobs = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]
+        metadata = subprocess.run(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"),
+            check=True, capture_output=True, text=True, cwd=root,
+        )
+        cls.metadata = json.loads(metadata.stdout)
+        cls.workspace = Workspace(cls.metadata)
+
+    def test_the_builder_is_selected_exactly_when_a_consumer_is(self) -> None:
+        for label, outputs in (
+            ("full sweep", classify(self.workspace, (), full_sweep=True)),
+            ("review", classify(self.workspace, ("crates/registry-breg/src/lib.rs",), pull_request=True)),
+            ("queue", classify(self.workspace, ("crates/registry-session/src/lib.rs",))),
+            ("unrelated", classify(self.workspace, ("README.md",))),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(
+                    outputs["full_sweep"]
+                    or any(outputs[consumer] for consumer in CI_BINARY_CONSUMERS),
+                    outputs["ci_binaries"],
+                )
+
+    def test_each_binary_comes_from_a_listed_package(self) -> None:
+        binaries = {
+            target["name"]: package["name"]
+            for package in self.metadata["packages"]
+            for target in package["targets"]
+            if "bin" in target["kind"]
+        }
+        self.assertEqual(
+            set(CI_BINARY_PACKAGES), {binaries[binary] for binary in CI_BINARIES}
+        )
+
+    def test_the_builder_builds_and_publishes_the_listed_binaries(self) -> None:
+        job = self.jobs["ci-binaries"]
+        self.assertEqual("Shared CI-profile binaries", job["name"])
+        self.assertEqual("changes", job["needs"])
+        self.assertEqual("needs.changes.outputs.ci_binaries == 'true'", job["if"])
+        steps = {step["name"]: step for step in job["steps"]}
+        build = steps["Build the shared CI-profile binaries"]["run"]
+        packages = re.findall(r"-p (registry-[a-z-]+)", build)
+        self.assertEqual(list(CI_BINARY_PACKAGES), packages)
+        self.assertIn(
+            "cargo build --locked --profile ci --bins --features registry-breg/runtime", build
+        )
+        self.assertIn(f"for binary in {' '.join(CI_BINARIES)}; do", build)
+        self.assertIn('tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .', build)
+        upload = steps["Upload the shared CI-profile binaries"]
+        self.assertEqual(
+            "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", upload["uses"]
+        )
+        self.assertEqual(
+            {
+                "name": "ci-binaries",
+                "path": "${{ runner.temp }}/ci-binaries.tar",
+                "if-no-files-found": "error",
+                "retention-days": 1,
+            },
+            upload["with"],
+        )
+
+    def test_every_consumer_job_runs_after_the_builder(self) -> None:
+        def downloads(job: dict) -> list[dict]:
+            return [
+                step for step in job.get("steps", [])
+                if str(step.get("uses", "")).startswith("actions/download-artifact@")
+                and step.get("with", {}).get("name") == "ci-binaries"
+            ]
+
+        selected = {
+            job_id: set(re.findall(r"needs\.changes\.outputs\.([a-z_]+)\b", str(job.get("if", ""))))
+            & set(CI_BINARY_CONSUMERS)
+            for job_id, job in self.jobs.items()
+        }
+        selected = {job_id: outputs for job_id, outputs in selected.items() if outputs}
+        # Every listed consumer selects a job, and the jobs that download the
+        # binaries are exactly the jobs a listed consumer selects.
+        for consumer in CI_BINARY_CONSUMERS:
+            with self.subTest(consumer=consumer):
+                self.assertTrue(any(consumer in outputs for outputs in selected.values()))
+        downloading = {job_id for job_id, job in self.jobs.items() if downloads(job)}
+        self.assertEqual(set(selected), downloading)
+        for job_id in selected:
+            with self.subTest(job=job_id):
+                job = self.jobs[job_id]
+                needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+                self.assertIn("ci-binaries", needs)
+                self.assertEqual(1, len(downloads(job)))
+
+    def test_ci_result_requires_a_selected_builder(self) -> None:
+        final = self.jobs["ci-result"]
+        self.assertIn("ci-binaries", final["needs"])
+        self.assertIn('"ci-binaries": "ci_binaries",', final["steps"][0]["run"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,6 @@ use registry_platform_config::{
     DatabaseTransport, DatabaseTransportError, DevelopmentWitness, SecretResolver,
 };
 use serde_json::{json, Value};
-use std::str::FromStr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio_postgres::Config as PgConfig;
@@ -203,7 +202,7 @@ impl PostgresStore {
             config,
             secrets,
             witness,
-            "database.runtimeUrlRef",
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &config.runtime_url_ref,
         )
     }
@@ -216,7 +215,7 @@ impl PostgresStore {
             config,
             secrets,
             witness,
-            "database.migrationUrlRef",
+            registry_platform_config::DatabaseMember::MigrationUrl,
             &config.migration_url_ref,
         )
     }
@@ -224,11 +223,15 @@ impl PostgresStore {
         config: &DatabaseConfig,
         secrets: &SecretResolver,
         witness: Option<&DevelopmentWitness>,
-        field: &'static str,
+        member: registry_platform_config::DatabaseMember,
         reference: &str,
     ) -> Result<Self, StoreError> {
         let protected = secrets.resolve(reference).map_err(|error| {
-            StoreError::SecretConfiguration(describe_secret_failure(field, reference, &error))
+            StoreError::SecretConfiguration(describe_secret_failure(
+                &format!("database.{member}"),
+                reference,
+                &error,
+            ))
         })?;
         let url = std::str::from_utf8(protected.expose_secret())
             .map_err(|_| StoreError::Configuration)?;
@@ -236,6 +239,7 @@ impl PostgresStore {
             config,
             url,
             witness,
+            member,
             &registry_platform_config::resolve_database_host,
         )?;
         let manager_config = ManagerConfig {
@@ -715,20 +719,8 @@ fn tls_connector(
                     &error,
                 ))
             })?;
-        let mut roots = rustls::RootCertStore::empty();
-        use rustls::pki_types::pem::PemObject as _;
-        let mut count = 0usize;
-        for certificate in
-            rustls::pki_types::CertificateDer::pem_slice_iter(certificate.expose_secret())
-        {
-            roots
-                .add(certificate.map_err(|_| StoreError::Configuration)?)
-                .map_err(|_| StoreError::Configuration)?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(StoreError::Configuration);
-        }
+        let roots = registry_platform_postgres::pem_root_store(certificate.expose_secret())
+            .map_err(|_| StoreError::Configuration)?;
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
@@ -969,9 +961,11 @@ fn driver_config(
     config: &DatabaseConfig,
     url: &str,
     witness: Option<&DevelopmentWitness>,
+    member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, DatabaseTransport), StoreError> {
-    let mut postgres = PgConfig::from_str(url).map_err(|_| StoreError::Configuration)?;
+    let mut postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)
+        .map_err(|error| error.at_url(member))?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(StoreError::Configuration);
     }
@@ -999,6 +993,30 @@ mod driver_config_tests {
     use super::*;
 
     #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config = registry_platform_config::DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            test_only_plaintext: false,
+            transport: None,
+        };
+        let (postgres, tls) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert_eq!(tls, DatabaseTransport::VerifiedTls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+    }
+
+    #[test]
     fn a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses() {
         // A fixed answer, so the test needs no particular `localhost` mapping
         // on the machine that runs it.
@@ -1020,6 +1038,7 @@ mod driver_config_tests {
             &config,
             "postgresql://app@localhost:5433/casework",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
         )
         .unwrap();

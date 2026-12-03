@@ -2156,7 +2156,7 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
                 "database.testOnlyPlaintext"
             }
-            Self::DatabaseTransport(_) => "database.transport",
+            Self::DatabaseTransport(error) => error.database_field(),
             Self::InvalidAuditDestination(error) => audit_field(error),
             Self::HookDestinationInventoryMismatch => "destinations.hooks",
             Self::Policy(_) | Self::PolicyUnreadable | Self::PolicyChanged => {

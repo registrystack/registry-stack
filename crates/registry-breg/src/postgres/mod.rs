@@ -56,9 +56,10 @@ pub use config::{
     TlsPolicy,
 };
 pub(crate) use context::{
-    begin_action_transaction, begin_timer_action_transaction, snapshot_matches_boundaries,
-    ActionClaimContext, ImmediateActionLinkBinding, ImmediateActionLinkContext,
-    ImmediateActionTargetBinding, ImmediateActionTargetContext,
+    begin_action_transaction, begin_timer_action_transaction,
+    create_row_matches_request_boundaries, snapshot_matches_boundaries,
+    validate_invoke_target_boundaries, ActionClaimContext, ImmediateActionLinkBinding,
+    ImmediateActionLinkContext, ImmediateActionTargetBinding, ImmediateActionTargetContext,
 };
 pub(crate) use context::{
     begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,
@@ -397,6 +398,8 @@ pub(crate) mod stored_bytes_probe {
 /// A value-free PostgreSQL kernel error suitable for an operational boundary.
 #[derive(Debug, Error)]
 pub enum PostgresKernelError {
+    #[error("[{}] {}. {}", .0.code(), .0, .0.suggested_action())]
+    DatabaseTransport(registry_platform_config::DatabaseTransportError),
     #[error("invalid PostgreSQL configuration: {0}")]
     Configuration(&'static str),
     /// Only authored identifiers are retained; the expression and database error are discarded.

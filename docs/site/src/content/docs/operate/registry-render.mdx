@@ -15,7 +15,7 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 
 You have a package built with `registry-render package` and callers that need PDFs. When you are
 done, one `registry-render serve` process serves that package on a private address behind your
-TLS proxy, under API-key authentication, with an audit file you ship to append-only storage.
+TLS proxy, under OIDC authentication, with an audit file you ship to append-only storage.
 [Render your first document](../../tutorials/first-render-document/) builds a package.
 
 Registry Render is pre-1.0 and an
@@ -28,9 +28,8 @@ compatibility promise.
 
 - **One package directory, mounted read-only.** Serve verifies it at startup and in the worker on
   every request, and refuses a package that changes while it runs.
-- **Either OIDC issuer settings or one shared API key in an owner-only file.** A shared API key is
-  at least 32 bytes of ASCII. Serve trims one trailing line ending and refuses any other whitespace,
-  because a mis-read key would reject every caller while health stays green.
+- **OIDC issuer settings and an allowed client list.** Each production caller needs an access token
+  for the Render resource.
 - **A writable audit directory, or a log collector on standard output.** Serve refuses a directory
   that group or others can write.
 - **A TLS proxy in front.** The listener serves plain HTTP, reads no forwarded header, and accepts
@@ -75,8 +74,8 @@ does; the workspace lockfile is part of Render's byte contract, so always build 
 The same release publishes the image `ghcr.io/registrystack/registry-render:<tag>`. It runs
 `registry-render serve` with `/etc/registry-render/runtime.yaml` from Distroless `cc-debian13` as
 the `nonroot` user (UID 65532), with `/var/lib/registry-render` as its working directory, and holds
-no package. Mount the runtime file and the package read-only. Keep the API key owned by UID 65532
-with mode `0400` or `0600`, and the audit directory owned by UID 65532 with mode `0700`. Deploy by
+no package. Mount the runtime file and the package read-only. Keep the audit directory owned by
+UID 65532 with mode `0700`. Deploy by
 the digest `release/VERIFY.md` authenticates. A proxy in another container reaches Render on its
 private container address, so set `listener.bind` to that address; `0.0.0.0` is refused.
 
@@ -99,11 +98,13 @@ listener:
 package:
   root: /var/lib/registry-render/package
   expectedDigest: sha256:<package-digest>
-secretProviders:
-  file:
-    root: /run/secrets/registry-render
 authentication:
-  apiKeyRef: secret:file/render-api-key
+  oidc:
+    issuers:
+      main:
+        issuer: https://issuer.example.invalid
+        audience: urn:example:render
+        allowedClients: [portal]
 limits:
   renderTimeoutSeconds: 20
   maximumConcurrentRenders: 4
@@ -273,9 +274,8 @@ and `audit-failed` (503).
 
 ### Authenticate callers with OIDC tokens
 
-Choose exactly one non-null authentication mode: `authentication.oidc` or the shared API key in
-`authentication.apiKeyRef`, which keeps its secret-provider and entropy checks. Do not configure both,
-and do not use null as an absent member. For OIDC, the block is:
+Production requires `authentication.oidc`. Choose an issuer, a Render resource audience and the
+clients allowed to call it:
 
 ```yaml
 authentication:
@@ -315,6 +315,20 @@ bytes.
     the CACHE_CONTROL no-store header;
     crates/registry-render/tests/serve.rs, maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals
     and unauthorized_requests_are_refused_and_audited. */}
+
+### Migrate a shared API key deployment to OIDC
+
+1. Register a Render resource audience with your issuer. Authorize each calling client to obtain an
+   access token for that audience with `render:render`.
+2. Replace `authentication.apiKeyRef` with `authentication.oidc` as shown above. List the intended
+   client IDs in `allowedClients`.
+3. Configure each caller to acquire and refresh its Render access token. Keep the existing
+   `Authorization: Bearer` header and supply the token as its value.
+4. Check the deployment file, restart `serve`, and confirm readiness and an authenticated render.
+   Retire the shared key from deployment and caller configuration after cutover.
+
+For local exercises, declare `--posture development` on both `check` and `serve` and use a
+loopback `listener.bind`. The tutorial shows this mode with an owner-only key file.
 
 ## Seal documents
 

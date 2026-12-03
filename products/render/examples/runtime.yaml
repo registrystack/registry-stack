@@ -14,7 +14,12 @@ secretProviders:
   file:
     root: /run/secrets/registry-render
 authentication:
-  apiKeyRef: secret:file/render-api-key
+  oidc:
+    issuers:
+      main:
+        issuer: https://issuer.example.test
+        audience: urn:example:render
+        allowedClients: [portal]
 limits:
   renderTimeoutSeconds: 20
 audit:

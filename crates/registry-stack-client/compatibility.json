@@ -10,8 +10,8 @@
       "compatibleServerPatchLine": "0.51.x",
       "responseCompatibility": {
         "additiveObjectMembers": "ignored-after-duplicate-key-rejection",
-        "unknownProblemCodes": "http-status-only",
-        "proof": "registry-discovery-client::client::tests::real_client_ignores_additive_response_members_at_every_response_level"
+        "unknownProblemCodes": "retained-with-problem-type-when-valid",
+        "proof": "registry-discovery-client::client::tests::shared_raw_http_responses_preserve_the_reader_contract"
       }
     }
   }

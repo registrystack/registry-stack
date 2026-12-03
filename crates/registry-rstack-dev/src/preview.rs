@@ -31,8 +31,11 @@ pub(super) struct Preview {
     /// BReg paths exposed to the page of the single `actor`, grouped by method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breg: Option<Routes>,
-    /// Declared functions to expose on the loopback preview origin.
+    /// Declared functions callable by the page and Coordinator.
     pub functions: UniqueList<LocalId>,
+    /// Declared functions callable only by Coordinator. These names must be distinct from functions.
+    #[serde(default, rename = "coordinatorFunctions")]
+    pub coordinator_functions: UniqueList<LocalId>,
     /// One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
@@ -124,11 +127,17 @@ impl Preview {
             .collect()
     }
 
+    pub(super) fn function_names(&self) -> impl Iterator<Item = &LocalId> {
+        self.functions
+            .iter()
+            .chain(self.coordinator_functions.iter())
+    }
+
     pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(
             "/preview",
-            "A browser preview requires one named BReg in service.yaml, a UI, declared functions, and issuer run.",
+            "A browser preview requires one named BReg in service.yaml, a UI, and issuer run.",
             "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and remove any explicit application or external issuer from this preview.",
         )
         };
@@ -198,7 +207,6 @@ impl Preview {
             _ => None,
         };
         if service.file != service_file
-            || service.functions.is_empty()
             || service
                 .products
                 .iter()
@@ -282,7 +290,7 @@ impl Preview {
             check_routes(routes, "/preview/breg")?;
         }
         let selected = &self.functions;
-        if selected.is_empty()
+        if (self.function_names().next().is_none() && !service.functions.is_empty())
             || selected.len() > 64
             || selected
                 .iter()
@@ -290,8 +298,21 @@ impl Preview {
         {
             return plan::refuse(
                 "/preview/functions",
-                "Select one or more declared functions.",
-                "Use names from functions in service.yaml.",
+                "Select preview functions from the service inventory.",
+                "Select declared names, or leave both lists empty for a service without functions.",
+            )
+            .map_err(Into::into);
+        }
+        if selected.len() + self.coordinator_functions.len() > 64
+            || self
+                .coordinator_functions
+                .iter()
+                .any(|id| selected.contains(id) || !service.functions.contains_key(id))
+        {
+            return plan::refuse(
+                "/preview/coordinatorFunctions",
+                "Select distinct declared Coordinator-only functions within the 64-function preview limit.",
+                "Use names from service.yaml that do not appear in preview.functions.",
             )
             .map_err(Into::into);
         }
@@ -799,6 +820,78 @@ functions: [assess-permit]
             .downcast_ref::<plan::SemanticRefusal>()
             .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
             .to_string()
+    }
+
+    #[test]
+    fn coordinator_only_functions_are_selected_and_disjoint_from_page_functions() {
+        let mut preview = actors();
+        preview["functions"] = json!([]);
+        preview["coordinatorFunctions"] = json!(["assess-permit"]);
+        let input = native(preview.clone());
+        let selected = input.preview.as_ref().unwrap();
+        assert_eq!(
+            selected
+                .function_names()
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>(),
+            ["assess-permit"]
+        );
+        build(preview.clone()).unwrap();
+
+        preview["functions"] = json!(["assess-permit"]);
+        assert!(pointer(preview.clone()).contains("/preview/coordinatorFunctions"));
+        preview["functions"] = json!([]);
+        preview["coordinatorFunctions"] = json!(["unlisted"]);
+        assert!(pointer(preview).contains("/preview/coordinatorFunctions"));
+    }
+
+    #[test]
+    fn the_combined_function_selection_cannot_exceed_64() {
+        let names = (0..65)
+            .map(|index| format!("function-{index}"))
+            .collect::<Vec<_>>();
+        let with_inventory = |root: &Path| {
+            let declaration = SERVICE.replace(
+                "functions: [assess-permit]",
+                &format!("functions: [{}]", names.join(", ")),
+            );
+            fs::write(root.join("service.yaml"), declaration).unwrap();
+            for name in &names {
+                let directory = root.join("functions").join(name);
+                fs::create_dir(&directory).unwrap();
+                fs::write(directory.join("index.ts"), "").unwrap();
+            }
+        };
+        let mut preview = actors();
+        preview["functions"] = json!(&names[..32]);
+        preview["coordinatorFunctions"] = json!(&names[32..64]);
+        build_with(preview.clone(), with_inventory).unwrap();
+
+        preview["coordinatorFunctions"] = json!(&names[32..]);
+        assert!(
+            refusal(build_with(preview, with_inventory)).contains("/preview/coordinatorFunctions")
+        );
+    }
+
+    #[test]
+    fn a_preview_accepts_an_empty_function_inventory_and_selection() {
+        let without_functions = |root: &Path| {
+            fs::remove_dir_all(root.join("functions")).unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace("functions: [assess-permit]\n", ""),
+            )
+            .unwrap();
+        };
+        let mut preview = actors();
+        preview["functions"] = json!([]);
+        let build = build_with(preview.clone(), without_functions).unwrap();
+        assert!(build.functions.is_empty());
+
+        // An empty selection still cannot silently discard a declared function.
+        assert!(pointer(preview).contains("/preview/functions"));
+        // Conversely, choosing a function requires declaring it.
+        assert!(refusal(build_with(actors(), without_functions)).contains("/preview/functions"));
     }
 
     #[test]

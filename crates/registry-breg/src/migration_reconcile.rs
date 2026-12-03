@@ -210,6 +210,7 @@ impl From<PostgresKernelError> for ReconcileError {
                 Self::NotExecutable(ReconcileOutcome::InProgress)
             }
             PostgresKernelError::Configuration(_)
+            | PostgresKernelError::DatabaseTransport(_)
             | PostgresKernelError::FieldPatternSyntax { .. }
             | PostgresKernelError::FieldPatternExistingRows { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
