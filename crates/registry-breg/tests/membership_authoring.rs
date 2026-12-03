@@ -152,7 +152,7 @@ fn an_entry_with_neither_is_refused() {
 fn a_membership_entry_naming_a_type_without_membership_is_refused() {
     let mut project = project();
     project.pointer_mut(ROWS).unwrap()[0]["membership"] = json!("organization");
-    assert_refusal(&project, "breg.access.membership-entity-unknown",
+    assert_refusal(&project, "breg.access.membership-record-type-unknown",
         "recordTypes[id=facility].accessProfiles[id=member].rowBoundaries[membership=organization:field=organization]");
 }
 
