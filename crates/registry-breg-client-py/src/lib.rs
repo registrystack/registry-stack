@@ -523,7 +523,10 @@ fn proposal_message_result(
     etag: Option<&BRegEtag>,
 ) -> PyResult<Proposal> {
     let breg_client_sdk::BRegProposalMessageOutcome::Proposal(inner) = outcome else {
-        return Err(invalid(py, "Expected a Proposal message response"));
+        return Err(to_py_err(
+            py,
+            MappedError::binding("protocol", "Expected a Proposal message response"),
+        ));
     };
     Ok(Proposal {
         response_etag: etag.map(|etag| etag.as_str().to_owned()),
