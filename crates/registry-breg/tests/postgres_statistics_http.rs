@@ -4427,15 +4427,33 @@ async fn insert_other_definition_release(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changing_population_through_package_apply_starts_a_new_release_series() {
-    statistical_successor_release_impact(false).await;
+    statistical_successor_release_impact(StatisticalSuccessor::PopulationChange).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sorting_legacy_measures_is_previewed_before_it_hides_the_release_series() {
-    statistical_successor_release_impact(true).await;
+    statistical_successor_release_impact(StatisticalSuccessor::LegacyUnsorted).await;
 }
 
-async fn statistical_successor_release_impact(legacy_order: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn id_sorted_legacy_measures_keep_the_release_readable_after_activation() {
+    statistical_successor_release_impact(StatisticalSuccessor::LegacySorted).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawn_versions_do_not_count_as_retained_release_impact() {
+    statistical_successor_release_impact(StatisticalSuccessor::Withdrawn).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatisticalSuccessor {
+    PopulationChange,
+    LegacyUnsorted,
+    LegacySorted,
+    Withdrawn,
+}
+
+async fn statistical_successor_release_impact(scenario: StatisticalSuccessor) {
     use registry_breg::migration::{
         apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
         ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
@@ -4446,6 +4464,7 @@ async fn statistical_successor_release_impact(legacy_order: bool) {
         PackageSourceFile,
     };
     use registry_breg::postgres::managed_schema_fingerprint;
+    let legacy_order = scenario != StatisticalSuccessor::PopulationChange;
     let database = TestDatabase::create(4).await;
     let mut source = statistics_registry_source();
     source["package"] = json!({"sourceRevision":"statistics-definition-test"});
@@ -4543,13 +4562,14 @@ journeys:
             .unwrap();
         let unit = dataset.remove("recordType").unwrap();
         dataset.insert("unit".to_owned(), unit);
-        dataset.insert(
-            "measures".to_owned(),
-            json!([
-                {"id":"parcels", "type":"count"},
-                {"id":"owners", "type":"distinct-count", "field":"owner"}
-            ]),
-        );
+        let mut measures = vec![
+            json!({"id":"owners", "type":"distinct-count", "field":"owner"}),
+            json!({"id":"parcels", "type":"count"}),
+        ];
+        if scenario != StatisticalSuccessor::LegacySorted {
+            measures.reverse();
+        }
+        dataset.insert("measures".to_owned(), json!(measures));
     }
     let initial = make_package(
         &initial_source,
@@ -4630,6 +4650,11 @@ journeys:
         changed_source["statisticalDatasets"]["records-by-category"]["population"] =
             json!("active eq false");
     }
+    if scenario == StatisticalSuccessor::LegacySorted {
+        // Make the successor an observable metadata change while keeping its definition.
+        changed_source["statisticalDatasets"]["records-by-category"]["display"] =
+            json!({"label":"Records by category"});
+    }
     let empty_series = successor_for(&changed_source, &active, prior.clone());
     assert!(plan_for(&database, &empty_series, &active)
         .await
@@ -4659,7 +4684,11 @@ journeys:
     let (active, app, presentation) = if legacy_order {
         assert_eq!(
             prior.statistical_datasets()["records-by-category"].measures[0].id(),
-            "parcels"
+            if scenario == StatisticalSuccessor::LegacySorted {
+                "owners"
+            } else {
+                "parcels"
+            }
         );
         (active, app, prior.clone())
     } else {
@@ -4712,12 +4741,58 @@ journeys:
         (active, app, presentation)
     };
     let candidate = compile_statistics_registry(changed_source.clone());
-    assert_ne!(
-        prior.statistical_datasets()["records-by-category"].definition_digest,
-        candidate.statistical_datasets()["records-by-category"].definition_digest
-    );
+    let candidate_digest =
+        &candidate.statistical_datasets()["records-by-category"].definition_digest;
     let successor = successor_for(&changed_source, &active, presentation);
+    if scenario == StatisticalSuccessor::Withdrawn {
+        assert_ne!(old["definitionDigest"], *candidate_digest);
+        let withdrawal = withdraw(
+            &app,
+            &period,
+            1,
+            "withdraw-before-plan",
+            claims("publisher", false),
+        )
+        .await;
+        assert_eq!(withdrawal.status(), StatusCode::OK);
+        let withdrawn = send(
+            &app,
+            Method::GET,
+            &format!("/v1/statistics/records-by-category/releases/{period}/versions/1?accessProfile=reader"),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        ).await;
+        assert_eq!(withdrawn.status(), StatusCode::GONE);
+        assert!(plan_for(&database, &successor, &active)
+            .await
+            .statistical_release_impacts
+            .is_empty());
+        drop(app);
+        drop(pool);
+        database.cleanup().await;
+        return;
+    }
     let plan = plan_for(&database, &successor, &active).await;
+    if scenario == StatisticalSuccessor::LegacySorted {
+        assert_eq!(old["definitionDigest"], *candidate_digest);
+        assert!(plan.statistical_release_impacts.is_empty());
+        let next = apply(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await;
+        assert_ne!(next.activation_id, active.activation_id);
+        let successor_app = make_app(Arc::new(candidate), next);
+        assert_release_bytes(&successor_app, &period, &old_bytes).await;
+        drop(successor_app);
+        drop(app);
+        drop(pool);
+        database.cleanup().await;
+        return;
+    }
+    assert_ne!(old["definitionDigest"], *candidate_digest);
     let [impact] = plan.statistical_release_impacts.as_slice() else {
         panic!("one retained series should be affected: {plan:?}");
     };
@@ -4728,21 +4803,7 @@ journeys:
         candidate.statistical_datasets()["records-by-category"].definition_digest
     );
 
-    for suffix in ["/versions/1", ""] {
-        let response = send(
-            &app,
-            Method::GET,
-            &format!(
-                "/v1/statistics/records-by-category/releases/{period}{suffix}?accessProfile=reader"
-            ),
-            Some(claims("reader", false)),
-            &[],
-            Vec::new(),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(body_bytes(response).await, old_bytes);
-    }
+    assert_release_bytes(&app, &period, &old_bytes).await;
     let next = apply(
         &database,
         &successor,
@@ -4805,6 +4866,24 @@ journeys:
     drop(app);
     drop(pool);
     database.cleanup().await;
+}
+
+async fn assert_release_bytes(app: &axum::Router, period: &str, old_bytes: &[u8]) {
+    for suffix in ["/versions/1", ""] {
+        let response = send(
+            app,
+            Method::GET,
+            &format!(
+                "/v1/statistics/records-by-category/releases/{period}{suffix}?accessProfile=reader"
+            ),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_bytes(response).await, old_bytes);
+    }
 }
 
 /// A fixture of the default dataset for the dry run: the database, the router and
