@@ -96,7 +96,8 @@
             "$ref": "#/$defs/LocalId"
           },
           "minItems": 1,
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "recordType": {
           "$ref": "#/$defs/LocalId",

@@ -681,7 +681,6 @@ fn resolve_reporting(
             .reporting_fields()
             .map(|field| field.id.as_str())
             .collect();
-        let mut named_fields = BTreeSet::new();
         for (index, field) in grant.readable_fields.iter().enumerate() {
             let field_path = format!("{path}/readableFields/{index}");
             if !eligible.contains(field.as_str()) {
@@ -690,16 +689,14 @@ fn resolve_reporting(
                     "name a generated public or internal field on this Record type",
                 ));
             }
-            if !named_fields.insert(field.as_str()) {
-                return Err(refusal(&field_path, "list each readable field once"));
-            }
         }
         records.push(PlannedReportingRecord {
             record_type: entity.id.clone(),
             route: entity.route.clone(),
-            readable_fields: grant.readable_fields.clone(),
-            filterable_identifier: named_fields
-                .contains(entity.identifier.id.as_str())
+            readable_fields: grant.readable_fields.clone().into_vec(),
+            filterable_identifier: grant
+                .readable_fields
+                .contains(&entity.identifier.id)
                 .then(|| entity.identifier.id.clone()),
         });
     }
@@ -1873,7 +1870,7 @@ mod tests {
     }
 
     #[test]
-    fn reporting_requires_a_purpose_and_distinct_generated_records_and_fields() {
+    fn reporting_requires_a_purpose_and_distinct_generated_records() {
         let source = "recordTypes:\n  - concept: Person\n    id: residents\n    properties:\n      - name: given_name\n";
         for (entries, location) in [
             (
@@ -1896,10 +1893,6 @@ mod tests {
             (
                 "purpose: directory\n  records: [{recordType: residents, readableFields: [missing]}]",
                 "/reporting/records/0/readableFields/0",
-            ),
-            (
-                "purpose: directory\n  records: [{recordType: residents, readableFields: [given-name, given-name]}]",
-                "/reporting/records/0/readableFields/1",
             ),
             (
                 "purpose: directory\n  records:\n    - {recordType: residents, readableFields: [given-name]}\n    - {recordType: residents, readableFields: [residents-code]}",

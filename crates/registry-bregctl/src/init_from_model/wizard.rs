@@ -464,7 +464,8 @@ fn ask_reporting(plan: &resolve::Plan) -> Result<Option<ReportingSelection>, Dia
             .into_iter()
             .map(|(record_type, readable_fields)| ReportingRecordSelection {
                 record_type: record_type.to_owned(),
-                readable_fields,
+                readable_fields: registry_platform_yaml::UniqueList::new(readable_fields)
+                    .expect("the interactive selection contains distinct fields"),
             })
             .collect(),
     }))

@@ -13,6 +13,7 @@ use std::fmt;
 use registry_breg::literal_text::{LiteralText, WRITE_THE_VALUE};
 use registry_platform_yaml::{
     ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader, RemovedKey, Report, RetiredApiVersion,
+    UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,9 +112,9 @@ pub(crate) struct ReportingRecordSelection {
     /// Exact generated field ids to grant.
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "Vec<registry_platform_yaml::LocalId>", length(min = 1))
+        schemars(with = "UniqueList<registry_platform_yaml::LocalId>", length(min = 1))
     )]
-    pub readable_fields: Vec<String>,
+    pub readable_fields: UniqueList<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -284,6 +285,23 @@ recordTypes:
         assert_eq!(diagnostic.path, "/registry/title");
         let source = diagnostic.source.as_ref().expect("positioned");
         assert_eq!((source.line, source.column), (Some(7), Some(10)));
+    }
+
+    #[test]
+    fn reporting_readable_fields_refuse_duplicates() {
+        let document = format!(
+            "{MINIMAL}reporting:\n  purpose: directory-statistics\n  records:\n    - recordType: thing\n      readableFields: [label, label]\n"
+        );
+        let report = Selection::parse("selection.yaml", document.as_bytes())
+            .expect_err("duplicate readable fields are refused");
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.duplicate-item")
+            .expect("the shared unique-list diagnostic is retained");
+        assert_eq!(diagnostic.path, "/reporting/records/0/readableFields/1");
+        let source = diagnostic.source.as_ref().expect("positioned");
+        assert_eq!((source.line, source.column), (Some(16), Some(31)));
     }
 
     #[test]

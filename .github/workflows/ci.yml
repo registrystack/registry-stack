@@ -2887,7 +2887,25 @@ jobs:
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_check_gates_inventory.py
 
       - name: Validate release manifest
-        run: uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current
+        env:
+          RELEASE_MANIFEST_BASE_REF: ${{ needs.changes.outputs.archive_base_ref }}
+          RELEASE_MANIFEST_COMPARISON_REQUIRED: ${{ needs.changes.outputs.archive_comparison_required }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          validate=(uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current-ci)
+          if [[ "${RELEASE_MANIFEST_COMPARISON_REQUIRED}" == "true" ]]; then
+            if [[ -z "${RELEASE_MANIFEST_BASE_REF}" ]]; then
+              echo "Cannot validate the inherited release manifest: the event baseline is unavailable." >&2
+              exit 1
+            fi
+            "${validate[@]}" --base-ref "${RELEASE_MANIFEST_BASE_REF}"
+          elif [[ "${RELEASE_MANIFEST_COMPARISON_REQUIRED}" == "false" ]]; then
+            "${validate[@]}"
+          else
+            echo "The release manifest comparison policy is unavailable." >&2
+            exit 1
+          fi
 
       - name: Validate release docsets
         run: uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-docsets

@@ -191,6 +191,9 @@ fn model_selection_reporting_requires_a_purpose_and_explicit_fields() {
         "records": [{"recordType": "person", "readableFields": ["given-name"]}]
     });
     assert!(schema.is_valid(&selection));
+    let mut duplicate = selection.clone();
+    duplicate["reporting"]["records"][0]["readableFields"] = json!(["given-name", "given-name"]);
+    assert!(!schema.is_valid(&duplicate));
     for (pointer, value) in [
         ("/reporting/purpose", json!("")),
         ("/reporting/purpose", json!("staff reporting")),

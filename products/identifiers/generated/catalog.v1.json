@@ -5926,7 +5926,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/model-selection.v1alpha1.schema.json",
-        "sha256": "975478df7cdc216115fcf370f1478ffc3309c6ac6ae47f79be1c8b358c90dd7e",
+        "sha256": "d01c4852709b392ba92df20525e79d8917e77a7f75ccc02d9a3b8879fb508988",
         "mediaType": "application/schema+json"
       }
     },
