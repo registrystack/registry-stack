@@ -75,7 +75,7 @@ before(async () => {
       const body = Buffer.concat(chunks).toString();
       // The fixture mounts the API under a /tenant base path; recorded URLs
       // are relative to that base, like the assertions that read them.
-      seen.push({ url: request.url.replace(/^\/tenant/, ''), method: request.method, contentType: request.headers['content-type'], body });
+      seen.push({ url: request.url.replace(/^\/tenant/, ''), method: request.method, contentType: request.headers['content-type'], accessReasons: request.headersDistinct['registry-access-reason'], body });
       const path = request.url.split('?')[0];
       const answer = (status, document) => {
         response.setHeader('traceparent', TRACEPARENT);
@@ -341,4 +341,54 @@ test('ingestionChunkReceipt reads one retained receipt and reports an erased one
     && error.code === 'ingestion.receipt-erased'
     && error.status === 410
   ));
+});
+
+test('each ingestion exchange sends only its explicit reason header', async () => {
+  const client = new BaseRegistryClient({ baseUrl });
+  const reason = ' Synthetic review é 🧭 ';
+  const encoded = Buffer.from(reason, 'utf8').toString('base64url');
+  const announcement = {
+    operation: 'create',
+    profileId: 'importer.v1',
+    packageRevision: 'revision-1',
+    schemaFingerprint: 'fingerprint-1',
+    inputDigest: INPUT_DIGEST,
+    inputLength: 4321,
+    itemCount: 10,
+    chunkCount: 3,
+    chunkAlgorithmVersion: 'greedy-canonical-http-batch-v1',
+  };
+  const chunk = encodeIngestionChunk(0, ITEMS, PREFIX_DIGEST);
+  await client.createIngestionRun('people', announcement, reason);
+  await client.listIngestionRuns('people', null, reason);
+  await client.readIngestionRun('people', RUN_ID, null, reason);
+  await client.submitIngestionChunk('people', RUN_ID, chunk, 'importer.v1', reason);
+  await client.ingestionChunkReceipt('people', RUN_ID, 0, 'importer.v1', reason);
+  await client.cancelIngestionRun('people', RUN_ID, null, reason);
+  for (const request of seen.slice(-6)) {
+    assert.deepEqual(request.accessReasons, [encoded]);
+    for (const canary of [reason, encoded]) {
+      assert.ok(!request.url.includes(canary));
+      assert.ok(!request.body.includes(canary));
+    }
+  }
+  await client.listIngestionRuns('people');
+  assert.equal(seen.at(-1).accessReasons, undefined);
+
+  const before = seen.length;
+  const invalid = 'synthetic\nprivate';
+  await assert.rejects(client.listIngestionRuns('people', null, invalid), (error) => (
+    error instanceof BaseRegistryClientError
+    && error.kind === 'invalid-request'
+    && !error.message.includes('private')
+    && !error.message.includes(Buffer.from(invalid).toString('base64url'))
+  ));
+  for (const malformed of ['canary\uD800', '\uDC00canary']) {
+    await assert.rejects(async () => client.listIngestionRuns('people', null, malformed), (error) => (
+      error instanceof BaseRegistryClientError
+      && error.kind === 'invalid-request'
+      && !error.message.includes('canary')
+    ));
+  }
+  assert.equal(seen.length, before);
 });

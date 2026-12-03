@@ -742,11 +742,14 @@ class BaseRegistryClient:
         idempotency_key: str,
         *,
         change_context: dict[str, JsonValue] | None = None,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def create_ingestion_run(
         self,
         record_route: str,
         request: dict[str, JsonValue],
+        *,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def list_ingestion_runs(
         self,
@@ -757,12 +760,15 @@ class BaseRegistryClient:
         status: IngestionRunStatus | None = None,
         input_digest: str | None = None,
         access_profile: str | None = None,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def read_ingestion_run(
         self,
         record_route: str,
         run_id: str,
         access_profile: str | None = None,
+        *,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def submit_ingestion_chunk(
         self,
@@ -770,12 +776,16 @@ class BaseRegistryClient:
         run_id: str,
         chunk: BRegIngestionChunk,
         profile_id: str,
+        *,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def cancel_ingestion_run(
         self,
         record_route: str,
         run_id: str,
         access_profile: str | None = None,
+        *,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
     def ingestion_chunk_receipt(
         self,
@@ -783,6 +793,8 @@ class BaseRegistryClient:
         run_id: str,
         chunk_index: int,
         profile_id: str,
+        *,
+        access_reason: str | None = None,
     ) -> dict[str, Any]: ...
 
 __version__: str

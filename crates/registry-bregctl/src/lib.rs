@@ -1459,6 +1459,10 @@ struct DataRunListArgs {
     /// Absolute file containing one bearer access token and no other credential material.
     #[arg(long, value_name = "ABSOLUTE_FILE")]
     access_token_file: PathBuf,
+
+    /// Absolute file containing this invocation's UTF-8 access reason, without a line terminator.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    access_reason_file: Option<PathBuf>,
     /// Authored API route of the Record type, for example `households`.
     #[arg(long, value_name = "API_ROUTE")]
     record_route: String,
@@ -1490,6 +1494,10 @@ struct DataRunCancelArgs {
     /// Absolute file containing one bearer access token and no other credential material.
     #[arg(long, value_name = "ABSOLUTE_FILE")]
     access_token_file: PathBuf,
+
+    /// Absolute file containing this invocation's UTF-8 access reason, without a line terminator.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    access_reason_file: Option<PathBuf>,
     /// Authored API route of the Record type, for example `households`.
     #[arg(long, value_name = "API_ROUTE")]
     record_route: String,
@@ -1645,6 +1653,10 @@ struct DataImportArgs {
     /// File containing one bearer access token and no other credential material.
     #[arg(long, value_name = "ABSOLUTE_FILE")]
     access_token_file: PathBuf,
+
+    /// Absolute file containing this invocation's UTF-8 access reason, without a line terminator.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    access_reason_file: Option<PathBuf>,
 
     /// Compiled Record type identifier.
     #[arg(long = "record-type", value_name = "ID")]
@@ -6066,6 +6078,7 @@ fn data_import(
             package: &args.package,
             breg_url: &args.breg_url,
             access_token_file: &args.access_token_file,
+            access_reason_file: args.access_reason_file.as_deref(),
             entity: &args.entity,
             operation: args.operation.into(),
             profile: &args.profile,
@@ -6135,6 +6148,7 @@ fn data_runs_list(
         DataRunListRequest {
             breg_url: &args.breg_url,
             access_token_file: &args.access_token_file,
+            access_reason_file: args.access_reason_file.as_deref(),
             record_route: &args.record_route,
             profile: &args.profile,
             status: args.status.map(Into::into),
@@ -6160,6 +6174,7 @@ fn data_runs_cancel(
         DataRunCancelRequest {
             breg_url: &args.breg_url,
             access_token_file: &args.access_token_file,
+            access_reason_file: args.access_reason_file.as_deref(),
             record_route: &args.record_route,
             profile: &args.profile,
             run_id: args.run_id,
@@ -6549,6 +6564,20 @@ fn data_lifecycle_failure(
             "the Base Registry Engine URL was refused",
             DiagnosticArtifact::DataTransport,
             SuggestedAction::VerifyDataTransport,
+        ),
+        DataLifecycleError::AccessReasonRequired => (
+            format!("{prefix}.access-reason.required"),
+            "accessReasonFile",
+            "the selected access profile requires an access reason for this request. Supply --access-reason-file",
+            DiagnosticArtifact::CommandArguments,
+            SuggestedAction::CorrectCommandUsage,
+        ),
+        DataLifecycleError::AccessReason => (
+            format!("{prefix}.access-reason.refused"),
+            "accessReasonFile",
+            "supply --access-reason-file as an absolute regular file containing nonblank UTF-8 of at most 512 bytes and no control characters",
+            DiagnosticArtifact::CommandArguments,
+            SuggestedAction::CorrectCommandUsage,
         ),
         DataLifecycleError::Token => (
             format!("{prefix}.access-token.refused"),

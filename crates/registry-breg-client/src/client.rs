@@ -7,15 +7,18 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceId};
 use registry_platform_httputil::client::{
     classify_keyed_attempt, retry_keyed_mutation, BearerToken, KeyedMutationAttempt, RetryAfter,
     TokenError, TokenProvider,
 };
 use reqwest::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, IF_MATCH, LINK,
-    LOCATION, VARY,
+    HeaderValue, ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG,
+    IF_MATCH, LINK, LOCATION, VARY,
 };
 use reqwest::{Method, Response, StatusCode};
 use serde_json::Value;
@@ -36,6 +39,44 @@ const BREG_ENGINE_VERSION_HEADER: &str = "registry-engine-version";
 const MAXIMUM_ENGINE_VERSION_BYTES: usize = 64;
 const X_CONTENT_TYPE_OPTIONS: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("x-content-type-options");
+
+/// A validated, per-request reason for BReg Batch and ingestion exchanges.
+///
+/// The header carries the original UTF-8 bytes as unpadded base64url. Supply
+/// this value only on the operation for which the caller stated the reason.
+#[derive(Clone, Debug)]
+pub struct BRegAccessReason(HeaderValue);
+
+impl BRegAccessReason {
+    /// Maximum size of the reason in UTF-8 bytes.
+    pub const MAX_BYTES: usize = 512;
+
+    /// Validate a caller-stated reason before acquiring a token or sending it.
+    pub fn new(value: &str) -> Result<Self, BaseRegistryClientError> {
+        const INVALID_REASON: &str =
+            "access reasons require nonblank UTF-8 of up to 512 bytes without control characters";
+        if value.len() > Self::MAX_BYTES
+            || value.trim().is_empty()
+            || value.chars().any(char::is_control)
+        {
+            return Err(BaseRegistryClientError::invalid_request(INVALID_REASON));
+        }
+        let mut header = HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(value))
+            .map_err(|_| BaseRegistryClientError::invalid_request(INVALID_REASON))?;
+        header.set_sensitive(true);
+        Ok(Self(header))
+    }
+}
+
+fn with_access_reason(
+    builder: reqwest::RequestBuilder,
+    access_reason: Option<&BRegAccessReason>,
+) -> reqwest::RequestBuilder {
+    match access_reason {
+        Some(reason) => builder.header("registry-access-reason", reason.0.clone()),
+        None => builder,
+    }
+}
 
 /// One explicitly initiated exchange with one Base Registry Engine deployment.
 pub struct BaseRegistryClient {
@@ -1330,6 +1371,24 @@ impl BaseRegistryClient {
         body: Vec<u8>,
         idempotency_key: Option<&BRegIdempotencyKey>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        self.execute_bound_json_with_access_reason(
+            path,
+            access_profile,
+            body,
+            idempotency_key,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_bound_json_with_access_reason(
+        &self,
+        path: &str,
+        access_profile: &str,
+        body: Vec<u8>,
+        idempotency_key: Option<&BRegIdempotencyKey>,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         let segments = bound_json_operation_segments(path)?;
         let pairs = access_profile_query(Some(access_profile))?;
         let url = self.url_with_query(&segments, &pairs)?;
@@ -1340,6 +1399,7 @@ impl BaseRegistryClient {
             .header(ACCEPT, APPLICATION_JSON)
             .header(CONTENT_TYPE, APPLICATION_JSON)
             .body(body);
+        builder = with_access_reason(builder, access_reason);
         let decode = move |response| async move {
             let wire = self.bound_json_wire(response, StatusCode::OK).await?;
             crate::strict_json::from_slice(&wire.body)
@@ -1643,15 +1703,19 @@ impl BaseRegistryClient {
         &self,
         segments: &[&str],
         pairs: &[(String, String)],
+        access_reason: Option<&BRegAccessReason>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        let url = self.url_with_query(segments, pairs)?;
+        let builder = self
+            .transport
+            .http
+            .get(url)
+            .header(ACCEPT, APPLICATION_JSON);
+        let builder = with_access_reason(builder, access_reason);
+        let builder = self.authorize(builder, Credential::Optional).await?;
+        let response = self.transport.send(builder).await?;
         let wire = self
-            .get(
-                segments,
-                pairs,
-                APPLICATION_JSON,
-                Credential::Optional,
-                EntityTagExpectation::Forbidden,
-            )
+            .wire(response, APPLICATION_JSON, EntityTagExpectation::Forbidden)
             .await?;
         Ok(BRegComplete {
             value: BRegRawDocument::new(wire.media_type, wire.body),
@@ -1859,6 +1923,7 @@ impl BaseRegistryClient {
         body: Vec<u8>,
         content_type: Option<&'static str>,
         expected_status: StatusCode,
+        access_reason: Option<&BRegAccessReason>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         let url = self.url_with_query(segments, pairs)?;
         let mut builder = self
@@ -1869,7 +1934,7 @@ impl BaseRegistryClient {
         if let Some(media_type) = content_type {
             builder = builder.header(CONTENT_TYPE, media_type);
         }
-        let builder = builder.body(body);
+        let builder = with_access_reason(builder.body(body), access_reason);
         let builder = self.authorize(builder, Credential::Optional).await?;
         let response = self.transport.send(builder).await?;
         let wire = self.bound_json_wire(response, expected_status).await?;
