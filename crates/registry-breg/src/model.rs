@@ -2132,19 +2132,14 @@ pub struct CompiledRegistry {
 }
 
 impl CompiledRegistry {
-    /// Add one caller scope to an already compiled Action grant without
-    /// reconstructing the compiled registry. PostgreSQL defense tests use
-    /// this to exercise the live hook-authority guard against a loaded model
-    /// while preserving handler programs and every other package binding.
+    /// Access a compiled Action grant in a disposable PostgreSQL test fixture.
     #[cfg(feature = "postgres-test")]
-    pub fn add_action_grant_required_scope_for_test(
+    pub fn action_grant_mut_for_test(
         &mut self,
         action_id: &str,
         profile_id: &str,
-        scope: &str,
-    ) -> bool {
-        let Some(grant) = self
-            .action_inventory
+    ) -> Option<&mut CompiledActionPermission> {
+        self.action_inventory
             .actions
             .iter_mut()
             .find(|action| action.id == action_id)
@@ -2154,10 +2149,6 @@ impl CompiledRegistry {
                     .iter_mut()
                     .find(|grant| grant.profile_id == profile_id)
             })
-        else {
-            return false;
-        };
-        grant.required_scopes.insert(scope.to_owned())
     }
 
     #[allow(clippy::too_many_arguments)]
