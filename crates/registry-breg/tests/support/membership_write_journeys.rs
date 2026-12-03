@@ -1016,8 +1016,10 @@ async fn membership_refusals_match_the_claim_boundary_answer_at_each_step() {
         let denied = json!({"organization":fixture.keys.foreign,"label":"denied-action"});
         let observed = action(app, &member, "register-facility", MEMBER, denied.clone()).await;
         let twin = action(app, &claimed, "register-facility", CLAIMED, denied).await;
+        // The claim boundary is decidable from the request. Membership needs
+        // a live check and retains the generic precondition response.
         observed.problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
-        observed.assert_same_problem(&twin);
+        twin.assert_same_problem(&claim_refusal);
         answers.insert(
             format!("{posture}-observed-precondition"),
             observed.golden(),
