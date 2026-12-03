@@ -171,7 +171,14 @@ async function developmentRoutes(t, scratch, name) {
   // the route check runs without a product or database startup. The probes
   // cover declared routes across actors. Undeclared routes and per-actor
   // authorization are outside this check's scope.
-  const upstream = createServer((request, response) => response.end(request.url))
+  const observedTargets = []
+  const upstream = createServer((request, response) => {
+    observedTargets.push(request.url)
+    response.writeHead(200, {
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    }).end('ok')
+  })
   upstream.listen(0, '127.0.0.1')
   await once(upstream, 'listening')
   t.after(() => {
@@ -223,7 +230,10 @@ async function developmentRoutes(t, scratch, name) {
       const response = await fetch(gateway.origin + expand(entry.path), { method: entry.method, headers })
       const label = actor + ': ' + describeRoute(entry)
       assert.equal(response.status, 200, label)
-      assert.equal(new URL(await response.text(), origin).pathname, expand(upstreamPath), label)
+      assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8', label)
+      assert.equal(await response.text(), 'ok', label)
+      assert.equal(observedTargets.length, 1, label)
+      assert.equal(new URL(observedTargets.pop(), origin).pathname, expand(upstreamPath), label)
       routes.push(entry)
     }
   }
