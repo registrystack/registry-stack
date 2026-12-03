@@ -39,7 +39,8 @@ use registry_breg::postgres::{
     RegistryStateTestIdentity,
 };
 use registry_breg_client::{
-    BRegBatchOperation, BRegIngestionChunk, BRegIngestionRunRequest, BRegIngestionRunStatus,
+    BRegAccessReason, BRegBatchBuilder, BRegBatchOperation, BRegCreateRequest, BRegIdempotencyKey,
+    BRegIngestionChunk, BRegIngestionRunRequest, BRegIngestionRunStatus, BaseRegistryClientError,
     BREG_INGESTION_CHUNK_ALGORITHM_VERSION,
 };
 use registry_platform_audit::AuditProfile;
@@ -4451,6 +4452,271 @@ async fn ingestion_batch_requires_the_reference_targets_reason_atomically() {
     assert_eq!(committed["run"]["committedItems"], 2);
     assert_eq!(committed["receipt"]["replayed"], false);
     assert_eq!(durable_widget_count(&harness).await, 2);
+    harness.database.cleanup().await;
+}
+
+/// Exercise a source Batch profile whose own reason requirement gates every
+/// ingestion operation, independently of any reference-target grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn source_batch_requires_a_reason_on_each_ingestion_exchange() {
+    async fn exchange(
+        app: &axum::Router,
+        claims: &VerifiedRequestClaims,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+        status: StatusCode,
+    ) -> Value {
+        let mut headers = Vec::new();
+        let body = body.map_or_else(Vec::new, |value| {
+            headers.push(("content-type", "application/json"));
+            serde_json::to_vec(&value).unwrap()
+        });
+        let refused = send(
+            app,
+            method.clone(),
+            uri,
+            Some(claims.clone()),
+            &headers,
+            body.clone(),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert_eq!(
+            body_json(refused).await["code"],
+            "request.access-reason-required"
+        );
+
+        let reason = URL_SAFE_NO_PAD.encode("Verify the announced input 🧭");
+        headers.push(("registry-access-reason", reason.as_str()));
+        let allowed = send(
+            app,
+            method.clone(),
+            uri,
+            Some(claims.clone()),
+            &headers,
+            body,
+        )
+        .await;
+        assert_eq!(allowed.status(), status, "{method} {uri}");
+        body_json(allowed).await
+    }
+
+    let mut source: Value = serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}")).unwrap();
+    source["accessProfiles"]["operator"]["requireAccessReason"] = json!(true);
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let harness = IngestionHarness::from_registry(Arc::new(registry)).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let runs = "/v1/records/widgets/ingestion-runs";
+    let chunks = plan_chunks(&announce_items("source-reason", 5), 3);
+    let created = exchange(
+        &harness.app,
+        &claims,
+        Method::POST,
+        runs,
+        Some(run_body(
+            "create",
+            &harness.identity.schema_fingerprint,
+            &chunks,
+        )),
+        StatusCode::CREATED,
+    )
+    .await;
+    let run_id = created["run"]["runId"].as_str().unwrap();
+    let listed = exchange(
+        &harness.app,
+        &claims,
+        Method::GET,
+        runs,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["runs"][0]["runId"], run_id);
+    let run = format!("{runs}/{run_id}");
+    let read = exchange(
+        &harness.app,
+        &claims,
+        Method::GET,
+        &run,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(read["run"]["nextChunkIndex"], 0);
+    let chunk = format!("{run}/chunks");
+    let submitted = exchange(
+        &harness.app,
+        &claims,
+        Method::POST,
+        &chunk,
+        Some(chunk_body(&chunks, 0)),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(submitted["run"]["nextChunkIndex"], 1);
+    let receipt = exchange(
+        &harness.app,
+        &claims,
+        Method::GET,
+        &format!("{chunk}/0/receipt"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(receipt["chunkIndex"], 0);
+    assert_eq!(receipt["digest"], submitted["receipt"]["digest"]);
+    assert_eq!(receipt["batch"], submitted["receipt"]["batch"]);
+    assert_eq!(receipt["replayed"], true);
+    let cancelled = exchange(
+        &harness.app,
+        &claims,
+        Method::POST,
+        &format!("{run}/cancel"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["run"]["status"], "cancelled");
+    assert_eq!(durable_widget_count(&harness).await, 3);
+
+    let document = body_json(
+        harness
+            .get_json("/openapi.json?accessProfile=operator", &claims)
+            .await,
+    )
+    .await;
+    let paths = document["paths"].as_object().unwrap();
+    let mut ingestion_operations = 0;
+    for operation in paths
+        .values()
+        .flat_map(|methods| methods.as_object().unwrap().values())
+    {
+        if operation["x-registry-operation"]
+            .as_str()
+            .is_some_and(|marker| marker.starts_with("ingestion"))
+        {
+            let parameters = operation["parameters"].as_array().unwrap();
+            let reason = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == "Registry-Access-Reason")
+                .unwrap();
+            assert_eq!(reason["required"], true);
+            ingestion_operations += 1;
+        }
+    }
+    assert_eq!(ingestion_operations, 6);
+    let parameters = paths["/v1/records/widgets:batch"]["post"]["parameters"]
+        .as_array()
+        .unwrap();
+    let reason = parameters
+        .iter()
+        .find(|parameter| parameter["name"] == "Registry-Access-Reason")
+        .unwrap();
+    assert_eq!(reason["in"], "header");
+    assert_eq!(reason["required"], false);
+    assert_eq!(
+        reason["schema"],
+        json!({
+            "type":"string", "minLength":1, "maxLength":684, "pattern":"^[A-Za-z0-9_-]+$"
+        })
+    );
+    harness.database.cleanup().await;
+}
+
+/// Exercise both SDK transport paths against the same source-authorized Batch
+/// and reason-required reference target through the PostGIS-backed HTTP router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sdk_batch_and_ingestion_carry_the_references_required_reason() {
+    let (harness, items) = reason_required_reference_batch().await;
+    let http = ClientHttp::start(harness.app.clone(), operator_claims(PRINCIPAL, "zone-a")).await;
+    let client = &http.client;
+    let metadata = client
+        .registry_contract(Some("operator"))
+        .await
+        .unwrap()
+        .value;
+    let binding = metadata.select_batch("widget", "operator").unwrap();
+    let mut batch = BRegBatchBuilder::new(&binding);
+    for item in &items {
+        let mut data = item["data"].as_object().unwrap().clone();
+        data.insert(
+            "label".to_owned(),
+            json!(format!("direct-{}", data["label"].as_str().unwrap())),
+        );
+        batch = batch
+            .create(&BRegCreateRequest::new(data).unwrap())
+            .unwrap();
+    }
+    let batch = batch.build().unwrap();
+    let key = BRegIdempotencyKey::parse("sdk-direct-reason-batch").unwrap();
+
+    let chunks = plan_chunks(&items, 3);
+    let request = BRegIngestionRunRequest::builder()
+        .operation(BRegBatchOperation::Create)
+        .profile("operator")
+        .unwrap()
+        .package_revision(registry_breg::postgres::test_package_digest(
+            PACKAGE_REVISION,
+        ))
+        .unwrap()
+        .schema_fingerprint(&harness.identity.schema_fingerprint)
+        .unwrap()
+        .input_digest(&chunks.input_digest)
+        .unwrap()
+        .input_length(chunks.input_length as u64)
+        .item_count(chunks.item_count as u64)
+        .unwrap()
+        .chunk_count(chunks.chunk_count as u64)
+        .unwrap()
+        .chunk_algorithm_version(BREG_INGESTION_CHUNK_ALGORITHM_VERSION)
+        .unwrap()
+        .build()
+        .unwrap();
+    let run = client
+        .create_ingestion_run("widgets", &request)
+        .await
+        .unwrap()
+        .value;
+    let run_id = run.run_id();
+    let chunk = BRegIngestionChunk::new(0, items, chunks.prefix_digests[0].as_str()).unwrap();
+
+    assert!(matches!(
+        client.batch_records(&binding, &batch, &key).await,
+        Err(BaseRegistryClientError::Problem { status: 409, .. })
+    ));
+    assert!(matches!(
+        client
+            .submit_ingestion_chunk("widgets", run_id, &chunk, "operator")
+            .await,
+        Err(BaseRegistryClientError::Problem { status: 412, .. })
+    ));
+    assert_no_reference_batch_commit(&harness).await;
+
+    let reason = BRegAccessReason::new("Link the authorized ledger").unwrap();
+    let direct = client
+        .batch_records_with_access_reason(&binding, &batch, &key, Some(&reason))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(direct.results().len(), 2);
+    let submitted = client
+        .submit_ingestion_chunk_with_access_reason(
+            "widgets",
+            run_id,
+            &chunk,
+            "operator",
+            Some(&reason),
+        )
+        .await
+        .unwrap()
+        .value;
+    assert!(submitted.run().complete());
+    assert_eq!(submitted.receipt().batch().results().len(), 2);
+    assert_eq!(durable_widget_count(&harness).await, 4);
+
+    drop(http);
     harness.database.cleanup().await;
 }
 

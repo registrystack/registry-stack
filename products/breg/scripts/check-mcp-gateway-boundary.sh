@@ -326,6 +326,19 @@ pub async fn batch(
 ) -> bool {
     registry.batch_records(operation, request, key).await.is_ok()
 }
+
+pub async fn batch_with_access_reason(
+    registry: &Registry,
+    operation: &registry_breg_client::BRegBatchBinding,
+    request: &registry_breg_client::BRegBatchRequest,
+    key: &registry_breg_client::BRegIdempotencyKey,
+    reason: &registry_breg_client::BRegAccessReason,
+) -> bool {
+    registry
+        .batch_records_with_access_reason(operation, request, key, Some(reason))
+        .await
+        .is_ok()
+}
 RUST
 
 lint_probe batch
@@ -396,6 +409,43 @@ pub async fn submit(
 pub async fn cancel(registry: &Registry, route: &str, run: registry_breg_client::Uuid) -> bool {
     registry.cancel_ingestion_run(route, run, None).await.is_ok()
 }
+
+pub async fn open_with_access_reason(
+    registry: &Registry,
+    route: &str,
+    request: &registry_breg_client::BRegIngestionRunRequest,
+    reason: &registry_breg_client::BRegAccessReason,
+) -> bool {
+    registry
+        .create_ingestion_run_with_access_reason(route, request, Some(reason))
+        .await
+        .is_ok()
+}
+
+pub async fn submit_with_access_reason(
+    registry: &Registry,
+    route: &str,
+    run: registry_breg_client::Uuid,
+    chunk: &registry_breg_client::BRegIngestionChunk,
+    reason: &registry_breg_client::BRegAccessReason,
+) -> bool {
+    registry
+        .submit_ingestion_chunk_with_access_reason(route, run, chunk, "profile", Some(reason))
+        .await
+        .is_ok()
+}
+
+pub async fn cancel_with_access_reason(
+    registry: &Registry,
+    route: &str,
+    run: registry_breg_client::Uuid,
+    reason: &registry_breg_client::BRegAccessReason,
+) -> bool {
+    registry
+        .cancel_ingestion_run_with_access_reason(route, run, None, Some(reason))
+        .await
+        .is_ok()
+}
 RUST
 
 lint_probe ingestion
@@ -461,13 +511,17 @@ verdicts=(
   'refuses|transport|an HTTP client built beside the registry client|disallowed method `registry_platform_httputil::client::build_client`'
   'refuses|tombstone|a tombstone through an aliased import|disallowed method `registry_breg_client::BaseRegistryClient::tombstone_record`'
   'refuses|batch|a batch write through an aliased import|disallowed method `registry_breg_client::BaseRegistryClient::batch_records`'
+  'refuses|batch|a batch write through an aliased import with an access reason|disallowed method `registry_breg_client::BaseRegistryClient::batch_records_with_access_reason`'
   'refuses|invoke|a governed action target-condition read|disallowed method `registry_breg_client::BaseRegistryClient::action_target_conditions`'
   'refuses|invoke|a governed action invocation|disallowed method `registry_breg_client::BaseRegistryClient::invoke_action`'
   'refuses|attachments|an attachment upload|disallowed method `registry_breg_client::BaseRegistryClient::upload_proposal_attachment`'
   'refuses|attachments|an attachment removal|disallowed method `registry_breg_client::BaseRegistryClient::delete_proposal_attachment`'
   'refuses|ingestion|an ingestion run opened|disallowed method `registry_breg_client::BaseRegistryClient::create_ingestion_run`'
+  'refuses|ingestion|an ingestion run opened with an access reason|disallowed method `registry_breg_client::BaseRegistryClient::create_ingestion_run_with_access_reason`'
   'refuses|ingestion|an ingestion chunk submitted|disallowed method `registry_breg_client::BaseRegistryClient::submit_ingestion_chunk`'
+  'refuses|ingestion|an ingestion chunk submitted with an access reason|disallowed method `registry_breg_client::BaseRegistryClient::submit_ingestion_chunk_with_access_reason`'
   'refuses|ingestion|an ingestion run cancelled|disallowed method `registry_breg_client::BaseRegistryClient::cancel_ingestion_run`'
+  'refuses|ingestion|an ingestion run cancelled with an access reason|disallowed method `registry_breg_client::BaseRegistryClient::cancel_ingestion_run_with_access_reason`'
   'refuses|statistics|a statistical release published|disallowed method `registry_breg_client::BaseRegistryClient::statistics_publish`'
   'refuses|statistics|a statistical release withdrawn|disallowed method `registry_breg_client::BaseRegistryClient::statistics_withdraw`'
   'allows|read|a record read, which is what the gateway does|disallowed method `registry_breg_client::BaseRegistryClient::get_record`'

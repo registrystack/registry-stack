@@ -11,8 +11,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    BRegBatchBinding, BRegComplete, BRegCreateRequest, BRegEtag, BRegIdempotencyKey,
-    BRegPatchRequest, BaseRegistryClient, BaseRegistryClientError,
+    BRegAccessReason, BRegBatchBinding, BRegComplete, BRegCreateRequest, BRegEtag,
+    BRegIdempotencyKey, BRegPatchRequest, BaseRegistryClient, BaseRegistryClientError,
 };
 
 const MAXIMUM_CHANGE_CONTEXT_BYTES: usize = 16 * 1024;
@@ -413,6 +413,18 @@ impl BaseRegistryClient {
         request: &BRegBatchRequest,
         idempotency_key: &BRegIdempotencyKey,
     ) -> Result<BRegComplete<BRegBatchReceipt>, BaseRegistryClientError> {
+        self.batch_records_with_access_reason(operation, request, idempotency_key, None)
+            .await
+    }
+
+    /// Like [Self::batch_records], with an optional access reason for this request.
+    pub async fn batch_records_with_access_reason(
+        &self,
+        operation: &BRegBatchBinding,
+        request: &BRegBatchRequest,
+        idempotency_key: &BRegIdempotencyKey,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegBatchReceipt>, BaseRegistryClientError> {
         if !operation.matches_source(&self.source_binding())
             || request.binding.source_binding() != self.source_binding()
             || request.binding != *operation
@@ -422,11 +434,12 @@ impl BaseRegistryClient {
             ));
         }
         let raw = self
-            .execute_bound_json(
+            .execute_bound_json_with_access_reason(
                 &operation.path(),
                 operation.access_profile(),
                 request.body().to_vec(),
                 Some(idempotency_key),
+                access_reason,
             )
             .await?;
         let receipt = decode_receipt(raw.value.as_bytes(), request).map_err(|_| {

@@ -10,14 +10,15 @@ use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_breg_client::{
-    ingestion_chunk_digest, ingestion_prefix_digest, BRegActionAvailabilityRequest,
-    BRegActionError, BRegActionInvocationRequest, BRegBatchBuilder, BRegBatchError,
-    BRegBatchOperation, BRegCreateRequest, BRegDirectWrite, BRegEtag, BRegIdempotencyKey,
-    BRegIngestionChunk, BRegIngestionRunListQuery, BRegIngestionRunRequest, BRegIngestionRunStatus,
-    BRegMetadataErrorKind, BRegMetadataSelectionErrorKind, BRegPatchRequest, BRegProblemCode,
-    BRegProblemFieldPath, BRegProtocolFailure, BRegRecordFormat, BRegRefusalCode,
-    BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
+    ingestion_chunk_digest, ingestion_prefix_digest, BRegAccessReason,
+    BRegActionAvailabilityRequest, BRegActionError, BRegActionInvocationRequest, BRegBatchBuilder,
+    BRegBatchError, BRegBatchOperation, BRegCreateRequest, BRegDirectWrite, BRegEtag,
+    BRegIdempotencyKey, BRegIngestionChunk, BRegIngestionRunListQuery, BRegIngestionRunRequest,
+    BRegIngestionRunStatus, BRegMetadataErrorKind, BRegMetadataSelectionErrorKind,
+    BRegPatchRequest, BRegProblemCode, BRegProblemFieldPath, BRegProtocolFailure, BRegRecordFormat,
+    BRegRefusalCode, BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
     BREG_INGESTION_CHUNK_ALGORITHM_VERSION, REGISTRY_RECORD_CONTEXT_IDENTIFIER,
 };
 use registry_platform_httputil::client::{
@@ -52,6 +53,7 @@ struct CapturedRequest {
     content_type: Option<String>,
     idempotency_key: Option<String>,
     if_match: Option<String>,
+    access_reasons: Vec<String>,
     body: Vec<u8>,
 }
 
@@ -101,6 +103,12 @@ async fn handler(State(state): State<MockState>, request: Request<Body>) -> Resp
         content_type: header(&request, "content-type"),
         idempotency_key: header(&request, "idempotency-key"),
         if_match: header(&request, "if-match"),
+        access_reasons: request
+            .headers()
+            .get_all("registry-access-reason")
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect(),
         body: to_bytes(request.into_body(), 3 * 1024 * 1024)
             .await
             .expect("bounded request body")
@@ -2461,6 +2469,7 @@ async fn a_batch_with_an_unknown_outcome_is_resent_byte_identically_under_the_sa
             metadata_fixture_with_create_batch(),
         ))
         .chain(unavailable_sends())
+        .chain(unavailable_sends())
         .collect(),
     )
     .await;
@@ -2478,11 +2487,20 @@ async fn a_batch_with_an_unknown_outcome_is_resent_byte_identically_under_the_sa
         .expect("a permitted Create item")
         .build()
         .expect("a bounded batch");
+    let reason = BRegAccessReason::new("Synthetic Batch review é").unwrap();
+    let encoded = URL_SAFE_NO_PAD.encode("Synthetic Batch review é");
     let error = fixture
         .client
-        .batch_records(&binding, &request, &key("batch-resend-1"))
+        .batch_records_with_access_reason(&binding, &request, &key("batch-resend-1"), Some(&reason))
         .await
         .expect_err("no send settles the batch");
+    assert!(error.is_outcome_unknown());
+
+    let error = fixture
+        .client
+        .batch_records(&binding, &request, &key("batch-resend-2"))
+        .await
+        .expect_err("the later call also has an unknown outcome");
     assert!(error.is_outcome_unknown());
 
     let requests = fixture.requests.lock().unwrap();
@@ -2491,7 +2509,17 @@ async fn a_batch_with_an_unknown_outcome_is_resent_byte_identically_under_the_sa
         requests[1].uri,
         "/tenant/base/v1/records/companies:batch?accessProfile=company-writer"
     );
-    assert_resent_identically(&requests[1..], "batch-resend-1");
+    let after_explicit = 2 + DEFAULT_MUTATION_RETRIES as usize;
+    let explicit = &requests[1..after_explicit];
+    assert_resent_identically(explicit, "batch-resend-1");
+    assert!(explicit
+        .iter()
+        .all(|send| send.access_reasons == [encoded.as_str()]));
+    let absent = &requests[after_explicit..];
+    assert_resent_identically(absent, "batch-resend-2");
+    assert!(absent.iter().all(|send| send.access_reasons.is_empty()));
+    assert_eq!(explicit[0].body, absent[0].body);
+    assert_eq!(explicit[0].uri, absent[0].uri);
 }
 
 #[tokio::test]
@@ -3196,6 +3224,31 @@ fn ingestion_announcement(profile: &str) -> BRegIngestionRunRequest {
         .unwrap()
 }
 
+#[test]
+fn access_reason_validates_decoded_bytes_without_disclosing_the_value() {
+    for invalid in [
+        "",
+        "  ",
+        "private\ncanary",
+        "private\u{0085}canary",
+        &"é".repeat(257),
+    ] {
+        let Err(error) = BRegAccessReason::new(invalid) else {
+            panic!("invalid access reason was accepted");
+        };
+        assert_eq!(error.kind(), "invalid-request");
+        assert!(!format!("{error:?} {error}").contains("private"));
+        if !invalid.is_empty() {
+            assert!(!format!("{error:?} {error}").contains(&URL_SAFE_NO_PAD.encode(invalid)));
+        }
+    }
+    let plaintext = "é".repeat(256);
+    let reason = BRegAccessReason::new(&plaintext).unwrap();
+    let debug = format!("{reason:?}");
+    assert!(!debug.contains(&plaintext));
+    assert!(!debug.contains(&URL_SAFE_NO_PAD.encode(plaintext)));
+}
+
 #[tokio::test]
 async fn ingestion_exchanges_select_the_announced_run_access_profile() {
     let page = json!({"runs": [], "hasMore": false, "nextCursor": null});
@@ -3220,8 +3273,15 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
     ])
     .await;
     let client = &fixture.client;
+    let plaintext = " Synthetic review é ";
+    let encoded = URL_SAFE_NO_PAD.encode(plaintext);
+    let reason = BRegAccessReason::new(plaintext).unwrap();
     let run_id = client
-        .create_ingestion_run("company", &ingestion_announcement(INGESTION_PROFILE))
+        .create_ingestion_run_with_access_reason(
+            "company",
+            &ingestion_announcement(INGESTION_PROFILE),
+            Some(&reason),
+        )
         .await
         .unwrap()
         .value
@@ -3233,15 +3293,32 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
     )
     .unwrap();
     client
-        .submit_ingestion_chunk("company", run_id, &chunk, INGESTION_PROFILE)
+        .submit_ingestion_chunk_with_access_reason(
+            "company",
+            run_id,
+            &chunk,
+            INGESTION_PROFILE,
+            Some(&reason),
+        )
         .await
         .unwrap();
     client
-        .ingestion_chunk_receipt("company", run_id, 0, INGESTION_PROFILE)
+        .ingestion_chunk_receipt_with_access_reason(
+            "company",
+            run_id,
+            0,
+            INGESTION_PROFILE,
+            Some(&reason),
+        )
         .await
         .unwrap();
     client
-        .read_ingestion_run("company", run_id, Some(INGESTION_PROFILE))
+        .read_ingestion_run_with_access_reason(
+            "company",
+            run_id,
+            Some(INGESTION_PROFILE),
+            Some(&reason),
+        )
         .await
         .unwrap();
     client
@@ -3249,7 +3326,12 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
         .await
         .unwrap();
     client
-        .cancel_ingestion_run("company", run_id, Some(INGESTION_PROFILE))
+        .cancel_ingestion_run_with_access_reason(
+            "company",
+            run_id,
+            Some(INGESTION_PROFILE),
+            Some(&reason),
+        )
         .await
         .unwrap();
     let queried = BRegIngestionRunListQuery::default()
@@ -3259,7 +3341,7 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
         .unwrap()
         .status(BRegIngestionRunStatus::Open);
     client
-        .list_ingestion_runs("company", &queried)
+        .list_ingestion_runs_with_access_reason("company", &queried, Some(&reason))
         .await
         .unwrap();
     client
@@ -3281,7 +3363,16 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
         "/tenant/base/v1/records/company/ingestion-runs?accessProfile=importer.v1&limit=25&status=open".to_owned(),
         "/tenant/base/v1/records/company/ingestion-runs".to_owned(),
     ];
-    for (request, uri) in requests.iter().zip(expected) {
+    for (index, (request, uri)) in requests.iter().zip(expected).enumerate() {
+        let expected_reasons = if [4, 7].contains(&index) {
+            Vec::new()
+        } else {
+            vec![encoded.clone()]
+        };
+        assert_eq!(request.access_reasons, expected_reasons);
+        for canary in [plaintext, &encoded] {
+            assert!(!String::from_utf8_lossy(&request.body).contains(canary));
+        }
         assert_eq!(request.uri, uri);
     }
     assert_eq!(requests[0].method, "POST");
