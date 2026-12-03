@@ -307,6 +307,27 @@ fn a_reference_grant_grants_nothing_else() {
 }
 
 #[test]
+fn a_reference_grant_refuses_a_field_ceiling_even_when_no_fields_match() {
+    let writable = &["jurisdiction", "name", "target"];
+    let mut grant = reference_grant(json!([
+        {"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}
+    ]));
+    let compiled =
+        compile(&project(writable, Some(grant.clone()))).expect("a bare reference grant compiles");
+    assert!(compiled.entities()["target"].access_profiles["linker"]
+        .readable_fields
+        .is_empty());
+
+    // Both target fields are internal, so this ceiling would select no fields.
+    grant["readableFields"] = json!({"upToClassification":"public"});
+    assert_refused_with(
+        &project(writable, Some(grant)),
+        REFERENCE_EXCLUSIVE,
+        TARGET_GRANT,
+    );
+}
+
+#[test]
 fn a_reference_grant_serves_no_read_path() {
     // `target` reaches `item` through `source`. A read path grant would serve
     // GET /v1/records/targets/{id}/items under the profile, so a reference
