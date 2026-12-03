@@ -648,6 +648,7 @@ mod tests {
         let error = CaseworkClientError::Problem {
             status: 418,
             code: CaseworkProblemCode::Unknown("remote-code-canary".to_owned()),
+            problem_type: None,
             detail: Some("remote-detail-canary".to_owned()),
             trace_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
             validation: None,

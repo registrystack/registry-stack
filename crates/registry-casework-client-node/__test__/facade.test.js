@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const directResponses = require('../../registry-casework-client/tests/fixtures/direct-response-additions.json');
 
 const POLICY_DIGEST =
   'sha256:38ea436942f78766fc2db332c18e3ed545ec4e907d3386ec41b0c2eeb60e7f6c';
@@ -22,14 +23,7 @@ test('description accepts a development peer and ignores additive response membe
         'content-type': 'application/json',
         traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
       });
-      response.end(JSON.stringify({
-        projectId: 'fixture',
-        policyVersion: 'v1',
-        queues: [],
-        reviewPolicies: [],
-        contextProviders: [],
-        futureMember: { safeToIgnore: true },
-      }));
+      response.end(JSON.stringify(directResponses.description));
     });
   });
   await listen(server);
@@ -39,6 +33,11 @@ test('description accepts a development peer and ignores additive response membe
   const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
   const description = await client.description('one-call-secret', 'staff');
   assert.equal(description.value.projectId, 'fixture');
+  assert.equal(description.value.futureMember, undefined);
+  assert.deepEqual(description.value.reviewPolicies[0].stages[0].asks, {
+    answerWithin: { hours: 1 },
+    pauseClocks: true,
+  });
 });
 
 test('accepted-result binding diagnostics are bounded and precede token or HTTP effects', async () => {
@@ -191,7 +190,7 @@ test('review task context uses the exact route and forwards the optional source 
           source: 'professional-licences', type: 'change-request', id: 'correction-42', version: '1',
           digest: `sha256:${'a'.repeat(64)}`,
         },
-        asks: [{"askId": "00000000-0000-4000-8000-000000000007", "taskId": "00000000-0000-0000-0000-000000000000", "text": "Why?", "wants": [{"kind": "answer"}], "askedAt": "2026-11-27T00:00:00Z", "state": "open", "answer": {"text": "source answer from BReg", "documents": [], "answeredAt": "2026-11-27T01:00:00Z"}}],
+        asks: directResponses.asks,
         requesterReference: 'correction-42',
         policy: { id: 'registry-correction', version: '1', digest: POLICY_DIGEST },
         policyClosure: {
@@ -231,7 +230,17 @@ test('review task context uses the exact route and forwards the optional source 
     'reviewer',
   );
 
-  assert.deepEqual(result.value.asks[0].answer, {"text": "source answer from BReg", "documents": [], "answeredAt": "2026-11-27T01:00:00Z"});
+  const [ask] = result.value.asks;
+  assert.deepEqual(ask.wants, [{ kind: 'answer' }, { kind: 'document' }]);
+  assert.equal(ask.answer.text, 'Synthetic answer');
+  assert.equal(ask.answer.futureAnswerMember, undefined);
+  const [document] = ask.answer.documents;
+  assert.equal(document.id, 'document-1');
+  assert.equal(document.byteSize, 42);
+  assert.equal(document.futureDocumentMember, undefined);
+  assert.deepEqual(document.download, {
+    method: 'GET', operation: 'read-document', accessProfile: 'reviewer', path: '/documents/document-1',
+  });
   assert.equal(result.value.context.projection.displayReference, 'Correction 42');
   assert.equal(observed.path, '/v1/review-tasks/00000000-0000-0000-0000-000000000000/context?accessProfile=staff');
   assert.equal(observed.headers.authorization, 'Bearer one-call-secret');
@@ -586,8 +595,109 @@ test('absence list carries caller pagination and the next cursor', async (contex
   assert.equal(observed.headers['registry-review-profile'], undefined);
 });
 
+test('ask responses require their contract shapes', async context => {
+  const fixtures = require('../../registry-casework-client/tests/fixtures/ask-response-shapes.json');
+  const { inspect } = require('node:util');
+  const { CaseworkClient } = require('../client');
+  for (const fixture of fixtures) {
+    await context.test(fixture.name, async subtest => {
+      let requests = 0;
+      const server = http.createServer((request, response) => {
+        requests += 1;
+        request.resume();
+        request.on('end', () => {
+          response.writeHead(fixture.status, {
+            'content-type': fixture.status === 200 ? 'application/json' : 'application/problem+json',
+            traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+            ...fixture.headers,
+          });
+          response.end(fixture.body);
+        });
+      });
+      await listen(server);
+      subtest.after(() => new Promise(resolve => server.close(resolve)));
+      const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
+      const task = '00000000-0000-0000-0000-000000000001';
+      const call = () => ({
+        context: () => client.reviewTaskContext('fixture-token', 'staff', task),
+        ask: () => client.askApplicant('fixture-token', 'staff', task, 2, 'ask-1', {
+          text: 'Send the signed form.', wants: [{ kind: 'answer' }],
+        }),
+        policy: () => client.reviewPolicy('fixture-token', 'staff', 'review'),
+        policies: () => client.reviewPolicies('fixture-token', 'staff'),
+        description: () => client.description('fixture-token', 'staff'),
+      })[fixture.route]();
+      if (fixture.accepted) {
+        await call();
+      } else {
+        await assert.rejects(call, error => {
+          assert.equal(error.status, fixture.status);
+          if (fixture.status === 400) {
+            assert.equal(error.kind, 'problem');
+            assert.equal(error.validation.path, '$.remote-path-canary');
+            assert.deepEqual(error.validation.allowed, ['remote-value-canary']);
+            assert.doesNotMatch(inspect(error), /remote-(path|value)-canary/);
+          } else {
+            assert.equal(error.kind, 'protocol');
+            assert.equal(error.protocolFailure, 'body');
+            if (fixture.route === 'ask') assert.equal(error.outcomeUnknown, true);
+          }
+          return true;
+        });
+      }
+      assert.equal(requests, 1);
+    });
+  }
+});
+
+test('direct and Review-backed problems share the raw HTTP contract', async (context) => {
+  const fixtures = require('../../registry-casework-client/tests/fixtures/problem-responses.json');
+  const { inspect } = require('node:util');
+  const { CaseworkClient } = require('../client');
+  for (const fixture of fixtures) {
+    await context.test(fixture.name, async (subtest) => {
+      const server = http.createServer((request, response) => {
+        response.writeHead(fixture.status, {
+          'content-type': 'application/problem+json',
+          traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+          ...fixture.headers,
+        });
+        response.end(fixture.body);
+      });
+      await listen(server);
+      subtest.after(() => new Promise((resolve) => server.close(resolve)));
+      const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
+      for (const [route, call] of [
+        ['direct', () => client.description('fixture-token', 'requester')],
+        ['delegated', () => client.reviewResults('fixture-token', 'requester', {})],
+      ]) {
+        await assert.rejects(call, (error) => {
+          assert.equal(error.kind, fixture[route] ? 'problem' : 'protocol');
+          assert.equal(error.status, fixture.status);
+          const diagnostic = `${error} ${inspect(error)} ${JSON.stringify(error)}`;
+          assert.doesNotMatch(diagnostic, /Synthetic future/);
+          if (fixture[route]) {
+            const body = JSON.parse(fixture.body);
+            assert.equal(error.code, body.code);
+            assert.equal(error.problemType, body.type);
+            assert.equal(error.traceId, body.traceId);
+            assert.equal(error.outcomeUnknown, fixture.status >= 500);
+            assert.equal(error.validation, undefined);
+            if (body.code !== 'request.invalid') {
+              assert.equal(error.detail, undefined);
+              assert.ok(!diagnostic.includes(body.code));
+              assert.ok(!diagnostic.includes(body.type));
+            }
+          }
+          return true;
+        });
+      }
+    });
+  }
+});
+
 test('unknown future problem code stays a problem without recovery metadata', async (context) => {
-  const server = problemServer('review.future-safe');
+  const server = problemServer(directResponses.problem);
   await listen(server);
   context.after(() => new Promise((resolve) => server.close(resolve)));
 
@@ -599,9 +709,14 @@ test('unknown future problem code stays a problem without recovery metadata', as
     (error) => {
       assert.equal(error.kind, 'problem');
       assert.equal(error.code, 'review.future-safe');
+      assert.equal(error.problemType, directResponses.problem.type);
+      assert.equal(error.status, directResponses.problem.status);
+      assert.equal(error.traceId, directResponses.problem.traceId);
       assert.equal(error.detail, undefined);
       assert.equal(error.message, 'Registry Casework refused the request');
       assert.equal(error.originalAttemptId, undefined);
+      assert.equal(error.validation, undefined);
+      assert.equal(error.outcomeUnknown, false);
       return true;
     },
   );
@@ -722,23 +837,15 @@ function listen(server) {
   });
 }
 
-function problemServer(code, extraHeaders = {}) {
+function problemServer(problem) {
   return http.createServer((request, response) => {
     request.resume();
     request.on('end', () => {
-      response.writeHead(409, {
+      response.writeHead(problem.status, {
         'content-type': 'application/problem+json',
         traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
-        ...extraHeaders,
       });
-      response.end(fixtureStringify({
-        type: `https://id.registrystack.org/problems/registry-casework/${code.replaceAll('.', '/')}`,
-        title: code,
-        status: 409,
-        detail: 'Safe detail.',
-        code,
-        traceId: '0123456789abcdef0123456789abcdef',
-      }));
+      response.end(JSON.stringify(problem));
     });
   });
 }

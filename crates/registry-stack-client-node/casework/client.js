@@ -13,8 +13,19 @@ class CaseworkClientError extends Error {
     this.name = 'CaseworkClientError';
     this.kind = envelope.kind;
     this.outcomeUnknown = envelope.outcomeUnknown === true;
-    for (const field of ['code', 'detail', 'status', 'traceId', 'validation', 'transportKind', 'protocolFailure']) {
-      if (envelope[field] !== undefined && envelope[field] !== null) this[field] = envelope[field];
+    for (const field of ['code', 'problemType', 'detail', 'status', 'traceId', 'validation', 'transportKind', 'protocolFailure']) {
+      if (envelope[field] === undefined || envelope[field] === null) continue;
+      // Keep remote validation metadata and future identifiers available
+      // without putting them in default inspection or JSON output.
+      if (field === 'validation' || (envelope.unknownProblemCode && (field === 'code' || field === 'problemType'))) {
+        Object.defineProperty(this, field, {
+          value: envelope[field],
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        this[field] = envelope[field];
+      }
     }
   }
 }

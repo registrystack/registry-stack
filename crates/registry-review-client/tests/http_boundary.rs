@@ -150,6 +150,7 @@ async fn create_posts_once_with_caller_auth_and_stable_idempotency_key() {
         .expect("accepted request");
 
     assert_eq!(accepted.value.request_id, Uuid::from_u128(7));
+    assert_eq!(accepted.value, expected_binding(Uuid::from_u128(7)));
     let observations = observations.lock().expect("observations");
     assert_eq!(observations.len(), 1);
     let (method, path, headers) = &observations[0];
@@ -184,18 +185,22 @@ async fn capture_create(
     );
     assert_eq!(sent["policy"], json!(create_request().policy));
     assert!(sent.get("kind").is_none());
-    let mut accepted = accepted_json(Uuid::from_u128(7));
-    accepted["futureAcceptedMember"] = json!({"safeToIgnore": true});
-    accepted["subject"]["futureSubjectMember"] = json!(true);
-    accepted["policy"]["futurePolicyMember"] = json!(true);
-    json_response(StatusCode::OK, accepted)
+    json_response(
+        StatusCode::OK,
+        with_binding_additions(accepted_json(Uuid::from_u128(7))),
+    )
 }
 
 #[tokio::test]
 async fn current_policy_create_accepts_a_concrete_binding_and_refuses_partial_pins_before_io() {
     let app = Router::new().route(
         "/v1/review-requests",
-        post(|| async { json_response(StatusCode::CREATED, accepted_json(Uuid::from_u128(7))) }),
+        post(|| async {
+            json_response(
+                StatusCode::CREATED,
+                with_binding_additions(accepted_json(Uuid::from_u128(7))),
+            )
+        }),
     );
     let (client, server) = serve(app).await;
     let token = BearerToken::new("one-call-secret").unwrap();
@@ -536,6 +541,33 @@ async fn request_progress_rejects_each_substituted_binding_member() {
 }
 
 #[tokio::test]
+async fn request_view_requires_string_lifecycle() {
+    let request_id = Uuid::from_u128(7);
+    let app = Router::new().route(
+        "/v1/review-requests/{id}",
+        get(move || async move {
+            let mut view = request_view_json(request_id);
+            view["lifecycle"] = json!({"reviewing": null});
+            json_response(StatusCode::OK, view)
+        }),
+    );
+    let (client, server) = serve(app).await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let result = client
+        .request(ReviewAuth::new(&token, "producer"), request_id)
+        .await;
+    assert!(matches!(
+        result,
+        Err(ReviewClientError::Protocol {
+            status: 200,
+            failure: ReviewProtocolFailure::Body,
+            ..
+        })
+    ));
+    server.abort();
+}
+
+#[tokio::test]
 async fn request_progress_rejects_terminal_or_invalid_codes() {
     for (lifecycle, active_stage, progress_code) in [
         ("approved", None, Some("identity-check")),
@@ -744,11 +776,10 @@ async fn capture_request(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    let mut view = request_view_json(request_id);
-    view["futureRequestMember"] = json!({"safeToIgnore": true});
-    view["subject"]["futureSubjectMember"] = json!(true);
-    view["policy"]["futurePolicyMember"] = json!(true);
-    json_response(StatusCode::OK, view)
+    json_response(
+        StatusCode::OK,
+        with_binding_additions(request_view_json(request_id)),
+    )
 }
 
 async fn capture_progress_request(
@@ -757,7 +788,7 @@ async fn capture_progress_request(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    let mut view = request_view_json(request_id);
+    let mut view = with_binding_additions(request_view_json(request_id));
     view["progressCode"] = json!("identity-check");
     json_response(StatusCode::OK, view)
 }
@@ -780,6 +811,13 @@ fn request_view_json(request_id: Uuid) -> serde_json::Value {
         "createdAt": "2026-09-19T00:00:00Z",
         "updatedAt": "2026-09-19T00:00:01Z"
     })
+}
+
+fn with_binding_additions(mut value: serde_json::Value) -> serde_json::Value {
+    value["futureMember"] = json!({"safeToIgnore": true});
+    value["subject"]["futureSubjectMember"] = json!(true);
+    value["policy"]["futurePolicyMember"] = json!(true);
+    value
 }
 
 async fn capture_feed(
@@ -807,27 +845,14 @@ async fn capture_cancel(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    let mut cancellation = json!({"outcome": "cancelled", "result": {
-        "resultId": Uuid::from_u128(99),
-        "requestId": request_id,
-        "subject": {
-            "source": "registry",
-            "type": "change-request",
-            "id": "proposal-7",
-            "version": "3",
-            "digest": DIGEST
-        },
-        "policy": {"id": "registry-correction", "version": "1", "digest": DIGEST},
-        "submissionDigest": DIGEST,
-        "status": "cancelled",
-        "completedAt": "2026-09-19T00:00:00Z",
-        "availableUntil": "2026-10-19T00:00:00Z"
-    }});
-    cancellation["futureCancellationMember"] = json!({"safeToIgnore": true});
-    cancellation["result"]["futureResultMember"] = json!(true);
-    cancellation["result"]["subject"]["futureSubjectMember"] = json!(true);
-    cancellation["result"]["policy"]["futurePolicyMember"] = json!(true);
-    json_response(StatusCode::OK, cancellation)
+    json_response(
+        StatusCode::OK,
+        json!({
+            "outcome": "cancelled",
+            "result": with_binding_additions(cancelled_result_json(request_id)),
+            "futureCancellationMember": {"safeToIgnore": true}
+        }),
+    )
 }
 
 fn capture(observations: &Observations, request: &Request<Body>) {
@@ -894,6 +919,83 @@ async fn result_lookup_accepts_only_the_four_defined_statuses_and_shapes() {
         }
     ));
     server.abort();
+}
+
+#[tokio::test]
+async fn result_requires_string_status() {
+    let request_id = Uuid::from_u128(7);
+    let app = Router::new().route(
+        "/v1/review-requests/{id}/result",
+        get(move || async move {
+            let mut result = result_json(request_id);
+            result["status"] = json!({"approved": null});
+            json_response(StatusCode::OK, result)
+        }),
+    );
+    let (client, server) = serve(app).await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let result = client
+        .result(
+            ReviewAuth::new(&token, "producer"),
+            &expected_binding(request_id),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(ReviewClientError::Protocol {
+            status: 200,
+            failure: ReviewProtocolFailure::Body,
+            ..
+        })
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn result_requires_object_data_if_present() {
+    let request_id = Uuid::from_u128(7);
+    let opaque = json!({"providerExtension": {"keep": [null, 3, "text"]}});
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (data, valid) in [
+        (None, true),
+        (Some(opaque), true),
+        (Some(json!(null)), false),
+        (Some(json!([])), false),
+        (Some(json!("text")), false),
+    ] {
+        let mut body = result_json(request_id);
+        body["status"] = json!("changes-requested");
+        body["outcome"] = json!("changes-requested");
+        if let Some(data) = &data {
+            body["result"] = data.clone();
+        }
+        let app = Router::new().route(
+            "/v1/review-requests/{id}/result",
+            get(move || async move { json_response(StatusCode::OK, body) }),
+        );
+        let (client, server) = serve(app).await;
+        let result = client
+            .result(
+                ReviewAuth::new(&token, "producer"),
+                &expected_binding(request_id),
+            )
+            .await;
+        server.abort();
+        match (valid, result) {
+            (true, Ok(ReviewResultResponse::Available(result))) => {
+                assert_eq!(result.value.result, data);
+            }
+            (
+                false,
+                Err(ReviewClientError::Protocol {
+                    status: 200,
+                    failure: ReviewProtocolFailure::Body,
+                    ..
+                }),
+            ) => {}
+            (_, result) => panic!("unexpected response for fixture data {data:?}: {result:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -969,11 +1071,23 @@ async fn result_lookup_refuses_a_non_object_payload() {
 #[tokio::test]
 async fn cancellation_refuses_every_mismatched_accepted_binding_field() {
     let request_id = Uuid::from_u128(300);
+    let mut wrong_subject = cancelled_json(request_id);
+    wrong_subject["result"]["subject"]["version"] = json!("4");
+    let mut wrong_request = cancelled_json(request_id);
+    wrong_request["result"]["requestId"] = json!(Uuid::from_u128(301));
     let mut wrong_policy = cancelled_json(request_id);
     wrong_policy["result"]["policy"]["version"] = json!("2");
     let mut wrong_submission = cancelled_json(request_id);
     wrong_submission["result"]["submissionDigest"] = json!(OTHER_DIGEST);
-    let responses = Arc::new(Mutex::new(VecDeque::from([wrong_policy, wrong_submission])));
+    let mut unknown_outcome = cancelled_json(request_id);
+    unknown_outcome["outcome"] = json!("cancellation-pending");
+    let responses = Arc::new(Mutex::new(VecDeque::from([
+        wrong_subject,
+        wrong_request,
+        wrong_policy,
+        wrong_submission,
+        unknown_outcome,
+    ])));
     let app = Router::new()
         .route(
             "/v1/review-requests/{id}/cancel",
@@ -988,7 +1102,7 @@ async fn cancellation_refuses_every_mismatched_accepted_binding_field() {
         reason: "source proposal withdrawn".to_owned(),
     };
 
-    for _ in 0..2 {
+    for _ in 0..5 {
         let error = client
             .cancel_request(
                 ReviewAuth::new(&token, "producer"),
@@ -1009,10 +1123,58 @@ async fn cancellation_refuses_every_mismatched_accepted_binding_field() {
     server.abort();
 }
 
+#[tokio::test]
+async fn already_terminal_cancellation_keeps_the_opaque_result_data() {
+    let request_id = Uuid::from_u128(300);
+    let mut result = with_binding_additions(result_json(request_id));
+    result["status"] = json!("changes-requested");
+    let data = json!({"providerField": {"nestedField": [true, null]}});
+    result["result"] = data.clone();
+    let app = Router::new().route(
+        "/v1/review-requests/{id}/cancel",
+        post(move || async move {
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "outcome": "already-terminal", "result": result, "futureMember": true
+                }),
+            )
+        }),
+    );
+    let (client, server) = serve(app).await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let expected = expected_binding(request_id);
+    let response = client
+        .cancel_request(
+            ReviewAuth::new(&token, "producer"),
+            &expected,
+            "cancel-300",
+            &ReviewCancelRequest {
+                subject: subject(),
+                reason: "source proposal withdrawn".to_owned(),
+            },
+        )
+        .await
+        .expect("terminal cancellation response");
+    assert!(matches!(response.value,
+        registry_review_client::ReviewCancelResponse::AlreadyTerminal { result }
+            if result.result == Some(data) && result.request_id == request_id
+    ));
+    server.abort();
+}
+
 fn cancelled_json(request_id: Uuid) -> serde_json::Value {
+    json!({"outcome": "cancelled", "result": cancelled_result_json(request_id)})
+}
+
+fn cancelled_result_json(request_id: Uuid) -> serde_json::Value {
     let mut result = result_json(request_id);
     result["status"] = json!("cancelled");
-    json!({"outcome": "cancelled", "result": result})
+    result
+        .as_object_mut()
+        .expect("result object")
+        .remove("outcome");
+    result
 }
 
 async fn queued_cancel_response(
@@ -1028,13 +1190,7 @@ async fn queued_cancel_response(
 
 async fn result_by_id(Path(id): Path<Uuid>) -> Response<Body> {
     match id.as_u128() {
-        200 => {
-            let mut value = result_json(id);
-            value["futureResultMember"] = json!({"safeToIgnore": true});
-            value["subject"]["futureSubjectMember"] = json!(true);
-            value["policy"]["futurePolicyMember"] = json!(true);
-            json_response(StatusCode::OK, value)
-        }
+        200 => json_response(StatusCode::OK, with_binding_additions(result_json(id))),
         201 => json_response(StatusCode::OK, result_json(Uuid::from_u128(200))),
         202 => empty_response(StatusCode::ACCEPTED),
         404 => empty_response(StatusCode::NOT_FOUND),
@@ -1072,6 +1228,383 @@ async fn result_by_id(Path(id): Path<Uuid>) -> Response<Body> {
             json_response(StatusCode::OK, value)
         }
         _ => empty_response(StatusCode::NO_CONTENT),
+    }
+}
+
+#[tokio::test]
+async fn review_success_routes_refuse_invalid_shapes_before_returning_a_projection() {
+    let request_id = Uuid::from_u128(7);
+    let ask_id = Uuid::from_u128(5);
+    let expected = expected_binding(request_id);
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let cancellation = ReviewCancelRequest {
+        subject: expected.subject.clone(),
+        reason: "source proposal withdrawn".to_owned(),
+    };
+    let cases = [
+        (
+            "create",
+            "/v1/review-requests",
+            accepted_json(request_id),
+            "/policy/version",
+        ),
+        (
+            "request",
+            "/v1/review-requests/{id}",
+            request_view_json(request_id),
+            "/subject/source",
+        ),
+        (
+            "progress",
+            "/v1/review-requests/{id}",
+            request_view_json(request_id),
+            "/createdAt",
+        ),
+        (
+            "result",
+            "/v1/review-requests/{id}/result",
+            result_json(request_id),
+            "/resultId",
+        ),
+        (
+            "results",
+            "/v1/review-results",
+            json!({"items": [feed_entry_json(8)]}),
+            "/items/0/completedAt",
+        ),
+        (
+            "cancel",
+            "/v1/review-requests/{id}/cancel",
+            cancelled_json(request_id),
+            "/result/submissionDigest",
+        ),
+        (
+            "asks",
+            "/v1/review-asks",
+            json!({"items": [{
+                "eventId": Uuid::from_u128(8), "requestId": request_id, "askId": ask_id,
+                "changedAt": "2026-11-27T01:00:00Z"
+            }]}),
+            "/items/0/askId",
+        ),
+        (
+            "ask",
+            "/v1/review-requests/{id}/asks/{ask}",
+            ask_json(request_id, ask_id),
+            "/wants/0/kind",
+        ),
+        (
+            "answer",
+            "/v1/review-requests/{id}/asks/{ask}/answer",
+            answered_ask_json(request_id, ask_id),
+            "/answeredAt",
+        ),
+    ];
+    for (operation, route, valid, required) in cases {
+        let (parent, member) = required.rsplit_once('/').expect("member pointer");
+        let mut missing = valid.clone();
+        missing
+            .pointer_mut(parent)
+            .expect("parent")
+            .as_object_mut()
+            .expect("object")
+            .remove(member)
+            .expect("required member");
+        let mut wrong_type = valid.clone();
+        *wrong_type.pointer_mut(required).expect("required member") = json!(false);
+        let valid = valid.to_string();
+        let duplicate = format!(
+            r#"{},"futureMember":{{"item":1,"item":2}}}}"#,
+            valid.strip_suffix('}').expect("response object")
+        );
+        for (defect, body) in [
+            ("missing", missing.to_string()),
+            ("wrong type", wrong_type.to_string()),
+            ("duplicate in ignored member", duplicate),
+        ] {
+            let handler = move || async move {
+                raw_response(StatusCode::OK, Some("application/json"), &body)
+            };
+            let method = match operation {
+                "create" | "cancel" | "answer" => post(handler),
+                _ => get(handler),
+            };
+            let (client, server) = serve(Router::new().route(route, method)).await;
+            let auth = ReviewAuth::new(&token, "producer");
+            let error = match operation {
+                "create" => client
+                    .create_or_recover_request(
+                        auth,
+                        "submission-7",
+                        &create_request(),
+                        &expected_submission_digest(),
+                    )
+                    .await
+                    .err(),
+                "request" => client.request(auth, request_id).await.err(),
+                "progress" => client.request_progress(auth, &expected).await.err(),
+                "result" => client.result(auth, &expected).await.err(),
+                "results" => client
+                    .requester_results(auth, &ReviewResultsQuery::default())
+                    .await
+                    .err(),
+                "cancel" => client
+                    .cancel_request(auth, &expected, "cancel-7", &cancellation)
+                    .await
+                    .err(),
+                "asks" => client.ask_feed(auth, None, None).await.err(),
+                "ask" => client.ask(auth, &expected, ask_id).await.err(),
+                "answer" => client
+                    .answer_ask(auth, "answer-5", &expected, ask_id, &ask_answer())
+                    .await
+                    .err(),
+                _ => unreachable!("fixture operation"),
+            };
+            assert!(
+                matches!(
+                    error,
+                    Some(ReviewClientError::Protocol {
+                        status: 200,
+                        failure: ReviewProtocolFailure::Body,
+                        ..
+                    })
+                ),
+                "{operation} accepted or misclassified {defect}: {error:?}"
+            );
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn acceptance_requires_json_objects_for_the_envelope_and_nested_bindings() {
+    let request_id = Uuid::from_u128(7);
+    let accepted = accepted_json(request_id);
+    let mut positional_subject = accepted.clone();
+    positional_subject["subject"] =
+        json!(["registry", "change-request", "proposal-7", "3", DIGEST]);
+    let positional_acceptance =
+        json!([request_id, accepted["subject"], accepted["policy"], DIGEST]);
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for body in [positional_subject, positional_acceptance] {
+        let app = Router::new().route(
+            "/v1/review-requests",
+            post(move || async move { json_response(StatusCode::CREATED, body) }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .create_or_recover_request(
+                ReviewAuth::new(&token, "producer"),
+                "submission-7",
+                &create_request(),
+                &expected_submission_digest(),
+            )
+            .await;
+        assert!(
+            matches!(
+                response,
+                Err(ReviewClientError::Protocol {
+                    status: 201,
+                    failure: ReviewProtocolFailure::Body,
+                    ..
+                })
+            ),
+            "positional values must not decode as acceptance objects: {response:?}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn generic_problem_rejects_malformed_identifiers_and_non_error_status() {
+    const TYPE: &str = "https://review-provider.example.test/problems/refused";
+    const CODE: &str = "provider.refused";
+    let mut cases = vec![
+        (
+            "separator only",
+            TYPE.to_owned(),
+            ".-".to_owned(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "empty segment",
+            TYPE.to_owned(),
+            "provider..refused".to_owned(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "empty word",
+            TYPE.to_owned(),
+            "provider.future--refusal".to_owned(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "uppercase code",
+            TYPE.to_owned(),
+            "Provider.refused".to_owned(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "long code",
+            TYPE.to_owned(),
+            "a".repeat(129),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "long type",
+            format!("{TYPE}/{}", "a".repeat(2048)),
+            CODE.to_owned(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "redirect status",
+            TYPE.to_owned(),
+            CODE.to_owned(),
+            StatusCode::TEMPORARY_REDIRECT,
+        ),
+    ];
+    for (name, type_uri) in [
+        (
+            "userinfo",
+            "https://fixture-name@review-provider.example.test/problems/refused",
+        ),
+        (
+            "query",
+            "https://review-provider.example.test/problems/refused?fixture=value",
+        ),
+        (
+            "fragment",
+            "https://review-provider.example.test/problems/refused#fixture",
+        ),
+        (
+            "noncanonical path",
+            "https://review-provider.example.test/problems/../refused",
+        ),
+        (
+            "invalid escape",
+            "https://review-provider.example.test/problems/%xx",
+        ),
+        ("file URI", "file:///problem"),
+    ] {
+        cases.push((
+            name,
+            type_uri.to_owned(),
+            CODE.to_owned(),
+            StatusCode::CONFLICT,
+        ));
+    }
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (name, type_uri, code, status) in cases {
+        let value = json!({
+            "type": type_uri, "code": code, "status": status.as_u16(),
+            "title": "Refused", "detail": "The provider refused the request.",
+            "traceId": "0123456789abcdef0123456789abcdef"
+        });
+        let app = Router::new().route(
+            "/v1/review-requests/{id}",
+            get(move || async move {
+                raw_response(status, Some("application/problem+json"), &value.to_string())
+            }),
+        );
+        let (client, server) = serve(app).await;
+        let error = client
+            .request(ReviewAuth::new(&token, "producer"), Uuid::from_u128(7))
+            .await
+            .expect_err("invalid problem");
+        assert!(
+            matches!(error, ReviewClientError::Protocol {
+            status: actual, failure: ReviewProtocolFailure::Problem, ..
+        } if actual == status.as_u16()),
+            "{name} was misclassified: {error:?}"
+        );
+        assert_eq!(error.mutation_class(), ReviewMutationErrorClass::Ambiguous);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn generic_problem_validates_uri_syntax_by_component() {
+    const TRACE: &str = "0123456789abcdef0123456789abcdef";
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let mut accepted_code = None;
+    for (type_uri, valid) in [
+        (
+            "https://review-provider.example.test/%5Btype-canary%5d",
+            true,
+        ),
+        ("urn:review:%5btype-canary%5D", true),
+        ("urn:review:type/canary", true),
+        ("urn:review:%2ftype%2Fcanary", true),
+        ("http://[2001:db8::1]/type-canary", true),
+        ("about:blank", true),
+        ("https://review-provider.example.test/[type-canary]", false),
+        ("http://[2001:db8::1]/type-canary]", false),
+        ("urn:review:[type-canary", false),
+        ("urn:review:type-canary]", false),
+        ("urn:review:/type-canary", false),
+    ] {
+        let value = json!({
+            "type": type_uri, "code": "provider.refused", "status": 409,
+            "title": "Title canary", "detail": "Detail canary", "traceId": TRACE
+        });
+        let app = Router::new().route(
+            "/v1/review-requests",
+            post(move || async move {
+                raw_response(
+                    StatusCode::CONFLICT,
+                    Some("application/problem+json"),
+                    &value.to_string(),
+                )
+            }),
+        );
+        let (client, server) = serve(app).await;
+        let error = client
+            .create_or_recover_request(
+                ReviewAuth::new(&token, "producer"),
+                "submission-7",
+                &create_request(),
+                &expected_submission_digest(),
+            )
+            .await
+            .expect_err("provider refusal");
+        server.abort();
+
+        for rendered in [format!("{error}"), format!("{error:?}")] {
+            for canary in [type_uri, "Title canary", "Detail canary"] {
+                assert!(!rendered.contains(canary), "error disclosed fixture text");
+            }
+        }
+        let classification = error.mutation_class();
+        match (valid, error) {
+            (
+                true,
+                ReviewClientError::Problem {
+                    status: 409,
+                    problem,
+                },
+            ) => {
+                assert_eq!(classification, ReviewMutationErrorClass::Deterministic);
+                assert_eq!(problem.problem_type(), type_uri);
+                assert_eq!(problem.trace_id, TRACE);
+                assert_eq!(problem.code.as_str(), "provider.refused");
+                assert_eq!(
+                    accepted_code.get_or_insert_with(|| problem.code.clone()),
+                    &problem.code
+                );
+            }
+            (
+                false,
+                ReviewClientError::Protocol {
+                    status: 409,
+                    failure: ReviewProtocolFailure::Problem,
+                    trace_id,
+                },
+            ) => {
+                assert_eq!(classification, ReviewMutationErrorClass::Ambiguous);
+                assert_eq!(trace_id.as_deref(), Some(TRACE));
+            }
+            (_, error) => panic!("unexpected classification for fixture {type_uri}: {error:?}"),
+        }
     }
 }
 
@@ -1138,9 +1671,19 @@ async fn malformed_media_oversize_and_header_excess_are_refused() {
         .await
         .unwrap_err();
     assert!(matches!(
-        provider_error,
-        ReviewClientError::Problem { status: 400, .. }
+        &provider_error,
+        ReviewClientError::Problem { status: 400, problem }
+            if problem.problem_type() == "https://review-provider.example.test/problems/provider/refused"
+                && problem.code.as_str() == "provider.refused"
+                && problem.trace_id == "0123456789abcdef0123456789abcdef"
+                && problem.validation.is_none()
     ));
+    for rendered in [provider_error.to_string(), format!("{provider_error:?}")] {
+        assert!(!rendered.contains("review-provider.example.test"));
+        assert!(!rendered.contains("title canary"));
+        assert!(!rendered.contains("detail canary"));
+        assert!(!rendered.contains("extension canary"));
+    }
     assert_eq!(
         provider_error.mutation_class(),
         ReviewMutationErrorClass::Deterministic
@@ -1273,8 +1816,9 @@ async fn invalid_problem_uri() -> Response<Body> {
 async fn provider_specific_problem() -> Response<Body> {
     let value = json!({
         "type":"https://review-provider.example.test/problems/provider/refused",
-        "title":"Invalid request", "status":400, "detail":"The request is invalid.",
-        "code":"provider.refused", "traceId":"0123456789abcdef0123456789abcdef"
+        "title":"Provider title canary", "status":400, "detail":"Provider detail canary",
+        "code":"provider.refused", "traceId":"0123456789abcdef0123456789abcdef",
+        "futureMember": {"display": "Provider extension canary"}
     });
     Response::builder()
         .status(StatusCode::BAD_REQUEST)
@@ -1759,7 +2303,7 @@ async fn capture_ask_feed(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    let mut page = json!({
+    let page = json!({
         "items": [{
             "eventId": Uuid::from_u128(8),
             "requestId": Uuid::from_u128(7),
@@ -1770,7 +2314,6 @@ async fn capture_ask_feed(
         "nextCursor": Uuid::from_u128(8),
         "futurePageMember": {"safeToIgnore": true}
     });
-    page["items"][0]["futureEntryMember"] = json!(true);
     json_response(StatusCode::OK, page)
 }
 
@@ -1780,10 +2323,10 @@ async fn capture_ask(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    let mut ask = ask_json(request_id, ask_id);
-    ask["futureAskMember"] = json!({"safeToIgnore": true});
-    ask["subject"]["futureSubjectMember"] = json!(true);
-    json_response(StatusCode::OK, ask)
+    json_response(
+        StatusCode::OK,
+        with_ask_additions(ask_json(request_id, ask_id)),
+    )
 }
 
 async fn capture_answer(
@@ -1792,7 +2335,18 @@ async fn capture_answer(
     request: Request<Body>,
 ) -> Response<Body> {
     capture(&observations, &request);
-    json_response(StatusCode::OK, answered_ask_json(request_id, ask_id))
+    json_response(
+        StatusCode::OK,
+        with_ask_additions(answered_ask_json(request_id, ask_id)),
+    )
+}
+
+fn with_ask_additions(mut ask: serde_json::Value) -> serde_json::Value {
+    ask["futureAskMember"] = json!({"safeToIgnore": true});
+    ask["subject"]["futureSubjectMember"] = json!(true);
+    ask["wants"][0]["futureWantMember"] = json!(true);
+    ask["wants"][1]["futureWantMember"] = json!({"safeToIgnore": true});
+    ask
 }
 
 #[tokio::test]
@@ -2092,6 +2646,15 @@ async fn ask_read_refuses_every_mismatched_binding_and_invalid_ask() {
     let mut unknown_state = ask_json(request_id, ask_id);
     unknown_state["state"] = json!("reopened");
     cases.push(unknown_state);
+    let mut unknown_want = ask_json(request_id, ask_id);
+    unknown_want["wants"][0]["kind"] = json!("future-want");
+    cases.push(unknown_want);
+    let mut repeated_want = with_ask_additions(ask_json(request_id, ask_id));
+    repeated_want["wants"][1]["kind"] = json!("answer");
+    cases.push(repeated_want);
+    let mut inverted_deadline = ask_json(request_id, ask_id);
+    inverted_deadline["dueAt"] = json!("2026-11-26T01:00:00Z");
+    cases.push(inverted_deadline);
 
     let token = BearerToken::new("one-call-secret").expect("fixture token");
     for body in cases {
@@ -2406,6 +2969,41 @@ async fn answer_refuses_a_returned_ask_that_is_not_the_answered_one() {
         );
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn answer_requires_string_ask_state() {
+    let (request_id, ask_id) = (Uuid::from_u128(7), Uuid::from_u128(5));
+    let app = Router::new().route(
+        "/v1/review-requests/{id}/asks/{ask}/answer",
+        post(move || async move {
+            let mut ask = answered_ask_json(request_id, ask_id);
+            ask["state"] = json!({"answered": null});
+            json_response(StatusCode::OK, ask)
+        }),
+    );
+    let (client, server) = serve(app).await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let error = client
+        .answer_ask(
+            ReviewAuth::new(&token, "producer"),
+            "answer-5",
+            &expected_binding(request_id),
+            ask_id,
+            &ask_answer(),
+        )
+        .await
+        .expect_err("object-valued ask state");
+    assert!(matches!(
+        error,
+        ReviewClientError::Protocol {
+            status: 200,
+            failure: ReviewProtocolFailure::Body,
+            ..
+        }
+    ));
+    assert_eq!(error.mutation_class(), ReviewMutationErrorClass::Ambiguous);
+    server.abort();
 }
 
 #[tokio::test]

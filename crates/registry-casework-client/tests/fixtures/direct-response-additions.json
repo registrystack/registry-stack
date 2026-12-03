@@ -1,0 +1,81 @@
+{
+  "description": {
+    "projectId": "fixture",
+    "policyVersion": "v1",
+    "queues": [],
+    "reviewPolicies": [
+      {
+        "id": "review",
+        "version": "1",
+        "purpose": "approval",
+        "context": { "mode": "submitted" },
+        "stages": [
+          {
+            "id": "review",
+            "queue": "reviews",
+            "decidingProfiles": ["staff"],
+            "requiredApprovals": 1,
+            "excludeInitiator": false,
+            "excludePreviousStageReviewers": false,
+            "asks": {
+              "answerWithin": { "hours": 1, "futureDurationMember": true },
+              "pauseClocks": true,
+              "futureAskPolicyMember": true
+            }
+          }
+        ],
+        "retention": { "terminalRetentionDays": 30, "accountabilityRetentionDays": 30 },
+        "displaySchema": { "type": "object" }
+      }
+    ],
+    "contextProviders": [],
+    "calendars": [],
+    "clocks": [],
+    "futureMember": { "safeToIgnore": true }
+  },
+  "asks": [
+    {
+      "askId": "00000000-0000-0000-0000-000000000007",
+      "taskId": "00000000-0000-0000-0000-000000000000",
+      "text": "Send the signed form.",
+      "wants": [
+        { "kind": "answer", "futureWantMember": true },
+        { "kind": "document", "futureWantMember": true }
+      ],
+      "state": "answered",
+      "askedAt": "2026-11-27T00:00:00Z",
+      "answeredAt": "2026-11-27T01:00:00Z",
+      "answer": {
+        "text": "Synthetic answer",
+        "documents": [
+          {
+            "id": "document-1",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "contentType": "application/pdf",
+            "byteSize": 42,
+            "verificationStatus": "verified",
+            "download": {
+              "method": "GET",
+              "operation": "read-document",
+              "accessProfile": "reviewer",
+              "path": "/documents/document-1",
+              "futureDownloadMember": true
+            },
+            "futureDocumentMember": true
+          }
+        ],
+        "answeredAt": "2026-11-27T01:00:00Z",
+        "futureAnswerMember": true
+      }
+    }
+  ],
+  "problem": {
+    "type": "https://id.registrystack.org/problems/registry-casework/review/future-safe",
+    "status": 409,
+    "code": "review.future-safe",
+    "traceId": "0123456789abcdef0123456789abcdef",
+    "title": "Synthetic future title",
+    "detail": "Synthetic future detail",
+    "futureMember": { "prose": "Synthetic future extension" }
+  }
+}

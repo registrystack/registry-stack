@@ -131,6 +131,7 @@ fn casework_failures_have_static_actionable_classes_and_preserve_safe_trace() {
         let error = CaseworkClientError::Problem {
             status,
             code,
+            problem_type: None,
             detail: Some("remote-detail-canary".into()),
             trace_id: Some(trace.into()),
             validation: None,

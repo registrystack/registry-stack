@@ -21,8 +21,11 @@ use registry_review_protocol::{
 };
 use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::Value;
+use serde::{
+    de::{DeserializeOwned, IntoDeserializer},
+    Deserialize, Deserializer, Serialize,
+};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::model::{check_ask_page, check_result_page};
@@ -50,6 +53,31 @@ fn validate_wire<T: serde::de::DeserializeOwned, W: Serialize>(
     serde_json::from_value(serde_json::to_value(wire)?)
 }
 
+// Unit variants also decode from externally tagged JSON objects unless the
+// response reader first requires a string.
+fn deserialize_string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(String::deserialize(deserializer)?.into_deserializer())
+}
+
+// Serde's regular struct reader also accepts a positional sequence. Require
+// JSON objects at response DTO slots before projecting their known fields.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct ResponseObject<T>(T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for ResponseObject<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let object = serde_json::Map::deserialize(deserializer)?;
+        serde_json::from_value(Value::Object(object))
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SubjectBindingWire {
@@ -73,8 +101,8 @@ struct PolicyBindingWire {
 #[serde(rename_all = "camelCase")]
 struct ReviewRequestAcceptedWire {
     request_id: Uuid,
-    subject: SubjectBindingWire,
-    policy: PolicyBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
+    policy: ResponseObject<PolicyBindingWire>,
     submission_digest: SubmissionDigest,
 }
 
@@ -90,10 +118,11 @@ impl ClientResponse for ReviewRequestAccepted {
 #[serde(rename_all = "camelCase")]
 struct ReviewRequestViewWire {
     request_id: Uuid,
-    subject: SubjectBindingWire,
-    policy: PolicyBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
+    policy: ResponseObject<PolicyBindingWire>,
     submission_digest: SubmissionDigest,
     requester_reference: String,
+    #[serde(deserialize_with = "deserialize_string_enum")]
     lifecycle: ReviewRequestLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_stage: Option<String>,
@@ -111,38 +140,14 @@ impl ClientResponse for ReviewRequestView {
     }
 }
 
-#[derive(Default)]
-enum OptionalValueWire {
-    #[default]
-    Missing,
-    Present(Value),
-}
-
-impl OptionalValueWire {
-    fn is_missing(&self) -> bool {
-        matches!(self, Self::Missing)
-    }
-}
-
-impl<'de> Deserialize<'de> for OptionalValueWire {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Value::deserialize(deserializer).map(Self::Present)
-    }
-}
-
-impl Serialize for OptionalValueWire {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Missing => serializer.serialize_none(),
-            Self::Present(value) => value.serialize(serializer),
-        }
-    }
+// A missing result defaults to None. A present member must be an object.
+fn deserialize_result_object<'de, D>(
+    deserializer: D,
+) -> Result<Option<Map<String, Value>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Map::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -150,16 +155,21 @@ impl Serialize for OptionalValueWire {
 struct ReviewResultWire {
     result_id: Uuid,
     request_id: Uuid,
-    subject: SubjectBindingWire,
-    policy: PolicyBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
+    policy: ResponseObject<PolicyBindingWire>,
     submission_digest: SubmissionDigest,
+    #[serde(deserialize_with = "deserialize_string_enum")]
     status: ReviewResultStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "OptionalValueWire::is_missing")]
-    result: OptionalValueWire,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_result_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    result: Option<Map<String, Value>>,
     completed_at: String,
     available_until: String,
 }
@@ -184,7 +194,7 @@ struct ReviewResultFeedEntryWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewResultFeedPageWire {
-    items: Vec<ReviewResultFeedEntryWire>,
+    items: Vec<ResponseObject<ReviewResultFeedEntryWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_cursor: Option<Uuid>,
 }
@@ -209,12 +219,13 @@ enum ReviewAskWantWire {
 struct ReviewAskWire {
     ask_id: Uuid,
     request_id: Uuid,
-    subject: SubjectBindingWire,
+    subject: ResponseObject<SubjectBindingWire>,
     text: String,
-    wants: Vec<ReviewAskWantWire>,
+    wants: Vec<ResponseObject<ReviewAskWantWire>>,
     asked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<String>,
+    #[serde(deserialize_with = "deserialize_string_enum")]
     state: ReviewAskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_at: Option<String>,
@@ -242,7 +253,7 @@ struct ReviewAskFeedEntryWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewAskFeedPageWire {
-    items: Vec<ReviewAskFeedEntryWire>,
+    items: Vec<ResponseObject<ReviewAskFeedEntryWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_cursor: Option<Uuid>,
 }
@@ -262,8 +273,12 @@ impl ClientResponse for ReviewAskFeedPage {
     rename_all_fields = "camelCase"
 )]
 enum ReviewCancelResponseWire {
-    Cancelled { result: ReviewResultWire },
-    AlreadyTerminal { result: ReviewResultWire },
+    Cancelled {
+        result: ResponseObject<ReviewResultWire>,
+    },
+    AlreadyTerminal {
+        result: ResponseObject<ReviewResultWire>,
+    },
 }
 
 impl ClientResponse for ReviewCancelResponse {
@@ -939,7 +954,7 @@ impl ReviewClient {
                 Some(trace_id.to_owned()),
             )
         })?;
-        let wire = serde_json::from_value(value).map_err(|_| {
+        let ResponseObject(wire) = serde_json::from_value(value).map_err(|_| {
             protocol(
                 status,
                 ReviewProtocolFailure::Body,
@@ -1034,22 +1049,11 @@ impl ReviewClient {
             Ok(value) => value,
             Err(_) => return protocol(status, ReviewProtocolFailure::Problem, trace_id),
         };
-        let valid_code = !document.code.is_empty()
-            && document.code.len() <= 128
-            && document.code.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
-            });
-        // Problem URIs are opaque provider identifiers and are never fetched.
-        let valid_type = document.type_uri.len() <= 2048
-            && !document
-                .type_uri
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace())
-            && Url::parse(&document.type_uri).is_ok();
-        if document.status != status.as_u16()
+        if !(status.is_client_error() || status.is_server_error())
+            || document.status != status.as_u16()
             || trace_id.as_deref() != Some(document.trace_id.as_str())
-            || !valid_code
-            || !valid_type
+            || !valid_problem_code(&document.code)
+            || !valid_problem_type(&document.type_uri)
         {
             return protocol(status, ReviewProtocolFailure::Problem, trace_id);
         }
@@ -1075,7 +1079,7 @@ impl ReviewClient {
         ReviewClientError::Problem {
             status: status.as_u16(),
             problem: Box::new(ReviewProblem {
-                code: ReviewProblemCode::validated(document.code),
+                code: ReviewProblemCode::validated(document.code, document.type_uri),
                 title: document.title,
                 detail: document.detail,
                 trace_id: document.trace_id.as_str().to_owned(),
@@ -1083,6 +1087,58 @@ impl ReviewClient {
             }),
         }
     }
+}
+
+fn valid_problem_code(code: &str) -> bool {
+    code.len() <= 128
+        && code.split(['.', '-']).all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
+// Problem types are opaque provider identifiers. Validate the spelling before
+// retaining it for a caller, and never resolve or fetch the URI.
+fn valid_problem_type(value: &str) -> bool {
+    if value.len() > 2048
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:/[]@!$&'()*+,;=%".contains(&byte))
+        || !value.split('%').skip(1).all(|escape| {
+            escape
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return false;
+    }
+    Url::parse(value).is_ok_and(|uri| {
+        uri.as_str() == value
+            // Raw brackets are allowed in an IP-literal host only.
+            && !uri.path().contains(['[', ']'])
+            && uri.username().is_empty()
+            && uri.password().is_none()
+            && match uri.scheme() {
+                "http" | "https" => uri.has_host(),
+                "about" => value == "about:blank",
+                "urn" => {
+                    uri.cannot_be_a_base()
+                        && uri.path().split_once(':').is_some_and(|(nid, name)| {
+                            (2..=32).contains(&nid.len())
+                                && nid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                                && !nid.starts_with('-')
+                                && !nid.ends_with('-')
+                                && !name.is_empty()
+                                // RFC 8141 requires pchar before any raw slash.
+                                && !name.starts_with('/')
+                        })
+                }
+                _ => false,
+            }
+    })
 }
 
 fn accepted_producer(
