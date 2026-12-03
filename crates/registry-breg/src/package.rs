@@ -1258,11 +1258,15 @@ pub(crate) fn statistical_dataset_behavior_eq(
 ) -> bool {
     let mut before = before.clone();
     before.display = Default::default();
+    before.measure_display.clear();
+    before.historical_statistics = false;
     for profile in before.access_profiles.values_mut() {
         profile.display = Default::default();
     }
     let mut after = after.clone();
     after.display = Default::default();
+    after.measure_display.clear();
+    after.historical_statistics = false;
     for profile in after.access_profiles.values_mut() {
         profile.display = Default::default();
     }
@@ -3302,8 +3306,27 @@ pub fn prepare_package(request: PackageBuildRequest) -> Result<PreparedPackage> 
 /// scripts. The separate argument preserves the existing package build request
 /// API while keeping script bytes inside the sealed source closure.
 pub fn prepare_package_with_project_assets(
+    request: PackageBuildRequest,
+    project_assets: Vec<PackageSourceFile>,
+) -> Result<PreparedPackage> {
+    prepare_package_with_project_reader(request, project_assets, parse_project_yaml)
+}
+
+/// Recreate a previously issued package for statistical migration tests.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub fn prepare_historical_statistics_package_for_test(
+    request: PackageBuildRequest,
+) -> Result<PreparedPackage> {
+    prepare_package_with_project_reader(request, Vec::new(), |bytes| {
+        parse_sealed_project_yaml(bytes).map(|(project, _)| project)
+    })
+}
+
+fn prepare_package_with_project_reader(
     mut request: PackageBuildRequest,
     mut project_assets: Vec<PackageSourceFile>,
+    read_project: fn(&[u8]) -> std::result::Result<RegistryProject, CompileFailure>,
 ) -> Result<PreparedPackage> {
     request
         .modules
@@ -3322,8 +3345,7 @@ pub fn prepare_package_with_project_assets(
     {
         return Err(PackageError::Closure);
     }
-    let project =
-        parse_project_yaml(&request.project.bytes).map_err(|_| PackageError::Derivation)?;
+    let project = read_project(&request.project.bytes).map_err(|_| PackageError::Derivation)?;
     let modules = request
         .modules
         .iter()

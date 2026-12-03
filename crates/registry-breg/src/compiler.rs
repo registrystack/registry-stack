@@ -2144,6 +2144,17 @@ fn validate_authored_display_text(
             &format!("statisticalDatasets[id={}].display", dataset.id),
             errors,
         );
+        for measure in &dataset.measures {
+            validate_presentation_source(
+                measure.display(),
+                &format!(
+                    "statisticalDatasets[id={}].measures[id={}].display",
+                    dataset.id,
+                    measure.id()
+                ),
+                errors,
+            );
+        }
     }
     for entity in &project.entities {
         validate_entity_display_text(entity, &format!("recordTypes[id={}]", entity.id), errors);

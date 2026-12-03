@@ -136,6 +136,8 @@ class StatisticsTests(unittest.TestCase):
                 "field": "category", "vocabulary": "company-category",
                 "codes": ["Registered", "_U", "_T"],
             }],
+            "display": {"description": "Registered companies"},
+            "measures": [{"id": "companies", "type": "count", "display": {"label": "Companies"}}],
             "definitionDigest": self.metadata_document["revision"],
             "operations": [
                 "list-releases", "read-latest-release", "read-release-version",

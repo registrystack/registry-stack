@@ -265,7 +265,7 @@ fn omitted_and_empty_profile_display_have_identical_compiled_meaning() {
 #[test]
 fn profile_dataset_and_hook_displays_refuse_record_title_selection() {
     let mut source = source();
-    source["statisticalDatasets"] = json!({"counts": {"unit":"facility", "population":"active eq true",
+    source["statisticalDatasets"] = json!({"counts": {"recordType":"facility", "population":"active eq true",
         "period":{"type":"flow", "field":"date", "granularity":"month", "firstPeriod":"2025-01"},
         "dimensions":["active"]
     }});
@@ -486,7 +486,7 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
             json!({"id":"event-date", "type":"date", "required":true, "classification":"internal"}),
         ]);
     source["project"]["timezone"] = json!("UTC");
-    source["statisticalDatasets"] = json!({"directory-counts": {"display":{"label":"Directory counts"}, "unit":"directory-entry", "population":"active eq true",
+    source["statisticalDatasets"] = json!({"directory-counts": {"display":{"label":"Directory counts"}, "recordType":"directory-entry", "population":"active eq true",
         "period":{"type":"flow", "field":"event-date", "granularity":"month", "firstPeriod":"2025-01"},
         "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5, "roundingBase":5}}});
     source["accessProfiles"].as_object_mut().unwrap().extend([

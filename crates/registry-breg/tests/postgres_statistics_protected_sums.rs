@@ -598,14 +598,14 @@ fn source() -> Value {
                 "datasets":[{"dataset":DATASET,"operations":["read-releases"]}]}}
         },
         "vocabularies":{"district": {"values":["d1","d2"]}, "category": {"values":["a","b","c"]}},
-        "statisticalDatasets":{(DATASET): {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{(DATASET): {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["district","category"],
-            "measures":[
-                {"id":"parcels","type":"count"},
-                {"id":"area-sum","type":"sum","field":"area"},
-                {"id":"units-sum","type":"sum","field":"units"}
-            ],
+            "measures":{
+                "parcels": {"type":"count"},
+                "area-sum": {"type":"sum","field":"area"},
+                "units-sum": {"type":"sum","field":"units"}
+            },
             "disclosure":{"type":"exact-public-values"}
         }}
     })

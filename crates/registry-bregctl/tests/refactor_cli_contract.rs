@@ -484,7 +484,7 @@ fn statistical_route_inspection_matches_generated_client_contract() {
         }
     }));
     source["project"]["timezone"] = json!("UTC");
-    source["statisticalDatasets"] = json!({"contacts-by-active": {"unit":"contact","population":"active eq true",
+    source["statisticalDatasets"] = json!({"contacts-by-active": {"recordType":"contact","population":"active eq true",
         "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
         "dimensions":["active"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
     }});

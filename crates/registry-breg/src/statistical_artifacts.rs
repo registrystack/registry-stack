@@ -9,6 +9,7 @@ use crate::model::{CompiledStatisticalDataset, CompiledStatisticalPeriod};
 use crate::problem::ProblemCode;
 use crate::statistics::{TOTAL_CODE, UNKNOWN_CODE};
 
+#[cfg(feature = "runtime")]
 pub(crate) fn statistical_dataset_metadata_entry(
     dataset: &CompiledStatisticalDataset,
     profile: &str,
@@ -17,8 +18,27 @@ pub(crate) fn statistical_dataset_metadata_entry(
     if operations.is_empty() {
         return None;
     }
+    let mut entry = dataset_metadata(dataset, true);
+    entry["operations"] = json!(operations);
+    Some(entry)
+}
+
+fn dataset_metadata(dataset: &CompiledStatisticalDataset, include_display: bool) -> Value {
     let (period_kind, granularity, first_period) = period_metadata(&dataset.period);
-    Some(json!({
+    let measures = dataset
+        .measures
+        .iter()
+        .map(|measure| {
+            let mut descriptor = json!(measure);
+            if include_display {
+                if let Some(display) = dataset.measure_display.get(measure.id()) {
+                    descriptor["display"] = json!(display);
+                }
+            }
+            descriptor
+        })
+        .collect::<Vec<_>>();
+    let mut entry = json!({
         "id": dataset.id,
         "unit": dataset.unit_entity_id,
         "periodKind": period_kind,
@@ -36,10 +56,13 @@ pub(crate) fn statistical_dataset_metadata_entry(
                 "codes": codes,
             })
         }).collect::<Vec<_>>(),
-        "measures": dataset.measures,
+        "measures": measures,
         "definitionDigest": dataset.definition_digest,
-        "operations": operations,
-    }))
+    });
+    if include_display && !dataset.display.is_empty() {
+        entry["display"] = json!(dataset.display);
+    }
+    entry
 }
 
 pub(crate) fn all_statistical_dataset_metadata(
@@ -49,29 +72,18 @@ pub(crate) fn all_statistical_dataset_metadata(
         datasets
             .values()
             .map(|dataset| {
-                let mut profiles = Map::new();
-                for profile in dataset.access_profiles.keys() {
-                    if let Some(entry) = statistical_dataset_metadata_entry(dataset, profile) {
-                        profiles.insert(profile.clone(), entry["operations"].clone());
-                    }
-                }
-                let (period_kind, granularity, first_period) = period_metadata(&dataset.period);
-                json!({
-                    "id": dataset.id,
-                    "unit": dataset.unit_entity_id,
-                    "periodKind": period_kind,
-                    "granularity": granularity,
-                    "firstPeriod": first_period,
-                    "dimensions": dataset.dimensions.iter().map(|dimension| {
-                        let mut codes = dimension.codes.clone();
-                        if dimension.include_unknown { codes.push(UNKNOWN_CODE.to_owned()); }
-                        codes.push(TOTAL_CODE.to_owned());
-                        json!({"field":dimension.field,"vocabulary":dimension_vocabulary(dimension),"codes":codes})
-                    }).collect::<Vec<_>>(),
-                    "measures": dataset.measures,
-                    "definitionDigest": dataset.definition_digest,
-                    "accessProfiles": profiles,
-                })
+                let profiles: Map<String, Value> = dataset
+                    .access_profiles
+                    .keys()
+                    .filter_map(|profile| {
+                        let operations = statistical_dataset_operations(dataset, profile);
+                        (!operations.is_empty()).then(|| (profile.clone(), json!(operations)))
+                    })
+                    .collect();
+                // Reproduce the generated artifact of already-issued packages.
+                let mut entry = dataset_metadata(dataset, !dataset.historical_statistics);
+                entry["accessProfiles"] = json!(profiles);
+                entry
             })
             .collect(),
     )

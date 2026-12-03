@@ -34,9 +34,11 @@ pub mod breg {
         BRegProposalReviewResult, BRegProposalReviewSubject, BRegProposalState, BRegProposalStatus,
         BRegProposalSubmission, BRegProposalSubmissionApplication, BRegProposalTurn,
         BRegProtocolFailure, BRegRawDocument, BRegRecordFormat, BRegRecordOptions,
-        BRegRecoveryHint, BRegRequestError, BRegResponseMetadata, BRegVerifiedHookDelivery,
-        BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError, PeerPolicy,
-        PolicySelection, ReviewProgressCode, Uuid, BREG_INGESTION_CHUNK_ALGORITHM_VERSION,
+        BRegRecoveryHint, BRegRequestError, BRegResponseMetadata, BRegStatisticalDatasetDescriptor,
+        BRegStatisticalDimensionDescriptor, BRegStatisticalDisplay, BRegStatisticalMeasure,
+        BRegStatisticalMeasureDescriptor, BRegVerifiedHookDelivery, BaseRegistryClient,
+        BaseRegistryClientConfig, BaseRegistryClientError, PeerPolicy, PolicySelection,
+        ReviewProgressCode, Uuid, BREG_INGESTION_CHUNK_ALGORITHM_VERSION,
         EVENT_RECORD_DESCRIPTOR_VERSION, EVENT_RECORD_VIEW_CONTRACT,
     };
 }

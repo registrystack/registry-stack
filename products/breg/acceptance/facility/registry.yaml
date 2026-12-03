@@ -714,7 +714,7 @@
   },
   "statisticalDatasets": {
     "monthly-discharge-reports": {
-      "unit": "discharge-report",
+      "recordType": "discharge-report",
       "population": "substanceCode ne null",
       "period": {
         "type": "flow",
@@ -733,7 +733,7 @@
       }
     },
     "monthly-valid-permits-temporal": {
-      "unit": "permit",
+      "recordType": "permit",
       "population": "permitType ne null",
       "period": {
         "type": "stock",
@@ -752,7 +752,7 @@
       }
     },
     "monthly-valid-permits-fields": {
-      "unit": "permit",
+      "recordType": "permit",
       "population": "permitType ne null",
       "period": {
         "type": "stock",

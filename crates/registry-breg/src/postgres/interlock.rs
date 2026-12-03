@@ -323,7 +323,7 @@ impl DedicatedApplyConnection {
         .await
     }
 
-    pub(crate) fn client_for_proposal_retention_guard(&self) -> &Client {
+    pub(crate) fn client_for_activation_inspection(&self) -> &Client {
         &self.client
     }
 

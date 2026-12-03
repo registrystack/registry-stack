@@ -4427,35 +4427,71 @@ async fn insert_other_definition_release(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changing_population_through_package_apply_starts_a_new_release_series() {
+    statistical_successor_release_impact(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sorting_legacy_measures_is_previewed_before_it_hides_the_release_series() {
+    statistical_successor_release_impact(true).await;
+}
+
+async fn statistical_successor_release_impact(legacy_order: bool) {
     use registry_breg::migration::{
-        apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-        ApplyVerifiedPackageRequest,
+        apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
+        ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
     };
     use registry_breg::package::{
-        load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
-        PackageMigrationPlanInput, PackageSourceFile,
+        load_package, load_predecessor_package, prepare_historical_statistics_package_for_test,
+        prepare_package, PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput,
+        PackageSourceFile,
     };
     use registry_breg::postgres::managed_schema_fingerprint;
     let database = TestDatabase::create(4).await;
     let mut source = statistics_registry_source();
     source["package"] = json!({"sourceRevision":"statistics-definition-test"});
-    let prior = compile_statistics_registry(source.clone());
+    if legacy_order {
+        source["recordTypes"]["record"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "owner", "type": "reference", "target": "record", "classification": "internal"
+            }));
+        for profile in ["analyst", "analyst-wide", "publisher"] {
+            source["accessProfiles"][profile]["permissions"]["records"][0]["readableFields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("owner"));
+        }
+        source["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+            "parcels": {"type":"count"},
+            "owners": {"type":"distinct-count", "field":"owner"}
+        });
+    }
+    let schema = compile_statistics_registry(source.clone());
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration.transaction().await.unwrap();
-    install_compiled_schema(&transaction, &prior, &database.runtime_role)
+    install_compiled_schema(&transaction, &schema, &database.runtime_role)
         .await
         .unwrap();
     let fingerprint = managed_schema_fingerprint(
         &transaction,
         &database.runtime_role,
-        &ExpectedManagedCatalog::compiled(&prior),
+        &ExpectedManagedCatalog::compiled(&schema),
     )
     .await
     .unwrap();
     transaction.rollback().await.unwrap();
     task.abort();
     let make_package = |source: &Value, from: Option<&str>, plan| {
-        let prepared = prepare_package(PackageBuildRequest {
+        let legacy = source["statisticalDatasets"]["records-by-category"]
+            .get("unit")
+            .is_some();
+        let prepare = if legacy {
+            prepare_historical_statistics_package_for_test
+        } else {
+            prepare_package
+        };
+        let prepared = prepare(PackageBuildRequest {
             from_package_digest: from.map(str::to_owned),
             compiler_source_revision: "statistics-definition-test".to_owned(),
             schema_fingerprint: fingerprint.clone(),
@@ -4486,30 +4522,59 @@ journeys:
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap().join("package");
         prepared.publish_to_directory(&path).unwrap();
-        load_package(
-            &path,
-            &PackageLoadContext {
-                posture: registry_platform_config::Posture::Development,
-            },
-        )
-        .unwrap()
+        let context = PackageLoadContext {
+            posture: registry_platform_config::Posture::Development,
+        };
+        let verified = load_package(&path, &context).unwrap();
+        if legacy {
+            let predecessor = load_predecessor_package(&path, &context).unwrap();
+            assert_eq!(
+                predecessor.migration_baseline().statistical_datasets["records-by-category"]
+                    .definition_digest,
+                verified.registry().statistical_datasets()["records-by-category"].definition_digest,
+            );
+        }
+        verified
     };
-    let initial = make_package(&source, None, PackageMigrationPlanInput::InitialCompiledDdl);
-    let audit = database.activation_audit();
-    let request = |package, precondition| {
-        ApplyVerifiedPackageRequest::new(
+    let mut initial_source = source.clone();
+    if legacy_order {
+        let dataset = initial_source["statisticalDatasets"]["records-by-category"]
+            .as_object_mut()
+            .unwrap();
+        let unit = dataset.remove("recordType").unwrap();
+        dataset.insert("unit".to_owned(), unit);
+        dataset.insert(
+            "measures".to_owned(),
+            json!([
+                {"id":"parcels", "type":"count"},
+                {"id":"owners", "type":"distinct-count", "field":"owner"}
+            ]),
+        );
+    }
+    let initial = make_package(
+        &initial_source,
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let prior = initial.registry().clone();
+    async fn apply(
+        database: &TestDatabase,
+        package: &registry_breg::package::VerifiedPackage,
+        precondition: ApplyPrecondition<'_>,
+    ) -> registry_breg::postgres::ExpectedRegistryIdentity {
+        apply_verified_package(ApplyVerifiedPackageRequest::new(
             &database.migration_config,
             package,
             ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
             precondition,
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
             ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
-            audit.clone(),
-        )
-    };
-    let active = apply_verified_package(request(&initial, ApplyPrecondition::InitialActivation))
+            database.activation_audit(),
+        ))
         .await
-        .expect("initial statistical package applies");
+        .expect("statistics package applies")
+    }
+    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation).await;
     let pool = database.runtime_config.build_pool().unwrap();
     let lock_key = RegistryLockKey::derive(PACKAGE_ID)
         .unwrap()
@@ -4534,6 +4599,43 @@ journeys:
             None,
         )
     };
+    async fn plan_for(
+        database: &TestDatabase,
+        package: &registry_breg::package::VerifiedPackage,
+        current: &registry_breg::postgres::ExpectedRegistryIdentity,
+    ) -> registry_breg::migration::ActivationPlan {
+        plan_verified_package(ApplyVerifiedPackageRequest::plan(
+            &database.migration_config,
+            package,
+            ActivationDeployment::new("local", "statistics-definition-test", DATABASE_ID),
+            ApplyPrecondition::Successor { current },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap(),
+        ))
+        .await
+        .expect("statistics successor plans")
+    }
+    let successor_for =
+        |source: &Value, current: &registry_breg::postgres::ExpectedRegistryIdentity, prior| {
+            make_package(
+                source,
+                Some(&current.package_digest),
+                PackageMigrationPlanInput::Successor {
+                    prior_registry: Box::new(prior),
+                },
+            )
+        };
+    let mut changed_source = source.clone();
+    if !legacy_order {
+        changed_source["statisticalDatasets"]["records-by-category"]["population"] =
+            json!("active eq false");
+    }
+    let empty_series = successor_for(&changed_source, &active, prior.clone());
+    assert!(plan_for(&database, &empty_series, &active)
+        .await
+        .statistical_release_impacts
+        .is_empty());
+
     let app = make_app(Arc::new(prior.clone()), active.clone());
     let old = publish(
         &app,
@@ -4554,25 +4656,99 @@ journeys:
         .await
         .unwrap()
         .get(0);
-    source["statisticalDatasets"]["records-by-category"]["population"] = json!("active eq false");
-    let candidate = compile_statistics_registry(source.clone());
+    let (active, app, presentation) = if legacy_order {
+        assert_eq!(
+            prior.statistical_datasets()["records-by-category"].measures[0].id(),
+            "parcels"
+        );
+        (active, app, prior.clone())
+    } else {
+        source["statisticalDatasets"]["records-by-category"]["measures"] =
+            json!({"count": {"type":"count", "display":{"label":"Records"}}});
+        source["statisticalDatasets"]["records-by-category"]["display"] =
+            json!({"label":"Records by category"});
+        let presentation = compile_statistics_registry(source.clone());
+        let display_successor = successor_for(&source, &active, prior.clone());
+        assert!(plan_for(&database, &display_successor, &active)
+            .await
+            .statistical_release_impacts
+            .is_empty());
+        let active = apply(
+            &database,
+            &display_successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await;
+        let app = make_app(Arc::new(presentation.clone()), active.clone());
+        let metadata = send(
+            &app,
+            Method::GET,
+            "/v1/registry?accessProfile=reader",
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(metadata.status(), StatusCode::OK);
+        let metadata = body_json(metadata).await;
+        let dataset = &metadata["statisticalDatasets"][0];
+        assert_eq!(dataset["display"]["label"], "Records by category");
+        assert_eq!(dataset["measures"][0]["display"]["label"], "Records");
+        assert!(metadata["recordTypes"].as_array().unwrap().is_empty());
+        let denied = send(
+            &app,
+            Method::GET,
+            "/v1/registry?accessProfile=seed",
+            Some(claims("seed", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        changed_source["statisticalDatasets"]["records-by-category"]["display"] =
+            source["statisticalDatasets"]["records-by-category"]["display"].clone();
+        changed_source["statisticalDatasets"]["records-by-category"]["measures"] =
+            source["statisticalDatasets"]["records-by-category"]["measures"].clone();
+        (active, app, presentation)
+    };
+    let candidate = compile_statistics_registry(changed_source.clone());
     assert_ne!(
         prior.statistical_datasets()["records-by-category"].definition_digest,
         candidate.statistical_datasets()["records-by-category"].definition_digest
     );
-    let successor = make_package(
-        &source,
-        Some(&active.package_digest),
-        PackageMigrationPlanInput::Successor {
-            prior_registry: Box::new(prior),
-        },
+    let successor = successor_for(&changed_source, &active, presentation);
+    let plan = plan_for(&database, &successor, &active).await;
+    let [impact] = plan.statistical_release_impacts.as_slice() else {
+        panic!("one retained series should be affected: {plan:?}");
+    };
+    assert_eq!(impact.dataset_id, "records-by-category");
+    assert_eq!(impact.old_definition_digest, old["definitionDigest"]);
+    assert_eq!(
+        impact.candidate_definition_digest,
+        candidate.statistical_datasets()["records-by-category"].definition_digest
     );
-    let next = apply_verified_package(request(
+
+    for suffix in ["/versions/1", ""] {
+        let response = send(
+            &app,
+            Method::GET,
+            &format!(
+                "/v1/statistics/records-by-category/releases/{period}{suffix}?accessProfile=reader"
+            ),
+            Some(claims("reader", false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_bytes(response).await, old_bytes);
+    }
+    let next = apply(
+        &database,
         &successor,
         ApplyPrecondition::Successor { current: &active },
-    ))
-    .await
-    .expect("definition-only successor applies through the maintained coordinator");
+    )
+    .await;
     assert_ne!(next.activation_id, active.activation_id);
     let app = make_app(Arc::new(candidate), next);
     let hidden = send(
@@ -4881,7 +5057,7 @@ fn statistics_registry_source() -> Value {
             }}
         },
         "vocabularies":{"category": {"values":["a","b"]}, "jurisdiction": {"values":["north","south"]}},
-        "statisticalDatasets":{"records-by-category": {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
         }}
@@ -4925,7 +5101,7 @@ fn cap_registry() -> registry_breg::CompiledRegistry {
             }}
         },
         "vocabularies":{"category": {"values":codes}},
-        "statisticalDatasets":{"daily-by-category": {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{"daily-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"day","firstPeriod":"2025-01-01"},
             "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
         }}

@@ -2232,7 +2232,7 @@ async fn task_statistics_reads_bind_the_grant_to_the_request_principal_and_purpo
                 "requiredPurposes":["case-management","case-audit"],
                 "taskGrant":{"sourceIssuer":"https://casework.example"},
                 "permissions":{"datasets":[{"dataset":"counts","operations":["read-releases"]}]}}},
-        "statisticalDatasets":{"counts": {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{"counts": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"occurred-on","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["active"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}}}});
     let project =

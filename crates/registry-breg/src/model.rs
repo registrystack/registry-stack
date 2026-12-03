@@ -204,6 +204,10 @@ pub struct CompiledStatisticalDataset {
         skip_serializing_if = "crate::contract::PresentationSource::is_empty"
     )]
     pub display: crate::contract::PresentationSource,
+    #[serde(skip)]
+    pub(crate) historical_statistics: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) measure_display: BTreeMap<String, crate::contract::PresentationSource>,
     pub unit_entity_id: String,
     pub population: String,
     pub period: CompiledStatisticalPeriod,

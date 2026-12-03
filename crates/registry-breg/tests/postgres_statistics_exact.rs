@@ -98,14 +98,14 @@ fn registry_source(dimension: &str) -> Value {
             }]}}
         },
         "vocabularies":{"category": {"values":["a","b","c"]}},
-        "statisticalDatasets":{"records-by-category": {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":[dimension],
-            "measures":[
-                {"id":"records","type":"count"},
-                {"id":"amount-sum","type":"sum","field":"amount"},
-                {"id":"amount-mean","type":"mean","field":"amount","scale":2}
-            ],
+            "measures":{
+                "records": {"type":"count"},
+                "amount-sum": {"type":"sum","field":"amount"},
+                "amount-mean": {"type":"mean","field":"amount","scale":2}
+            },
             "exactReads":{"accessProfile":"analyst"},
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
         }}

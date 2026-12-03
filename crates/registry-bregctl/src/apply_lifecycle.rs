@@ -125,7 +125,7 @@ pub(crate) fn plan(
         },
         LifecycleMode::Plan,
     )? {
-        Executed::Planned(outcome) => Ok(outcome),
+        Executed::Planned(outcome) => Ok(*outcome),
         Executed::Applied(_) => Err(ApplyLifecycleError::Apply(MigrationError::ApplyFailed)),
     }
 }
@@ -154,7 +154,7 @@ pub(crate) fn status(
 
 enum Executed {
     Applied(ApplyLifecycleOutcome),
-    Planned(PlanLifecycleOutcome),
+    Planned(Box<PlanLifecycleOutcome>),
 }
 
 struct DatabaseAccess {
@@ -477,14 +477,14 @@ fn execute(
         let migration = target
             .migration_summary()
             .map_err(ApplyLifecycleError::TargetPackage)?;
-        return Ok(Executed::Planned(PlanLifecycleOutcome {
+        return Ok(Executed::Planned(Box::new(PlanLifecycleOutcome {
             diagnostics,
             package_digest: target.package_digest().to_owned(),
             registry_revision: target.registry().revision().to_owned(),
             active_package_digest: current_identity.map(|current| current.package_digest),
             plan,
             migration,
-        }));
+        })));
     }
     let activated = runtime
         .block_on(apply_verified_package(apply))

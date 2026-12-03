@@ -65,6 +65,52 @@ class BRegStatisticalDimensionDescriptor(TypedDict):
     vocabulary: str
     codes: Sequence[str]
 
+class BRegStatisticalDisplay(TypedDict, total=False):
+    label: str
+    description: str
+
+class _BRegStatisticalMeasureBase(TypedDict):
+    id: str
+    display: NotRequired[BRegStatisticalDisplay]
+
+class _BRegStatisticalCount(_BRegStatisticalMeasureBase):
+    type: Literal["count"]
+
+class _BRegStatisticalDistinctCount(_BRegStatisticalMeasureBase):
+    type: Literal["distinct-count"]
+    field: str
+
+class _BRegStatisticalSum(_BRegStatisticalMeasureBase):
+    type: Literal["sum"]
+    field: str
+    scale: int
+
+class _BRegStatisticalMean(_BRegStatisticalMeasureBase):
+    type: Literal["mean"]
+    field: str
+    scale: int
+
+class _BRegStatisticalRatio(_BRegStatisticalMeasureBase):
+    type: Literal["ratio"]
+    numerator: str
+    denominator: str
+    scale: int
+
+class _BRegStatisticalPercentile(_BRegStatisticalMeasureBase):
+    type: Literal["percentile"]
+    field: str
+    percentile: int
+    scale: int
+
+BRegStatisticalMeasureDescriptor = (
+    _BRegStatisticalCount
+    | _BRegStatisticalDistinctCount
+    | _BRegStatisticalSum
+    | _BRegStatisticalMean
+    | _BRegStatisticalRatio
+    | _BRegStatisticalPercentile
+)
+
 class BRegStatisticalDatasetDescriptor(TypedDict):
     id: str
     unit: str
@@ -72,6 +118,8 @@ class BRegStatisticalDatasetDescriptor(TypedDict):
     granularity: Literal["day", "month", "quarter", "year"]
     firstPeriod: str
     dimensions: Sequence[BRegStatisticalDimensionDescriptor]
+    measures: NotRequired[Sequence[BRegStatisticalMeasureDescriptor]]
+    display: NotRequired[BRegStatisticalDisplay]
     definitionDigest: str
     operations: Sequence[Literal[
         "read-live",
