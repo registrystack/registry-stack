@@ -1,0 +1,1 @@
+{"$id":"urn:breg:record-type:entry","$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"category":{"anyOf":[{"format":"uuid","type":"string"},{"type":"null"}]},"name":{"anyOf":[{"maxLength":64,"minLength":0,"type":"string"},{"type":"null"}]}},"required":[],"type":"object","x-registry-mutationMode":"create-only"}

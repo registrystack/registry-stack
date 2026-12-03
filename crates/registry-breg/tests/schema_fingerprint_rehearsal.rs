@@ -8,14 +8,17 @@ mod postgres_harness;
 
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::parse_project_json;
+use registry_breg::contract::{parse_project_json, parse_project_yaml};
+use registry_breg::diagnostics::DiagnosticSeverity;
 use registry_breg::package::{
-    prepare_package, PackageBuildRequest, PackageError, PackageMigrationPlanInput,
-    PackageSourceFile, PreparedPackage,
+    load_package, load_predecessor_rehearsal_baseline, prepare_package, PackageBuildRequest,
+    PackageError, PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+    PreparedPackage,
 };
 use registry_breg::postgres::{
-    install_compiled_schema, managed_schema_fingerprint, verify_catalog_identity_for_catalog,
-    ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresKernelError,
+    install_compiled_schema, managed_schema_fingerprint, rehearse_successor_migration,
+    verify_catalog_identity_for_catalog, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    PostgresKernelError, SuccessorMigrationRehearsal,
 };
 use registry_breg::runtime_config::{parse_runtime_config, RuntimeConfig};
 use registry_breg::startup::{
@@ -23,6 +26,8 @@ use registry_breg::startup::{
     rehearse_schema_fingerprint_with_connection_config_for_test, StartupError,
 };
 use registry_breg::CompiledRegistry;
+use serde_json::{json, Value};
+use std::path::Path;
 
 const ENVIRONMENT: &str = "production";
 const INSTANCE: &str = "rehearsal-instance";
@@ -90,6 +95,96 @@ async fn rehearsal_rolls_back_and_matches_committed_schema_test_preparation() {
     );
     assert_generated_text_collation(&database).await;
     database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successor_rehearses_over_a_v051_writable_reference() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.51.0-reference-predecessor/package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let prior_source = std::fs::read(root.join("source/registry.yaml")).unwrap();
+    let prior_project = parse_project_yaml(&prior_source).expect("archived source parses");
+    for profile in [CompileProfile::Authoring, CompileProfile::Production] {
+        let failure = compile_project(&prior_project, &[], profile)
+            .expect_err("current authoring requires target authority");
+        let errors = failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(errors, ["breg.access.reference-target-ungranted"]);
+    }
+    assert_eq!(
+        load_package(&root, &context).err(),
+        Some(PackageError::Derivation)
+    );
+
+    let (prior, predecessor) = load_predecessor_rehearsal_baseline(&root, &context)
+        .expect("the verified v0.51.0 package can be reconstructed for rehearsal");
+
+    let mut successor: Value = serde_json::from_slice(&prior_source).unwrap();
+    successor["package"]["sourceRevision"] = json!(SOURCE_REVISION);
+    successor["accessProfiles"]["editor"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "category",
+            "operations": ["reference"],
+            "rowBoundaries": "unrestricted"
+        }));
+    let successor_source = serde_json::to_vec(&successor).unwrap();
+    let project = parse_project_json(&successor_source).expect("successor source parses");
+    let registry = compile_project(&project, &[], CompileProfile::Production)
+        .expect("the successor declares explicit target authority");
+    let database = TestDatabase::create(1).await;
+    let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
+        &runtime_config(&database, ENVIRONMENT, INSTANCE),
+        &registry,
+        &database.migration_config,
+    )
+    .await
+    .expect("the successor schema measures on the disposable database");
+    let candidate = prepare_package(PackageBuildRequest {
+        from_package_digest: Some(prior.package_digest().to_owned()),
+        compiler_source_revision: SOURCE_REVISION.to_owned(),
+        schema_fingerprint: fingerprint,
+        project: PackageSourceFile {
+            path: "source/registry.json".to_owned(),
+            bytes: successor_source,
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: std::fs::read(root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(prior.migration_baseline().clone()),
+        },
+    })
+    .expect("the current compiler prepares the successor against the verified baseline");
+    let outcome = rehearse_successor_migration(
+        &database.migration_config,
+        &database.migration_role,
+        &database.runtime_role,
+        SuccessorMigrationRehearsal {
+            predecessor: &predecessor,
+            predecessor_schema_fingerprint: prior.schema_fingerprint(),
+            candidate: &candidate,
+        },
+    )
+    .await;
+    assert!(managed_schemas_empty_by_restrict(&database).await);
+    database.cleanup().await;
+    outcome.expect("successor rehearsal reaches the candidate's measured fingerprint");
+
+    let build = tempfile::tempdir().unwrap();
+    let package = build.path().join("package");
+    candidate.publish_to_directory(&package).unwrap();
+    load_package(&package, &context)
+        .expect("the explicitly authorized successor verifies strictly");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,0 +1,1 @@
+{"entries":[{"defaultProfileId":"editor","operation":"create","profileIds":["editor"],"recordType":"entry","routeId":"records.entry.create"},{"defaultProfileId":"reader","operation":"list","profileIds":["reader"],"recordType":"entry","routeId":"records.entry.list"}]}
