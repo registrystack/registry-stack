@@ -211,6 +211,7 @@ client.executeRecoveredActionJson(immediateAction, recoveredAction).then(outcome
 // @ts-expect-error Recovery needs the original idempotency key, never a fresh one.
 client.recoverAction(immediateAction, preparedAction, { targetId: '9f6973f9-10b3-4c58-b41b-494cba26796f' })
 client.batchRecords(batch, { items: [{ operation: 'create', data: { name: 'Ada' } }], changeContext: { kind: 'correction', reasonCode: 'source-fix' } }, 'batch-1')
+  .then((outcome): string => outcome.value.results[0].record.revisionId)
 client.batchRecordsJson(batch, '{"items":[{"operation":"create","data":{"name":"Ada"}}]}', 'batch-2')
 client.tombstoneRecord(tombstone, '9f6973f9-10b3-4c58-b41b-494cba26796f', '"breg-1"', 'remove-1')
 client.tombstoneRecordJson(tombstone, '9f6973f9-10b3-4c58-b41b-494cba26796f', '"breg-1"', 'remove-2')
@@ -232,6 +233,7 @@ client.submitIngestionChunk('people', '9f6973f9-10b3-4c58-b41b-494cba26796f', ch
 client.cancelIngestionRun('people', '9f6973f9-10b3-4c58-b41b-494cba26796f', 'auditor')
 client.cancelIngestionRun('people', '9f6973f9-10b3-4c58-b41b-494cba26796f')
 client.ingestionChunkReceipt('people', '9f6973f9-10b3-4c58-b41b-494cba26796f', 1, 'facility-operator')
+  .then((outcome): string => outcome.value.batch.results[0].etag)
 // @ts-expect-error Chunk submissions and receipts must carry the run's access profile.
 client.submitIngestionChunk('people', '9f6973f9-10b3-4c58-b41b-494cba26796f', chunk)
 // @ts-expect-error Run list queries accept only the fields the route parses.
