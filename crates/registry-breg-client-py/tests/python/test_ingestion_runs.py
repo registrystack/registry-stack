@@ -410,7 +410,18 @@ class IngestionRunTests(unittest.TestCase):
                 with self.assertRaises(BaseRegistryClientError) as malformed:
                     self.client.ingestion_chunk_receipt("people", RUN_ID, 0, profile)
                 self.assertEqual(malformed.exception.kind, "protocol")
-        self.assertEqual(len(self.requests), 5)
+        chunks = f"/v1/records/people/ingestion-runs/{RUN_ID}/chunks"
+        self.assertEqual(
+            [request[1] for request in self.requests],
+            [
+                f"{chunks}/0/receipt?accessProfile=importer.v1",
+                f"{chunks}/1/receipt?accessProfile=importer.v1",
+                *(
+                    f"{chunks}/0/receipt?accessProfile={profile}"
+                    for profile in MALFORMED_RECEIPTS
+                ),
+            ],
+        )
 
     def test_ingestion_access_reason_is_per_exchange(self) -> None:
         reason = " Synthetic review é 🧭 "
