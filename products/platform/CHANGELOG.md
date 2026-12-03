@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.51.0 - 2026-12-03
+
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
 - Add `@registrystack/client/holder-function`, a pre-1.0 subpath export of the existing `@registrystack/client` package with no new package name. A trusted host uses `createHolderActionHandler` to invoke one generated BReg Action for a signed-in person, with a declared function that only prepares the input. The function receives one projected value and a signal, never the Request, the bearer or a product client, and runs in the host's process, so the binding minimises arguments for trusted, reviewed code and does not isolate it.

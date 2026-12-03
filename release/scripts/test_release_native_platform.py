@@ -532,6 +532,22 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             ).is_file()
         )
 
+    def test_numbered_candidate_builds_the_full_core_roster_without_nightly(self):
+        version = "0.51.0"
+        result, output, _ = self.build(
+            "core", version=version, purpose="candidate_input"
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        MODULE.validate_shard(
+            "core",
+            output,
+            MODULE.rosters(version)["core"],
+            purpose="candidate_input",
+            version=version,
+            source_sha=SOURCE_SHA,
+            nightly_tag=None,
+        )
+
     def test_session_numbered_archive_is_built_and_nightly_archive_is_omitted(self):
         version = "0.51.0"
         first_release = (0, 51, 0)
