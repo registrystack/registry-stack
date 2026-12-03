@@ -2,9 +2,12 @@
 
 //! Canonical Batch Record positions and the retained ingestion receipt reader.
 
-use serde_json::{json, Map, Value};
+use serde_json::Value;
+#[cfg(feature = "runtime")]
+use serde_json::{json, Map};
 use uuid::Uuid;
 
+#[cfg(feature = "runtime")]
 pub(crate) fn record(id: &str, revision: i64, data: Map<String, Value>) -> Value {
     json!({"recordId": id, "revisionId": revision.to_string(), "domainData": data})
 }
@@ -42,6 +45,7 @@ fn canonical_revision(value: &Value) -> Option<i64> {
         .filter(|revision| *revision > 0 && revision.to_string() == value)
 }
 
+#[cfg(feature = "runtime")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Generation {
     Numeric,
@@ -49,6 +53,7 @@ enum Generation {
     Nested,
 }
 
+#[cfg(feature = "runtime")]
 fn generation(item: &Value) -> Option<Generation> {
     let object = item.as_object()?;
     if !matches!(object.get("operation")?.as_str()?, "create" | "patch")
@@ -82,6 +87,7 @@ fn generation(item: &Value) -> Option<Generation> {
 
 /// Normalize one homogeneous retained generation in memory before projection
 /// or decryption. The caller retains the original stored bytes and bindings.
+#[cfg(feature = "runtime")]
 pub(crate) fn normalize_receipt(batch: &mut Value) -> Option<()> {
     let object = batch.as_object()?;
     if object.len() != 2 {
@@ -114,7 +120,7 @@ pub(crate) fn normalize_receipt(batch: &mut Value) -> Option<()> {
     Some(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests {
     use super::*;
 
