@@ -375,6 +375,7 @@ class MutationParityTests(unittest.TestCase):
                     self.respond(
                         {
                             "snapshot": SNAPSHOT,
+                            "futureBatch": True,
                             "results": [
                                 {
                                     "operation": json.loads(body)["items"][0]["operation"],
@@ -382,6 +383,7 @@ class MutationParityTests(unittest.TestCase):
                                     "revisionIdentifier": "1",
                                     "etag": ETAG,
                                     "domainData": {"legalName": "Batch Ltd"},
+                                    "futureItem": None,
                                 }
                             ],
                         },
@@ -700,6 +702,7 @@ class MutationParityTests(unittest.TestCase):
             },
         )
         self.assertEqual(receipt["value"]["snapshot"], SNAPSHOT)
+        self.assertNotIn("futureBatch", receipt["value"])
         self.assertEqual(
             receipt["value"]["results"][0],
             {

@@ -3249,9 +3249,154 @@ fn access_reason_validates_decoded_bytes_without_disclosing_the_value() {
     assert!(!debug.contains(&URL_SAFE_NO_PAD.encode(plaintext)));
 }
 
+const ORDINARY_RECEIPT: &str = include_str!("fixtures/ordinary-ingestion-receipt.json");
+
+#[tokio::test]
+async fn ordinary_batch_projects_additions_and_refuses_malformed_results() {
+    let mut batch = ingestion_receipt_wire()["batch"].clone();
+    batch["futureBatch"] = json!(null);
+    batch["results"][0]["futureItem"] = json!({"marker": 1});
+
+    let batch_reply = |body| {
+        MockResponse::json(StatusCode::OK, body)
+            .with_header("cache-control", "no-store")
+            .with_header("vary", "authorization, accept")
+    };
+    let mut replies = vec![
+        MockResponse::json(StatusCode::OK, metadata_fixture_with_create_batch()),
+        batch_reply(batch.clone()),
+    ];
+    for (field, invalid) in [
+        ("operation", json!("patch")),
+        ("recordId", json!("bad-id")),
+        ("revisionIdentifier", json!(1)),
+        ("etag", json!(null)),
+        ("domainData", json!({"unreadable": true})),
+    ] {
+        let mut malformed = batch.clone();
+        malformed["results"][0][field] = invalid;
+        replies.push(batch_reply(malformed));
+    }
+    let mut missing = batch.clone();
+    missing["results"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("etag");
+    replies.push(batch_reply(missing));
+    let mut wrong_count = batch.clone();
+    wrong_count["results"] = json!([]);
+    replies.push(batch_reply(wrong_count));
+    let mut duplicate = batch_reply(batch);
+    duplicate.body = String::from_utf8(duplicate.body)
+        .unwrap()
+        .replace(r#""marker":1"#, r#""marker":1,"marker":2"#)
+        .into_bytes();
+    replies.push(duplicate);
+
+    let fixture = single_attempt_client(replies).await;
+    let client = &fixture.client;
+    let metadata = client
+        .registry_contract(Some("company-writer"))
+        .await
+        .unwrap()
+        .value;
+    let binding = metadata.select_batch("company", "company-writer").unwrap();
+    let request = BRegBatchBuilder::new(&binding)
+        .create(&create_request())
+        .unwrap()
+        .build()
+        .unwrap();
+    let receipt = client
+        .batch_records(&binding, &request, &key("batch-ordinary"))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        ingestion_receipt_wire()["batch"]
+    );
+    for index in 0..8 {
+        let error = client
+            .batch_records(
+                &binding,
+                &request,
+                &key(&format!("batch-malformed-{index}")),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            BaseRegistryClientError::Protocol {
+                failure: BRegProtocolFailure::Body,
+                ..
+            }
+        ));
+    }
+    assert_eq!(fixture.requests.lock().unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn ordinary_ingestion_receipt_projects_shared_bare_reply_and_refuses_malformed_bodies() {
+    let replies = [
+        ORDINARY_RECEIPT.to_owned(),
+        ORDINARY_RECEIPT.replace(r#""marker": 1"#, r#""marker": 1, "marker": 2"#),
+        ORDINARY_RECEIPT.replace(r#""erased": false,"#, ""),
+        ORDINARY_RECEIPT.replace(r#""replayed": true"#, r#""replayed": "true""#),
+        format!(r#"{{"receipt": {ORDINARY_RECEIPT}}}"#),
+    ];
+    let fixture = test_client(
+        replies
+            .into_iter()
+            .map(|body| {
+                let mut response = ingestion_response(StatusCode::OK, Value::Null);
+                response.body = body.into_bytes();
+                response
+            })
+            .collect(),
+    )
+    .await;
+    let client = &fixture.client;
+    let run_id = Uuid::parse_str(RECORD_ID).unwrap();
+    let receipt = client
+        .ingestion_chunk_receipt("company", run_id, 0, INGESTION_PROFILE)
+        .await
+        .unwrap()
+        .value;
+    let mut expected: Value = serde_json::from_str(ORDINARY_RECEIPT).unwrap();
+    expected.as_object_mut().unwrap().remove("futureReceipt");
+    expected["batch"]
+        .as_object_mut()
+        .unwrap()
+        .remove("futureBatch");
+    assert_eq!(serde_json::to_value(receipt).unwrap(), expected);
+    for _ in 0..4 {
+        let error = client
+            .ingestion_chunk_receipt("company", run_id, 0, INGESTION_PROFILE)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            BaseRegistryClientError::Protocol {
+                failure: BRegProtocolFailure::Body,
+                ..
+            }
+        ));
+    }
+    assert_eq!(fixture.requests.lock().unwrap().len(), 5);
+}
+
 #[tokio::test]
 async fn ingestion_exchanges_select_the_announced_run_access_profile() {
-    let page = json!({"runs": [], "hasMore": false, "nextCursor": null});
+    let mut run = ingestion_run_wire("open");
+    run["futureRun"] = json!(true);
+    let mut submitted_run = run.clone();
+    submitted_run["nextChunkIndex"] = json!(1);
+    submitted_run["committedItems"] = json!(1);
+    submitted_run["lastAttempt"] =
+        json!({"outcome": "committed", "chunkIndex": 0, "futureAttempt": true});
+    let page = json!({"runs": [], "hasMore": false, "nextCursor": null, "futurePage": true});
+    let mut retained_receipt = ingestion_receipt_wire();
+    retained_receipt["replayed"] = json!(true);
     let fixture = test_client(vec![
         ingestion_response(
             StatusCode::CREATED,
@@ -3259,10 +3404,10 @@ async fn ingestion_exchanges_select_the_announced_run_access_profile() {
         ),
         ingestion_response(
             StatusCode::OK,
-            json!({"run": ingestion_run_wire("open"), "receipt": ingestion_receipt_wire()}),
+            json!({"run": submitted_run, "receipt": ingestion_receipt_wire(), "futureSubmission": true}),
         ),
-        ingestion_response(StatusCode::OK, json!({"receipt": ingestion_receipt_wire()})),
-        ingestion_response(StatusCode::OK, json!({"run": ingestion_run_wire("open")})),
+        ingestion_response(StatusCode::OK, retained_receipt),
+        ingestion_response(StatusCode::OK, json!({"run": run, "futureEnvelope": true})),
         ingestion_response(StatusCode::OK, json!({"run": ingestion_run_wire("open")})),
         ingestion_response(
             StatusCode::OK,
@@ -3561,7 +3706,7 @@ async fn ingestion_answers_are_bound_to_the_requested_run_and_chunk() {
         ),
         (json!({"run": other_run.clone()}), Exchange::Read),
         (json!({"run": other_run}), Exchange::Cancel),
-        (json!({"receipt": other_chunk_receipt}), Exchange::Receipt),
+        (other_chunk_receipt, Exchange::Receipt),
     ] {
         let fixture = test_client(vec![ingestion_response(StatusCode::OK, body)]).await;
         let error = match exchange {
