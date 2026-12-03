@@ -92,6 +92,64 @@ pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
     app
 }
 
+async fn admit_ingestion<'a>(
+    service: &'a HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    route: &'a CompiledRoute,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+    headers: &HeaderMap,
+    correlation: &RequestCorrelation,
+) -> Result<AuthorizedSurface<'a>, Response> {
+    let mut surface = match authorize_route_with_reason(service, route, claims, options) {
+        Ok(surface) => surface,
+        Err(RouteAdmissionError::Ambiguous(profiles)) => {
+            return Err(crate::correlation::ambiguous_access_profile_response(
+                profiles,
+            ));
+        }
+        Err(RouteAdmissionError::Refused(refusal)) => {
+            return Err(audited_mutation_admission_refusal(
+                mutations,
+                route,
+                options,
+                claims,
+                None,
+                correlation,
+                refusal.check,
+            )
+            .await);
+        }
+    };
+    if let Err(refusal) =
+        validate_ingestion_access_reason(route.operation, &mut surface.context, headers)
+    {
+        return Err(audited_mutation_refusal(
+            mutations,
+            route,
+            &surface.context,
+            None,
+            access_binding_refusal(refusal),
+            correlation,
+        )
+        .await);
+    }
+    Ok(surface)
+}
+
+fn validate_ingestion_access_reason(
+    bulk: Operation,
+    context: &mut AuthorizedRequestContext,
+    headers: &HeaderMap,
+) -> Result<(), context::AccessBindingRefusal> {
+    // Import grants cannot require a reason and do not supply one for
+    // reference probes. Batch validates it without retaining the text.
+    if bulk == Operation::Batch {
+        drop(context.validate_access_reason(headers)?);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // Axum extractors are the HTTP contract.
 async fn create_run(
     State(service): State<Arc<HttpService>>,
@@ -117,23 +175,19 @@ async fn create_run(
         )
         .await;
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &options,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     if headers.contains_key("idempotency-key") {
         return audited_mutation_refusal(
@@ -208,6 +262,7 @@ async fn list_runs(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -227,23 +282,19 @@ async fn list_runs(
             .await;
         }
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &admission) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &admission,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &admission,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     let query = match parse_list_query(raw_query.as_deref()) {
         Ok(query) => query,
@@ -281,6 +332,7 @@ async fn read_run(
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
     Path(path): Path<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -297,23 +349,19 @@ async fn read_run(
         )
         .await;
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &options,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     let Some(run_id) = path_run_id(&path) else {
         return audited_mutation_refusal(
@@ -361,23 +409,19 @@ async fn cancel_run(
         )
         .await;
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &options,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     if headers.contains_key("idempotency-key") {
         return audited_mutation_refusal(
@@ -477,23 +521,19 @@ async fn submit_chunk(
         )
         .await;
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &options,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     // The chunk items are the batch items of the compiled route, so the
     // entity must carry a batch surface at all.
@@ -617,6 +657,7 @@ async fn chunk_receipt(
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
     Path(path): Path<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -633,23 +674,19 @@ async fn chunk_receipt(
         )
         .await;
     };
-    let surface = match authorize_route_with_reason(&service, &binding.base, &claims, &options) {
+    let surface = match admit_ingestion(
+        &service,
+        mutations,
+        &binding.base,
+        &claims,
+        &options,
+        &headers,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_mutation_admission_refusal(
-                mutations,
-                &binding.base,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal.check,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     let Some(run_id) = path_run_id(&path) else {
         return audited_mutation_refusal(
@@ -1112,14 +1149,10 @@ pub(super) fn import_surfaces<'a>(
 /// caller that holds the batch or import operation under the selected profile
 /// and answers with a principal, and they never appear in `/v1/registry`.
 pub(super) fn append_openapi(
-    service: &HttpService,
     surfaces: &[AuthorizedSurface<'_>],
     paths: &mut Map<String, Value>,
     schemas: &mut Map<String, Value>,
 ) {
-    if service.mutations.is_none() {
-        return;
-    }
     let mut advertised = false;
     for surface in surfaces.iter().filter(|surface| {
         matches!(
@@ -1132,6 +1165,17 @@ pub(super) fn append_openapi(
             continue;
         };
         let profile = &surface.entity.access_profiles[surface.context.selected_profile()];
+        let through_batch = surface.route.operation == Operation::Batch;
+        let requires_reason = through_batch && profile.require_access_reason;
+        let parameters = |mut parameters: Vec<Value>, supplies_target_reason| {
+            if through_batch && (requires_reason || supplies_target_reason) {
+                parameters.push(access_reason_parameter(requires_reason));
+            }
+            parameters
+        };
+        let responses = |status, schema, operation: IngestionApiOperation| {
+            ingestion_responses(status, schema, operation.problem_codes(), requires_reason)
+        };
         let input_schema_id =
             crate::artifacts::openapi_input_schema_id(&surface.entity.id, surface.route.operation);
         // The batch input schema is collected from the visible routes; an
@@ -1166,15 +1210,15 @@ pub(super) fn append_openapi(
                 "x-registry-operation": "ingestionCreateRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": [access_profile_parameter()],
+                "parameters": parameters(vec![access_profile_parameter()], false),
                 "requestBody": {
                     "required": true,
                     "content": {"application/json": {"schema": create_run_schema()}}
                 },
-                "responses": ingestion_responses(
+                "responses": responses(
                     "201",
                     create_run_answer(),
-                    IngestionApiOperation::CreateRun.problem_codes(),
+                    IngestionApiOperation::CreateRun,
                 ),
             }),
         );
@@ -1186,9 +1230,9 @@ pub(super) fn append_openapi(
                 "x-registry-operation": "ingestionListRuns",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": [
+                "parameters": parameters(vec![
                     access_profile_parameter(),
-                    {
+                    json!({
                         "name": "limit",
                         "in": "query",
                         "required": false,
@@ -1199,15 +1243,15 @@ pub(super) fn append_openapi(
                             "maximum": crate::ingestion_store::MAX_RUN_PAGE_SIZE,
                             "default": crate::ingestion_store::DEFAULT_RUN_PAGE_SIZE
                         }
-                    },
-                    {
+                    }),
+                    json!({
                         "name": "cursor",
                         "in": "query",
                         "required": false,
                         "description": "The keyset cursor: only runs ordered before this run id.",
                         "schema": {"type": "string", "format": "uuid"}
-                    },
-                    {
+                    }),
+                    json!({
                         "name": "status",
                         "in": "query",
                         "required": false,
@@ -1216,19 +1260,19 @@ pub(super) fn append_openapi(
                             "type": "string",
                             "enum": ["open", "complete", "cancelled", "blocked"]
                         }
-                    },
-                    {
+                    }),
+                    json!({
                         "name": "inputDigest",
                         "in": "query",
                         "required": false,
                         "description": "Only runs announced with this input digest.",
                         "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-                    }
-                ],
-                "responses": ingestion_responses(
+                    })
+                ], false),
+                "responses": responses(
                     "200",
                     list_runs_answer(),
-                    IngestionApiOperation::ListRuns.problem_codes(),
+                    IngestionApiOperation::ListRuns,
                 ),
             }),
         );
@@ -1245,11 +1289,11 @@ pub(super) fn append_openapi(
                 "x-registry-operation": "ingestionReadRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": [access_profile_parameter(), run_id_parameter()],
-                "responses": ingestion_responses(
+                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], false),
+                "responses": responses(
                     "200",
                     run_answer(),
-                    IngestionApiOperation::ReadRun.problem_codes(),
+                    IngestionApiOperation::ReadRun,
                 ),
             }),
         );
@@ -1268,7 +1312,7 @@ pub(super) fn append_openapi(
                 "x-registry-accessProfile": surface.context.selected_profile(),
                 "x-registry-maximumItems": batch.maximum_items,
                 "x-registry-maximumBytes": batch.maximum_bytes,
-                "parameters": [access_profile_parameter(), run_id_parameter()],
+                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], true),
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -1282,7 +1326,7 @@ pub(super) fn append_openapi(
                         }
                     }
                 },
-                "responses": ingestion_responses(
+                "responses": responses(
                     "200",
                     json!({
                         "type": "object",
@@ -1295,7 +1339,7 @@ pub(super) fn append_openapi(
                             }
                         }
                     }),
-                    IngestionApiOperation::SubmitChunk.problem_codes(),
+                    IngestionApiOperation::SubmitChunk,
                 ),
             }),
         );
@@ -1312,11 +1356,11 @@ pub(super) fn append_openapi(
                 "x-registry-operation": "ingestionCancelRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": [access_profile_parameter(), run_id_parameter()],
-                "responses": ingestion_responses(
+                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], false),
+                "responses": responses(
                     "200",
                     run_answer(),
-                    IngestionApiOperation::CancelRun.problem_codes(),
+                    IngestionApiOperation::CancelRun,
                 ),
             }),
         );
@@ -1333,20 +1377,20 @@ pub(super) fn append_openapi(
                 "x-registry-operation": "ingestionChunkReceipt",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": [
+                "parameters": parameters(vec![
                     access_profile_parameter(),
                     run_id_parameter(),
-                    {
+                    json!({
                         "name": "chunk_index",
                         "in": "path",
                         "required": true,
                         "schema": {"type": "integer", "minimum": 0}
-                    }
-                ],
-                "responses": ingestion_responses(
+                    })
+                ], false),
+                "responses": responses(
                     "200",
                     json!({"$ref": "#/components/schemas/IngestionChunkReceipt"}),
-                    IngestionApiOperation::ChunkReceipt.problem_codes(),
+                    IngestionApiOperation::ChunkReceipt,
                 ),
             }),
         );
@@ -1359,6 +1403,16 @@ pub(super) fn append_openapi(
             ingestion_chunk_receipt_schema(),
         );
     }
+}
+
+fn access_reason_parameter(required: bool) -> Value {
+    json!({
+        "name": "Registry-Access-Reason",
+        "in": "header",
+        "required": required,
+        "description": "The access reason as unpadded base64url UTF-8. A Batch chunk also needs it to name a reference whose target grant requires a reason.",
+        "schema": {"type": "string", "minLength": 1, "maxLength": 684, "pattern": "^[A-Za-z0-9_-]+$"}
+    })
 }
 
 fn access_profile_parameter() -> Value {
@@ -1419,7 +1473,8 @@ fn list_runs_answer() -> Value {
 fn ingestion_responses(
     success_status: &str,
     success_schema: Value,
-    problems: &[crate::problem::ProblemCode],
+    problems: &[ProblemCode],
+    requires_reason: bool,
 ) -> Value {
     let mut responses = Map::from_iter([(
         success_status.to_owned(),
@@ -1441,6 +1496,8 @@ fn ingestion_responses(
     for status in [400u16, 401, 403, 404, 409, 410, 412, 415, 503] {
         let codes = problems
             .iter()
+            .copied()
+            .chain(requires_reason.then_some(ProblemCode::RequestAccessReasonRequired))
             .filter(|code| code.status() == status)
             .collect::<Vec<_>>();
         if codes.is_empty() {
@@ -1630,6 +1687,165 @@ fn ingestion_chunk_receipt_schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::subject_access_log::ACCESS_REASON_HEADER;
+    use context::AccessBindingRefusal;
+
+    fn operator_context(requires_reason: bool) -> AuthorizedRequestContext {
+        AuthorizedRequestContext::new(
+            Some("operator".to_owned()),
+            None,
+            "operator".to_owned(),
+            vec![],
+        )
+        .with_access_reason_requirement(requires_reason)
+    }
+
+    #[test]
+    fn batch_ingestion_requires_a_valid_reason_when_its_grant_does() {
+        let mut batch = operator_context(true);
+        let mut headers = HeaderMap::new();
+        for value in [None, Some("!")] {
+            if let Some(value) = value {
+                headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static(value));
+            }
+            assert_eq!(
+                validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers),
+                Err(AccessBindingRefusal::ReasonRequired)
+            );
+        }
+
+        let valid = HeaderValue::from_static("cmV2aWV3");
+        headers.insert(ACCESS_REASON_HEADER, valid.clone());
+        headers.append(ACCESS_REASON_HEADER, valid.clone());
+        assert_eq!(
+            validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers),
+            Err(AccessBindingRefusal::ReasonRequired)
+        );
+        headers.insert(ACCESS_REASON_HEADER, valid);
+        validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers).unwrap();
+        assert_eq!(batch.access_reason(), None);
+    }
+
+    #[test]
+    fn only_batch_ingestion_can_supply_a_targets_required_reason() {
+        let ordinary = operator_context(false)
+            .with_reference_context("open", operator_context(false))
+            .with_reference_context("restricted", operator_context(true));
+        let mut batch = ordinary.clone();
+        let targets = |context: &AuthorizedRequestContext| {
+            context
+                .reference_contexts()
+                .map(|(target, _)| target.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut headers = HeaderMap::new();
+        validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers).unwrap();
+        assert_eq!(targets(&batch), ["open"]);
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("!"));
+        validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers).unwrap();
+        assert_eq!(targets(&batch), ["open"]);
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("cmV2aWV3"));
+        validate_ingestion_access_reason(Operation::Batch, &mut batch, &headers).unwrap();
+        assert_eq!(targets(&batch), ["open", "restricted"]);
+        assert_eq!(batch.access_reason(), None);
+
+        let mut import = ordinary;
+        validate_ingestion_access_reason(Operation::Import, &mut import, &headers).unwrap();
+        assert_eq!(targets(&import), ["open"]);
+        assert_eq!(import.access_reason(), None);
+    }
+
+    #[test]
+    fn ingestion_openapi_publishes_the_selected_grants_reason_precondition() {
+        for (bulk, operations, requires_reason) in [
+            (Operation::Batch, json!(["create", "get", "batch"]), true),
+            (Operation::Batch, json!(["create", "get", "batch"]), false),
+            (Operation::Import, json!(["import"]), false),
+        ] {
+            let source = json!({
+                "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                "kind":"BRegProject",
+                "project":{"id":"ingestion-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+                "datasets":{"entries":{}},
+                "recordTypes":{"entry":{
+                    "primaryDataset":"entries","route":"entries","mutationMode":"mutable","classification":"internal",
+                    "batch":{"maximumItems":3,"maximumBytes":4096},
+                    "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]
+                }},
+                "accessProfiles":{"operator":{
+                    "default":true,"principalClaim":"sub","requiredScopes":["records:write"],
+                    "requireAccessReason":requires_reason,
+                    "permissions":{"records":[{
+                        "recordType":"entry","operations":operations,"writableFields":["label"],
+                        "rowBoundaries":"unrestricted"
+                    }]}
+                }}
+            });
+            let project =
+                crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+            let registry = crate::compiler::compile_project(
+                &project,
+                &[],
+                crate::compiler::CompileProfile::Authoring,
+            )
+            .unwrap();
+            let entity = &registry.entities()["entry"];
+            let route = crate::data::ingestion_route(&registry, "entry", "operator").unwrap();
+            assert_eq!(route.operation, bulk);
+            let surface = AuthorizedSurface {
+                route,
+                entity,
+                response_entity: entity,
+                context: operator_context(requires_reason),
+                readable_fields: BTreeSet::new(),
+                read_path: None,
+                admitted_profiles: vec!["operator".to_owned()],
+            };
+            let mut paths = Map::new();
+            append_openapi(&[surface], &mut paths, &mut Map::new());
+            let entries: Vec<_> = paths
+                .values()
+                .flat_map(|methods| methods.as_object().unwrap().values())
+                .collect();
+            assert_eq!(entries.len(), IngestionApiOperation::ALL.len());
+            for entry in entries {
+                let is_chunk = entry["x-registry-operation"] == "ingestionSubmitChunk";
+                let header = entry["parameters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|parameter| parameter["name"] == "Registry-Access-Reason");
+                assert_eq!(
+                    header.map(|header| (
+                        header["in"].as_str().unwrap(),
+                        header["required"].as_bool().unwrap()
+                    )),
+                    (bulk == Operation::Batch && (requires_reason || is_chunk))
+                        .then_some(("header", requires_reason))
+                );
+                let problem = &entry["responses"]["400"]["content"]["application/problem+json"]
+                    ["examples"]["request.access-reason-required"]["value"];
+                assert_eq!(
+                    problem["code"].as_str(),
+                    requires_reason.then_some("request.access-reason-required")
+                );
+                if requires_reason {
+                    assert_eq!(problem["status"], 400);
+                    assert!(problem.get("fieldPath").is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ingestion_reference_precondition_keeps_its_opaque_problem() {
+        let response = ingestion_problem(IngestionServiceError::PreconditionFailed);
+        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let problem: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["code"], "precondition.failed");
+        assert!(problem.get("fieldPath").is_none());
+    }
 
     #[test]
     fn ingestion_openapi_401_declares_www_authenticate_bearer() {
@@ -1637,6 +1853,7 @@ mod tests {
             "201",
             json!({"description": "Created"}),
             &[ProblemCode::AuthenticationRefused],
+            false,
         );
         let header = &responses["401"]["headers"]["WWW-Authenticate"];
         assert_eq!(header, &crate::artifacts::bearer_challenge_header());

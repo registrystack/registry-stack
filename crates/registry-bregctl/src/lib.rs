@@ -12154,6 +12154,7 @@ fn operation_wire_name(operation: registry_breg::contract::Operation) -> &'stati
         registry_breg::contract::Operation::Start => "start",
         registry_breg::contract::Operation::Snapshot => "snapshot",
         registry_breg::contract::Operation::Import => "import",
+        registry_breg::contract::Operation::Reference => "reference",
     }
 }
 

@@ -50,6 +50,23 @@ pub(super) fn project() -> Value {
             "readableFields":readable.clone(),"writableFields":writable.clone()
         }]}
     });
+    // A direct write names only records the writer can read. The member reads
+    // the organisations it belongs to; the claim-bounded writer's facility
+    // grant already bounds which organisation it writes, so it reads any.
+    project["accessProfiles"]["member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"recordType":"organization","operations":["get"],"readableFields":["name"],
+            "rowBoundaries":[{"field":"id","membership":"membership"}]}),
+        );
+    project["accessProfiles"]["claimed"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"recordType":"organization","operations":["get"],"readableFields":["name"],
+            "rowBoundaries":"unrestricted"}),
+        );
     for (id, fields) in [
         ("observer", json!(["organization", "label"])),
         ("limited", json!(["label"])),

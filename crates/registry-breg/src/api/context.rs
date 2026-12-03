@@ -411,6 +411,15 @@ impl VerifiedRowBoundary {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn equals_for_test(field: &str, value: &str) -> Self {
+        Self::new(
+            field.to_owned(),
+            RowBoundaryOperator::Equals,
+            BTreeSet::from([value.to_owned()]),
+        )
+    }
+
     #[must_use]
     pub fn field(&self) -> &str {
         &self.field
@@ -462,9 +471,34 @@ pub struct AuthorizedRequestContext {
     human_identity: Option<registry_review_client::HumanIdentity>,
     recipients: BTreeSet<String>,
     caller_issuer: Option<String>,
+    /// The caller's context on each Record type a direct write may reference.
+    reference_contexts: Vec<(String, AuthorizedRequestContext)>,
+    /// Proof for the target grants. The reason text is retained only when the
+    /// written type's own grant calls for it.
+    reference_reason_validated: bool,
 }
 
 impl AuthorizedRequestContext {
+    pub(crate) fn with_reference_context(
+        mut self,
+        entity_id: &str,
+        context: AuthorizedRequestContext,
+    ) -> Self {
+        self.reference_contexts
+            .push((entity_id.to_owned(), context));
+        self
+    }
+
+    /// A target whose reason requirement was not met has no usable context.
+    /// This also covers operations such as Import that do not bind the header.
+    pub(crate) fn reference_contexts(
+        &self,
+    ) -> impl Iterator<Item = &(String, AuthorizedRequestContext)> {
+        self.reference_contexts.iter().filter(|(_, reference)| {
+            !reference.requires_access_reason || self.reference_reason_validated
+        })
+    }
+
     pub(crate) fn new(
         principal: Option<String>,
         purpose: Option<String>,
@@ -485,6 +519,8 @@ impl AuthorizedRequestContext {
             human_identity: None,
             recipients: BTreeSet::new(),
             caller_issuer: None,
+            reference_contexts: Vec::new(),
+            reference_reason_validated: false,
         }
     }
 
@@ -548,18 +584,38 @@ impl AuthorizedRequestContext {
         self.bind_access_reason(headers)
     }
 
-    /// Validate only the access reason, for surfaces that never log reads.
+    /// Bind the reason to the route grant and any reference-target grants.
+    /// A refusal by the route grant is a request error. A refusal by a target
+    /// grant leaves that type unavailable if the write tries to reference it.
     pub(crate) fn bind_access_reason(
         &mut self,
         headers: &axum::http::HeaderMap,
     ) -> Result<(), AccessBindingRefusal> {
-        if self.requires_access_reason {
-            self.access_reason = Some(
-                crate::subject_access_log::access_reason(headers)
-                    .map_err(|()| AccessBindingRefusal::ReasonRequired)?,
-            );
-        }
+        self.access_reason = self.validate_access_reason(headers)?;
         Ok(())
+    }
+
+    /// Validate the reason and admit eligible target contexts. Return reason
+    /// text only for a route grant that requires it, so callers without
+    /// subject access logging can discard it before reaching storage.
+    pub(crate) fn validate_access_reason(
+        &mut self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Option<String>, AccessBindingRefusal> {
+        let target_requires_reason = self
+            .reference_contexts
+            .iter()
+            .any(|(_, reference)| reference.requires_access_reason);
+        if self.requires_access_reason || target_requires_reason {
+            let reason = crate::subject_access_log::access_reason(headers);
+            self.reference_reason_validated = reason.is_ok();
+            if self.requires_access_reason {
+                return reason
+                    .map(Some)
+                    .map_err(|()| AccessBindingRefusal::ReasonRequired);
+            }
+        }
+        Ok(None)
     }
     pub(crate) fn audit_context(&self) -> Option<&crate::audit::RequestAuditContext> {
         self.audit_context.as_ref()
@@ -759,6 +815,57 @@ fn validate_value(value: String) -> Result<String, VerifiedContextError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reference_context_requires_its_own_access_reason() {
+        use crate::subject_access_log::ACCESS_REASON_HEADER;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        let context = || {
+            AuthorizedRequestContext::new(
+                Some("caller".to_owned()),
+                None,
+                "writer".to_owned(),
+                Vec::new(),
+            )
+        };
+        let mut write = context()
+            .with_reference_context("open-target", context())
+            .with_reference_context(
+                "reason-target",
+                context().with_access_reason_requirement(true),
+            );
+        let reached = |context: &AuthorizedRequestContext| {
+            context
+                .reference_contexts()
+                .map(|(target, _)| target.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // Import carries the admitted context without binding access reasons.
+        assert_eq!(reached(&write), ["open-target"]);
+
+        let mut headers = HeaderMap::new();
+        write.bind_access_reason(&headers).unwrap();
+        assert_eq!(reached(&write), ["open-target"]);
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("bad!"));
+        write.bind_access_reason(&headers).unwrap();
+        assert_eq!(reached(&write), ["open-target"]);
+
+        let mut required_write = write.clone().with_access_reason_requirement(true);
+        assert_eq!(
+            required_write.bind_access_reason(&headers),
+            Err(AccessBindingRefusal::ReasonRequired)
+        );
+
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("cmV2aWV3"));
+        write.bind_access_reason(&headers).unwrap();
+        assert_eq!(reached(&write), ["open-target", "reason-target"]);
+        assert_eq!(write.access_reason(), None);
+        required_write.bind_access_reason(&headers).unwrap();
+        assert_eq!(reached(&required_write), ["open-target", "reason-target"]);
+        assert_eq!(required_write.access_reason(), Some("review"));
+    }
 
     #[test]
     fn authenticated_context_preserves_identity_values_larger_than_review_protocol_bounds() {

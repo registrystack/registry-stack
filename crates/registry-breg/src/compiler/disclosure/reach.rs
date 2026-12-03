@@ -586,7 +586,9 @@ fn reads_derived_from(
     )
 }
 
-/// The profile's grant on `source`, when it reads rows.
+/// The profile's grant on `source`, when it reads rows. A reference grant
+/// holds the row policy only for a write's reach check and reads no field,
+/// so derived SQL needs a grant that reads.
 fn reading_grant<'a>(
     source: &'a EntitySource,
     reader: &DerivedReader<'_>,
@@ -595,7 +597,12 @@ fn reading_grant<'a>(
         .access_profiles
         .iter()
         .find(|grant| grant.id == reader.request_grant.id)
-        .filter(|grant| crate::generated_ddl::grant_reads_rows(grant.operations.as_set()))
+        .filter(|grant| {
+            crate::generated_ddl::grant_reads_rows(grant.operations.as_set())
+                && !grant
+                    .operations
+                    .contains(&crate::contract::Operation::Reference)
+        })
 }
 
 fn backticked(values: impl IntoIterator<Item = impl AsRef<str> + Ord>) -> String {

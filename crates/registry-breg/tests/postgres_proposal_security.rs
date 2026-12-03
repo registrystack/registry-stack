@@ -87,7 +87,8 @@ fn source(membership: bool) -> Value {
 }
 
 /// A profile bounded through `membership` cannot also write it, so a
-/// separate administrator with the same token keeps the membership rows.
+/// separate administrator with the same token keeps the membership rows, and
+/// reads the organisations a row may name.
 fn separate_membership_admin(source: &mut Value) {
     let records = source["accessProfiles"]["clerk"]["permissions"]["records"]
         .as_array_mut()
@@ -99,7 +100,8 @@ fn separate_membership_admin(source: &mut Value) {
     let grant = records.remove(position);
     source["accessProfiles"]["membership-admin"] = json!({
         "principalClaim":"registry_principal","requiredScopes":["proposal:manage"],
-        "requiredPurposes":["registry-administration"],"permissions":{"records":[grant]}
+        "requiredPurposes":["registry-administration"],"permissions":{"records":[grant,
+            {"recordType":"organization","operations":["get"],"readableFields":[],"rowBoundaries":"unrestricted"}]}
     });
 }
 

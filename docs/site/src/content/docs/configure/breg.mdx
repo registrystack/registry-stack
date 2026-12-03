@@ -472,7 +472,7 @@ The grant follows the derived relation, not the column, so reading one column ne
 `bregctl check` checks each profile that reads, filters or sorts a derived field.
 For each other Record type the SQL reads, the profile's grant on that type must:
 
-- include `get`, `lookup`, `list`, `batch`, `revisions` or `snapshot`, refused otherwise with `breg.disclosure.derived-reads-unreadable-source`
+- include `get`, `lookup`, `list`, `batch`, `revisions` or `snapshot`, refused otherwise with `breg.disclosure.derived-reads-unreadable-source`. A `reference` grant does not count: it reads no field
 - have the same `rowBoundaries`, in the same order, as the profile's grant on the Record type that owns the derived field
 - require no `requiredPurposes`, or every purpose that the owner's grant requires
 

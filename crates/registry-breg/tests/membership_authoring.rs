@@ -248,6 +248,14 @@ fn production_admits_and_documents_member_bounded_open_writes() {
         "batch"
     ]);
     member["permissions"]["records"][0]["writableFields"] = json!(["organization", "label"]);
+    // A write names an organisation the member can read: one it belongs to.
+    member["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"recordType":"organization","operations":["get"],"readableFields":["name"],
+            "rowBoundaries":[{"field":"id","membership":"membership"}]}),
+        );
     project["recordTypes"]["facility"]["tombstone"] = json!(true);
     project["recordTypes"]["facility"]["batch"] = json!({"maximumItems":4,"maximumBytes":8192});
     let registry = compile_production(&project).expect("Production admits the bounded writes");

@@ -119,9 +119,8 @@ pub const HOOK_BACKOFF_MULTIPLIER: u8 = 2;
 /// ingestion errors map onto, and the shared admission envelope every
 /// secured route answers with (the bearer refusal, the authorization
 /// concealment, and the audit-gated unavailability). The OpenAPI builder
-/// publishes exactly these sets, and the ingestion contract test holds the
-/// published document to them, so the catalogue cannot drift from what the
-/// routes can actually answer.
+/// publishes these sets and adds the reason refusal for Batch grants that
+/// require it. The ingestion contract tests hold the document to both rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IngestionApiOperation {
     CreateRun,
@@ -157,7 +156,7 @@ impl IngestionApiOperation {
         }
     }
 
-    /// Every problem response the operation can answer with.
+    /// The problem responses independent of the selected grant's reason requirement.
     #[must_use]
     pub const fn problem_codes(self) -> &'static [crate::problem::ProblemCode] {
         match self {
@@ -340,6 +339,7 @@ pub fn compile_project_with_assets(
         &mut diagnostics,
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
+    crate::access::validate_reference_targets(&sources, &mut diagnostics);
     crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
     crate::proposal_subject::validate_field_writes(
         project,
@@ -6060,6 +6060,60 @@ fn reaches<'a>(
 /// the entity: a batch grant would write the same records outside any import
 /// authority, leaving the authority bounding nothing. The creator a run is
 /// scoped to is the principal claim every profile names.
+/// Whether a `reference` grant carries only what it may: the operation, the
+/// rows it may name (row boundaries and membership entries), and the members
+/// its profile sets for every grant. Every member is named, so a member added
+/// later must be placed on one side before this compiles.
+fn reference_grant_is_bare(access: &AccessProfileSource) -> bool {
+    let AccessProfileSource {
+        // Profile members, the same on every grant of the profile.
+        id: _,
+        display: _,
+        default: _,
+        actor_kind: _,
+        requester_clients: _,
+        task_grant: _,
+        principal_claim: _,
+        required_scopes: _,
+        required_purposes: _,
+        require_access_reason: _,
+        // The rows a write may name.
+        row_boundaries: _,
+        membership_boundaries: _,
+        operations,
+        // Everything below serves or shapes a read or a write.
+        readable_fields,
+        readable_attachments,
+        writable_fields,
+        filterable_fields,
+        required_filters,
+        sortable_fields,
+        spatial_queries,
+        require_consent,
+        lookups,
+        read_paths,
+        allow_count,
+        revision_access,
+        provenance_fields,
+        allow_data_export,
+    } = access;
+    operations.len() == 1
+        && readable_fields.is_empty()
+        && readable_attachments.is_empty()
+        && writable_fields.is_empty()
+        && filterable_fields.is_empty()
+        && required_filters.is_empty()
+        && sortable_fields.is_empty()
+        && spatial_queries.is_none()
+        && require_consent.is_empty()
+        && lookups.is_empty()
+        && read_paths.is_empty()
+        && !allow_count
+        && !revision_access
+        && provenance_fields.is_empty()
+        && !allow_data_export
+}
+
 fn validate_import_grant(
     entity: &EntitySource,
     access: &AccessProfileSource,
@@ -6148,6 +6202,16 @@ fn validate_profiles(
         }
         if access.operations.contains(&Operation::Import) {
             validate_import_grant(entity, access, errors);
+        }
+        if access.operations.contains(&Operation::Reference) && !reference_grant_is_bare(access) {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.reference-exclusive",
+                format!(
+                    "recordTypes[id={}].accessProfiles[id={}].operations",
+                    entity.id, access.id
+                ),
+                "a reference grant lets the profile's direct writes name records of this Record type and nothing else: grant no other operation, field, read path, lookup, filter, count, revision, export or spatial access beside it",
+            ));
         }
         if access.operations.contains(&Operation::Batch)
             && !access
@@ -9435,6 +9499,7 @@ fn route_shape(entity: &CompiledEntity, operation: Operation) -> (HttpMethod, St
         Operation::Invoke | Operation::Start => {
             unreachable!("Actions use compiled action metadata")
         }
+        Operation::Reference => unreachable!("a reference grant has no route"),
     }
 }
 
@@ -9495,6 +9560,7 @@ pub(crate) fn operation_id(operation: Operation) -> &'static str {
         Operation::Invoke => "invoke",
         Operation::Start => "start",
         Operation::Import => "import",
+        Operation::Reference => "reference",
     }
 }
 
