@@ -2512,23 +2512,26 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
     let batch_result = &batch_response_schema["properties"]["results"]["items"];
     assert_eq!(
         batch_result["required"],
-        json!([
-            "operation",
-            "recordId",
-            "revisionIdentifier",
-            "etag",
-            "domainData"
-        ])
+        json!(["operation", "record", "etag"])
     );
+    let record = &batch_result["properties"]["record"];
     assert_eq!(
-        batch_result["properties"]["revisionIdentifier"]["type"],
-        "string"
+        record["required"],
+        json!(["recordId", "revisionId", "domainData"])
     );
+    assert_eq!(record["properties"]["revisionId"]["type"], "string");
     assert_eq!(
-        batch_result["properties"]["revisionIdentifier"]["pattern"],
+        record["properties"]["revisionId"]["pattern"],
         "^[1-9][0-9]*$"
     );
-    for retired in ["id", "revision", "data"] {
+    for retired in [
+        "id",
+        "revision",
+        "data",
+        "recordId",
+        "revisionIdentifier",
+        "domainData",
+    ] {
         assert!(batch_result["properties"].get(retired).is_none());
     }
 
