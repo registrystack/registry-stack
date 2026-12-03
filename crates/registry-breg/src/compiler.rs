@@ -4277,7 +4277,14 @@ fn resolve_readable_fields(
         for profile in &mut profiles {
             let consent_scope = (!profile.require_consent.is_empty())
                 .then(|| format!("recordTypes[id={id}].accessProfiles[id={}]", profile.id));
-            if let Some(ceiling) = profile.readable_fields_ceiling.take() {
+            // Reference exclusivity checks the authored selection even when it
+            // would select no fields.
+            let ceiling = if profile.operations.contains(&Operation::Reference) {
+                None
+            } else {
+                profile.readable_fields_ceiling.take()
+            };
+            if let Some(ceiling) = ceiling {
                 if let Some(path) = &consent_scope {
                     errors.push(consent_ceiling_refusal(format!("{path}.readableFields")));
                 }
@@ -6055,11 +6062,6 @@ fn reaches<'a>(
         .any(|(_, next)| reaches(next, target, edges, visited))
 }
 
-/// An `import` grant creates records only through a durable ingestion run,
-/// so it needs the entity's chunk bounds and no raw batch grant beside it on
-/// the entity: a batch grant would write the same records outside any import
-/// authority, leaving the authority bounding nothing. The creator a run is
-/// scoped to is the principal claim every profile names.
 /// Whether a `reference` grant carries only what it may: the operation, the
 /// rows it may name (row boundaries and membership entries), and the members
 /// its profile sets for every grant. Every member is named, so a member added
@@ -6083,6 +6085,7 @@ fn reference_grant_is_bare(access: &AccessProfileSource) -> bool {
         operations,
         // Everything below serves or shapes a read or a write.
         readable_fields,
+        readable_fields_ceiling,
         readable_attachments,
         writable_fields,
         filterable_fields,
@@ -6099,6 +6102,7 @@ fn reference_grant_is_bare(access: &AccessProfileSource) -> bool {
     } = access;
     operations.len() == 1
         && readable_fields.is_empty()
+        && readable_fields_ceiling.is_none()
         && readable_attachments.is_empty()
         && writable_fields.is_empty()
         && filterable_fields.is_empty()
@@ -6114,6 +6118,11 @@ fn reference_grant_is_bare(access: &AccessProfileSource) -> bool {
         && !allow_data_export
 }
 
+/// An `import` grant creates records only through a durable ingestion run,
+/// so it needs the entity's chunk bounds and no raw batch grant beside it on
+/// the entity: a batch grant would write the same records outside any import
+/// authority, leaving the authority bounding nothing. The creator a run is
+/// scoped to is the principal claim every profile names.
 fn validate_import_grant(
     entity: &EntitySource,
     access: &AccessProfileSource,
