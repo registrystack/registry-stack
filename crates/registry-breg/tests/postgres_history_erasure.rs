@@ -21,8 +21,14 @@ mod history_schema {
 mod model {
     pub use registry_breg::model::*;
 }
+mod mutation {
+    pub use registry_breg::mutation::MutationError;
+}
 mod plan {
     pub use registry_breg::plan::MAX_PLAN_FIELD_MUTATIONS;
+}
+mod problem_location {
+    pub use registry_breg::problem_location::RequestLocation;
 }
 #[path = "../src/history_store.rs"]
 #[allow(dead_code)]
@@ -103,6 +109,9 @@ mod idempotency;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "../src/proposal_messages.rs"]
+#[allow(dead_code)]
+mod proposal_messages;
 #[path = "../src/stored_bytes.rs"]
 #[allow(dead_code)]
 mod stored_bytes;
