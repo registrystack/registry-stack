@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- BREAKING: BReg authoring diagnostics use Record type codes. Migration: update diagnostic code matchers using these mappings.
+
+  - `breg.manifest.entity-id-collision` → `breg.manifest.record-type-id-collision`
+  - `breg.manifest-entity.duplicate-title` → `breg.manifest-record-type.duplicate-title`
+  - `breg.manifest-projection.entity-primary-dataset-required` → `breg.manifest-projection.record-type-primary-dataset-required`
+  - `breg.manifest-projection.entity-dataset-dangling` → `breg.manifest-projection.record-type-dataset-dangling`
+  - `breg.manifest-projection.dataset-entities-empty` → `breg.manifest-projection.dataset-record-types-empty`
+  - `breg.manifest-projection.entity-duplicate` → `breg.manifest-projection.record-type-duplicate`
+  - `breg.manifest-projection.entity-not-visible` → `breg.manifest-projection.record-type-not-visible`
+  - `breg.access.membership-entity-unknown` → `breg.access.membership-record-type-unknown`
+
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
