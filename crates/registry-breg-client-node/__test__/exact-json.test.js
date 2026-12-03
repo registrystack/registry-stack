@@ -107,7 +107,7 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     if (path.endsWith(':batch')) {
       const revision = request.headers['idempotency-key'] === 'exact-batch' ? '9007199254740992' : '2';
       const operation = JSON.parse(body).items[0].operation;
-      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","recordId":"${id}","revisionIdentifier":"${revision}","etag":"\\"breg-record-000000000002\\"","domainData":{"wide":9007199254740992},"futureItem":null}],"futureBatch":true}`);
+      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","record":{"recordId":"${id}","revisionId":"${revision}","domainData":{"wide":9007199254740992},"futureRecord":true},"etag":"\\"breg-record-000000000002\\"","futureItem":null}],"futureBatch":true}`);
     }
     response.setHeader('link','<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/item>; rel="describedby"');
     response.setHeader('etag','"breg-record-000000000001"');
@@ -209,9 +209,11 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     assert.equal(requests.at(-1).headers['registry-access-reason'], 'UmV2aWV3IMOp');
     assert.ok(!Object.hasOwn(batchResult.value, 'futureBatch'));
     assert.ok(!Object.hasOwn(batchResult.value.results[0], 'futureItem'));
-    assert.equal(batchResult.value.results[0].recordId,id);
-    assert.equal(batchResult.value.results[0].revisionIdentifier,'2');
-    assert.equal(batchResult.value.results[0].domainData.wide,9007199254740992);
+    assert.ok(!Object.hasOwn(batchResult.value.results[0].record, 'futureRecord'));
+    assert.equal(batchResult.value.results[0].etag,'"breg-record-000000000002"');
+    assert.equal(batchResult.value.results[0].record.recordId,id);
+    assert.equal(batchResult.value.results[0].record.revisionId,'2');
+    assert.equal(batchResult.value.results[0].record.domainData.wide,9007199254740992);
     assert.match(requests.at(-1).body,/"reasonCode":"verified-source"/);
     const batchPatch = await client.batchRecords(batch,{items:[{operation:'patch',recordId:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',field:'wide',value:2}]}]},'batch-patch');
@@ -227,7 +229,7 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
       error=>error.kind === 'invalid-request');
     const exactBatch = await client.batchRecordsJson(batch,'{"items":[{"operation":"create","data":{"wide":9007199254740992}}]}','exact-batch','Review é');
     assert.equal(requests.at(-1).headers['registry-access-reason'], 'UmV2aWV3IMOp');
-    assert.match(exactBatch.valueJson,/"revisionIdentifier":"9007199254740992"/);
+    assert.match(exactBatch.valueJson,/"revisionId":"9007199254740992"/);
     assert.match(requests.at(-1).body,/"wide":9007199254740992/);
     const tombstone = contract.selectTombstone('item',profile);
     const removed = await client.tombstoneRecord(tombstone,id,'"breg-record-000000000001"','remove-one');
