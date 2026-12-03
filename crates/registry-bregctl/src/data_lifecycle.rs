@@ -22,10 +22,10 @@ use registry_breg::data::{
 };
 use registry_breg::package::{inspect_package_integrity, PackageError};
 use registry_breg_client::{
-    ingestion_prefix_digest, BRegBatchOperation, BRegIngestionBlockedReason, BRegIngestionChunk,
-    BRegIngestionChunkReceipt, BRegIngestionError, BRegIngestionRun, BRegIngestionRunListQuery,
-    BRegIngestionRunRequest, BRegIngestionRunStatus, BRegProblemCode, BaseRegistryClient,
-    BaseRegistryClientConfig, BaseRegistryClientError, BearerToken,
+    ingestion_prefix_digest, BRegAccessReason, BRegBatchOperation, BRegIngestionBlockedReason,
+    BRegIngestionChunk, BRegIngestionChunkReceipt, BRegIngestionError, BRegIngestionRun,
+    BRegIngestionRunListQuery, BRegIngestionRunRequest, BRegIngestionRunStatus, BRegProblemCode,
+    BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError, BearerToken,
     BREG_INGESTION_CHUNK_ALGORITHM_VERSION,
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
@@ -102,6 +102,8 @@ pub(crate) enum DataLifecycleError {
     },
     BRegUrl,
     Token,
+    AccessReason,
+    AccessReasonRequired,
     Runtime,
     Transport,
     DevelopmentPeer,
@@ -139,6 +141,7 @@ pub(crate) struct DataImportRequest<'a> {
     pub package: &'a Path,
     pub breg_url: &'a str,
     pub access_token_file: &'a Path,
+    pub access_reason_file: Option<&'a Path>,
     pub entity: &'a str,
     pub operation: DataImportOperation,
     pub profile: &'a str,
@@ -162,6 +165,7 @@ pub(crate) struct DataExportRequest<'a> {
 pub(crate) struct DataRunListRequest<'a> {
     pub breg_url: &'a str,
     pub access_token_file: &'a Path,
+    pub access_reason_file: Option<&'a Path>,
     /// The Record type's authored API route, for example `households`.
     pub record_route: &'a str,
     pub profile: &'a str,
@@ -174,6 +178,7 @@ pub(crate) struct DataRunListRequest<'a> {
 pub(crate) struct DataRunCancelRequest<'a> {
     pub breg_url: &'a str,
     pub access_token_file: &'a Path,
+    pub access_reason_file: Option<&'a Path>,
     /// The Record type's authored API route, for example `households`.
     pub record_route: &'a str,
     pub profile: &'a str,
@@ -295,6 +300,7 @@ pub(crate) fn run_import(
     posture: registry_platform_config::DeclaredPosture,
     request: DataImportRequest<'_>,
 ) -> Result<DataImportOutcome, DataLifecycleError> {
+    let access_reason = read_ingestion_access_reason(request.access_reason_file)?;
     let inspected = inspect_data_package(request.package)?;
     let input = read_bounded_regular(request.input, MAX_DATA_IMPORT_INPUT_BYTES as u64)
         .map_err(|_| DataLifecycleError::Input)?;
@@ -320,6 +326,7 @@ pub(crate) fn run_import(
         input: &input,
         client: &client,
         entity_route,
+        access_reason: access_reason.as_ref(),
         runtime: data_runtime()?,
     };
     let destinations = ImportDestinations::resolve(request.checkpoint)?;
@@ -334,6 +341,7 @@ pub(crate) fn list_ingestion_runs(
     posture: registry_platform_config::DeclaredPosture,
     request: DataRunListRequest<'_>,
 ) -> Result<DataRunListOutcome, DataLifecycleError> {
+    let access_reason = read_ingestion_access_reason(request.access_reason_file)?;
     let base = parse_breg_url(request.breg_url)?;
     let token = read_access_token(request.access_token_file)?;
     let client = ingestion_client(&base, &token, crate::peer_policy(posture))?;
@@ -357,7 +365,11 @@ pub(crate) fn list_ingestion_runs(
             .map_err(|_| DataLifecycleError::Data(DataError::InvalidBinding))?;
     }
     let page = data_runtime()?
-        .block_on(client.list_ingestion_runs(request.record_route, &query))
+        .block_on(client.list_ingestion_runs_with_access_reason(
+            request.record_route,
+            &query,
+            access_reason.as_ref(),
+        ))
         .map_err(map_run_recovery_client_error)?
         .value;
     Ok(DataRunListOutcome {
@@ -376,15 +388,17 @@ pub(crate) fn cancel_ingestion_run(
     posture: registry_platform_config::DeclaredPosture,
     request: DataRunCancelRequest<'_>,
 ) -> Result<DataRunCancelOutcome, DataLifecycleError> {
+    let access_reason = read_ingestion_access_reason(request.access_reason_file)?;
     let base = parse_breg_url(request.breg_url)?;
     let token = read_access_token(request.access_token_file)?;
     let client = ingestion_client(&base, &token, crate::peer_policy(posture))?;
     drop(token);
     let run = data_runtime()?
-        .block_on(client.cancel_ingestion_run(
+        .block_on(client.cancel_ingestion_run_with_access_reason(
             request.record_route,
             request.run_id,
             Some(request.profile),
+            access_reason.as_ref(),
         ))
         .map_err(map_run_recovery_client_error)?
         .value;
@@ -405,6 +419,7 @@ struct IngestionDrive<'a> {
     input: &'a [u8],
     client: &'a BaseRegistryClient,
     entity_route: &'a str,
+    access_reason: Option<&'a BRegAccessReason>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -415,7 +430,11 @@ impl IngestionDrive<'_> {
     ) -> Result<BRegIngestionRun, DataLifecycleError> {
         let created = self
             .runtime
-            .block_on(self.client.create_ingestion_run(self.entity_route, request))
+            .block_on(self.client.create_ingestion_run_with_access_reason(
+                self.entity_route,
+                request,
+                self.access_reason,
+            ))
             .map_err(|error| match error {
                 BaseRegistryClientError::Problem {
                     code: BRegProblemCode::PreconditionFailed,
@@ -434,10 +453,11 @@ impl IngestionDrive<'_> {
         // default and lose the run it is resuming.
         let run = self
             .runtime
-            .block_on(self.client.read_ingestion_run(
+            .block_on(self.client.read_ingestion_run_with_access_reason(
                 self.entity_route,
                 run_id,
                 Some(self.plan.profile_id()),
+                self.access_reason,
             ))
             .map_err(map_ingestion_client_error)?;
         Ok(run.value)
@@ -452,11 +472,12 @@ impl IngestionDrive<'_> {
         chunk: &BRegIngestionChunk,
     ) -> Result<registry_breg_client::BRegIngestionChunkSubmission, BaseRegistryClientError> {
         self.runtime
-            .block_on(self.client.submit_ingestion_chunk(
+            .block_on(self.client.submit_ingestion_chunk_with_access_reason(
                 self.entity_route,
                 run_id,
                 chunk,
                 self.plan.profile_id(),
+                self.access_reason,
             ))
             .map(|submission| submission.value)
     }
@@ -1001,6 +1022,10 @@ fn map_ingestion_client_error(error: BaseRegistryClientError) -> DataLifecycleEr
         }
         BaseRegistryClientError::DevelopmentPeer => DataLifecycleError::DevelopmentPeer,
         BaseRegistryClientError::Problem {
+            code: BRegProblemCode::RequestAccessReasonRequired,
+            ..
+        } => DataLifecycleError::AccessReasonRequired,
+        BaseRegistryClientError::Problem {
             code: BRegProblemCode::IngestionRunBlocked,
             ..
         } => DataLifecycleError::ImportRunBlocked(None),
@@ -1453,6 +1478,21 @@ fn import_state_path(checkpoint_path: &Path) -> PathBuf {
     PathBuf::from(state)
 }
 
+fn read_ingestion_access_reason(
+    path: Option<&Path>,
+) -> Result<Option<BRegAccessReason>, DataLifecycleError> {
+    path.map(|path| {
+        if !path.is_absolute() {
+            return Err(DataLifecycleError::AccessReason);
+        }
+        let bytes = read_bounded_regular(path, BRegAccessReason::MAX_BYTES as u64)
+            .map_err(|_| DataLifecycleError::AccessReason)?;
+        let reason = std::str::from_utf8(&bytes).map_err(|_| DataLifecycleError::AccessReason)?;
+        BRegAccessReason::new(reason).map_err(|_| DataLifecycleError::AccessReason)
+    })
+    .transpose()
+}
+
 pub(crate) fn read_access_token(path: &Path) -> Result<String, DataLifecycleError> {
     if !path.is_absolute() {
         return Err(DataLifecycleError::Token);
@@ -1868,11 +1908,17 @@ mod tests {
     }
 
     fn compiled_with(operations: &[&str]) -> registry_breg::CompiledRegistry {
+        let project = parse_project_json(&data_project_source(operations)).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+    }
+
+    fn data_project_source(operations: &[&str]) -> Vec<u8> {
         let source = json!({
             "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
             "kind": "BRegProject",
             "project": {"id": "ctl-data", "version": "1", "defaultLanguage": "en",
                          "canonicalBaseIri": "https://ctl-data.example.test"},
+            "package": {"sourceRevision": "data-package-regression"},
             "datasets": {"test-dataset": {}},
             "recordTypes": {ENTITY: {
                 "primaryDataset": "test-dataset",
@@ -1897,8 +1943,7 @@ mod tests {
                 }]}
             }}
         });
-        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-        compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+        serde_json::to_vec(&source).unwrap()
     }
 
     fn large_manifest_package_source() -> Vec<u8> {
@@ -2591,6 +2636,7 @@ mod tests {
             input,
             client,
             entity_route: ingestion_entity_route(inspected, plan).unwrap(),
+            access_reason: None,
             runtime: data_runtime().unwrap(),
         }
     }
@@ -2636,6 +2682,10 @@ mod tests {
         }))
         .unwrap();
         let (address, handle) = spawn_scripted_server(vec![
+            ScriptedExchange::Respond(problem_response(
+                BRegProblemCode::RequestAccessReasonRequired,
+                "Bad Request",
+            )),
             ScriptedExchange::Respond(ingestion_http_response(200, "OK", &list_body)),
             ScriptedExchange::Respond(ingestion_run_response(
                 200,
@@ -2649,39 +2699,58 @@ mod tests {
         let directory = test_directory("run-recovery");
         let token_file = directory.join("access-token");
         fs::write(&token_file, b"TEST-TOKEN\n").unwrap();
+        let reason_file = directory.join("reason");
+        fs::write(&reason_file, b"Review").unwrap();
         let base = format!("http://{address}");
 
+        let mut list_arguments = vec![
+            OsString::from("bregctl"),
+            OsString::from("--format"),
+            OsString::from("json"),
+            OsString::from("data"),
+            OsString::from("runs"),
+            OsString::from("list"),
+            OsString::from("--breg-url"),
+            OsString::from(&base),
+            OsString::from("--access-token-file"),
+            token_file.as_os_str().to_owned(),
+            OsString::from("--record-route"),
+            OsString::from("records"),
+            OsString::from("--profile"),
+            OsString::from(PROFILE),
+            OsString::from("--status"),
+            OsString::from("blocked"),
+            OsString::from("--input-digest"),
+            OsString::from(plan.input_digest()),
+            OsString::from("--cursor"),
+            OsString::from(RUN_ID),
+            OsString::from("--limit"),
+            OsString::from("25"),
+        ];
+        let mut refusal_stdout = Vec::new();
+        let mut refusal_stderr = Vec::new();
+        assert_eq!(
+            crate::run_from(
+                list_arguments.clone(),
+                &mut refusal_stdout,
+                &mut refusal_stderr
+            ),
+            std::process::ExitCode::FAILURE
+        );
+        let refusal = parse_json_strict(&refusal_stdout).unwrap();
+        assert_eq!(
+            refusal["diagnostics"][0]["code"],
+            "data.runs.list.access-reason.required"
+        );
+        assert_eq!(refusal["diagnostics"][0]["path"], "accessReasonFile");
+        list_arguments.extend([
+            OsString::from("--access-reason-file"),
+            reason_file.as_os_str().to_owned(),
+        ]);
         let mut list_stdout = Vec::new();
         let mut list_stderr = Vec::new();
         assert_eq!(
-            crate::run_from(
-                vec![
-                    OsString::from("bregctl"),
-                    OsString::from("--format"),
-                    OsString::from("json"),
-                    OsString::from("data"),
-                    OsString::from("runs"),
-                    OsString::from("list"),
-                    OsString::from("--breg-url"),
-                    OsString::from(&base),
-                    OsString::from("--access-token-file"),
-                    token_file.as_os_str().to_owned(),
-                    OsString::from("--record-route"),
-                    OsString::from("records"),
-                    OsString::from("--profile"),
-                    OsString::from(PROFILE),
-                    OsString::from("--status"),
-                    OsString::from("blocked"),
-                    OsString::from("--input-digest"),
-                    OsString::from(plan.input_digest()),
-                    OsString::from("--cursor"),
-                    OsString::from(RUN_ID),
-                    OsString::from("--limit"),
-                    OsString::from("25"),
-                ],
-                &mut list_stdout,
-                &mut list_stderr,
-            ),
+            crate::run_from(list_arguments, &mut list_stdout, &mut list_stderr),
             std::process::ExitCode::SUCCESS
         );
         assert!(list_stderr.is_empty());
@@ -2708,6 +2777,8 @@ mod tests {
                     OsString::from(&base),
                     OsString::from("--access-token-file"),
                     token_file.as_os_str().to_owned(),
+                    OsString::from("--access-reason-file"),
+                    reason_file.as_os_str().to_owned(),
                     OsString::from("--record-route"),
                     OsString::from("records"),
                     OsString::from("--profile"),
@@ -2729,7 +2800,14 @@ mod tests {
         assert_eq!(cancelled["run"]["status"], "cancelled");
 
         let requests = handle.join().unwrap();
-        let (list_line, list_headers, list_body) = request_parts(&requests[0]);
+        assert_eq!(requests.len(), 3);
+        let (refused_line, refused_headers, refused_body) = request_parts(&requests[0]);
+        assert!(refused_headers
+            .iter()
+            .all(|(name, _)| name != "registry-access-reason"));
+        assert_eq!(refused_body, Value::Null);
+        let (list_line, list_headers, list_body) = request_parts(&requests[1]);
+        assert_eq!(refused_line, list_line);
         assert_eq!(
             list_line,
             format!(
@@ -2741,9 +2819,14 @@ mod tests {
             header_value(&list_headers, "authorization"),
             "Bearer TEST-TOKEN"
         );
+        assert_eq!(
+            header_value(&list_headers, "registry-access-reason"),
+            "UmV2aWV3"
+        );
+        assert!(!String::from_utf8_lossy(&list_stdout).contains("UmV2aWV3"));
         assert_eq!(list_body, Value::Null);
 
-        let (cancel_line, cancel_headers, cancel_body) = request_parts(&requests[1]);
+        let (cancel_line, cancel_headers, cancel_body) = request_parts(&requests[2]);
         assert_eq!(
             cancel_line,
             format!(
@@ -2757,8 +2840,207 @@ mod tests {
         assert!(cancel_headers
             .iter()
             .all(|(name, _)| name != "content-type"));
+        assert_eq!(
+            header_value(&cancel_headers, "registry-access-reason"),
+            "UmV2aWV3"
+        );
+        assert!(!String::from_utf8_lossy(&cancel_stdout).contains("UmV2aWV3"));
         assert_eq!(cancel_body, Value::Null);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn import_resume_sends_a_fresh_reason_and_preserves_the_sidecars() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let directory = tempfile::tempdir().unwrap();
+        let package = directory.path().join("package");
+        let input_path = directory.path().join("input.jsonl");
+        let token_path = directory.path().join("access-token");
+        let reason_path = directory.path().join("reason");
+        let checkpoint_path = directory.path().join("checkpoint.json");
+        let input = import_input();
+        publish_data_package_fixture(&package, data_project_source(&["create", "batch", "list"]));
+        fs::write(&input_path, &input).unwrap();
+        fs::write(&token_path, b"TEST-TOKEN").unwrap();
+        let inspected = inspect_data_package(&package).unwrap();
+        let plan = DataImportPlan::from_jsonl(
+            inspected.registry(),
+            ENTITY,
+            DataImportOperation::Create,
+            PROFILE,
+            &input,
+        )
+        .unwrap();
+
+        let run = |index, status| {
+            let mut value = ingestion_run_value(&plan, &input, index, status);
+            value["packageRevision"] = json!(inspected.package_revision);
+            value["schemaFingerprint"] = json!(inspected.schema_fingerprint);
+            value
+        };
+        let answer = |code, text, body| {
+            ScriptedExchange::Respond(ingestion_http_response(
+                code,
+                text,
+                &canonicalize_json(&body).unwrap(),
+            ))
+        };
+        let submission = |index: u64, status| {
+            let chunk = encode_ingestion_chunk(&plan, &input, index).unwrap();
+            let planned = &plan.chunks()[index as usize];
+            let batch = parse_json_strict(planned.canonical_body()).unwrap();
+            let results = planned
+                .item_range()
+                .zip(batch["items"].as_array().unwrap())
+                .map(|(position, item)| {
+                    json!({
+                        "operation": "create",
+                        "recordId": format!("00000000-0000-4000-8000-{:012x}", position + 1),
+                        "revisionIdentifier": "1",
+                        "etag": "\"breg-record-v1-abcdef012345\"",
+                        "domainData": item["data"]
+                    })
+                })
+                .collect::<Vec<_>>();
+            answer(
+                200,
+                "OK",
+                json!({
+                    "run": run(index + 1, status),
+                    "receipt": {
+                        "chunkIndex": index,
+                        "digest": chunk.digest(),
+                        "replayed": false,
+                        "erased": false,
+                        "batch": {
+                            "snapshot": "breg1_00000000-0000-4000-8000-000000000004",
+                            "results": results
+                        }
+                    }
+                }),
+            )
+        };
+        let (address, server) = spawn_scripted_server(vec![
+            answer(201, "Created", json!({"run": run(0, "open")})),
+            submission(0, "open"),
+            answer(200, "OK", json!({"run": run(1, "open")})),
+            ScriptedExchange::Drop,
+            answer(200, "OK", json!({"run": run(1, "open")})),
+            submission(1, "complete"),
+        ]);
+        let url = format!("http://{address}");
+        let invoke = |reason: &str, max_chunks: Option<&str>, code| {
+            fs::write(&reason_path, reason).unwrap();
+            let mut args = vec![
+                "bregctl",
+                "--format",
+                "json",
+                "data",
+                "import",
+                "--package",
+                package.to_str().unwrap(),
+                "--breg-url",
+                &url,
+                "--access-token-file",
+                token_path.to_str().unwrap(),
+                "--access-reason-file",
+                reason_path.to_str().unwrap(),
+                "--record-type",
+                ENTITY,
+                "--profile",
+                PROFILE,
+                "--operation",
+                "create",
+                "--input",
+                input_path.to_str().unwrap(),
+                "--checkpoint",
+                checkpoint_path.to_str().unwrap(),
+            ];
+            if let Some(max_chunks) = max_chunks {
+                args.extend(["--max-chunks", max_chunks]);
+            }
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            assert_eq!(crate::run_from(args, &mut stdout, &mut stderr), code);
+            for output in [&stdout, &stderr] {
+                let output = String::from_utf8_lossy(output);
+                assert!(!output.contains(reason));
+                assert!(!output.contains(&URL_SAFE_NO_PAD.encode(reason)));
+                assert!(!output.contains("synthetic-canary"));
+            }
+            parse_json_strict(&stdout).unwrap()
+        };
+        let invalid = invoke(
+            "synthetic-canary\ninvalid",
+            None,
+            std::process::ExitCode::FAILURE,
+        );
+        assert_eq!(
+            invalid["diagnostics"][0]["code"],
+            "data.import.access-reason.refused"
+        );
+        assert!(!checkpoint_path.exists());
+        assert!(!import_state_path(&checkpoint_path).exists());
+
+        let first = " Initial synthetic-canary é ";
+        let continued = " Resume synthetic-canary λ ";
+        let first_result = invoke(first, Some("1"), std::process::ExitCode::SUCCESS);
+        let state_bytes = fs::read(import_state_path(&checkpoint_path)).unwrap();
+        let state_document = parse_json_strict(&state_bytes).unwrap();
+        // Only the random import ID comes from the actual files. Reconstruct
+        // every other member and both complete canonical sidecars.
+        let import_id = state_document["importId"].as_str().unwrap();
+        let mut checkpoint = DataImportCheckpoint::start_with_import_id(
+            &plan,
+            &inspected.package_revision,
+            &inspected.schema_fingerprint,
+            import_id,
+        )
+        .unwrap();
+        let state = import_state_for_checkpoint(&plan, &inspected, &checkpoint, RUN_ID);
+        let mut assert_checkpoint = |index, result: Value| {
+            assert_eq!(result["runId"], RUN_ID);
+            assert_eq!(result["complete"], index == 1);
+            checkpoint
+                .commit_chunk(
+                    &plan,
+                    &inspected.package_revision,
+                    &inspected.schema_fingerprint,
+                    index as u64,
+                    &state.import_id,
+                )
+                .unwrap();
+            assert_eq!(
+                fs::read(&checkpoint_path).unwrap(),
+                checkpoint.canonical_json().unwrap()
+            );
+            assert_eq!(
+                fs::read(import_state_path(&checkpoint_path)).unwrap(),
+                canonical_import_state(&state).unwrap()
+            );
+        };
+        assert_checkpoint(0, first_result);
+        assert_checkpoint(1, invoke(continued, None, std::process::ExitCode::SUCCESS));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        for (index, request) in requests.iter().enumerate() {
+            let (line, headers, body) = request_parts(request);
+            let reason = if index < 2 { first } else { continued };
+            let encoded = URL_SAFE_NO_PAD.encode(reason);
+            assert_eq!(
+                headers
+                    .iter()
+                    .filter(|(name, _)| name == "registry-access-reason")
+                    .count(),
+                1
+            );
+            assert_eq!(header_value(&headers, "registry-access-reason"), encoded);
+            assert!(!line.contains(&encoded));
+            assert!(!body.to_string().contains(&encoded));
+            assert!(!body.to_string().contains("synthetic-canary"));
+        }
+        assert_eq!(requests[3], requests[5]);
     }
 
     #[test]
@@ -2826,7 +3108,9 @@ mod tests {
         assert_eq!(header_value(&headers, "accept"), "application/json");
         assert_eq!(header_value(&headers, "content-type"), "application/json");
         assert_eq!(header_value(&headers, "user-agent"), DATA_HTTP_USER_AGENT);
-        assert!(headers.iter().all(|(name, _)| name != "idempotency-key"));
+        assert!(headers
+            .iter()
+            .all(|(name, _)| name != "idempotency-key" && name != "registry-access-reason"));
 
         // Every chunk names its index, its digest, and the digest of the
         // source prefix it ends at, all derived from the plan's chunking of
