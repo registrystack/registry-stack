@@ -868,7 +868,7 @@ the reason `disclosure-condition`.
 
 ### What a condition does not hide
 
-Four limits are inherent to what a write has to check, and a fifth follows from how history works.
+Three limits are inherent to what a write has to check, and a fourth follows from how history works.
 Design around them.
 
 - A Proposal's inputs stay visible to its reviewers. A reviewer sees what the author typed, even for
@@ -891,12 +891,22 @@ Design around them.
 - A refused write can reveal that a condition matches. The `403 write.outside-boundary` a bound
   profile meets tells it that a condition holds for this record. A `null` it read is then known to
   be withheld rather than unset.
-- A write that sets a reference can reveal that a withheld record exists, because the database
-  checks that the target is there.
 - `withhold: history` on a record the caller can read answers its revisions as not found. A client
   that expects the current revision to appear in the history sees it missing.
 
-{/* Evidence: crates/registry-breg/src/disclosure.rs;
+To set a reference in a direct write, your access profile needs a `get` or `reference` grant on the
+target Record type.
+This applies to Create, Patch, Batch items and Import rows.
+You can name an active Record within the target grant's row boundaries, including any membership
+boundaries.
+BReg also applies any `withhold: record` condition that binds the profile.
+A `reference` grant authorises only naming targets in direct writes.
+See [Name referenced records](#name-referenced-records).
+
+{/* Evidence: crates/registry-breg/src/disclosure.rs, record_guard_sql;
+    crates/registry-breg/src/generated_ddl.rs, disclosure_record_policies;
+    crates/registry-breg/src/access.rs, validate_reference_targets;
+    crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
     crates/registry-breg/src/compiler/disclosure.rs and compiler/disclosure/reach.rs;
     crates/registry-breg/tests/disclosure_compile.rs;
     crates/registry-breg/tests/disclosure/fields.rs, history.rs, proposals.rs, records.rs and
