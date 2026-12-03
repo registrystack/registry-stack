@@ -1,0 +1,256 @@
+{
+  "askRequest": {
+    "text": "Supply extra details.",
+    "wants": [
+      {
+        "kind": "answer"
+      },
+      {
+        "kind": "document"
+      },
+      {
+        "kind": "form",
+        "form": "extra-details"
+      }
+    ]
+  },
+  "askResponse": {
+    "task": {
+      "taskId": "00000000-0000-0000-0000-000000000007",
+      "requestId": "00000000-0000-0000-0000-000000000009",
+      "subject": {
+        "source": "registry",
+        "type": "record",
+        "id": "record-1",
+        "version": "1",
+        "digest": "sha256:b7462d6ced2c15add3dbe47755277fa9618aceb17c68f507128896d622d4c5ee"
+      },
+      "requesterReference": "record-1",
+      "createdAt": "2026-10-14T00:00:00Z",
+      "stageIndex": 0,
+      "stageId": "review",
+      "queue": "reviews",
+      "revision": 3,
+      "eligibleProfiles": [
+        "staff"
+      ],
+      "state": {
+        "held": {
+          "holder": {
+            "issuer": "https://issuer.example.test",
+            "subject": "someone"
+          }
+        }
+      },
+      "marker": "waiting",
+      "deadlineAt": null
+    },
+    "ask": {
+      "askId": "00000000-0000-0000-0000-00000000000b",
+      "text": "Supply extra details.",
+      "wants": "__WANTS__",
+      "askedAt": "2026-10-14T00:00:00Z",
+      "state": "open",
+      "futureAskMember": true,
+      "requestId": "00000000-0000-0000-0000-000000000009",
+      "subject": {
+        "source": "registry",
+        "type": "record",
+        "id": "record-1",
+        "version": "1",
+        "digest": "sha256:b7462d6ced2c15add3dbe47755277fa9618aceb17c68f507128896d622d4c5ee"
+      }
+    }
+  },
+  "contextResponse": {
+    "taskId": "00000000-0000-0000-0000-000000000007",
+    "requestId": "00000000-0000-0000-0000-000000000009",
+    "subject": {
+      "source": "registry",
+      "type": "record",
+      "id": "record-1",
+      "version": "1",
+      "digest": "sha256:b7462d6ced2c15add3dbe47755277fa9618aceb17c68f507128896d622d4c5ee"
+    },
+    "requesterReference": "record-1",
+    "policy": {
+      "id": "applicant-form-review",
+      "version": "1",
+      "digest": "sha256:7641320130ae3e85c1998a4917253e5ff3e34541a932488fdab5e24558babb75"
+    },
+    "policyClosure": {
+      "identity": {
+        "id": "applicant-form-review",
+        "version": "1",
+        "digest": "sha256:7641320130ae3e85c1998a4917253e5ff3e34541a932488fdab5e24558babb75"
+      },
+      "dependencies": {
+        "accessProfiles": [],
+        "queues": [],
+        "teams": [],
+        "clocks": [],
+        "calendars": [],
+        "contextProvider": null,
+        "taskTemplates": [],
+        "trustedProducers": [],
+        "inbox": {
+          "defaultPageSize": 25,
+          "maximumCandidateScan": 100,
+          "maximumSourceReads": 25,
+          "maximumConcurrentSourceReads": 4,
+          "pageDeadlineMilliseconds": 2000
+        }
+      },
+      "purpose": "approval",
+      "context": {
+        "mode": "current-source",
+        "provider": "registry",
+        "contract": {
+          "id": "registry-context",
+          "revision": "sha256:cc8321d6375c494d043fdd0260f21bc0ec51dacc9f6abb7f909cdcd3041b78bf",
+          "schemaDigest": "sha256:df0ad6e43880f09c90ebf95f19110178aba6890df0010ebda7485029e2b543b4"
+        }
+      },
+      "stages": [
+        {
+          "id": "review",
+          "queue": "reviews",
+          "decidingProfiles": [
+            "staff"
+          ],
+          "requiredApprovals": 1,
+          "excludeInitiator": false,
+          "excludePreviousStageReviewers": false,
+          "asks": {}
+        }
+      ],
+      "retention": {
+        "terminalRetentionDays": 30,
+        "accountabilityRetentionDays": 30
+      },
+      "displaySchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "outcomes": [
+        {
+          "id": "approved",
+          "label": "Approve",
+          "settlement": "approved",
+          "reasonRequired": false,
+          "publicReason": "optional"
+        }
+      ]
+    },
+    "context": {
+      "mode": "current-source",
+      "reference": "record-1",
+      "bindingStatus": "current",
+      "projection": {
+        "binding": {
+          "source": "registry",
+          "type": "record",
+          "id": "record-1",
+          "version": "1",
+          "digest": "sha256:b7462d6ced2c15add3dbe47755277fa9618aceb17c68f507128896d622d4c5ee"
+        },
+        "display": {}
+      }
+    },
+    "additionalForms": {
+      "extra-details": "Extra details"
+    },
+    "asks": [
+      {
+        "askId": "00000000-0000-0000-0000-00000000000b",
+        "taskId": "00000000-0000-0000-0000-000000000007",
+        "text": "Supply extra details.",
+        "wants": "__WANTS__",
+        "askedAt": "2026-10-14T00:00:00Z",
+        "state": "answered",
+        "answeredAt": "2026-10-14T01:00:00Z",
+        "futureAskMember": true,
+        "answer": {
+          "text": "Synthetic answer",
+          "documents": [
+            {
+              "id": "attachment-1",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "contentType": "application/pdf",
+              "byteSize": 128,
+              "verificationStatus": "verified",
+              "futureDocumentMember": true,
+              "download": {
+                "method": "GET",
+                "operation": "attachmentDownload",
+                "accessProfile": "reviewer",
+                "path": "/v1/attachments/attachment-1",
+                "futureDownloadMember": true
+              }
+            }
+          ],
+          "formEntries": [
+            {
+              "id": "00000000-0000-0000-0000-000000000015",
+              "addedAt": "2026-10-14T01:00:00Z",
+              "input": {
+                "futureEntryMember": {
+                  "nested": [
+                    null,
+                    {
+                      "form": "opaque"
+                    }
+                  ]
+                }
+              },
+              "futureEntryMember": true
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000016",
+              "addedAt": "2026-10-14T01:00:00Z",
+              "contractChanged": true,
+              "futureEntryMember": true
+            }
+          ],
+          "answeredAt": "2026-10-14T01:00:00Z",
+          "futureAnswerMember": true
+        }
+      }
+    ],
+    "messages": {
+      "count": 1,
+      "unread": 1,
+      "lastSentAt": "2026-10-14T01:00:00Z",
+      "items": [
+        {
+          "id": "00000000-0000-0000-0000-000000000033",
+          "from": "party",
+          "partyRole": "owner",
+          "mine": false,
+          "sentAt": "2026-10-14T01:00:00Z",
+          "text": "Synthetic applicant message.",
+          "futureSourceMember": {
+            "preserve": [
+              null,
+              true
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "validWants": "[{\"kind\":\"answer\",\"futureWantMember\":true},{\"kind\":\"document\",\"futureWantMember\":true},{\"kind\":\"form\",\"form\":\"extra-details\",\"futureWantMember\":true}]",
+  "invalidWants": {
+    "missing-form": "[{\"kind\":\"form\"}]",
+    "invalid-form-id": "[{\"kind\":\"form\",\"form\":\"Extra-details\"}]",
+    "wrong-form-type": "[{\"kind\":\"form\",\"form\":[]}]",
+    "unknown-kind": "[{\"kind\":\"future-want\",\"form\":\"extra-details\"}]",
+    "wrong-want-shape": "[[\"form\",\"extra-details\"]]",
+    "duplicate-kind-key": "[{\"kind\":\"form\",\"kind\":\"form\",\"form\":\"extra-details\"}]",
+    "duplicate-form-key": "[{\"kind\":\"form\",\"form\":\"extra-details\",\"form\":\"other-details\"}]",
+    "duplicate-want": "[{\"kind\":\"form\",\"form\":\"extra-details\"},{\"kind\":\"form\",\"form\":\"extra-details\",\"futureWantMember\":true}]",
+    "misplaced-form-alias": "[{\"kind\":\"answer\",\"formId\":\"extra-details\"}]",
+    "misplaced-form": "[{\"kind\":\"document\",\"form\":\"extra-details\"}]"
+  }
+}

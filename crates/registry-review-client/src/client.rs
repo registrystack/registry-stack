@@ -207,12 +207,46 @@ impl ClientResponse for ReviewResultFeedPage {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum ReviewAskWantWire {
     Answer {},
     Document {},
     Form { form: String },
+}
+
+// Project the known members before comparing wants so additive metadata
+// cannot make two otherwise identical wants distinct.
+#[derive(Serialize)]
+#[serde(transparent)]
+#[doc(hidden)]
+pub struct ReviewAskWantsWire(Vec<ReviewAskWantWire>);
+
+impl<'de> Deserialize<'de> for ReviewAskWantsWire {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let objects = Vec::<Map<String, Value>>::deserialize(deserializer)?;
+        if objects.len() > registry_review_protocol::MAXIMUM_ASK_WANTS {
+            return Err(serde::de::Error::custom("too many review ask wants"));
+        }
+        let mut wants = Vec::with_capacity(objects.len());
+        for object in objects {
+            // Form selectors change what is requested. Preserve the refusal
+            // of misplaced selectors while projecting ordinary additions.
+            let is_form = object.get("kind").and_then(Value::as_str) == Some("form");
+            if object.contains_key("formId") || (!is_form && object.contains_key("form")) {
+                return Err(serde::de::Error::custom(
+                    "misplaced review ask form selector",
+                ));
+            }
+            let want =
+                serde_json::from_value(Value::Object(object)).map_err(serde::de::Error::custom)?;
+            if wants.contains(&want) {
+                return Err(serde::de::Error::custom("duplicate review ask want"));
+            }
+            wants.push(want);
+        }
+        Ok(Self(wants))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -222,7 +256,7 @@ struct ReviewAskWire {
     request_id: Uuid,
     subject: ResponseObject<SubjectBindingWire>,
     text: String,
-    wants: Vec<ResponseObject<ReviewAskWantWire>>,
+    wants: ReviewAskWantsWire,
     asked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<String>,
