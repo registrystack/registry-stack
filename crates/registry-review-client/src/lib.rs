@@ -8,6 +8,8 @@ mod config;
 mod error;
 mod model;
 
+#[doc(hidden)]
+pub use client::ReviewAskWantsWire;
 pub use client::ReviewClient;
 pub use config::{ReviewClientConfig, MAXIMUM_REVIEW_RESPONSE_BYTES};
 pub use error::{

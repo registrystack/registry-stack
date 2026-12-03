@@ -2386,19 +2386,29 @@ fn context_body(strategy: ReviewContextPolicy, display_schema: Value, context: V
     })
 }
 
-async fn task_context_fixture_response(State(body): State<Value>) -> impl IntoResponse {
+async fn task_context_fixture_response(State(body): State<String>) -> impl IntoResponse {
     (
         StatusCode::OK,
         [
             ("content-type", "application/json"),
             ("traceparent", TRACEPARENT),
         ],
-        body.to_string(),
+        body,
     )
 }
 
 async fn serve_context(
     body: Value,
+) -> Result<
+    registry_casework_client::CaseworkComplete<registry_casework_core::ReviewTaskContext>,
+    CaseworkClientError,
+> {
+    serve_context_json(body.to_string(), Uuid::nil()).await
+}
+
+async fn serve_context_json(
+    body: String,
+    task_id: Uuid,
 ) -> Result<
     registry_casework_client::CaseworkComplete<registry_casework_core::ReviewTaskContext>,
     CaseworkClientError,
@@ -2422,7 +2432,7 @@ async fn serve_context(
     .expect("client");
     let token = BearerToken::new("one-call-secret").expect("fixture token");
     let outcome = client
-        .review_task_context(CaseworkAuth::new(&token, "staff"), Uuid::nil())
+        .review_task_context(CaseworkAuth::new(&token, "staff"), task_id)
         .await;
     server.abort();
     outcome
@@ -4050,7 +4060,7 @@ async fn ask_over(
             "/v1/review-tasks/{task}/asks",
             post(task_context_fixture_response),
         )
-        .with_state(body);
+        .with_state(body.to_string());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fixture");
@@ -4213,6 +4223,148 @@ async fn review_task_context_carries_the_asks_and_tasks_the_marker() {
                 ..
             }
         ));
+    }
+}
+
+fn applicant_form_fixture() -> Value {
+    serde_json::from_str(include_str!("fixtures/applicant-form-response.json")).unwrap()
+}
+
+fn applicant_form_json(template: &Value, raw_wants: &str) -> String {
+    template.to_string().replace(r#""__WANTS__""#, raw_wants)
+}
+
+#[tokio::test]
+async fn applicant_forms_survive_reviewer_http_response_projection() {
+    let fixture = applicant_form_fixture();
+    let wants = fixture["validWants"].as_str().unwrap();
+    let request: registry_casework_client::ReviewTaskAskRequest =
+        serde_json::from_value(fixture["askRequest"].clone()).unwrap();
+    let body = serde_json::from_str(&applicant_form_json(&fixture["askResponse"], wants)).unwrap();
+    let task_id = Uuid::from_u128(7);
+    let asked = ask_over(body, task_id, &request)
+        .await
+        .expect("form ask")
+        .value;
+    assert_eq!(asked.ask.ask_id, Uuid::from_u128(11));
+    assert_eq!(asked.ask.wants, request.wants);
+
+    let context_body = applicant_form_json(&fixture["contextResponse"], wants);
+    let context = serve_context_json(context_body, task_id)
+        .await
+        .expect("reviewer context with a Form answer")
+        .value;
+    assert_eq!(context.additional_forms["extra-details"], "Extra details");
+    assert_eq!(
+        context.messages.as_ref(),
+        Some(&fixture["contextResponse"]["messages"])
+    );
+    let ask = &context.asks[0];
+    assert_eq!(ask.ask_id, asked.ask.ask_id);
+    assert_eq!(ask.task_id, asked.task.task_id);
+    assert_eq!(ask.wants, request.wants);
+    let answer = ask.answer.as_ref().expect("answer");
+    assert_eq!(answer.answered_at, ask.answered_at.unwrap());
+    assert_eq!(answer.form_entries.len(), 2);
+    assert_eq!(answer.form_entries[0].id, Uuid::from_u128(21));
+    assert_eq!(
+        serde_json::to_value(&answer.form_entries[0].input).unwrap(),
+        fixture["contextResponse"]["asks"][0]["answer"]["formEntries"][0]["input"]
+    );
+    assert_eq!(answer.form_entries[1].id, Uuid::from_u128(22));
+    assert!(answer.form_entries[1].contract_changed);
+    assert!(answer.form_entries[1].input.is_none());
+    let document = &answer.documents[0];
+    assert_eq!(document.id, "attachment-1");
+    assert_eq!(document.sha256, "a".repeat(64));
+    let download = document.download.as_ref().expect("download");
+    assert_eq!(download.method, "GET");
+    assert_eq!(download.operation, "attachmentDownload");
+    assert_eq!(download.access_profile, "reviewer");
+    assert_eq!(download.path, "/v1/attachments/attachment-1");
+}
+
+#[tokio::test]
+async fn applicant_form_context_refuses_invalid_wants_and_binding_drift() {
+    let fixture = applicant_form_fixture();
+    let template = &fixture["contextResponse"];
+    let task_id = Uuid::from_u128(7);
+    for (name, invalid) in fixture["invalidWants"].as_object().unwrap() {
+        assert!(
+            matches!(
+                serve_context_json(
+                    applicant_form_json(template, invalid.as_str().unwrap()),
+                    task_id
+                )
+                .await,
+                Err(CaseworkClientError::Protocol {
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+    }
+    let body: Value = serde_json::from_str(&applicant_form_json(
+        template,
+        fixture["validWants"].as_str().unwrap(),
+    ))
+    .unwrap();
+    for (pointer, invalid) in [
+        ("/asks/0/state", json!({"answered":null})),
+        (
+            "/asks/0/answer/formEntries/0",
+            json!([Uuid::from_u128(21), "2026-10-14T01:00:00Z", {}]),
+        ),
+        ("/asks/0/answer/formEntries/0/input", json!([])),
+        (
+            "/asks/0/answer/documents/0/download",
+            json!([
+                "GET",
+                "attachmentDownload",
+                "reviewer",
+                "/v1/attachments/attachment-1"
+            ]),
+        ),
+    ] {
+        let mut malformed = body.clone();
+        *malformed
+            .pointer_mut(pointer)
+            .expect("context fixture member") = invalid;
+        assert!(
+            matches!(
+                serve_context_json(malformed.to_string(), task_id).await,
+                Err(CaseworkClientError::Protocol {
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ),
+            "{pointer}"
+        );
+    }
+    for pointer in [
+        "/taskId",
+        "/context/projection/binding/digest",
+        "/policy/digest",
+        "/policyClosure/identity/digest",
+    ] {
+        let mut drift = body.clone();
+        let member = drift.pointer_mut(pointer).expect("binding fixture");
+        *member = if pointer == "/taskId" {
+            json!(Uuid::from_u128(42))
+        } else {
+            json!(ContentDigest::for_bytes(b"drift"))
+        };
+        assert!(
+            matches!(
+                serve_context_json(drift.to_string(), task_id).await,
+                Err(CaseworkClientError::Protocol {
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ),
+            "{pointer}"
+        );
     }
 }
 
