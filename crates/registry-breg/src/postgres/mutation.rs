@@ -28,6 +28,7 @@ use crate::mutation::{
 };
 #[cfg(feature = "postgres-test")]
 use crate::mutation::{MutationFaultPoint, NativeMutationCheckpoint};
+use crate::problem_location::RequestLocation;
 
 use super::cancellation::QueryCancellationGuard;
 use super::{
@@ -151,6 +152,7 @@ impl IngestionAudit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IngestionServiceError {
     RequestInvalid,
+    RequestInvalidAt(RequestLocation),
     InvalidTimerWindow {
         at_field: String,
         not_after_field: String,
@@ -1554,9 +1556,15 @@ impl PostgresRecordMutationService {
         let items = input
             .items
             .iter()
-            .map(Self::parse_ingestion_item)
-            .collect::<Option<Vec<_>>>()
-            .ok_or(IngestionServiceError::RequestInvalid)?;
+            .enumerate()
+            .map(|(index, item)| {
+                Self::parse_ingestion_item(item).ok_or_else(|| {
+                    IngestionServiceError::RequestInvalidAt(RequestLocation::batch_item(
+                        index, None,
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if items.is_empty() {
             return Err(IngestionServiceError::RequestInvalid);
         }
@@ -2063,9 +2071,13 @@ impl PostgresRecordMutationService {
                             not_after_field,
                         }),
                     ),
-                    MutationError::InvalidRequest | MutationError::InvalidRequestAt(_) => (
+                    MutationError::InvalidRequest => (
                         IngestionAttemptOutcome::InvalidItem,
                         Some(IngestionServiceError::RequestInvalid),
+                    ),
+                    MutationError::InvalidRequestAt(location) => (
+                        IngestionAttemptOutcome::InvalidItem,
+                        Some(IngestionServiceError::RequestInvalidAt(location)),
                     ),
                     MutationError::MembershipPreconditionFailed
                     | MutationError::MembershipWriteOutsideBoundary => {
