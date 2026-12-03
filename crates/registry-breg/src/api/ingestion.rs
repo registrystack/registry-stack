@@ -1697,6 +1697,27 @@ mod tests {
     use crate::subject_access_log::ACCESS_REASON_HEADER;
     use context::AccessBindingRefusal;
 
+    #[test]
+    fn ingestion_receipt_batch_uses_the_nested_record_contract() {
+        let receipt = ingestion_chunk_receipt_schema();
+        let batch = &receipt["properties"]["batch"];
+        assert_eq!(batch["required"], json!(["snapshot", "results"]));
+
+        let results = &batch["properties"]["results"];
+        assert_eq!(results["maxItems"], json!(crate::compiler::MAX_BATCH_ITEMS));
+        let item = &results["items"];
+        assert_eq!(item["required"], json!(["operation", "record", "etag"]));
+
+        let record = &item["properties"]["record"];
+        assert_eq!(
+            record["required"],
+            json!(["recordId", "revisionId", "domainData"])
+        );
+        assert_eq!(record["properties"]["recordId"]["format"], "uuid");
+        assert_eq!(record["properties"]["revisionId"]["type"], "string");
+        assert_eq!(record["properties"]["domainData"]["type"], "object");
+    }
+
     fn operator_context(requires_reason: bool) -> AuthorizedRequestContext {
         AuthorizedRequestContext::new(
             Some("operator".to_owned()),
