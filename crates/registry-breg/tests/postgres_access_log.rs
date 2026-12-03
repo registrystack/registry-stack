@@ -354,6 +354,10 @@ fn token(idp: &MockIdp, client: &str, subject: &str) -> String {
     idp.mint_token(json!({"aud":AUDIENCE,"sub":subject,"client_id":client,"scope":"registry.read","registry_actor_kind":"service","registry_purpose":PURPOSE}))
 }
 
+fn writer_token(idp: &MockIdp, client: &str, subject: &str) -> String {
+    idp.mint_token(json!({"aud":AUDIENCE,"sub":subject,"client_id":client,"scope":"registry.read records:write","registry_actor_kind":"service","registry_purpose":PURPOSE}))
+}
+
 async fn send(
     app: &Router,
     token: &str,
@@ -973,7 +977,7 @@ fn compiled_with_history() -> CompiledRegistry {
                         "revisionAccess":true,"rowBoundaries":"unrestricted"}
                 ]
             }},
-            "steward": {"principalClaim":"sub","requiredScopes":"unrestricted","requiredPurposes":[PURPOSE],"permissions":{
+            "steward": {"principalClaim":"sub","requiredScopes":["records:write"],"requiredPurposes":[PURPOSE],"permissions":{
                 "records":[
                     {"recordType":"entry","operations":["create"],"readableFields":["subject","label"],
                         "writableFields":["subject","label"],"rowBoundaries":"unrestricted"}
@@ -1136,7 +1140,7 @@ async fn logged_operations(db: &TestDatabase, record: &str) -> Vec<String> {
 #[tokio::test]
 async fn snapshot_and_revision_reads_write_subject_access_log_entries() {
     let (db, app, idp, registry) = setup_with_history().await;
-    let steward = token(&idp, "agency", "steward");
+    let steward = writer_token(&idp, "agency", "steward");
     let reader = token(&idp, "agency", "officer");
     let request = Request::builder()
         .method(Method::POST)
@@ -1311,7 +1315,7 @@ async fn head_on_subject_access_log_reads_is_refused_without_a_journaled_read() 
 #[tokio::test]
 async fn head_on_history_reads_is_refused_without_a_journaled_read() {
     let (db, app, idp, _) = setup_with_history().await;
-    let steward = token(&idp, "agency", "steward");
+    let steward = writer_token(&idp, "agency", "steward");
     let reader = token(&idp, "agency", "officer");
     let request = Request::builder()
         .method(Method::POST)
@@ -1729,7 +1733,7 @@ fn compiled_with_writes() -> CompiledRegistry {
     };
     let entry_writes = json!(["get", "create", "patch", "batch", "tombstone"]);
     let profile = |reason: bool, records: Value| {
-        json!({"principalClaim":"sub","requiredScopes":"unrestricted",
+        json!({"principalClaim":"sub","requiredScopes":["records:write"],
             "requiredPurposes":[PURPOSE],"requireAccessReason":reason,
             "permissions":{"records":records}})
     };
@@ -1854,7 +1858,7 @@ async fn logged_entries(db: &TestDatabase) -> Vec<(String, String, String, Optio
 #[tokio::test]
 async fn each_direct_write_under_a_reasoned_profile_logs_one_write_entry_with_its_reason() {
     let (db, app, idp, registry) = setup_with_mutations(compiled_with_writes(), None).await;
-    let clerk = token(&idp, "agency", "clerk");
+    let clerk = writer_token(&idp, "agency", "clerk");
     let (first, etag) = create_entry(&app, &clerk, "clerk", Some("create reason")).await;
 
     let (status, body, etag) = write_as(
@@ -1959,7 +1963,7 @@ async fn each_direct_write_under_a_reasoned_profile_logs_one_write_entry_with_it
 #[tokio::test]
 async fn a_write_under_a_profile_without_the_flag_logs_no_write_entry() {
     let (db, app, idp, _) = setup_with_mutations(compiled_with_writes(), None).await;
-    let steward = token(&idp, "agency", "steward");
+    let steward = writer_token(&idp, "agency", "steward");
     let (record, etag) = create_entry(&app, &steward, "steward", None).await;
     let (status, body, _) = write_as(
         &app,
@@ -1985,7 +1989,7 @@ async fn a_write_under_a_profile_without_the_flag_logs_no_write_entry() {
 #[tokio::test]
 async fn a_type_without_an_access_log_requires_the_reason_and_stores_nothing() {
     let (db, app, idp, _) = setup_with_mutations(compiled_with_writes(), None).await;
-    let clerk = token(&idp, "agency", "clerk");
+    let clerk = writer_token(&idp, "agency", "clerk");
     let note = || {
         Some((
             "application/json",
@@ -2030,7 +2034,7 @@ async fn a_rolled_back_write_leaves_no_write_entry() {
         Some(MutationFaultPoint::BeforeCommit),
     )
     .await;
-    let clerk = token(&idp, "agency", "clerk");
+    let clerk = writer_token(&idp, "agency", "clerk");
     let (status, body, _) = write_as(
         &app,
         &clerk,
@@ -2055,7 +2059,7 @@ async fn a_rolled_back_write_leaves_no_write_entry() {
 #[tokio::test]
 async fn a_write_entry_raises_no_read_alert() {
     let (db, app, idp, _) = setup_with_mutations(compiled_with_writes(), None).await;
-    let clerk = token(&idp, "agency", "clerk");
+    let clerk = writer_token(&idp, "agency", "clerk");
     let (record, _) = create_entry(&app, &clerk, "clerk", Some("create reason")).await;
     assert_eq!(logged_entries(&db).await.len(), 1);
     assert_eq!(read_alerts(&db).await, []);
@@ -2079,8 +2083,8 @@ async fn a_write_entry_raises_no_read_alert() {
 #[tokio::test]
 async fn write_entries_keep_the_retention_and_exemption_delay_of_read_entries() {
     let (db, app, idp, _) = setup_with_mutations(compiled_with_writes(), None).await;
-    let clerk = token(&idp, "agency", "clerk");
-    let investigator = token(&idp, "agency", "investigator");
+    let clerk = writer_token(&idp, "agency", "clerk");
+    let investigator = writer_token(&idp, "agency", "investigator");
     let (prompt, _) = create_entry(&app, &clerk, "clerk", Some("create reason")).await;
     let (delayed, _) =
         create_entry(&app, &investigator, "investigator", Some("investigation")).await;

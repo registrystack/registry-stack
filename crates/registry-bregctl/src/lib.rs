@@ -8079,6 +8079,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::ReconcileFailedMigration,
                 );
             }
+            registry_breg::migration::MigrationError::MembershipDuplicateLiveRows {
+                entity_id,
+            } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "breg.membership.duplicate-live-rows",
+                        &format!("recordTypes[{entity_id}].membership"),
+                        "Existing active rows of this membership source repeat a key and principal, so its unique live-row index could not build. The exact target remains pinned in maintenance; deactivate or tombstone all but one active row for each key and principal through operator recovery and retry the exact pinned target.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
+                );
+            }
             registry_breg::migration::MigrationError::FieldEncryptionLookupCollision {
                 entity_id,
                 record_ids,
@@ -13512,11 +13526,10 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
         ];
         if reach["surface"] == "proposal_target" {
             fields.push((
-                "Proposal ownership",
-                if reach["ownerOnly"] == true {
-                    "caller only".to_owned()
-                } else {
-                    "unrestricted".to_owned()
+                "Proposal party",
+                match reach["party"].as_str() {
+                    Some(party) => format!("{party} only"),
+                    None => "unrestricted".to_owned(),
                 },
             ));
         }
@@ -19162,7 +19175,7 @@ recordTypes:
 accessProfiles:
   operator:
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [records:write]
     requiredPurposes: [operations]
     permissions:
       records:

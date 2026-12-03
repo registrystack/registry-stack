@@ -66,25 +66,23 @@ fn invocation_and_mandatory_requirements_do_not_invent_row_grants() {
 
 #[test]
 fn membership_preserves_explicit_row_declarations_and_round_trips() {
-    let boundaries = json!([{
-        "field":"organization", "membershipRecordType":"membership",
-        "membershipKeyField":"organization", "principalField":"principal",
-        "activeField":"active"
-    }]);
-    let mut grant = json!({
-        "recordType":"record", "operations":["get"], "membershipBoundaries": boundaries
-    });
+    let entry = json!([{"field":"organization", "membership":"membership"}]);
+    let mut grant = json!({"recordType":"record", "operations":["get"]});
     requires_explicit_rows::<EntityPermissionSource>(grant.clone());
-    grant["rowBoundaries"] = json!("unrestricted");
+    grant["rowBoundaries"] = entry.clone();
+    grant["readableFields"] = json!({"upToClassification":"restricted"});
+    let readable_fields = grant["readableFields"].clone();
     let parsed: EntityPermissionSource = serde_json::from_value(grant).unwrap();
-    assert_eq!(parsed.membership_boundaries.len(), 1);
-    assert_eq!(
-        serde_json::to_value(parsed).unwrap()["membershipBoundaries"],
-        boundaries
-    );
+    assert_eq!(parsed.membership_row_boundaries.len(), 1);
+    let written = serde_json::to_value(parsed).unwrap();
+    assert_eq!(written["rowBoundaries"], entry);
+    assert_eq!(written["readableFields"], readable_fields);
 
     carries_compiled_rows::<AccessProfileSource>(json!({
         "id":"member", "principalClaim":"sub", "operations":["get"],
-        "membershipBoundaries": boundaries
+        "membershipBoundaries": [{
+            "field":"organization", "membershipRecordType":"membership",
+            "membershipKeyField":"organization", "principalField":"principal", "activeField":"active"
+        }]
     }));
 }

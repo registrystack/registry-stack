@@ -139,7 +139,7 @@ accessProfiles:
   operator:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [registry:field-encryption:operate]
     requiredPurposes: [case-management]
     permissions:
       records:

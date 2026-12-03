@@ -30,9 +30,13 @@ journeys:
   - id: empty-site-list
     steps:
       - id: list-sites
-        entity: asset-site
+        recordType: asset-site
         accessProfile: steward
-        claims: {sub: fixture-steward, tenant_claim: fixture}
+        claims:
+          principal: fixture-steward
+          scopes: [records:seed]
+          directClaims:
+            tenant_claim: fixture
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0}
 "#;
@@ -84,7 +88,7 @@ pub(super) const PROJECT: &str = r#"{
     "steward":{
       "default":true,
       "principalClaim":"sub",
-      "requiredScopes":"unrestricted",
+      "requiredScopes":["records:seed"],
       "permissions":{
         "records":[
           {

@@ -34,7 +34,7 @@ fn encrypted_project() -> Value {
                  "lookup":{"normalization":["trim","uppercase"],"unique":true}}
             ]
         }},
-        "accessProfiles":{"caseworker": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+        "accessProfiles":{"caseworker": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
             "recordType":"case","rowBoundaries":"unrestricted","operations":["get","list","create","patch"],
             "readableFields":["label","secret"],"writableFields":["label","secret"]
         }]}}}
@@ -706,7 +706,7 @@ fn proposal_project() -> Value {
         .unwrap()
         .remove("writableFields");
     permissions["actions"] = json!([{"action":"correct-case","operations":["start"],"targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}]);
-    permissions["proposals"] = json!([{"action":"correct-case","operations":["get","edit","submit","apply"],"ownership":"caller","readableInputs":["case","label"],"targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}]);
+    permissions["proposals"] = json!([{"action":"correct-case","operations":["get","edit","submit","apply"],"party":"owner","readableInputs":["case","label"],"targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}]);
     source
 }
 

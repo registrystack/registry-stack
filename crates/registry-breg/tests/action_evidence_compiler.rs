@@ -28,7 +28,7 @@ fn project() -> Value {
             {"id":"friend","target":{"recordType":"person"},"operation":"create","fields":["name","friend"]},
             {"id":"existing","target":{"fromInput":"person"},"operation":"patch","fields":["name","friend"]}
         ]}}},
-        "accessProfiles":{"registrar": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"actions":[{"action":"register-person","operations":["invoke"],"targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],"results":["person","friend","existing"]}]}}}
+        "accessProfiles":{"registrar": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"actions":[{"action":"register-person","operations":["invoke"],"targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],"results":["person","friend","existing"]}]}}}
     })
 }
 
@@ -159,7 +159,7 @@ fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
         .unwrap()
         .remove("results");
     permissions["proposals"] = json!([{"action":"register-person","operations":["get","submit","apply"],
-        "ownership":"caller","readableInputs":["given-name","family-name","person"],
+        "party":"owner","readableInputs":["given-name","family-name","person"],
         "targets":[{"recordType":"person","rowBoundaries":"unrestricted"}]}]);
     let mut contract = contracts();
     contract["definitions"][0]["subjects"][0]["selector"]["fields"] =

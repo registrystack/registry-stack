@@ -5502,6 +5502,80 @@ mod tests {
     use super::RuntimeConfigError;
     use crate::attachment_verification_worker::ATTEMPT_BUDGET;
 
+    fn open_membership_registry() -> crate::CompiledRegistry {
+        use serde_json::{json, Value};
+        let mut source: Value = serde_json::from_str(include_str!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap();
+        source["recordTypes"]["membership"]
+            .as_object_mut()
+            .unwrap()
+            .remove("accessRequirements");
+        source["accessProfiles"]
+            .as_object_mut()
+            .unwrap()
+            .remove("steward");
+        source["accessProfiles"]["member"]["principalClaim"] = json!("sub");
+        source["accessProfiles"]["member"]["requiredScopes"] = json!("unrestricted");
+        let project = crate::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap()
+    }
+
+    fn membership_runtime(two_issuers: bool) -> super::RuntimeConfig {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        let example = include_str!("../../../products/breg/examples/minimal/runtime.example.yaml");
+        let mut runtime = example.replace("principal: registry_principal", "principal: sub");
+        let first = runtime.find("      primary:\n").unwrap();
+        let end = runtime.find("  authorityClaims:\n").unwrap();
+        let definition = format!("{}        actorKind: human\n", &runtime[first..end]);
+        let mut issuers = definition.clone();
+        if two_issuers {
+            issuers.push_str(
+                &definition
+                    .replace("primary:", "second:")
+                    .replace(
+                        "https://issuer.example.com",
+                        "https://other-issuer.example.com",
+                    )
+                    .replace("directory-client", "second-directory-client"),
+            );
+        }
+        runtime.replace_range(first..end, &issuers);
+        super::parse_runtime_config(
+            &runtime,
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_membership_bounded_profile_reachable_from_two_issuers_refuses_at_startup() {
+        let runtime = membership_runtime(true);
+        let diagnostics = runtime.authentication().access_profile_diagnostics(
+            &open_membership_registry(),
+            None,
+            None,
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "breg.runtime.principal-across-issuers");
+    }
+
+    #[test]
+    fn an_open_profile_bounded_by_membership_is_not_listed_as_scopeless_without_subject_rule() {
+        let runtime = membership_runtime(false);
+        let registry = open_membership_registry();
+        let settings = runtime
+            .authentication()
+            .combination_posture_settings(&registry);
+        assert!(!settings
+            .iter()
+            .any(|found| found.setting.code == "breg.posture.scopeless-without-subject-rule"));
+    }
+
     #[test]
     fn a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses() {
         // A fixed answer, so the test needs no particular `localhost` mapping

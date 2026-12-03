@@ -153,6 +153,8 @@ failed_checks! {
     TaskGrantStatus => "task-grant-status",
     /// The target row is outside the caller's row boundary.
     RowBoundary => "row-boundary",
+    /// The target key failed a membership check.
+    Membership => "membership",
     /// The target exists and belongs to another caller.
     Ownership => "ownership",
     /// The target is absent or not visible to the caller, and the product does not tell which.
@@ -210,6 +212,7 @@ impl FailedCheck {
             | Self::TaskGrantLifetime
             | Self::TaskGrantStatus
             | Self::RowBoundary
+            | Self::Membership
             | Self::Ownership
             | Self::Visibility
             | Self::ActionGuard => RefusalClass::Admission,
@@ -574,8 +577,8 @@ mod tests {
 
     #[test]
     fn the_set_is_closed_unique_and_in_declaration_order() {
-        assert_eq!(FailedCheck::ALL.len(), 45);
-        assert_eq!(FailedCheck::COUNT, 45);
+        assert_eq!(FailedCheck::ALL.len(), 46);
+        assert_eq!(FailedCheck::COUNT, 46);
         let mut seen = std::collections::HashSet::new();
         for (index, check) in FailedCheck::ALL.iter().enumerate() {
             assert_eq!(*check as usize, index);
@@ -636,6 +639,7 @@ mod tests {
             ("TaskGrantLifetime", "task-grant-lifetime"),
             ("TaskGrantStatus", "task-grant-status"),
             ("RowBoundary", "row-boundary"),
+            ("Membership", "membership"),
             ("Ownership", "ownership"),
             ("Visibility", "visibility"),
             ("ActionGuard", "action-guard"),
@@ -697,6 +701,7 @@ mod tests {
             (FailedCheck::TaskGrantLifetime, Admission),
             (FailedCheck::TaskGrantStatus, Admission),
             (FailedCheck::RowBoundary, Admission),
+            (FailedCheck::Membership, Admission),
             (FailedCheck::Ownership, Admission),
             (FailedCheck::Visibility, Admission),
             (FailedCheck::ActionGuard, Admission),

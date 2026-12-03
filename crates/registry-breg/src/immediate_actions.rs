@@ -305,6 +305,21 @@ fn compile_action(
         errors,
     );
     if let crate::contract::ActionExecutionSource::Proposal { proposal } = &action.execution {
+        // Submit reads the subject field of the referenced Record, like a
+        // commit guard reads its field.
+        if let Some(crate::contract::ProposalSubjectSource {
+            input,
+            field: Some(field),
+        }) = &proposal.subject
+        {
+            if let Some(binding) = input_map.get(input.as_str()) {
+                if let FieldTypeSource::Reference { .. } = &binding.field_type {
+                    if let Some(existing) = target_uses.iter_mut().find(|use_| use_.operation == Operation::Get && matches!(&use_.source, CompiledActionTargetUseSource::Input { input: selected } if selected == input)) {
+                        existing.fields.insert(field.clone());
+                    }
+                }
+            }
+        }
         if let Some(context) = &proposal.review_context {
             for projection in context.fields.values() {
                 if let crate::contract::ProposalContextValueSource::Record { input, field } =
@@ -2433,7 +2448,8 @@ fn compile_permissions(
                     "Action permissions support only the invoke operation",
                 ));
             }
-            let target_locks = compile_permission_targets(entities, profile, grant, errors);
+            let target_locks =
+                compile_permission_targets(entities, profile, grant, target_uses, errors);
             validate_permission_covers_uses(&target_locks, target_uses, errors);
             let targets = discriminate_permission_targets(&target_locks, target_uses, errors);
             for result in grant.results.iter() {
@@ -2487,12 +2503,14 @@ fn validate_action_permission_sources(
 struct PermissionTargetLock {
     entity_id: String,
     row_boundaries: Vec<RowBoundarySource>,
+    membership_boundaries: Vec<crate::model::CompiledMembershipBoundary>,
 }
 
 fn compile_permission_targets(
     entities: &BTreeMap<String, CompiledEntity>,
     profile: &ProjectAccessProfileSource,
     grant: &crate::contract::ActionPermissionSource,
+    target_uses: &[CompiledActionTargetUse],
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<PermissionTargetLock> {
     let mut seen = BTreeSet::new();
@@ -2526,13 +2544,61 @@ fn compile_permission_targets(
             "project.accessProfiles[].permissions.actions[].targets",
             errors,
         );
+        let writes = target_uses.iter().any(|use_| {
+            use_.entity_id == target.entity && crate::membership::is_record_write(use_.operation)
+        });
+        let membership_boundaries = compile_target_memberships(
+            entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+            true,
+            writes,
+            &format!("accessProfiles[id={}].permissions.actions[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.entity),
+            errors,
+        );
         targets.push(PermissionTargetLock {
             entity_id: target.entity.clone(),
             row_boundaries: target.row_boundaries.clone(),
+            membership_boundaries,
         });
     }
     targets.sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     targets
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_target_memberships(
+    entities: &BTreeMap<String, CompiledEntity>,
+    profile: &ProjectAccessProfileSource,
+    entity: &CompiledEntity,
+    row_boundaries: &[RowBoundarySource],
+    entries: &[crate::contract::MembershipRowBoundarySource],
+    write_grant: bool,
+    writes_record: bool,
+    location: &str,
+    errors: &mut Vec<Diagnostic>,
+) -> Vec<crate::model::CompiledMembershipBoundary> {
+    crate::membership::validate_write_admission(
+        profile.required_scopes.is_empty(),
+        profile.requester_clients.is_empty(),
+        &profile.principal_claim,
+        write_grant,
+        writes_record && entity.membership.is_some(),
+        row_boundaries,
+        !entries.is_empty(),
+        location,
+        errors,
+    );
+    entries
+        .iter()
+        .filter_map(
+            |entry| match crate::membership::resolve_entry(entry, entities, location) {
+                Ok((physical, _)) => Some(physical),
+                Err(error) => {
+                    errors.push(error);
+                    None
+                }
+            },
+        )
+        .collect()
 }
 
 fn discriminate_permission_targets(
@@ -2553,6 +2619,7 @@ fn discriminate_permission_targets(
                 operation: target_use.operation,
                 source: target_use.source.clone(),
                 row_boundaries: target_lock.row_boundaries.clone(),
+                membership_boundaries: target_lock.membership_boundaries.clone(),
             });
         }
         if !matched {
@@ -3027,6 +3094,177 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+fn party_label(party: Option<crate::contract::ProposalParty>) -> &'static str {
+    match party {
+        Some(crate::contract::ProposalParty::Owner) => "`party: owner`",
+        Some(crate::contract::ProposalParty::Subject) => "`party: subject`",
+        None => "an entry without `party`",
+    }
+}
+
+/// The operations a subject entry may hold. The subject follows work someone
+/// else filed: it reads, answers, adds files and withdraws, and never changes
+/// what was filed.
+const SUBJECT_OPERATIONS: [crate::contract::ProposalOperation; 6] = [
+    crate::contract::ProposalOperation::Get,
+    crate::contract::ProposalOperation::List,
+    crate::contract::ProposalOperation::GetReviewStatus,
+    crate::contract::ProposalOperation::Answer,
+    crate::contract::ProposalOperation::Add,
+    crate::contract::ProposalOperation::Cancel,
+];
+
+fn validate_proposal_subject(
+    action: &ActionSource,
+    entities: &BTreeMap<String, CompiledEntity>,
+    subject: &crate::contract::ProposalSubjectSource,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let path = format!("actions[id={}].execution.proposal.subject", action.id);
+    let Some(input) = action.inputs.iter().find(|input| input.id == subject.input) else {
+        errors.push(Diagnostic::error(
+            "breg.proposal.subject-input-unknown",
+            format!("{path}.input"),
+            &format!(
+                "the subject input `{}` is not an input of Action `{}`",
+                subject.input, action.id
+            ),
+        ));
+        return;
+    };
+    if !input.required {
+        errors.push(Diagnostic::error(
+            "breg.proposal.subject-input-optional",
+            format!("{path}.input"),
+            &format!(
+                "the subject input `{}` must be required, so every submitted Proposal names its subject",
+                input.id
+            ),
+        ));
+    }
+    match (&subject.field, &input.field_type) {
+        (
+            None,
+            FieldTypeSource::String { .. } | FieldTypeSource::Text { .. } | FieldTypeSource::Uuid,
+        ) => {}
+        (Some(field), FieldTypeSource::Reference { target, .. }) => {
+            let plaintext = entities
+                .get(target)
+                .and_then(|entity| entity.fields.get(field))
+                .is_some_and(|declared| {
+                    declared.encryption.is_none()
+                        && matches!(
+                            declared.field_type,
+                            FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
+                        )
+                });
+            if !plaintext {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.subject-field-type",
+                    format!("{path}.field"),
+                    &format!(
+                        "the subject field `{field}` must be a plaintext string or text field of Record type `{target}`"
+                    ),
+                ));
+            }
+        }
+        (None, _) => errors.push(Diagnostic::error(
+            "breg.proposal.subject-input-type",
+            format!("{path}.input"),
+            &format!(
+                "the subject input `{}` must be a string, text or uuid input; to read the subject from a referenced Record, add `field`",
+                input.id
+            ),
+        )),
+        (Some(_), _) => errors.push(Diagnostic::error(
+            "breg.proposal.subject-input-type",
+            format!("{path}.input"),
+            &format!(
+                "a subject `field` is read through a reference input, and `{}` is not one",
+                input.id
+            ),
+        )),
+    }
+}
+
+fn validate_party_grant(
+    action: &ActionSource,
+    profile: &ProjectAccessProfileSource,
+    grant: &crate::contract::ProposalPermissionSource,
+    subject_declared: bool,
+    errors: &mut Vec<Diagnostic>,
+) {
+    use crate::contract::{ProposalOperation, ProposalParty};
+    let path = format!(
+        "accessProfiles[id={}].permissions.proposals[action={}]",
+        profile.id, action.id
+    );
+    if grant.submits_for.is_some()
+        && (!grant.operations.contains(&ProposalOperation::Submit) || !subject_declared)
+    {
+        errors.push(Diagnostic::error(
+            "breg.proposal.submits-for-invalid",
+            format!("{path}.submitsFor"),
+            &format!(
+                "`submitsFor` lets a Submit name someone else as the subject: it needs `submit` in the same entry and `execution.proposal.subject` on Action `{}`",
+                action.id
+            ),
+        ));
+    }
+    if grant.party != Some(ProposalParty::Subject) {
+        return;
+    }
+    if !subject_declared {
+        errors.push(Diagnostic::error(
+            "breg.proposal.subject-undeclared",
+            format!("{path}.party"),
+            &format!(
+                "access profile `{}` holds a `party: subject` entry, but Action `{}` declares no `execution.proposal.subject`",
+                profile.id, action.id
+            ),
+        ));
+    }
+    let forbidden = grant
+        .operations
+        .iter()
+        .filter(|operation| !SUBJECT_OPERATIONS.contains(operation))
+        .map(|operation| operation.as_str())
+        .collect::<Vec<_>>();
+    if !forbidden.is_empty() {
+        errors.push(Diagnostic::error(
+            "breg.proposal.subject-operation-forbidden",
+            format!("{path}.operations"),
+            &format!(
+                "a `party: subject` entry cannot hold {}. The subject may hold only get, list, get-review-status, answer, add and cancel",
+                forbidden.join(", ")
+            ),
+        ));
+    }
+    if !matches!(
+        profile.actor_kind,
+        None | Some(crate::contract::ActorKindSource::Human)
+    ) {
+        errors.push(Diagnostic::error(
+            "breg.proposal.permission-invalid",
+            format!("{path}.party"),
+            &format!(
+                "a `party: subject` entry is for people: access profile `{}` must set `actorKind: human` or leave it unset",
+                profile.id
+            ),
+        ));
+    }
+    if profile.required_scopes.is_empty()
+        && profile.requester_clients.is_empty()
+        && profile.principal_claim != "sub"
+    {
+        errors.push(Diagnostic::error(
+            "breg.access.open-subject-principal-not-sub",
+            format!("accessProfiles[id={}].principalClaim", profile.id),
+            "An open profile with a `party: subject` entry must set principalClaim to sub.",
+        ));
+    }
+}
+
 fn compile_execution(
     action: &ActionSource,
     entities: &BTreeMap<String, CompiledEntity>,
@@ -3126,6 +3364,10 @@ fn compile_execution(
             }
         }
     };
+    let subject = proposal.subject.as_ref().map(|subject| {
+        validate_proposal_subject(action, entities, subject, errors);
+        subject.clone()
+    });
     let mut permissions = Vec::new();
     for profile in profiles {
         for grant in profile
@@ -3135,6 +3377,7 @@ fn compile_execution(
             .filter(|grant| grant.action == action.id)
         {
             crate::consent::validate_proposal_permission(profile, grant, entities, errors);
+            validate_party_grant(action, profile, grant, subject.is_some(), errors);
             if application.is_automatic()
                 && grant.operations.iter().any(|operation| {
                     matches!(
@@ -3163,7 +3406,8 @@ fn compile_execution(
                     || !grant
                         .operations
                         .contains(&ProposalOperation::GetReviewStatus)
-                    || grant.ownership.is_some()
+                    || grant.party.is_some()
+                    || grant.submits_for.is_some()
                     || !grant.targets.is_empty()
                     || !grant.readable_context_fields.is_empty()
                     || !grant.readable_inputs.is_empty()
@@ -3185,12 +3429,12 @@ fn compile_execution(
                     || !grant
                         .operations
                         .contains(&ProposalOperation::GetReviewStatus)
-                    || grant.ownership != Some(ProposalOwnership::Caller))
+                    || grant.party.is_none())
             {
                 errors.push(Diagnostic::error(
                     "breg.proposal.review-progress-grant-invalid",
                     "accessProfiles[].permissions.proposals[].readableReviewProgress",
-                    "review progress requires caller-owned GetReviewStatus authority for an Action with required review, and cannot be enabled on the named review-authority service grant",
+                    "review progress requires party-bound GetReviewStatus authority for an Action with required review, and cannot be enabled on the named review-authority service grant",
                 ));
             }
 
@@ -3202,19 +3446,40 @@ fn compile_execution(
                         ProposalOperation::Edit | ProposalOperation::GetReviewContext
                     )
                 }) || (grant.operations.contains(&ProposalOperation::Edit)
-                    && grant.ownership != Some(ProposalOwnership::Caller)))
+                    && grant.party != Some(ProposalParty::Owner)))
             {
                 errors.push(Diagnostic::error("breg.proposal.standing-agent-operation-forbidden", "accessProfiles[].permissions.proposals", "an agent without a task grant can only start or edit caller-owned draft Proposals and read an explicitly bounded review context; other operations require task-grant or human authority"));
             }
-            if grant.operations.is_empty()
-                || permissions
-                    .iter()
-                    .any(|entry: &CompiledProposalPermission| entry.profile_id == profile.id)
-            {
+            if grant.operations.is_empty() {
                 errors.push(Diagnostic::error(
                     "breg.proposal.permission-invalid",
                     "accessProfiles[].permissions.proposals",
                     "Proposal grants require operations and one entry per Action",
+                ));
+            }
+            // One entry per party; an entry bound to no party governs the
+            // whole Action for its profile, so it stands alone.
+            if permissions
+                .iter()
+                .any(|entry: &CompiledProposalPermission| {
+                    entry.profile_id == profile.id
+                        && (entry.party == grant.party
+                            || entry.party.is_none()
+                            || grant.party.is_none())
+                })
+            {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.permission-invalid",
+                    format!(
+                        "accessProfiles[id={}].permissions.proposals[action={}]",
+                        profile.id, action.id
+                    ),
+                    &format!(
+                        "access profile `{}` holds more than one Proposal entry for Action `{}` where the second is {}. Hold at most one entry for each party (`party: owner`, `party: subject`), and no entry without `party` beside them",
+                        profile.id,
+                        action.id,
+                        party_label(grant.party),
+                    ),
                 ));
             }
             if grant
@@ -3259,9 +3524,27 @@ fn compile_execution(
                     "accessProfiles[].permissions.proposals[].targets",
                     errors,
                 );
+                let write_grant = grant
+                    .operations
+                    .iter()
+                    .copied()
+                    .any(crate::membership::is_proposal_write);
+                let writes = write_grant
+                    && target_uses.iter().any(|use_| {
+                        use_.entity_id == target.record_type
+                            && crate::membership::is_record_write(use_.operation)
+                    });
+                let membership_boundaries = compile_target_memberships(
+                    entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+                    write_grant,
+                    writes,
+                    &format!("accessProfiles[id={}].permissions.proposals[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.record_type),
+                    errors,
+                );
                 targets.push(CompiledProposalTargetPermission {
                     entity_id: target.record_type.clone(),
                     row_boundaries: target.row_boundaries.clone(),
+                    membership_boundaries,
                 });
             }
             if !authority_status
@@ -3421,7 +3704,8 @@ fn compile_execution(
                 required_scopes: profile.required_scopes.as_set().clone(),
                 required_purposes: profile.required_purposes.as_set().clone(),
                 operations: grant.operations.as_set().clone(),
-                ownership: grant.ownership,
+                party: grant.party,
+                submits_for_anyone: grant.submits_for == Some(ProposalSubmitsFor::Anyone),
                 targets,
                 readable_context_fields: grant.readable_context_fields.as_set().clone(),
                 readable_inputs: grant.readable_inputs.as_set().clone(),
@@ -3520,6 +3804,7 @@ fn compile_execution(
             additions: proposal.additions.clone(),
             promotions: Vec::new(),
             permissions,
+            subject,
         },
     }
 }
@@ -3834,6 +4119,11 @@ pub(crate) fn definition_revision(
             if let Some(slot) = &proposal.additions {
                 policy["additions"] = json!(slot);
             }
+            // The subject decides who may follow frozen work, so declaring
+            // or moving it changes the Action. Omitted when undeclared.
+            if let Some(subject) = &proposal.subject {
+                policy["subject"] = json!(subject);
+            }
             // Promotions change what an approved Proposal writes, so they are
             // part of the Action's identity. Omitting an empty list keeps the
             // revision of every Action without promotions unchanged.
@@ -3874,4 +4164,87 @@ pub(crate) fn definition_revision(
             canonicalize_json(&payload).expect("normalized Action canonicalizes")
         ))
     )
+}
+
+#[cfg(test)]
+mod membership_target_tests {
+    use super::*;
+    use crate::compiler::{compile_project, CompileProfile};
+    use crate::contract::{parse_project_json, MembershipRowBoundarySource};
+    use serde_json::json;
+
+    fn project() -> (crate::contract::RegistryProject, crate::CompiledRegistry) {
+        let mut source = crate::proposal_hooks::test_model::source(json!([]));
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap();
+        for id in ["membership", "organization"] {
+            source["recordTypes"][id] = fixture["recordTypes"][id].clone();
+            source["recordTypes"][id]["primaryDataset"] = json!("directory");
+        }
+        source["recordTypes"]["membership"]["accessRequirements"]["requiredScopes"] =
+            json!(["proposal:manage"]);
+        source["recordTypes"]["target"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}));
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        (project, registry)
+    }
+
+    fn entry() -> MembershipRowBoundarySource {
+        MembershipRowBoundarySource {
+            field: "organization".into(),
+            membership: "membership".into(),
+        }
+    }
+
+    #[test]
+    fn an_action_target_membership_entry_reaches_every_discriminated_use() {
+        let (mut project, registry) = project();
+        let profile = &mut project.access_profiles[0];
+        profile.permissions.actions[0].targets[0].membership_row_boundaries = vec![entry()];
+        let uses = &registry.actions().actions[0].target_uses;
+        let mut errors = Vec::new();
+        let locks = compile_permission_targets(
+            registry.entities(),
+            profile,
+            &profile.permissions.actions[0],
+            uses,
+            &mut errors,
+        );
+        let targets = discriminate_permission_targets(&locks, uses, &mut errors);
+        assert!(targets.len() > 1);
+        assert!(targets.iter().all(|target| {
+            target.membership_boundaries.len() == 1
+                && target.membership_boundaries[0].membership_entity == "membership"
+        }));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_proposal_target_membership_entry_reaches_the_compiled_target() {
+        let (mut project, registry) = project();
+        let action = &registry.actions().actions[0];
+        project.access_profiles[0].permissions.proposals[0].targets[0].membership_row_boundaries =
+            vec![entry()];
+        let mut errors = Vec::new();
+        let execution = compile_execution(
+            &project.actions[0],
+            registry.entities(),
+            &project.access_profiles,
+            &project.review_authorities,
+            &action.target_uses,
+            &mut errors,
+        );
+        let crate::model::CompiledActionExecution::Proposal { proposal } = execution else {
+            panic!("expected a Proposal");
+        };
+        let compiled = &proposal.permissions[0].targets[0].membership_boundaries;
+        assert_eq!(compiled.len(), 1);
+        assert_eq!(compiled[0].membership_entity, "membership");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }

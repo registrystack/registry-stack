@@ -6,7 +6,7 @@ use super::*;
 use crate::api::proposals::ReviewDocumentSource;
 use crate::api::proposals::{ProposalListQuery, ProposalMutationInput};
 use crate::api::VerifiedRequestClaims;
-use crate::model::{ProposalOperation, ProposalOwnership};
+use crate::model::{ProposalOperation, ProposalParty};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
 use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation};
 use crate::proposal_store;
@@ -24,19 +24,22 @@ struct ProposalReviewSnapshot {
 }
 
 // Keep status selection in the single candidate query before its scan bound.
-// Caller ownership is exact here, so another holder's Proposal never reaches a
-// per-candidate read; `$4` pairs each `$1` Action with the caller's owner
-// reference, or NULL when that authority is not ownership-scoped. `$5` and `$6`
+// Party binding is exact here, so another holder's Proposal never reaches a
+// per-candidate read; `$4` and `$7` pair each `$1` Action with the caller's
+// owner or subject reference, both NULL when that authority is bound to no
+// party. `$5` and `$6`
 // are the caller's optional `action` and `state` filters: they only narrow rows
 // the collection authority already lists, so applying them here spends the scan
 // budget on candidates that can match without revealing anything further.
-const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workflow_revision,({open_ask}) AS ask_open FROM registry_internal.registry_proposal_state p
+const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workflow_revision,({open_ask}) AS ask_open,p.owner_reference,p.subject_reference FROM registry_internal.registry_proposal_state p
                 WHERE p.action_id=ANY($1) AND ($2::uuid IS NULL OR p.proposal_id>$2)
                   AND ($5::text IS NULL OR p.action_id=$5)
                   AND ($6::text IS NULL OR p.state=$6)
-                  AND EXISTS (SELECT 1 FROM unnest($1::text[],$4::text[]) AS a(action_id,owner_reference)
+                  AND EXISTS (SELECT 1 FROM unnest($1::text[],$4::text[],$7::text[]) AS a(action_id,owner_reference,subject_reference)
                     WHERE a.action_id=p.action_id
-                      AND (a.owner_reference IS NULL OR a.owner_reference=p.owner_reference))
+                      AND ((a.owner_reference IS NULL AND a.subject_reference IS NULL)
+                        OR a.owner_reference=p.owner_reference
+                        OR a.subject_reference=p.subject_reference))
                   AND (NOT $3 OR (p.state='submitted' AND p.blocked_reason IS NULL AND EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_submissions s
                     LEFT JOIN registry_internal.registry_proposal_review_submissions review
@@ -79,6 +82,7 @@ impl PostgresRecordMutationService {
                     &vec![None::<String>; actions.len()],
                     &Option::<String>::None,
                     &Option::<String>::None,
+                    &vec![None::<String>; actions.len()],
                 ],
             )
             .await
@@ -413,6 +417,26 @@ impl PostgresRecordMutationService {
                         authority,
                     )
                     .await?;
+                // The admitting entry, party included, must still read this
+                // slot: the route chose it before the document was locked.
+                let readable = self
+                    .registry
+                    .actions()
+                    .actions
+                    .iter()
+                    .find(|action| action.id == document.action_id)
+                    .and_then(|action| match &action.execution {
+                        crate::model::CompiledActionExecution::Proposal { proposal } => {
+                            authority.permission(proposal)
+                        }
+                        crate::model::CompiledActionExecution::Immediate => None,
+                    })
+                    .is_some_and(|grant| grant.readable_attachments.contains(slot));
+                if !readable {
+                    return Err(MutationError::AuthorizationRefused(
+                        registry_platform_authcommon::FailedCheck::Visibility,
+                    ));
+                }
             }
             if document.header.submission_version != i64::from(version) {
                 return Err(MutationError::PreconditionFailed);
@@ -603,20 +627,20 @@ impl PostgresRecordMutationService {
     pub(crate) async fn proposal_route_target(
         &self,
         id: Uuid,
-    ) -> Result<Option<(String, String)>, MutationError> {
+    ) -> Result<Option<(String, String, Option<String>)>, MutationError> {
         let deadline = tokio::time::Instant::now() + self.action_timeout;
         let client = tokio::time::timeout_at(deadline, self.pool.get())
             .await
             .map_err(|_| MutationError::Unavailable)?
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        let sql = "SELECT action_id, owner_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1";
+        let sql = "SELECT action_id, owner_reference, subject_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1";
         match tokio::time::timeout_at(deadline, guard.client().query_opt(sql, &[&id])).await {
             Ok(row) => {
                 guard.disarm();
                 Ok(row
                     .map_err(|_| MutationError::Unavailable)?
-                    .map(|row| (row.get(0), row.get(1))))
+                    .map(|row| (row.get(0), row.get(1), row.get(2))))
             }
             Err(_) => {
                 guard.cancel_and_discard().await;
@@ -625,13 +649,140 @@ impl PostgresRecordMutationService {
         }
     }
 
-    pub(crate) fn proposal_owner_matches(
+    /// The party match of the verified caller on one Proposal, from its
+    /// stored owner and subject references.
+    pub(crate) fn party_selection(
+        &self,
+        claims: &crate::api::VerifiedRequestClaims,
+        owner_reference: &str,
+        subject_reference: Option<&str>,
+    ) -> crate::api::proposals::PartySelection {
+        let Some(principal) = claims.principal() else {
+            return crate::api::proposals::PartySelection::Proposal {
+                owner: false,
+                subject: false,
+            };
+        };
+        crate::api::proposals::PartySelection::Proposal {
+            owner: self.coordinator.proposal_owner_reference(
+                self.coordinator.caller_issuer(claims.caller_issuer()),
+                principal,
+            ) == owner_reference,
+            subject: self.coordinator.proposal_subject_matches(
+                subject_reference,
+                principal,
+                crate::api::proposals::acts_for_self(claims),
+            ),
+        }
+    }
+
+    /// The List authority that governs the caller on one candidate: the
+    /// profile's entry bound to no party, else its owner entry for a
+    /// Proposal the caller filed, else its subject entry. None when the
+    /// governing entry does not hold List.
+    fn governing_list_authority<'a>(
+        &self,
+        authorities: &'a [ProposalAuthority],
+        action_id: &str,
+        owner_reference: &str,
+        subject_reference: Option<&str>,
+    ) -> Option<&'a ProposalAuthority> {
+        let mut candidates = authorities
+            .iter()
+            .filter(|authority| authority.common.action_id() == action_id);
+        let first = candidates.clone().next()?;
+        let action = self
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == action_id)?;
+        let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return None;
+        };
+        let person = authorities
+            .iter()
+            .filter(|authority| authority.common.action_id() == action_id)
+            .any(|authority| authority.person);
+        let parties = crate::api::proposals::PartySelection::Proposal {
+            owner: self.coordinator.proposal_owner_of(&first.common) == owner_reference,
+            subject: self.coordinator.proposal_subject_matches(
+                subject_reference,
+                first.common.principal(),
+                person,
+            ),
+        };
+        let grant = crate::api::proposals::select_proposal_grant(
+            proposal,
+            first.common.access_profile(),
+            ProposalOperation::List,
+            parties,
+        )?;
+        candidates.find(|authority| authority.party == grant.party)
+    }
+
+    /// Whether a `target` filter matches a Proposal for this authority. A
+    /// subject's filter matches only through the reference inputs its entry
+    /// reads, so it cannot learn a reference its projection hides.
+    fn target_filter_matches(
+        &self,
+        document: &proposal_store::ProposalDocument,
+        authority: &ProposalAuthority,
+        target: Uuid,
+    ) -> bool {
+        if authority.party != Some(ProposalParty::Subject) {
+            return document.input_targets.iter().any(|(_, id)| *id == target);
+        }
+        let Some(action) = self
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == document.action_id)
+        else {
+            return false;
+        };
+        let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return false;
+        };
+        let Some(permission) = authority.permission(proposal) else {
+            return false;
+        };
+        let target = target.to_string();
+        action.inputs.iter().any(|input| {
+            matches!(
+                input.field_type,
+                crate::contract::FieldTypeSource::Reference { .. }
+            ) && permission.readable_inputs.contains(&input.id)
+                && document
+                    .input
+                    .as_ref()
+                    .and_then(|values| values.get(&input.id))
+                    .and_then(Value::as_str)
+                    == Some(target.as_str())
+        })
+    }
+
+    /// Whether the admitting entry's party matches the caller on the
+    /// Proposal. An entry bound to no party always does; the transaction
+    /// checks again.
+    pub(crate) fn proposal_party_matches(
         &self,
         authority: &ProposalAuthority,
         owner_reference: &str,
+        subject_reference: Option<&str>,
     ) -> bool {
-        authority.ownership != Some(ProposalOwnership::Caller)
-            || self.coordinator.proposal_owner_of(&authority.common) == owner_reference
+        party_admits(
+            authority.party,
+            || self.coordinator.proposal_owner_of(&authority.common) == owner_reference,
+            || {
+                self.coordinator.proposal_subject_matches(
+                    subject_reference,
+                    authority.common.principal(),
+                    authority.person,
+                )
+            },
+        )
     }
 
     pub(crate) async fn proposal_visible(
@@ -1584,8 +1735,23 @@ impl PostgresRecordMutationService {
         let owner_references = authorities
             .iter()
             .map(|authority| {
-                (authority.ownership == Some(crate::model::ProposalOwnership::Caller))
+                (authority.party == Some(ProposalParty::Owner))
                     .then(|| self.coordinator.proposal_owner_of(&authority.common))
+            })
+            .collect::<Vec<_>>();
+        // A subject authority lists only for a person acting for themselves;
+        // any other caller's subject entry matches no Proposal.
+        let subject_references = authorities
+            .iter()
+            .map(|authority| {
+                (authority.party == Some(ProposalParty::Subject)).then(|| {
+                    if authority.person {
+                        self.coordinator
+                            .proposal_subject_reference(authority.common.principal())
+                    } else {
+                        String::new()
+                    }
+                })
             })
             .collect::<Vec<_>>();
         let mut after = query.after;
@@ -1610,6 +1776,7 @@ impl PostgresRecordMutationService {
                         &owner_references,
                         &query.action,
                         &query.state,
+                        &subject_references,
                     ],
                 )
                 .await
@@ -1622,10 +1789,12 @@ impl PostgresRecordMutationService {
                 let id: Uuid = candidate.get(0);
                 let action_id: String = candidate.get(1);
                 after = Some(id);
-                let Some(authority) = authorities
-                    .iter()
-                    .find(|authority| authority.common.action_id() == action_id)
-                else {
+                let Some(authority) = self.governing_list_authority(
+                    authorities,
+                    &action_id,
+                    &candidate.get::<_, String>(4),
+                    candidate.get::<_, Option<String>>(5).as_deref(),
+                ) else {
                     continue;
                 };
                 let guarded = begin_proposal_transaction(
@@ -1646,27 +1815,21 @@ impl PostgresRecordMutationService {
                 .await?;
                 #[cfg(feature = "postgres-test")]
                 self.pause_proposal_read_for_test().await;
-                match self
-                    .coordinator
-                    .authorize_proposal_document(
-                        guarded.transaction(),
-                        &self.registry,
-                        &document,
-                        authority,
-                    )
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(
-                        MutationError::AuthorizationRefused(_) | MutationError::PreconditionFailed,
-                    ) => {
-                        guarded
-                            .rollback()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
+                if !link_readable(
+                    self.coordinator
+                        .authorize_proposal_document(
+                            guarded.transaction(),
+                            &self.registry,
+                            &document,
+                            authority,
+                        )
+                        .await,
+                )? {
+                    guarded
+                        .rollback()
+                        .await
+                        .map_err(|_| MutationError::Unavailable)?;
+                    continue;
                 }
                 // Only an authorized UUID may become a continuation. An extra
                 // authorized candidate proves another bounded page is useful.
@@ -1693,7 +1856,7 @@ impl PostgresRecordMutationService {
                         || document.header.owner_reference
                             == self.coordinator.proposal_owner_of(&authority.common))
                     && query.target.is_none_or(|target| {
-                        document.input_targets.iter().any(|(_, id)| *id == target)
+                        self.target_filter_matches(&document, authority, target)
                     });
                 if matches {
                     let value = self
@@ -1790,7 +1953,10 @@ impl PostgresRecordMutationService {
                         items
                             .iter()
                             .filter(|item| {
+                                // Each party's entry counts only the items it governed.
                                 item["actionId"].as_str() == Some(authority.common.action_id())
+                                    && item.get("partyRole")
+                                        == authority.party.map(|party| json!(party)).as_ref()
                             })
                             .count()
                     }),
@@ -1826,6 +1992,7 @@ mod tests {
                 registry_platform_authcommon::FailedCheck::Ownership,
             ),
             MutationError::PreconditionFailed,
+            MutationError::MembershipPreconditionFailed,
         ] {
             assert_eq!(link_readable(Err(refusal)), Ok(false));
         }
@@ -1839,6 +2006,43 @@ mod tests {
                 link_readable(Err(failure.clone())),
                 Err(failure),
                 "a store failure is a 503, never a silent omission"
+            );
+        }
+    }
+}
+
+/// The route-level party decision: an entry bound to no party admits, an
+/// owner entry admits only the owner, and a subject entry only the subject.
+fn party_admits(
+    party: Option<ProposalParty>,
+    owner: impl FnOnce() -> bool,
+    subject: impl FnOnce() -> bool,
+) -> bool {
+    match party {
+        None => true,
+        Some(ProposalParty::Owner) => owner(),
+        Some(ProposalParty::Subject) => subject(),
+    }
+}
+
+#[cfg(test)]
+mod party_admission_tests {
+    use super::*;
+
+    #[test]
+    fn each_party_entry_admits_only_its_own_party() {
+        for (party, owner, subject, admitted) in [
+            (None, false, false, true),
+            (Some(ProposalParty::Owner), true, false, true),
+            (Some(ProposalParty::Owner), false, true, false),
+            (Some(ProposalParty::Subject), false, true, true),
+            (Some(ProposalParty::Subject), true, false, false),
+            (Some(ProposalParty::Subject), false, false, false),
+        ] {
+            assert_eq!(
+                party_admits(party, || owner, || subject),
+                admitted,
+                "{party:?} owner={owner} subject={subject}"
             );
         }
     }

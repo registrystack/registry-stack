@@ -89,7 +89,7 @@ accessProfiles:
         - action: correct-name
           operations: [get, list, submit, cancel]
           readableInputs: [contact, name]
-          ownership: caller
+          party: owner
           targets:
             - recordType: contact
               rowBoundaries:

@@ -427,11 +427,13 @@ fn membership_project() -> Value {
             {"id":"active","type":"boolean","classification":"internal"},
             {"id":"other-active","type":"boolean","classification":"internal"}]}))
     ]);
-    source["accessProfiles"]["evidence-source"]["permissions"]["records"][0]
-        ["membershipBoundaries"] = json!([{
-        "field":"organization","membershipRecordType":"membership","membershipKeyField":"organization",
-        "principalField":"principal","activeField":"active"
-    }]);
+    source["recordTypes"]["membership"]["membership"] =
+        json!({"key":"organization","principal":"principal","active":"active"});
+    let grant = &mut source["accessProfiles"]["evidence-source"]["permissions"]["records"][0];
+    grant["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"organization","membership":"membership"}));
     source
 }
 
@@ -441,13 +443,12 @@ fn membership_behavior_reaches_helper_semantics_source_fields_and_select_authori
     let registry = compiled(&original, SQL);
     let before = export_evidence_source(&registry, &options()).unwrap();
     for (name, value) in [
-        ("principalField", "other-principal"),
-        ("activeField", "other-active"),
-        ("membershipKeyField", "other-organization"),
+        ("principal", "other-principal"),
+        ("active", "other-active"),
+        ("key", "other-organization"),
     ] {
         let mut changed = original.clone();
-        changed["accessProfiles"]["evidence-source"]["permissions"]["records"][0]
-            ["membershipBoundaries"][0][name] = json!(value);
+        changed["recordTypes"]["membership"]["membership"][name] = json!(value);
         let after_registry = compiled(&changed, SQL);
         assert_eq!(
             select_policies(&registry, &registry.entities()["record"], "evidence-source"),
@@ -510,10 +511,7 @@ fn membership_behavior_reaches_helper_semantics_source_fields_and_select_authori
 fn reached_derived_source_consumes_its_membership_helper() {
     let mut original = membership_project();
     let reader = &original["accessProfiles"]["evidence-source"]["permissions"]["records"][0];
-    let (boundary, row_boundaries) = (
-        reader["membershipBoundaries"].clone(),
-        reader["rowBoundaries"].clone(),
-    );
+    let row_boundaries = reader["rowBoundaries"].clone();
     original["recordTypes"].as_object_mut().unwrap().insert("flag".to_owned(), json!({"route":"flags","primaryDataset":"test-dataset","mutationMode":"mutable","fields":[
             {"id":"code","type":"string","maximumLength":32,"classification":"internal"},
             {"id":"organization","type":"reference","target":"organization","classification":"internal"},
@@ -522,15 +520,17 @@ fn reached_derived_source_consumes_its_membership_helper() {
             {"id":"enabled","type":"boolean","classification":"internal"}]
     }));
     original["accessProfiles"]["evidence-source"]["permissions"]["records"].as_array_mut().unwrap().push(json!({
-        "recordType":"flag","operations":["get"],"readableFields":["code","enabled"],"rowBoundaries":row_boundaries,
-        "membershipBoundaries":boundary
+        "recordType":"flag","operations":["get"],"readableFields":["code","enabled"],"rowBoundaries":row_boundaries
     }));
     let sql = "SELECT r.id AS id, f.enabled AS active FROM registry_source.record r JOIN registry_source.flag f ON f.code = r.code";
     let mut selection = options();
     selection.fields = vec!["active".into()];
     let before = export_evidence_source(&compiled(&original, sql), &selection).unwrap();
-    original["accessProfiles"]["evidence-source"]["permissions"]["records"][1]
-        ["membershipBoundaries"][0]["field"] = json!("other-organization");
+    original["accessProfiles"]["evidence-source"]["permissions"]["records"][1]["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["field"] = json!("other-organization");
     assert_ne!(
         before.behavior_revision,
         export_evidence_source(&compiled(&original, sql), &selection)

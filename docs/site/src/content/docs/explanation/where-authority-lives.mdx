@@ -45,27 +45,28 @@ See [BReg access profiles](../../configure/breg-access/) for the fields and exam
 {/* Evidence: crates/registry-breg/src/contract.rs row_boundaries; crates/registry-breg/src/access.rs;
     crates/registry-breg/src/authority.rs. */}
 
-## Membership boundaries read records, for reads only
+## Membership boundaries read records
 
-A membership boundary moves the decision into records. A row is readable only while a current,
-active membership Record names the caller. Deactivate the membership and the next request no longer
-sees the row. No token expiry is involved.
+A membership boundary moves the decision into records. A row is in reach only while a current,
+active membership Record names the caller. Deactivate the membership and the next request loses
+that reach. No token expiry is involved.
 
-Membership boundaries support `get`, `lookup`, `list`, `revisions` and `snapshot` only. Today BReg
-refuses a profile that combines a membership boundary with any other operation, or with
-`writableFields`. The compiler reports `breg.access.membership-read-only` and tells you to use a
-separate, directly authorised profile for writes and proposal application.
+A membership boundary bounds reads, Record Create, Patch, Tombstone and Batch, and immediate
+Action and Proposal targets. Writes check the membership in the write transaction and hold it
+locked until they commit. Because the membership source is itself authority, BReg refuses a
+profile bounded through a source that could write the fields its check reads
+(`breg.access.membership-source-write`). Grant membership writes to a separate administrator
+profile, or to bounded Actions such as a steward's, and review that grant as authority.
 
-So a registry that must restrict writes by team still uses `rowBoundaries` and token claims for the
-write profile. Membership records cannot yet carry write authority.
+Some limits apply:
 
-Two more limits apply today:
+- A profile with a membership boundary cannot enable spatial bounding-box queries or Import.
+- A grant declares at most eight membership boundaries.
+- A membership source can be bounded by membership only one level deep.
 
-- A profile with a membership boundary cannot enable spatial bounding-box queries.
-- A profile declares at most eight membership boundaries.
-
-{/* Evidence: crates/registry-breg/src/membership.rs validate();
-    crates/registry-breg/tests/membership_access.rs membership_boundaries_refuse_unenforced_authority_paths. */}
+{/* Evidence: crates/registry-breg/src/membership.rs validate(), validate_source_writes;
+    crates/registry-breg/tests/membership_access.rs membership_boundaries_refuse_unenforced_authority_paths;
+    crates/registry-breg/tests/steward_authoring.rs a_member_cannot_write_the_fields_their_membership_probe_reads. */}
 
 ## Casework keeps BReg disclosure under the reviewer's identity
 

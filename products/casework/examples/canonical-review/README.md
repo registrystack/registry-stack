@@ -75,7 +75,7 @@ reviewer identity and check the receipt before attempting another write.
 
 On your copy of the paired facility project, enable `readableReviewProgress: true`
 on the `facility-correction-author` grant for `correct-address`.
-That grant already declares `ownership: caller` and `get-review-status`.
+That grant already declares `party: owner` and `get-review-status`.
 In the paired Casework project, configure the stages of `facility-address-review`
 with the codes you want applicants to see.
 

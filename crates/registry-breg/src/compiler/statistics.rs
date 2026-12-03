@@ -1596,17 +1596,16 @@ fn validate_publisher_independence(
                 ),
             ));
         }
-        let violation = if !grant.row_boundaries.is_empty() {
-            Some("rowBoundaries")
-        } else if !grant.membership_boundaries.is_empty() {
-            Some("membershipBoundaries")
-        } else if !grant.required_purposes.is_empty() {
-            Some("requiredPurposes")
-        } else if !grant.require_consent.is_empty() {
-            Some("requireConsent")
-        } else {
-            None
-        };
+        let violation =
+            if !grant.row_boundaries.is_empty() || !grant.membership_boundaries.is_empty() {
+                Some("rowBoundaries")
+            } else if !grant.required_purposes.is_empty() {
+                Some("requiredPurposes")
+            } else if !grant.require_consent.is_empty() {
+                Some("requireConsent")
+            } else {
+                None
+            };
         if let Some(member) = violation {
             errors.push(error(
                 &holder.independence_code("caller-dependent"),

@@ -196,7 +196,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [records:write]
     permissions:
       actions:
         - action: record-grant-pause
@@ -216,5 +216,5 @@ accessProfiles:
         - action: correct-grant-number
           operations: [get, list, edit, submit, revise, rebase, retry, cancel, apply]
           readableInputs: [grant-ref, value]
-          ownership: caller
+          party: owner
           targets: [{recordType: grant, rowBoundaries: unrestricted}]

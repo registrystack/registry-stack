@@ -109,7 +109,7 @@ fn registry_source() -> Value {
                 "proposals":[{
                     "action":"correct-name",
                     "operations":["get","list","edit","submit","revise","rebase","retry","cancel","apply"],
-                    "ownership":"caller","readableInputs":["target","value"],
+                    "party":"owner","readableInputs":["target","value"],
                     "targets":[{
                         "recordType":"target",
                         "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]

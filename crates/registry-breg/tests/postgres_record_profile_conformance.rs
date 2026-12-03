@@ -226,7 +226,7 @@ async fn real_postgres_registry_record_profile_matches_the_cross_product_semanti
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn breg_client_executes_metadata_bound_direct_writes_against_real_postgres() {
     let harness = PilotHarness::start("asset-site-placement").await;
-    let token = harness.token("asset-management", &[]);
+    let token = harness.token_with_scopes("asset-management", &[], &["asset:manage"]);
     let http_server = harness.serve_http().await;
     let client = BaseRegistryClient::new(
         BaseRegistryClientConfig::new_without_peer_policy(

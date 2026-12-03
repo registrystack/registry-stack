@@ -9,7 +9,7 @@ const id = '00000000-0000-4000-8000-000000000001';
 const metadata = {
   id: 'proposal-client', version: '1', revision, metadataVersion: '2', recordTypes: [], operations: [],
   proposals: {method: 'GET', path: '/v1/proposals', accessProfiles: ['author'],
-    actions: [{actionId: 'correct', accessProfile: 'author', operations: ['get', 'list', 'submit'], readableInputs: [], readableContextFields: []}],
+    actions: [{actionId: 'correct', accessProfile: 'author', party: 'owner', operations: ['get', 'list', 'submit'], readableInputs: [], writableInputs: ['address'], readableContextFields: []}],
     get: {method: 'GET', path: '/v1/proposals/{proposal_id}', accessProfiles: ['author']}},
   actions: [{id: 'correct', apiName: 'correct', revision, display: {}, execution: {mode: 'proposal'},
     attachments: [{id: 'supporting-file', required: true, contentTypes: ['application/pdf'], maximumBytes: 1024}],
@@ -17,12 +17,12 @@ const metadata = {
       {id: 'address', apiName: 'address', required: true, nullable: false, classification: 'internal',
         schema: {type: 'string', minLength: 1, maxLength: 100},
         fieldType: {type: 'string', minimumLength: 1, maximumLength: 100}},
-    ], referenceInputs: [], requiredConditionKeys: [], resultEffects: [],
+    ], referenceInputs: [], requiredConditionKeys: [], resultEffects: [], subject: {input: 'address'}, writableInputs: ['address'],
     access: {selectedProfile: 'author'}, routes: {start: {method: 'POST', path: '/v1/actions/correct/proposals', operationId: 'actions.correct.start',
       requiresIdempotencyKey: true, inputSchema: 'action-correct-invoke-input', responseSchema: 'action-correct-invoke-response'}},
     bounds: {maximumTargets: 16, maximumFieldMutations: 128, maximumSnapshotBytes: 2097152}}],
 };
-const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', links: {
+const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', partyRole: 'owner', links: {
   self: {method: 'GET', path: `/v1/proposals/${id}`, accessProfile: 'author', operation: 'get'},
   edit: {method: 'POST', path: `/v1/proposals/${id}/edit`, accessProfile: 'author', operation: 'edit', ifMatch: '"draft-condition"'},
   submit: {method: 'POST', path: `/v1/proposals/${id}/submit`, accessProfile: 'author', operation: 'submit', ifMatch: '"draft-condition"'},
@@ -86,10 +86,13 @@ test('proposal object methods preserve exact bodies and refuse JSON strings befo
     const client = new BaseRegistryClient({baseUrl: `http://127.0.0.1:${server.address().port}/tenant/`});
     const contract = await client.registryContract('author');
     assert.deepEqual(contract.proposalActions, metadata.proposals.actions);
+    assert.equal(contract.actions[0].subjectInput, 'address');
+    assert.deepEqual(contract.actions[0].writableInputs, ['address']);
     assert.deepEqual(contract.actions[0].attachments, metadata.actions[0].attachments);
     const getBinding = contract.selectProposalGet('author');
     const located = await client.getProposal(getBinding, id);
     assert.equal(located.identifier, id);
+    assert.equal(JSON.parse(located.documentJson).partyRole, 'owner');
     assert.equal(requests.at(-1).url, `/tenant/v1/proposals/${id}?accessProfile=author`);
     const getCount = requests.length;
     for (const invalid of ['../secret', id.toUpperCase(), '00000000-0000-0000-0000-00000000000A']) {

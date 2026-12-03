@@ -112,7 +112,7 @@ fn wasm_project() -> Value {
               }]
             }
           }},
-          "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{"actions":[{
               "action":"register-person","operations":["invoke"],
               "targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],

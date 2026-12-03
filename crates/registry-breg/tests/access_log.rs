@@ -73,7 +73,7 @@ fn source() -> Value {
             },
             "writer": {
                 "principalClaim": "registry_principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"records": [{
                     "recordType": "person",
                     "operations": ["create"],

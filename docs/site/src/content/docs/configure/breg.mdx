@@ -373,7 +373,7 @@ The fixture compares the claim with the stored owner directly, so access is not 
 History access is granted separately, and the fixture grants none.
 
 The fixture does not implement a general cross-Record invariant, arbitrary SQL or Rhai reads during a mutation, or a process engine.
-Live relational membership authorisation is a separate policy capability that needs its own declared model and tests.
+Live membership authorisation is a separate capability: declare a membership source and use membership entries in `rowBoundaries`, as [Require a current membership](../breg-access/#require-a-current-membership) describes.
 Use a Proposal when accepting a change requires review.
 
 {/* Evidence: products/breg/fixtures/facility-registry-actions/registry.yaml;
@@ -532,7 +532,7 @@ It does not detect a join to a table expression or `FROM` subquery over rows not
 Keep such a derived field to readers whose grant on that Record type is unbounded.
 
 Other protections on a Record type the SQL reads also leave rows out of the computation.
-They are a `record` disclosure condition that binds the reader, and `membershipBoundaries` or `requireConsent` on the reader's grant on that type.
+They are a `record` disclosure condition that binds the reader, and a membership entry in `rowBoundaries` or `requireConsent` on the reader's grant on that type.
 The same grant governs the profile's direct reads, where hiding those rows may be intended.
 So `bregctl check` reports each one as the finding `breg.disclosure.derived-reads-withheld-source-rows` instead of refusing it.
 The derived value leaves out the rows that the protection hides.

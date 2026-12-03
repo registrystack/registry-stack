@@ -249,6 +249,9 @@ fn every_proposal_error_response_declares_its_problem_body() {
             if id == "proposals.get-submission" {
                 expected.insert(Code::ProposalSubmissionExpired);
             }
+            if id == "proposals.submit" {
+                expected.extend([Code::ProposalSubjectNotCaller, Code::ProposalSubjectChanged]);
+            }
             let actual = operation["responses"]
                 .as_object()
                 .unwrap()

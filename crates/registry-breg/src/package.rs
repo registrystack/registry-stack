@@ -795,7 +795,7 @@ pub enum PackageError {
     Binding,
     #[error("the package compiler derivation failed")]
     Derivation,
-    #[error("the sealed sources use historical Action Plan spelling or the generated artifacts differ from this release's compiler output")]
+    #[error("the sealed sources use historical Action Plan or Proposal grant spelling, or the generated artifacts differ from this release's compiler output")]
     GeneratedArtifactsMismatch,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
@@ -2349,7 +2349,9 @@ fn additive_migration_plan(
         .map(|statement| (statement.id.as_str(), statement))
         .collect::<BTreeMap<_, _>>();
     for (id, statement) in &candidate_probe_functions {
-        if previous_probe_functions.get(id) != Some(statement) {
+        if previous_probe_functions.get(id) != Some(statement)
+            || (refresh_compiler_owned_ddl && id.starts_with("registry_context.membership_"))
+        {
             new_statement_ids.insert((*id).to_owned());
             if previous_probe_functions.contains_key(id) {
                 replacement_statement_ids.insert((*id).to_owned());
@@ -2767,6 +2769,26 @@ fn additive_migration_plan(
         for (id, _, sql) in &candidate_indexes {
             if !previous_indexes.iter().any(|previous| &previous.2 == sql) {
                 new_statement_ids.insert(id.clone());
+            }
+        }
+        let previous_index = crate::membership::index_statement(previous_entity);
+        let candidate_index = crate::membership::index_statement(candidate_entity);
+        // A baseline compiled without the index still projects it when
+        // regenerated here. Refresh it on compiler drift even if the model
+        // declares the same membership columns.
+        if refresh_compiler_owned_ddl || previous_index != candidate_index {
+            if let Some((id, name, _)) = previous_index {
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{id}.drop"),
+                    kind: DdlStatementKind::Index,
+                    sql: format!(
+                        "DROP INDEX IF EXISTS registry_data.{}",
+                        quote_identifier(&name)
+                    ),
+                });
+            }
+            if let Some((id, _, _)) = candidate_index {
+                new_statement_ids.insert(id);
             }
         }
     }
@@ -4847,8 +4869,8 @@ fn load_closure(
 /// The refusal for stored sources that do not parse. A package closure holds
 /// sources an earlier release may have written, so the refusal carries the
 /// reader's diagnostics for the operator to act on. No release seals a file
-/// that mixes or doubles the Action Plan spellings, so such a file is a
-/// modified package rather than an earlier release's sources.
+/// that mixes Action Plan spellings or doubles an Action Plan or Proposal
+/// grant key, so such a file is a modified package.
 fn source_refusal(failure: &CompileFailure) -> PackageError {
     const SHOWN: usize = 3;
     let diagnostics = failure.diagnostics();
@@ -4856,7 +4878,8 @@ fn source_refusal(failure: &CompileFailure) -> PackageError {
         diagnostic.code == "breg.action-plan.mixed-spelling"
             || (diagnostic.code == "yaml.duplicate-key"
                 && (diagnostic.path.ends_with(".functions")
-                    || diagnostic.path.ends_with(".function")))
+                    || diagnostic.path.ends_with(".function")
+                    || diagnostic.path.ends_with(".ownership")))
     }) {
         return PackageError::Integrity;
     }
@@ -4889,7 +4912,7 @@ impl PackageSourceMode {
 }
 
 /// Parse verified source bytes. Only predecessor planning and rehearsal can
-/// use translated historical Action Plan keys.
+/// use translated historical Action Plan or Proposal grant keys.
 fn parse_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,

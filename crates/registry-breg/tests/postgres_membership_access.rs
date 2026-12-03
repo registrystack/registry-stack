@@ -7,6 +7,27 @@ mod membership_fixture;
 #[allow(dead_code)]
 mod postgres_harness;
 
+#[cfg(feature = "tooling")]
+use registry_breg as breg_fixture_crate;
+#[cfg(feature = "tooling")]
+#[path = "support/membership_targets.rs"]
+mod membership_targets;
+#[cfg(feature = "tooling")]
+#[path = "support/membership_write_journeys.rs"]
+mod membership_write_journeys;
+#[cfg(feature = "tooling")]
+#[path = "support/membership_write_project.rs"]
+mod membership_write_project;
+#[cfg(feature = "tooling")]
+#[path = "support/postgres_membership_writes.rs"]
+mod postgres_membership_writes;
+#[cfg(feature = "tooling")]
+use registry_breg as breg;
+#[cfg(feature = "tooling")]
+#[path = "support/action_evidence_provider.rs"]
+#[allow(dead_code)]
+mod action_evidence_provider;
+
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use registry_breg::api::{
@@ -494,8 +515,12 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
         managed_schema_fingerprint, reconcile_compiled_runtime_acl_for_test,
     };
     let mut base = membership_fixture::source("facility");
-    base["accessProfiles"]["member"]["permissions"]["records"][0]["membershipBoundaries"] =
-        json!([]);
+    base["accessProfiles"]["member"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!("unrestricted");
+    base["recordTypes"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership");
     let mut previous = membership_fixture::compile(&base).unwrap();
     let upgraded = postgres_harness::TestDatabase::create(1).await;
     let (migration, task) = upgraded.connect_migration().await;
@@ -504,17 +529,25 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
         .unwrap();
     let guarded = membership_fixture::source("facility");
     let mut changed = guarded.clone();
-    changed["accessProfiles"]["member"]["permissions"]["records"][0]["membershipBoundaries"][0]
-        ["principalField"] = json!("private-note");
+    changed["recordTypes"]["membership"]["membership"]["principal"] = json!("private-note");
     for (stage, source) in [("added", guarded), ("changed", changed), ("removed", base)] {
         let candidate = membership_fixture::compile(&source).unwrap();
         let changes =
             compiled_registry_change_set(&previous, &candidate, "prior-membership-package");
         let plan = change_set_to_applicable_migration_plan(&changes)
             .expect("membership access changes produce compiler-owned successor DDL");
-        assert!(
-            !plan.statements.is_empty(),
-            "{stage} helper change needs successor DDL"
+        let index_id = "entity.membership.membership.key-index";
+        assert_eq!(
+            plan.statements
+                .iter()
+                .any(|statement| statement.id == index_id),
+            stage != "removed"
+        );
+        assert_eq!(
+            plan.statements
+                .iter()
+                .any(|statement| statement.id == format!("{index_id}.drop")),
+            stage != "added"
         );
         for statement in &plan.statements {
             migration
@@ -550,6 +583,142 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
         fresh.cleanup().await;
         previous = candidate;
     }
+    task.abort();
+    upgraded.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_pre_index_membership_successor_matches_fresh_catalog() {
+    use registry_breg::package::{
+        change_set_to_applicable_migration_plan, compiled_registry_change_set_from_baseline,
+        CompiledRegistryMigrationBaseline,
+    };
+    use registry_breg::postgres::{
+        managed_schema_fingerprint, reconcile_compiled_runtime_acl_for_test,
+    };
+    let candidate = membership_fixture::compile(&membership_fixture::source("facility")).unwrap();
+    let mut baseline = CompiledRegistryMigrationBaseline::from_compiled("prior", &candidate);
+    baseline.generated_ddl_sha256 =
+        Some("sha256:88ce9380a31f7201ccda598870579c46fba1352db5598b0eb667bbb23bf68042".to_owned());
+    let changes = compiled_registry_change_set_from_baseline(&baseline, &candidate, "prior");
+    assert!(changes.changes.is_empty());
+    let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
+    let upgraded = postgres_harness::TestDatabase::create(1).await;
+    let (migration, task) = upgraded.connect_migration().await;
+    install_compiled_schema(&migration, &candidate, &upgraded.runtime_role)
+        .await
+        .unwrap();
+    // Model the pre-index installation precisely: retained helpers and policy
+    // definitions are already present in the predecessor, only the index is absent.
+    migration
+        .batch_execute("DROP INDEX registry_data.breg_membership_key_b9ee6c3037")
+        .await
+        .unwrap();
+    for statement in &plan.statements {
+        migration
+            .batch_execute(&statement.sql)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("compiler successor statement {}: {error}", statement.id)
+            });
+    }
+    reconcile_compiled_runtime_acl_for_test(&migration, &candidate, &upgraded.runtime_role)
+        .await
+        .unwrap();
+    let catalog = ExpectedManagedCatalog::compiled(&candidate);
+    let upgraded_fingerprint =
+        managed_schema_fingerprint(&migration, &upgraded.runtime_role, &catalog)
+            .await
+            .unwrap();
+    let fresh = postgres_harness::TestDatabase::create(1).await;
+    let (fresh_migration, fresh_task) = fresh.connect_migration().await;
+    install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
+        .await
+        .unwrap();
+    let fresh_fingerprint =
+        managed_schema_fingerprint(&fresh_migration, &fresh.runtime_role, &catalog)
+            .await
+            .unwrap();
+    assert_eq!(upgraded_fingerprint, fresh_fingerprint);
+    fresh_task.abort();
+    fresh.cleanup().await;
+    task.abort();
+    upgraded.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_non_unique_membership_index_upgrades_to_the_unique_one() {
+    use registry_breg::package::{
+        change_set_to_applicable_migration_plan, compiled_registry_change_set_from_baseline,
+        CompiledRegistryMigrationBaseline,
+    };
+    use registry_breg::postgres::{
+        managed_schema_fingerprint, reconcile_compiled_runtime_acl_for_test,
+    };
+    let candidate = membership_fixture::compile(&membership_fixture::source("facility")).unwrap();
+    let index = candidate
+        .ddl()
+        .statements
+        .iter()
+        .find(|statement| statement.id == "entity.membership.membership.key-index")
+        .unwrap();
+    // A package from before the index was unique, compiled by an earlier
+    // compiler: its baseline carries a different generated DDL digest.
+    let mut baseline = CompiledRegistryMigrationBaseline::from_compiled("prior", &candidate);
+    baseline.generated_ddl_sha256 =
+        Some("sha256:88ce9380a31f7201ccda598870579c46fba1352db5598b0eb667bbb23bf68042".to_owned());
+    let changes = compiled_registry_change_set_from_baseline(&baseline, &candidate, "prior");
+    let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
+    let upgraded = postgres_harness::TestDatabase::create(1).await;
+    let (migration, task) = upgraded.connect_migration().await;
+    install_compiled_schema(&migration, &candidate, &upgraded.runtime_role)
+        .await
+        .unwrap();
+    // Replace the unique index with the earlier non-unique one of the same
+    // name, as the predecessor installed it.
+    let earlier = index.sql.replacen("CREATE UNIQUE INDEX", "CREATE INDEX", 1);
+    assert_ne!(earlier, index.sql);
+    migration
+        .batch_execute(&format!(
+            "DROP INDEX registry_data.breg_membership_key_b9ee6c3037; {earlier}"
+        ))
+        .await
+        .unwrap();
+    for statement in &plan.statements {
+        migration
+            .batch_execute(&statement.sql)
+            .await
+            .unwrap_or_else(|error| panic!("successor statement {}: {error}", statement.id));
+    }
+    reconcile_compiled_runtime_acl_for_test(&migration, &candidate, &upgraded.runtime_role)
+        .await
+        .unwrap();
+    let unique: bool = migration
+        .query_one(
+            "SELECT indisunique FROM pg_index WHERE indexrelid = 'registry_data.breg_membership_key_b9ee6c3037'::regclass",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(unique, "the successor rebuilds the index as unique");
+    let catalog = ExpectedManagedCatalog::compiled(&candidate);
+    let upgraded_fingerprint =
+        managed_schema_fingerprint(&migration, &upgraded.runtime_role, &catalog)
+            .await
+            .unwrap();
+    let fresh = postgres_harness::TestDatabase::create(1).await;
+    let (fresh_migration, fresh_task) = fresh.connect_migration().await;
+    install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
+        .await
+        .unwrap();
+    let fresh_fingerprint =
+        managed_schema_fingerprint(&fresh_migration, &fresh.runtime_role, &catalog)
+            .await
+            .unwrap();
+    assert_eq!(upgraded_fingerprint, fresh_fingerprint);
+    fresh_task.abort();
+    fresh.cleanup().await;
     task.abort();
     upgraded.cleanup().await;
 }

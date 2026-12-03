@@ -542,6 +542,9 @@ pub struct CompiledProposalPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promotions: Vec<CompiledAttachmentPromotion>,
     pub permissions: Vec<CompiledProposalPermission>,
+    /// Where the Proposal's subject comes from. Bound once, at the first Submit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<ProposalSubjectSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_apply_grant: Option<CompiledSystemApplyGrant>,
 }
@@ -608,7 +611,7 @@ impl CompiledProposalApplication {
         }
     }
 }
-pub use crate::contract::{ProposalOperation, ProposalOwnership};
+pub use crate::contract::{ProposalOperation, ProposalParty, ProposalSubjectSource};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledProposalRetentionMode {
@@ -632,7 +635,20 @@ pub struct CompiledProposalPermission {
     pub required_scopes: BTreeSet<String>,
     pub required_purposes: BTreeSet<String>,
     pub operations: BTreeSet<ProposalOperation>,
-    pub ownership: Option<ProposalOwnership>,
+    /// Packages built before `party` replaced `ownership` stored a caller
+    /// owned grant as `"ownership": "caller"` and any other as `null`. They
+    /// still load as predecessors, with the same meaning.
+    #[serde(
+        default,
+        alias = "ownership",
+        deserialize_with = "compiled_party",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub party: Option<ProposalParty>,
+    /// The grant's Submit may name someone other than the submitter as the
+    /// Proposal's subject.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub submits_for_anyone: bool,
     pub targets: Vec<CompiledProposalTargetPermission>,
     pub readable_context_fields: BTreeSet<String>,
     #[serde(default)]
@@ -642,12 +658,27 @@ pub struct CompiledProposalPermission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_inputs: Option<BTreeSet<String>>,
 }
+fn compiled_party<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ProposalParty>, D::Error> {
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None => Ok(None),
+        Some("owner" | "caller") => Ok(Some(ProposalParty::Owner)),
+        Some("subject") => Ok(Some(ProposalParty::Subject)),
+        Some(other) => Err(serde::de::Error::unknown_variant(
+            other,
+            &["owner", "subject"],
+        )),
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalTargetPermission {
     #[serde(rename = "recordType")]
     pub entity_id: String,
     pub row_boundaries: Vec<RowBoundarySource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub membership_boundaries: Vec<CompiledMembershipBoundary>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -889,6 +920,8 @@ pub struct CompiledActionTargetPermission {
     /// The effect or input that identifies this action target use.
     pub source: CompiledActionTargetUseSource,
     pub row_boundaries: Vec<RowBoundarySource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub membership_boundaries: Vec<CompiledMembershipBoundary>,
 }
 
 impl CompiledActionPermission {
@@ -1099,6 +1132,8 @@ pub struct CompiledEntity {
     pub classification: Classification,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_requirements: Option<crate::contract::AccessRequirementsSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<crate::contract::MembershipDeclarationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_log: Option<AccessLogSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

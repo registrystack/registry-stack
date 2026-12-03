@@ -7,6 +7,9 @@ mod action;
 pub(crate) use action::erase_expired_action_evidence;
 pub(crate) use action::validate_action_attachments;
 pub(crate) use action::{HookChangeApplication, HookChangeOutcome};
+mod membership;
+pub(crate) use membership::probe_action_memberships;
+use membership::RecordMembership;
 mod proposal;
 pub(crate) use proposal::{
     link_readable, proposal_http_method, proposal_operation_name, CheckedProposalTaskAuthority,
@@ -90,7 +93,7 @@ use crate::outbox::{
 };
 use crate::postgres::external_refresh_queue::{capture_local_records, LocalRecordCapture};
 use crate::postgres::{
-    begin_action_transaction, begin_record_transaction, begin_timer_action_transaction,
+    begin_action_transaction, begin_record_transaction_for_write, begin_timer_action_transaction,
     ActionClaimContext, ClaimContext, ExpectedRegistryIdentity, ImmediateActionLinkBinding,
     ImmediateActionLinkContext, ImmediateActionTargetBinding, ImmediateActionTargetContext,
     RegistryLockKey, RowBoundaryContext, SqlIdentifier,
@@ -1022,7 +1025,18 @@ impl MutationTransaction {
             return Err(error);
         }
         let _attempt = self.begin_boundary_audit(&request).await?;
-        let result = self.execute_after_attempt(client, &request, fault).await;
+        let mut retries = 0;
+        let result = loop {
+            let result = self.execute_after_attempt(client, &request, fault).await;
+            if matches!(result, Err(MutationError::MembershipKeyDrift))
+                && retries < 2
+                && !fault.is_enabled()
+            {
+                retries += 1;
+                continue;
+            }
+            break result;
+        };
         if failure_is_refusal(&result) && !fault.is_enabled() {
             self.record_boundary_audit(&request, PreIoAuditKind::Refusal)
                 .await?;
@@ -1030,9 +1044,9 @@ impl MutationTransaction {
         // The retry distinction belongs to request actions. Ordinary mutations
         // retain their existing public failure for aborted SQL transactions.
         result.map_err(|error| match error {
-            MutationError::RetryableConflict | MutationError::CommitUnresolved => {
-                MutationError::Unavailable
-            }
+            MutationError::MembershipKeyDrift
+            | MutationError::RetryableConflict
+            | MutationError::CommitUnresolved => MutationError::Unavailable,
             other => other,
         })
     }
@@ -1081,17 +1095,28 @@ impl MutationTransaction {
             return Err(error);
         }
         let _attempt = self.begin_batch_boundary_audit(&request).await?;
-        let result = self
-            .execute_batch_after_attempt(client, &request, fault)
-            .await;
+        let mut retries = 0;
+        let result = loop {
+            let result = self
+                .execute_batch_after_attempt(client, &request, fault)
+                .await;
+            if matches!(result, Err(MutationError::MembershipKeyDrift))
+                && retries < 2
+                && !fault.is_enabled()
+            {
+                retries += 1;
+                continue;
+            }
+            break result;
+        };
         if failure_is_refusal(&result) && !fault.is_enabled() {
             self.record_batch_boundary_audit(&request, PreIoAuditKind::Refusal)
                 .await?;
         }
         result.map_err(|error| match error {
-            MutationError::RetryableConflict | MutationError::CommitUnresolved => {
-                MutationError::Unavailable
-            }
+            MutationError::MembershipKeyDrift
+            | MutationError::RetryableConflict
+            | MutationError::CommitUnresolved => MutationError::Unavailable,
             other => other,
         })
     }
@@ -1206,12 +1231,14 @@ impl MutationTransaction {
                 key_domain: IdempotencyKeyDomain::Caller,
             },
         )?;
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
             self.lock_timeout,
             &self.expected,
             request.claims,
+            !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty(),
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
@@ -1227,6 +1254,23 @@ impl MutationTransaction {
         if let Some(stored) = stored {
             if !matches!(&stored.metadata, StoredResultMetadata::Record { .. }) {
                 return Err(MutationError::Unavailable);
+            }
+            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty()
+            {
+                let record_ids = match request.record_id {
+                    Some(id) => {
+                        vec![Uuid::parse_str(id).map_err(|_| MutationError::InvalidRequest)?]
+                    }
+                    None => membership::replayed_record_ids(stored.response.body())?,
+                };
+                membership::recheck_replayed_membership(
+                    transaction.transaction(),
+                    &request.plan.entity,
+                    request.claims.access_profile(),
+                    &record_ids,
+                )
+                .await?;
             }
             let entry = terminal_entry(
                 self.audit.profile(),
@@ -1283,6 +1327,13 @@ impl MutationTransaction {
         if request.claims.task_grant().is_some() {
             return Err(MutationError::PreconditionFailed);
         }
+        let membership = RecordMembership::prepare(
+            transaction.transaction(),
+            &request.plan.entity,
+            request.claims.access_profile(),
+            std::iter::once((request.record_id, request.body.clone())),
+        )
+        .await?;
         fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
         let current = apply_current_row(
             transaction.transaction(),
@@ -1290,6 +1341,7 @@ impl MutationTransaction {
             self.audit.profile(),
             &self.expected.activation_id,
             self.field_encryption.as_deref(),
+            membership.as_ref(),
         )
         .await?;
         stage_record_timer_rows(
@@ -1547,12 +1599,14 @@ impl MutationTransaction {
                 },
             },
         )?;
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
             self.lock_timeout,
             &self.expected,
             request.claims,
+            !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty(),
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
@@ -1826,6 +1880,17 @@ impl MutationTransaction {
             let StoredResultMetadata::Batch { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };
+            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty()
+            {
+                membership::recheck_replayed_membership(
+                    transaction.transaction(),
+                    &request.plan.entity,
+                    request.claims.access_profile(),
+                    &membership::replayed_record_ids(stored.response.body())?,
+                )
+                .await?;
+            }
             let entry = terminal_entry(
                 self.audit.profile(),
                 TerminalAudit {
@@ -1885,7 +1950,17 @@ impl MutationTransaction {
             });
         }
 
-        prelock_batch_current_rows(transaction.transaction(), request).await?;
+        let mut membership = RecordMembership::prepare(
+            transaction.transaction(),
+            &request.plan.entity,
+            request.claims.access_profile(),
+            request.items.iter().map(|item| {
+                let (id, _, body) = item.request_parts();
+                (id, body)
+            }),
+        )
+        .await?;
+        prelock_batch_current_rows(transaction.transaction(), request, membership.as_ref()).await?;
 
         set_temporal_exclusion_constraints(
             transaction.transaction(),
@@ -1920,8 +1995,12 @@ impl MutationTransaction {
                 self.audit.profile(),
                 &self.expected.activation_id,
                 self.field_encryption.as_deref(),
+                membership.as_ref(),
             )
             .await?;
+            if let Some(membership) = &mut membership {
+                membership.record_batch_write(&current);
+            }
             let record_reference = record_reference(
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -2448,8 +2527,14 @@ pub enum MutationError {
     /// stale-condition failures, which remain generic precondition refusals.
     #[error("the resulting record is outside the selected access profile's row boundary")]
     WriteOutsideBoundary,
+    #[error("the resulting record is outside the selected access profile's row boundary")]
+    MembershipWriteOutsideBoundary,
     #[error("mutation precondition failed")]
     PreconditionFailed,
+    #[error("mutation precondition failed")]
+    MembershipPreconditionFailed,
+    #[error("a target key changed before the mutation locked the target")]
+    MembershipKeyDrift,
     /// An admitted frozen application found a changed target. It keeps the
     /// ordinary precondition problem, but records Rebase as its recovery.
     #[error("mutation precondition failed")]
@@ -2475,6 +2560,14 @@ pub enum MutationError {
     /// The review authority rejected the Proposal, and a rejection is terminal.
     #[error("the review rejected this Proposal")]
     ProposalRejected,
+    /// Submit names a subject other than the submitter, and the submitting
+    /// grant does not say `submitsFor: anyone`.
+    #[error("the Proposal names someone other than the submitter as its subject")]
+    ProposalSubjectNotCaller,
+    /// A later Submit read a different subject than the one bound at the
+    /// first Submit.
+    #[error("the Proposal's subject changed since it was first submitted")]
+    ProposalSubjectChanged,
     /// A record attachment slot already holds a file. Record slots are
     /// write-once, so a second write is refused whatever its bytes are.
     #[error("the record attachment slot already holds a file")]
@@ -2560,6 +2653,8 @@ impl MutationError {
         match self {
             Self::AuthorizationRefused(check) => Some(*check),
             Self::WriteOutsideBoundary => Some(FailedCheck::RowBoundary),
+            Self::ProposalSubjectNotCaller => Some(FailedCheck::Ownership),
+            Self::MembershipWriteOutsideBoundary => Some(FailedCheck::Membership),
             Self::FieldGuardFailed { .. } | Self::ProposalGuardFailed(_) => {
                 Some(FailedCheck::ActionGuard)
             }
@@ -2567,11 +2662,14 @@ impl MutationError {
             | Self::InvalidRequestAt(_)
             | Self::InvalidTimerWindow { .. }
             | Self::PreconditionFailed
+            | Self::MembershipPreconditionFailed
+            | Self::MembershipKeyDrift
             | Self::ProposalTargetChanged
             | Self::ProposalReviewResultMismatch
             | Self::Conflict
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
+            | Self::ProposalSubjectChanged
             | Self::AttachmentSlotWriteOnce
             | Self::AttachmentTooLarge
             | Self::AttachmentLimitReached
@@ -2917,13 +3015,14 @@ pub(super) async fn capture_external_refresh_rows(
     Ok(())
 }
 
-/// Acquire every existing batch target in canonical UUID order before the
+/// Acquire every admitted existing batch target in canonical UUID order before the
 /// first row is changed. Timer staging takes its shared control lock first,
 /// so ordinary writers and workers cannot invert control, Record, and
 /// generation locks when callers submit the same targets in different order.
 async fn prelock_batch_current_rows(
     transaction: &Transaction<'_>,
     request: &BatchMutationRequest<'_>,
+    membership: Option<&RecordMembership<'_>>,
 ) -> Result<(), MutationError> {
     let mut record_ids = BTreeSet::new();
     for item in &request.items {
@@ -2934,6 +3033,11 @@ async fn prelock_batch_current_rows(
         let record_id = record_id.ok_or(MutationError::InvalidRequest)?;
         if !valid_uuid(record_id) {
             return Err(MutationError::InvalidRequest);
+        }
+        if membership
+            .is_some_and(|membership| membership.authorize_existing(Some(record_id)).is_err())
+        {
+            continue;
         }
         record_ids.insert(Uuid::parse_str(record_id).map_err(|_| MutationError::InvalidRequest)?);
     }
@@ -2964,6 +3068,7 @@ async fn apply_current_row(
     audit_profile: &AuditProfile,
     package_revision: &str,
     field_encryption: Option<&FieldEncryptionService>,
+    membership: Option<&RecordMembership<'_>>,
 ) -> Result<CurrentRow, MutationError> {
     if request
         .plan
@@ -2986,6 +3091,18 @@ async fn apply_current_row(
                 return Err(MutationError::InvalidRequest);
             };
             let mut data = data.clone();
+            if let Some(membership) = membership {
+                membership.authorize_proposed(&data)?;
+                match request.claims.authorizes_record_snapshot_before_allocation(
+                    &request.plan.entity,
+                    &data,
+                    record_uuid,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(MutationError::WriteOutsideBoundary),
+                    Err(_) => return Err(MutationError::Unavailable),
+                }
+            }
             crate::generated_identifiers::reserve_for_create(
                 transaction,
                 &request.plan.entity,
@@ -3014,6 +3131,9 @@ async fn apply_current_row(
             Ok(row)
         }
         Operation::Patch => {
+            if let Some(membership) = membership {
+                membership.authorize_existing(request.record_id)?;
+            }
             let current = load_current_row_for_update(transaction, request).await?;
             let expected = request
                 .expected_etag
@@ -3031,8 +3151,12 @@ async fn apply_current_row(
             if expected.ct_eq(current_etag.as_bytes()).unwrap_u8() != 1 {
                 return Err(MutationError::PreconditionFailed);
             }
+            if let Some(membership) = membership {
+                membership.verify_locked(&current)?;
+            }
             let before_data = current.data.clone();
-            let data = apply_patch_document(transaction, request, &current.data).await?;
+            let data =
+                apply_patch_document(transaction, request, &current.data, membership).await?;
             let mut admitted_intake = current.data.clone();
             admitted_intake.extend(data.clone());
             authorize_record_snapshot(request, &admitted_intake, current.record_uuid)?;
@@ -3050,6 +3174,9 @@ async fn apply_current_row(
             Ok(row)
         }
         Operation::Tombstone => {
+            if let Some(membership) = membership {
+                membership.authorize_existing(request.record_id)?;
+            }
             let current = load_tombstone_row_for_update(transaction, request).await?;
             let expected = request
                 .expected_etag
@@ -3066,6 +3193,9 @@ async fn apply_current_row(
             )?;
             if expected.ct_eq(current_etag.as_bytes()).unwrap_u8() != 1 {
                 return Err(MutationError::PreconditionFailed);
+            }
+            if let Some(membership) = membership {
+                membership.verify_locked(&current)?;
             }
             match crate::disclosure::plan(&request.plan.entity, request.claims.access_profile())
                 .refuses_tombstone(&current.data)
@@ -3136,13 +3266,13 @@ async fn apply_patch_row(
 ) -> Result<CurrentRow, MutationError> {
     let record_id = request.record_id.ok_or(MutationError::InvalidRequest)?;
     let profile = selected_profile(request)?;
+    let disclosure = crate::disclosure::plan(&request.plan.entity, request.claims.access_profile());
+    check_update_disclosure(&disclosure, before, &data)?;
     update_current_row(
         transaction,
         &request.plan.entity,
-        request.claims.access_profile(),
         record_id,
         expected_revision,
-        before,
         data,
         field_encryption,
         Some(ConstraintDisclosure::DeclaredFields {
@@ -3188,21 +3318,12 @@ pub(super) async fn write_plan_row(
         )
         .await?;
     }
-    // A state a `record` condition withholds from the writer is outside its
-    // boundary, as for a Patch or a Create, before the restrictive row policy
-    // can refuse it. A state that cannot be evaluated counts as withheld.
-    let mut after = before.cloned().unwrap_or_default();
-    after.extend(
-        fields
-            .iter()
-            .map(|(field, value)| (field.clone(), value.clone())),
-    );
-    if crate::disclosure::plan(entity, writer)
-        .withholds_record(&after)
-        .unwrap_or(true)
-    {
+    let disclosure = crate::disclosure::plan(entity, writer);
+    let PlanWriteDisclosure::RecordVisible { update } =
+        plan_write_disclosure(&disclosure, before, &fields)
+    else {
         return Err(MutationError::WriteOutsideBoundary);
-    }
+    };
     let record_id = record_uuid.to_string();
     let mut current = match expected_revision {
         None => {
@@ -3225,19 +3346,15 @@ pub(super) async fn write_plan_row(
             .await?
         }
         Some(revision) => {
-            let Some(before) = before else {
-                return Err(MutationError::InvalidRequest);
-            };
-            if revision < 1 {
+            if before.is_none() || revision < 1 {
                 return Err(MutationError::InvalidRequest);
             }
+            update?;
             update_current_row(
                 transaction,
                 entity,
-                writer,
                 &record_id,
                 revision,
-                before,
                 fields,
                 field_encryption,
                 origin.constraint_disclosure(),
@@ -3248,6 +3365,51 @@ pub(super) async fn write_plan_row(
     current.predecessor_revision = expected_revision;
     current.before_data = before.cloned();
     Ok(current)
+}
+
+enum PlanWriteDisclosure {
+    RecordWithheld,
+    RecordVisible { update: Result<(), MutationError> },
+}
+
+fn plan_write_disclosure(
+    disclosure: &crate::disclosure::DisclosurePlan<'_>,
+    before: Option<&Map<String, Value>>,
+    fields: &Map<String, Value>,
+) -> PlanWriteDisclosure {
+    if disclosure.is_empty() {
+        return PlanWriteDisclosure::RecordVisible { update: Ok(()) };
+    }
+    // A `record` condition withholds the resulting state before the
+    // restrictive row policy can refuse it. An unevaluable state is withheld.
+    let mut after = before.cloned().unwrap_or_default();
+    after.extend(
+        fields
+            .iter()
+            .map(|(field, value)| (field.clone(), value.clone())),
+    );
+    if disclosure.withholds_record(&after).unwrap_or(true) {
+        return PlanWriteDisclosure::RecordWithheld;
+    }
+    PlanWriteDisclosure::RecordVisible {
+        update: before.map_or(Ok(()), |before| {
+            check_update_disclosure(disclosure, before, fields)
+        }),
+    }
+}
+
+/// Refuse lifting a disclosure mark or writing a withheld field before
+/// persistence can answer with a constraint conflict.
+fn check_update_disclosure(
+    disclosure: &crate::disclosure::DisclosurePlan<'_>,
+    before: &Map<String, Value>,
+    data: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    match disclosure.refuses_write(before, data) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(MutationError::WriteOutsideBoundary),
+        Err(_) => Err(MutationError::Unavailable),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3340,27 +3502,17 @@ async fn insert_current_row(
     row_to_current(entity, &row)
 }
 
-/// Write `data` over the current row `before` as the `writer` profile. Every
-/// update of an existing record passes here, so a bound writer's attempt to
-/// lift a disclosure mark or overwrite a withheld field is refused on each
-/// path alike, before the database can answer with a constraint conflict.
+/// Persist an update after the caller has checked write disclosure.
 #[allow(clippy::too_many_arguments)]
 async fn update_current_row(
     transaction: &Transaction<'_>,
     entity: &CompiledEntity,
-    writer: &str,
     record_id: &str,
     expected_revision: i64,
-    before: &Map<String, Value>,
     data: Map<String, Value>,
     field_encryption: Option<&FieldEncryptionService>,
     constraint_disclosure: Option<ConstraintDisclosure<'_>>,
 ) -> Result<CurrentRow, MutationError> {
-    match crate::disclosure::plan(entity, writer).refuses_write(before, &data) {
-        Ok(false) => {}
-        Ok(true) => return Err(MutationError::WriteOutsideBoundary),
-        Err(_) => return Err(MutationError::Unavailable),
-    }
     let submitted_fields = entity
         .fields
         .values()
@@ -3764,6 +3916,7 @@ async fn apply_patch_document(
     transaction: &Transaction<'_>,
     request: &MutationRequest<'_>,
     current: &Map<String, Value>,
+    membership: Option<&RecordMembership<'_>>,
 ) -> Result<Map<String, Value>, MutationError> {
     let MutationBody::Patch(operations) = &request.body else {
         return Err(MutationError::InvalidRequest);
@@ -3775,6 +3928,7 @@ async fn apply_patch_document(
     let mut materialized = current.clone();
     let mut changed = Map::new();
     let mut mutated = false;
+    let mut deferred_topology = Vec::new();
     for (index, operation) in operations.iter().enumerate() {
         let at = |member| patch_location(index, member);
         match operation {
@@ -3794,10 +3948,16 @@ async fn apply_patch_document(
                 }
                 written_sql_value(&request.plan.entity, field, value)
                     .map_err(|_| at(PatchMember::Value))?;
-                validate_polygon_topology(transaction, &field.field_type, value, || {
-                    at(PatchMember::Value)
-                })
-                .await?;
+                if membership.is_some()
+                    && matches!(field.field_type, FieldTypeSource::Crs84Polygon { .. })
+                {
+                    deferred_topology.push((index, &field.field_type, value));
+                } else {
+                    validate_polygon_topology(transaction, &field.field_type, value, || {
+                        at(PatchMember::Value)
+                    })
+                    .await?;
+                }
                 materialized.insert(field_id.clone(), value.clone());
                 changed.insert(field_id, value.clone());
                 mutated = true;
@@ -3845,6 +4005,17 @@ async fn apply_patch_document(
     }
     if !mutated {
         return Err(MutationError::InvalidRequest);
+    }
+    if let Some(membership) = membership {
+        // The patch interpreter has validated the values and run the tests.
+        // Check its final key before asking PostgreSQL to check topology.
+        membership.authorize_proposed(&materialized)?;
+        for (index, field_type, value) in deferred_topology {
+            validate_polygon_topology(transaction, field_type, value, || {
+                patch_location(index, PatchMember::Value)
+            })
+            .await?;
+        }
     }
     Ok(changed)
 }

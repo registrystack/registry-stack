@@ -39,9 +39,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // live/erased shape constraints for stripped Record/Proposal attachment
 // erasure markers. The migration ledger bounds statement checksums at 4,096 entries.
 // The fingerprint also includes the Proposal additions and review ask tables
-// and their indexes, and the application-rebase blocked reason.
+// and their indexes, the application-rebase blocked reason, and the Proposal
+// subject reference column and its partial index.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:43d9c4d56b2737426e3fa5bc0b15adc3120d0c90ca4ba708b39219f541800ba8";
+    "sha256:e0aa036bd82f0274b567be71a63f573cb2dc16e19de231c65f4eed701c081688";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

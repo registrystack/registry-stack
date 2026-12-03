@@ -29,6 +29,7 @@ impl MutationTransaction {
             Some(current.common.access_profile()),
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Add),
             Some(document.proposal_id),
+            self.party_selection(document, current),
         )
         .filter(|_| permission.writable_attachments.contains(&slot.id));
         let write = match write {

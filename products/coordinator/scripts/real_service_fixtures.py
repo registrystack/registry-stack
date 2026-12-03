@@ -180,7 +180,7 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
     ]
     profiles[0]["permissions"]["proposals"] = [
         {"action": action["id"], "operations": ["get", "submit", "cancel"],
-         "ownership": "caller", "targets": targets}
+         "party": "owner", "targets": targets}
         for action in actions
     ]
     profiles[2]["permissions"]["proposals"] = [{"action": "correct-email",
