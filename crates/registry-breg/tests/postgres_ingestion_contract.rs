@@ -149,6 +149,209 @@ async fn read_run_publishes_the_profile_mismatch_response() {
     assert_eq!(example["value"]["status"], 403);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ingestion_and_selected_metadata_publish_the_same_patch_paths() {
+    let harness = ContractHarness::create(compiled_registry()).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let response = harness
+        .get_json("/openapi.json?accessProfile=operator", &claims)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let document = body_json(response).await;
+    let items = &document["paths"]["/v1/records/widgets/ingestion-runs/{run_id}/chunks"]["post"]
+        ["requestBody"]["content"]["application/json"]["schema"]["properties"]["items"]["items"]
+        ["oneOf"];
+    let patch = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["properties"]["operation"]["const"] == "patch")
+        .expect("selected operator can submit patch items");
+    let ingestion_patch = &patch["properties"]["patch"];
+    let direct = &document["paths"]["/v1/records/widgets/{record_id}"]["patch"]["requestBody"]
+        ["content"]["application/json-patch+json"]["schema"];
+    assert_eq!(direct, ingestion_patch);
+    let response = harness
+        .get_json("/v1/registry?accessProfile=operator", &claims)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let metadata = body_json(response).await;
+    let operations = metadata["operations"]
+        .as_array()
+        .expect("metadata operations");
+    let operation = |suffix: &str| {
+        let id = format!("records.widget.{suffix}");
+        operations
+            .iter()
+            .find(|operation| operation["id"] == id.as_str())
+            .expect("selected operation is visible")
+    };
+    let expected_patch = json!(["label", "payload", "quantity"]);
+    assert_eq!(
+        [
+            &operation("patch")["patchWritableFields"],
+            &operation("batch")["patchWritableFields"]
+        ],
+        [&expected_patch, &expected_patch],
+    );
+    let expected_create = json!(["jurisdiction", "label", "payload", "quantity"]);
+    for suffix in ["create", "batch"] {
+        assert_eq!(operation(suffix)["createWritableFields"], expected_create);
+    }
+    for suffix in ["get", "create"] {
+        assert_eq!(operation(suffix)["patchWritableFields"], json!([]));
+    }
+    assert_eq!(operation("patch")["createWritableFields"], json!([]));
+    assert!(operation("patch")["readableFields"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("jurisdiction")));
+    let request = &operations
+        .iter()
+        .find(|operation| operation["id"] == "records.widget.patch")
+        .expect("selected operator can patch directly")["request"];
+    assert_eq!(&request["schema"], ingestion_patch);
+    assert_eq!(
+        request["patchOperations"],
+        json!(["add", "replace", "remove", "test"])
+    );
+    let branches = ingestion_patch["items"]["oneOf"]
+        .as_array()
+        .expect("patch operation branches");
+    for branch in branches {
+        let operation = branch["properties"]["op"]["const"].as_str().unwrap();
+        let paths = branch["properties"]["path"]["enum"].as_array().unwrap();
+        assert_eq!(
+            paths.contains(&json!("/data/jurisdiction")),
+            operation == "test",
+            "{operation}"
+        );
+    }
+    let remove = branches
+        .iter()
+        .find(|branch| branch["properties"]["op"]["const"] == "remove")
+        .expect("payload can be removed");
+    assert_eq!(
+        remove["properties"]["path"]["enum"],
+        json!(["/data/payload"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sdk_preflight_uses_effective_writes_from_live_generated_scope_metadata() {
+    use registry_breg_client::{
+        BRegBatchBuilder, BRegBatchError, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey,
+        BRegPatchRequest, BRegRecordFormat, BaseRegistryClient, BaseRegistryClientConfig,
+        StaticToken,
+    };
+
+    let harness = ContractHarness::create(compiled_registry()).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let app = harness.app.layer(axum::Extension(claims));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = BaseRegistryClient::new(
+        BaseRegistryClientConfig::new_without_peer_policy(
+            format!("http://{address}").parse().unwrap(),
+        )
+        .with_token_provider(Arc::new(StaticToken::new("test-bearer").unwrap())),
+    )
+    .unwrap();
+    let metadata = client
+        .registry_contract(Some("operator"))
+        .await
+        .unwrap()
+        .value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.widget.create", "operator")
+        .unwrap()
+    else {
+        panic!("direct Create is selected");
+    };
+    let BRegDirectWrite::Patch(patch) = metadata
+        .select_direct_write("records.widget.patch", "operator")
+        .unwrap()
+    else {
+        panic!("direct Patch is selected");
+    };
+    let batch = metadata.select_batch("widget", "operator").unwrap();
+    let created = client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(serde_json::Map::from_iter([
+                ("jurisdiction".to_owned(), json!("zone-a")),
+                ("label".to_owned(), json!("metadata-scope")),
+                ("quantity".to_owned(), json!(1)),
+            ]))
+            .unwrap(),
+            &BRegIdempotencyKey::parse("metadata-scope-create").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    let id = created.value.data.record_id.parse().unwrap();
+    let etag = created
+        .metadata
+        .etag()
+        .expect("Create supplies its strong ETag");
+
+    let write = BRegPatchRequest::builder()
+        .replace("jurisdiction", json!("zone-a"))
+        .unwrap()
+        .build()
+        .unwrap();
+    let batch_error = BRegBatchBuilder::new(&batch).patch(id, etag, &write).err();
+    let direct_error = client
+        .patch_record(
+            &patch,
+            id,
+            etag,
+            &write,
+            &BRegIdempotencyKey::parse("metadata-scope-immutable").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            matches!(batch_error, Some(BRegBatchError::ItemContractMismatch)),
+            direct_error.kind(),
+            direct_error.status()
+        ),
+        (true, "invalid-request", None),
+        "both preflights refuse the write before HTTP",
+    );
+
+    let test_and_write = BRegPatchRequest::builder()
+        .test("jurisdiction", json!("zone-a"))
+        .unwrap()
+        .replace("label", json!("metadata-scope-updated"))
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(BRegBatchBuilder::new(&batch)
+        .patch(id, etag, &test_and_write)
+        .is_ok());
+    let updated = client
+        .patch_record(
+            &patch,
+            id,
+            etag,
+            &test_and_write,
+            &BRegIdempotencyKey::parse("metadata-scope-test-and-write").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.value.data.domain_data["jurisdiction"], "zone-a");
+    assert_eq!(
+        updated.value.data.domain_data["label"],
+        "metadata-scope-updated"
+    );
+    server.abort();
+}
+
 /// The run creation document publishes the count range the service enforces.
 /// The run store admits only a positive announced source size, so a schema
 /// that admitted zero would advertise a request the service always answers
@@ -550,6 +753,11 @@ fn fixture_registry(batch_maximum_bytes: u32) -> Arc<registry_breg::CompiledRegi
                  "required": true, "classification": "public"},
                 {"id": "quantity", "type": "int64", "required": true,
                  "classification": "public"},
+                {"id": "registration-code", "type": "string", "maximumLength": 24,
+                 "classification": "public", "generate": {
+                     "type": "sequence", "prefix": "REG-", "minimumDigits": 6,
+                     "scope": ["jurisdiction"]
+                 }},
                 {"id": "payload", "type": "text", "maximumLength": 3_000_000,
                  "required": false, "classification": "public"}
             ]

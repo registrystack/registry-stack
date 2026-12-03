@@ -308,11 +308,23 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
         .await
         .unwrap();
 
-    let as_of = BRegAsOfListRequest::new("2026-09-10T00:00:00Z").unwrap();
-    client
+    let as_of = BRegAsOfListRequest::new("2026-09-10T00:00:00Z")
+        .unwrap()
+        .options(
+            BRegRecordOptions::default()
+                .access_profile("reader")
+                .unwrap(),
+        );
+    let first_as_of = client
         .list_records_as_of("companies", &as_of)
         .await
         .unwrap();
+    let continuation = first_as_of
+        .value
+        .continuation
+        .as_ref()
+        .expect("next as-of page");
+    client.continue_as_of_list(continuation).await.unwrap();
     let relationship = BRegRelationshipListRequest::default().limit(1).unwrap();
     client
         .list_relationship_records("companies", RECORD_ID, "related", &relationship)
@@ -343,9 +355,11 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
     assert!(captured.iter().any(|value| value == "application/geo+json /prefix/v1/records/companies?accessProfile=map&limit=1&bbox=100.1%2C13.1%2C100.2%2C13.2"));
     assert!(captured.iter().any(|value| value
         == "application/geo+json /prefix/v1/records/companies?accessProfile=map&cursor=geo-next"));
+    assert!(captured.iter().any(|value| value
+        .ends_with("/companies:as-of?accessProfile=reader&asOf=2026-09-10T00%3A00%3A00Z")));
     assert!(captured
         .iter()
-        .any(|value| value.contains("/companies:as-of?asOf=2026-09-10T00%3A00%3A00Z")));
+        .any(|value| value.ends_with("/companies:as-of?accessProfile=reader&cursor=next")));
     assert!(captured
         .iter()
         .any(|value| value.contains(&format!("/companies/{RECORD_ID}/related?limit=1"))));

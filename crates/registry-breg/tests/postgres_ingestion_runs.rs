@@ -2288,6 +2288,10 @@ async fn chunk_receipt_recovery_correlates_a_request_and_a_response_entry() {
         )
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
+    let submitted = body_json(committed).await;
+    assert_eq!(submitted.as_object().unwrap().len(), 2);
+    assert_eq!(submitted["run"]["runId"], run_id);
+    assert_eq!(submitted["receipt"]["chunkIndex"], 0);
     let before_recovery = harness.database.audit_entries().len();
 
     let recovered = harness
@@ -2297,6 +2301,13 @@ async fn chunk_receipt_recovery_correlates_a_request_and_a_response_entry() {
         )
         .await;
     assert_eq!(recovered.status(), StatusCode::OK);
+
+    let recovered = body_json(recovered).await;
+    assert_eq!(recovered["chunkIndex"], 0);
+    assert_eq!(recovered["batch"], submitted["receipt"]["batch"]);
+    assert!(recovered["batch"].is_object());
+    assert!(recovered.get("receipt").is_none());
+    assert!(recovered.get("run").is_none());
 
     let entries = harness.database.audit_entries();
     let ingestion_entries = entries[before_recovery..]
@@ -5049,7 +5060,8 @@ async fn ingestion_list_query_refusals_follow_authority() {
         ("limit=0", "limit"),
         ("cursor=not-a-uuid", "cursor"),
         ("status=unknown", "status"),
-        ("after=00000000-0000-4000-8000-000000000001", "after"),
+        ("after=00000000-0000-4000-8000-000000000001", "query"),
+        ("limit=1&%61fter=%FF", "query"),
     ] {
         let response = harness
             .get_json(

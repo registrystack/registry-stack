@@ -167,6 +167,66 @@ fn generated_identifiers_are_read_only_in_generated_contracts() {
 }
 
 #[test]
+fn patch_inventories_preserve_generated_scope_as_test_only_and_isolate_batch_create() {
+    let mut project = project_value();
+    let record = &mut project["recordTypes"]["record"];
+    record["batch"] = json!({"maximumItems": 7, "maximumBytes": 8192});
+    record["fields"].as_array_mut().unwrap().push(json!({
+        "id": "patch-note", "type": "string", "maximumLength": 32,
+        "classification": "internal"
+    }));
+    let editor = &mut project["accessProfiles"]["editor"];
+    editor["permissions"]["records"][0]["operations"] = json!(["create", "get", "batch"]);
+    let mut patcher = editor.clone();
+    let grant = &mut patcher["permissions"]["records"][0];
+    grant["operations"] = json!(["patch", "batch"]);
+    grant["writableFields"] = json!(["jurisdiction", "patch-note"]);
+    grant["readableFields"] = json!(["jurisdiction", "patch-note"]);
+    project["accessProfiles"]["patcher"] = patcher;
+
+    let compiled = compile(&project).expect("separate Batch grants compile");
+    let document = parse_json_strict(
+        &compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+    )
+    .expect("generated OpenAPI parses");
+    let direct = &document["paths"]["/v1/records/records/{record_id}"]["patch"]["requestBody"]
+        ["content"]["application/json-patch+json"]["schema"];
+    let batch = &document["paths"]["/v1/records/records:batch"]["post"]["requestBody"]["content"]
+        ["application/json"]["schema"]["properties"]["items"];
+    assert_eq!(batch["maxItems"], 7);
+    let branches = batch["items"]["oneOf"].as_array().unwrap();
+    let patch = branches
+        .iter()
+        .find(|item| item["properties"]["operation"]["const"] == "patch")
+        .unwrap();
+    assert_eq!(&patch["properties"]["patch"], direct);
+    let create = branches
+        .iter()
+        .find(|item| item["properties"]["operation"]["const"] == "create")
+        .unwrap();
+    let schema_ref = create["properties"]["data"]["$ref"].as_str().unwrap();
+    let input = document
+        .pointer(schema_ref.strip_prefix('#').unwrap())
+        .unwrap();
+    assert!(input["properties"].get("patchNote").is_none());
+    assert_eq!(input["required"], json!(["jurisdiction"]));
+    let paths = direct["items"]["oneOf"].as_array().unwrap();
+    for branch in paths {
+        let operation = branch["properties"]["op"]["const"].as_str().unwrap();
+        let paths = &branch["properties"]["path"]["enum"];
+        if operation == "test" {
+            assert_eq!(paths, &json!(["/data/jurisdiction", "/data/patchNote"]));
+        } else {
+            assert_eq!(paths, &json!(["/data/patchNote"]));
+        }
+    }
+}
+
+#[test]
 fn generated_identifier_semantics_are_strictly_validated() {
     let cases = [
         (
