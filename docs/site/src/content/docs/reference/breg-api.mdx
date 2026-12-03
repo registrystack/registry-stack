@@ -1038,7 +1038,7 @@ counted on the metrics listener rather than journaled; see
 | Create body | `/data` for a missing `data` member or a field you may not write, known or not; `/data/<apiName>` for a missing required field or a wrong value of a field you may write. |
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
-| Ingestion body | A fixed request member such as `/prefixDigest` after admission. Chunk item faults use the same locations under `/items/<n>` as Batch. |
+| Ingestion body | A fixed request member such as `/prefixDigest` after admission, the chunk item position `/items/<n>` for a malformed item, or the location of an admitted item field such as `/items/0/data/quantity`. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
 | Query | A recognised parameter such as `$filter` or `limit`, or the fixed location `query` for the whole query. |
 
@@ -1049,7 +1049,7 @@ An oversized or non-JSON body can carry no `fieldPath`.
 
 {/* Evidence: crates/registry-breg/src/problem_location.rs, IngestionMember and RequestLocation::batch_item;
     crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), parse_chunk_body(), batch_refusal_problem();
-    crates/registry-breg/tests/postgres_ingestion_runs.rs, submit_reports_the_location_of_an_invalid_prefix_digest. */}
+    crates/registry-breg/tests/postgres_ingestion_runs.rs, submit_reports_the_location_of_an_invalid_prefix_digest and submit_reports_safe_locations_for_invalid_items. */}
 
 The following retired paging spellings return `400 query.invalid` at `fieldPath: "query"` after
 the route's admission checks:

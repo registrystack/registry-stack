@@ -766,12 +766,12 @@ fn ingestion_response(status: StatusCode, body: Value) -> Response {
 }
 
 /// Map the closed ingestion service vocabulary onto the registered problems.
-/// Every mapping is the catalogue's own code, status, and published sentence;
-/// nothing request-derived travels in a problem.
+/// Typed locations identify fixed members or fields admitted by the request grant.
 fn ingestion_problem(error: IngestionServiceError) -> Response {
     match error {
         IngestionServiceError::RequestInvalid
         | IngestionServiceError::InvalidTimerWindow { .. } => invalid_request(),
+        IngestionServiceError::RequestInvalidAt(location) => invalid_request_at(&location),
         IngestionServiceError::PreconditionFailed => precondition_failed(),
         IngestionServiceError::NotFound => concealed(FailedCheck::Visibility),
         IngestionServiceError::ProfileMismatch => refusal_problem(
