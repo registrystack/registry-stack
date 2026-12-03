@@ -227,7 +227,7 @@ states what each check accepts.
 When a `provision` tool cannot read a database member's secret or public document, it reports
 one of these `platform.provision.*` codes at the member's pointer: `/database/runtimeUrlRef`,
 `/database/migrationUrlRef` or `/database/caBundleRef`, or under `/store` for
-`adapterctl job-provision`. A refusal to set up the secret providers carries the same code at
+`adapterctl job provision`. A refusal to set up the secret providers carries the same code at
 `/secretProviders`, except in `bregctl`, which reports it as a refused runtime file. Every provision
 tool uses the same code for the same member refusal. The message names
 the member and the reason, never a reference or a value, and `suggestedAction` names the fix once.
