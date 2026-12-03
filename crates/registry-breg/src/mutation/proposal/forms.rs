@@ -53,15 +53,12 @@ pub(super) async fn insert(
             FailedCheck::AccessProfile,
         ));
     }
-    for key in entry.values.keys() {
-        if !form.inputs.iter().any(|input| &input.api_name == key) {
-            let path = if crate::logical_names::valid_api_name(key) {
-                RequestLocation::action_input(key)
-            } else {
-                return Err(MutationError::InvalidRequest);
-            };
-            return Err(MutationError::InvalidRequestAt(path));
-        }
+    if entry
+        .values
+        .keys()
+        .any(|key| !form.inputs.iter().any(|input| &input.api_name == key))
+    {
+        return Err(MutationError::InvalidRequestAt(RequestLocation::input()));
     }
     for input in &form.inputs {
         let valid = entry

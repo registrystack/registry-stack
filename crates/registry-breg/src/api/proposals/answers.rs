@@ -58,12 +58,21 @@ pub(in crate::api) async fn answer(
             .await
             .map_err(|_| invalid_request())?;
         let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
-        if value.get("text").is_some_and(Value::is_null) {
-            return Err(proposal_problem(MutationError::InvalidRequestAt(
-                crate::problem_location::RequestLocation::proposal_answer_text(),
-            )));
+        if value.get("text").is_some_and(|text| !text.is_string()) {
+            return Err(invalid_request_at(
+                &crate::problem_location::RequestLocation::proposal_answer_text(),
+            ));
         }
-        let answer: AnswerBody = serde_json::from_value(value).map_err(|_| invalid_request())?;
+        let answer: AnswerBody = serde_path_to_error::deserialize(value).map_err(|error| {
+            match error.path().iter().next() {
+                Some(serde_path_to_error::Segment::Map { key }) if key == "formEntries" => {
+                    invalid_request_at(
+                        &crate::problem_location::RequestLocation::proposal_answer_form_entries(),
+                    )
+                }
+                _ => invalid_request(),
+            }
+        })?;
         Ok((key, etag, answer))
     }
     .await;

@@ -3135,9 +3135,44 @@ async fn a_form_want_discloses_only_the_cited_entry_in_live_review_context() {
     }
 
     let answer_path = format!("{path}/asks/{ask}/answer");
+    let mut concealed = Vec::new();
+    for target in [id, Uuid::new_v4()] {
+        let (status, _, mut problem) = request_as(
+            &fixture,
+            caller_claims("other-applicant", registry_platform_oidc::ActorKind::Human),
+            "POST",
+            &format!("/v1/proposals/{target}/asks/{ask}/answer"),
+            Some(&etag),
+            Some("hidden-form-answer"),
+            json!({"formEntries":"malformed-canary"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+        assert_eq!(problem["code"], "resource.not-found", "{problem}");
+        problem.as_object_mut().unwrap().remove("traceId");
+        concealed.push(problem);
+    }
+    assert_eq!(concealed[0], concealed[1]);
+    for text in [json!(null), json!(false), json!(1), json!([]), json!({})] {
+        let (status, _, problem) = request(
+            &fixture,
+            "POST",
+            &answer_path,
+            Some(&etag),
+            Some("answer-malformed-text"),
+            json!({"text":text,"formEntries":[entries[2]]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], "/text", "{problem}");
+    }
     for (key, cited) in [
         ("missing-form", json!([])),
         ("answer-wrong-form", json!([entries[0]])),
+        ("answer-form-wrong-type", json!("malformed-canary")),
+        ("answer-form-wrong-id-type", json!([false])),
+        ("answer-form-malformed-id", json!(["malformed-canary"])),
     ] {
         let (status, _, problem) = request(
             &fixture,
