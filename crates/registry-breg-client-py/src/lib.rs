@@ -3676,6 +3676,9 @@ impl BaseRegistryClient {
         complete_value(py, &value.value, &value.metadata)
     }
 
+    /// Return the snapshot and ordered results in the complete outcome's value.
+    /// Each result has an operation, a record (recordId, revisionId as a decimal
+    /// string, and domainData), and a sibling etag.
     #[pyo3(signature = (binding, items, idempotency_key, *, change_context=None, access_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn batch_records<'py>(
@@ -3791,7 +3794,8 @@ impl BaseRegistryClient {
 
     /// Submit one bounded chunk of an open ingestion run under the run's
     /// access profile. A resubmitted chunk replays its retained receipt
-    /// instead of executing twice.
+    /// instead of executing twice. The outcome's value contains both run and
+    /// receipt, with batch results in receipt.batch.results.
     #[pyo3(signature = (record_route, run_id, chunk, profile_id, *, access_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn submit_ingestion_chunk<'py>(
@@ -3848,7 +3852,8 @@ impl BaseRegistryClient {
     }
 
     /// Read the retained receipt of one committed chunk under the run's
-    /// access profile. An erased receipt answers with the
+    /// access profile. The outcome's value is the receipt itself, with batch
+    /// results in batch.results. An erased receipt answers with the
     /// `ingestion.receipt-erased` problem instead.
     #[pyo3(signature = (record_route, run_id, chunk_index, profile_id, *, access_reason=None))]
     #[allow(clippy::too_many_arguments)]

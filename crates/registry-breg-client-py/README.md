@@ -111,7 +111,7 @@ tombstone = contract.select_tombstone("company", profile)
 client.tombstone_record(tombstone, record_id, etag, "remove-company-1")
 
 batch = contract.select_batch("company", profile)
-client.batch_records(
+outcome = client.batch_records(
     batch,
     [{"operation": "create", "data": {"legalName": "Batch Ltd"}}],
     "company-batch-1",
@@ -121,7 +121,19 @@ client.batch_records(
         "source_references": ["register-42"],
     },
 )
+result = outcome["value"]["results"][0]
+record_id = result["record"]["recordId"]
+revision_id = result["record"]["revisionId"]
+domain_data = result["record"]["domainData"]
+etag = result["etag"]
 ```
+
+Each result includes its `operation`. The revision identifier is a decimal
+string so callers can retain its exact value. Ingestion uses the same batch
+result shape. For `submit_ingestion_chunk`, the complete outcome's `value`
+contains `run` and `receipt`. For `ingestion_chunk_receipt`, `value` is the
+receipt itself. In both cases the receipt holds its results in
+`receipt["batch"]["results"]`.
 
 All action inputs, conditions, batch fields, item counts, correction context,
 and byte limits are validated by the Rust client before network I/O.
