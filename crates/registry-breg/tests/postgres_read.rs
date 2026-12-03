@@ -793,6 +793,33 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
     assert!(current["items"][0]["domainData"].get("valid-to").is_none());
     assert!(!current.to_string().contains(TEMPORAL_OTHER_BOUNDARY_RECORD));
 
+    let metadata = send(
+        &app,
+        "/v1/registry?accessProfile=operator",
+        Some(read_claims(["zone-a"])),
+    )
+    .await;
+    assert_eq!(metadata.status(), StatusCode::OK);
+    let metadata = body_json(metadata).await;
+    let operation = metadata["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["path"] == "/v1/records/assignments:as-of")
+        .expect("admitted as-of operation appears in metadata");
+    assert_eq!(operation["query"]["temporal"]["required"], false);
+    assert_eq!(operation["query"]["temporal"]["requiredOnFirstPage"], true);
+    assert_eq!(operation["query"]["pagination"]["parameter"], "cursor");
+    assert_eq!(operation["query"]["pagination"]["exclusive"], true);
+
+    let missing = send(
+        &app,
+        "/v1/records/assignments:as-of?accessProfile=operator",
+        Some(read_claims(["zone-a"])),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+
     let as_of_route = "/v1/records/assignments:as-of";
     let at = "2020-05-31T23:59:59Z";
     let claims = Some(read_claims(["zone-a", "zone-b"]));

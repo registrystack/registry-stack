@@ -2323,11 +2323,14 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
               "kind":"BRegProject",
               "project":{{"id":"batch-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable"{batch},
-                "fields":[{{"id":"label","type":"string","maximumLength":32,"required":true,"classification":"internal"}}]
+                "fields":[
+                  {{"id":"label","type":"string","maximumLength":32,"required":true,"classification":"internal"}},
+                  {{"id":"read-only","type":"string","maximumLength":32,"classification":"internal"}}
+                ]
               }}}},
               "accessProfiles":{{"writer":{{"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{{"records":[{{
                   "rowBoundaries": "unrestricted", "recordType":"record","operations":{operations},
-                  "readableFields":["label"],"writableFields":["label"]
+                  "readableFields":["label","read-only"],"writableFields":["label"]
                 }}]}}
               }}}}
             }}"#
@@ -2465,6 +2468,30 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
     assert!(patch_item_schema["properties"]
         .get("recordIdentifier")
         .is_none());
+    let batch_patch = &patch_item_schema["properties"]["patch"];
+    let direct_patch = &openapi["paths"]["/v1/records/records/{record_id}"]["patch"]["requestBody"]
+        ["content"]["application/json-patch+json"]["schema"];
+    assert_eq!(batch_patch, direct_patch);
+    let branches = batch_patch["items"]["oneOf"]
+        .as_array()
+        .expect("patch branches");
+    let paths = branches
+        .iter()
+        .map(|branch| {
+            (
+                branch["properties"]["op"]["const"].as_str().unwrap(),
+                branch["properties"]["path"]["enum"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            ("add", json!(["/data/label"])),
+            ("replace", json!(["/data/label"])),
+            ("test", json!(["/data/label", "/data/readOnly"])),
+        ]
+    );
     let batch_response_schema =
         &batch_operation["responses"]["200"]["content"]["application/json"]["schema"];
     assert!(batch_response_schema["required"]
@@ -6861,9 +6888,23 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "traceparent"
         ]
     );
-    assert!(patch["requestBody"]["content"]
-        .get("application/json-patch+json")
-        .is_some());
+    let schema = &patch["requestBody"]["content"]["application/json-patch+json"]["schema"];
+    let branches = schema["items"]["oneOf"]
+        .as_array()
+        .expect("patch operation branches");
+    assert!(branches
+        .iter()
+        .any(|branch| branch["properties"]["op"]["const"] == "replace"));
+    for branch in branches {
+        let paths = branch["properties"]["path"]["enum"]
+            .as_array()
+            .expect("bounded paths");
+        assert!(!paths.is_empty());
+        assert!(paths
+            .iter()
+            .all(|path| path.as_str().unwrap().starts_with("/data/")));
+    }
+    assert_eq!(schema["not"]["items"]["properties"]["op"]["const"], "test");
     assert!(patch["responses"]["428"]["headers"]
         .get("traceparent")
         .is_some());
@@ -7708,8 +7749,11 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
         .iter()
         .find(|parameter| parameter["name"] == "asOf")
         .expect("asOf parameter is rendered");
-    assert_eq!(as_of["required"], true);
+    assert_eq!(as_of["required"], false);
     assert_eq!(as_of["schema"], json!({"type": "string", "format": "date"}));
+    let as_of_description = as_of["description"].as_str().expect("asOf query guidance");
+    assert!(as_of_description.contains("Required on the first page"));
+    assert!(as_of_description.contains("only cursor and the applicable access profile"));
     let page_size = as_of_parameters
         .iter()
         .find(|parameter| parameter["name"] == "limit")
