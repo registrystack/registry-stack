@@ -3565,9 +3565,19 @@ mod query_field_paths {
 
     #[test]
     fn query_problems_admit_only_current_paging_locations() {
-        for path in ["limit", "cursor", "query", "status", "inputDigest", "$select"] {
+        for path in [
+            "limit",
+            "cursor",
+            "query",
+            "status",
+            "inputDigest",
+            "$select",
+        ] {
             let category = breg_problem_path(path).unwrap_or_else(|| panic!("{path}"));
-            assert!(matches!(category, BRegProblemPath::QueryParameter), "{path}");
+            assert!(
+                matches!(category, BRegProblemPath::QueryParameter),
+                "{path}"
+            );
             assert!(category.permits(BRegProblemCode::QueryInvalid), "{path}");
             assert!(!category.permits(BRegProblemCode::RequestInvalid), "{path}");
         }
