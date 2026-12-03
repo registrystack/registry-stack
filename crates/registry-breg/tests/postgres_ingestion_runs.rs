@@ -59,7 +59,8 @@ const PACKAGE_REVISION: &str = "package-ingestion-1";
 
 /// The SDK accepts the runtime's creation checkpoint only when it echoes the
 /// whole announcement, then accepts the terminal checkpoint only when its
-/// committed totals and prefix digest close that announcement exactly.
+/// committed totals and prefix digest close that announcement exactly. The
+/// receipt GET returns the same committed Batch through the public SDK.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_validates_real_run_creation_and_completion_checkpoints() {
     let harness = IngestionHarness::create().await;
@@ -131,9 +132,10 @@ async fn client_validates_real_run_creation_and_completion_checkpoints() {
             .await
             .expect("the SDK accepts the runtime's next exact checkpoint")
             .value;
-        completed = Some(submission.run().clone());
+        completed = Some(submission);
     }
-    let completed = completed.expect("the plan carries a terminal chunk");
+    let submitted = completed.expect("the plan carries a terminal chunk");
+    let completed = submitted.run();
     assert_eq!(completed.status(), BRegIngestionRunStatus::Complete);
     assert!(completed.complete());
     assert_eq!(completed.next_chunk_index(), completed.chunk_count());
@@ -142,6 +144,20 @@ async fn client_validates_real_run_creation_and_completion_checkpoints() {
         completed.committed_prefix_digest(),
         completed.input_digest()
     );
+
+    let receipt = submitted.receipt();
+    let fetched = http
+        .client
+        .ingestion_chunk_receipt("widgets", run_id, receipt.chunk_index(), "operator")
+        .await
+        .expect("the SDK decodes the runtime's bare receipt GET")
+        .value;
+    assert_eq!(fetched.chunk_index(), receipt.chunk_index());
+    assert_eq!(fetched.digest(), receipt.digest());
+    assert_eq!(fetched.batch(), receipt.batch());
+    let batch = serde_json::to_value(fetched.batch()).expect("serialize the decoded Batch");
+    assert_eq!(batch["results"][0]["record"]["revisionId"], "1");
+    assert!(batch["results"][0]["record"]["domainData"].is_object());
 
     drop(http);
     harness.database.cleanup().await;
