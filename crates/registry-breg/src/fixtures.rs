@@ -62,6 +62,7 @@ use crate::postgres::{
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
     PreparedSchemaTestCatalogVerifier, PreparedSchemaTestDatabase, RuntimePool,
 };
+use crate::problem::ProblemCode;
 use crate::runtime_config::{RuntimeConfig, RuntimeConfigError};
 #[cfg(feature = "postgres-test")]
 use crate::startup::PreparedServer;
@@ -5473,6 +5474,12 @@ fn problem_contract(
     status: u16,
     code: Option<&str>,
 ) -> Option<(&'static str, &'static [&'static str])> {
+    const WRITE_OUTSIDE_BOUNDARY: ProblemCode = ProblemCode::WriteOutsideBoundary;
+    const WRITE_OUTSIDE_BOUNDARY_RESPONSE: (u16, &str) = (
+        WRITE_OUTSIDE_BOUNDARY.status(),
+        WRITE_OUTSIDE_BOUNDARY.code(),
+    );
+
     match (status, code?) {
         (400, "query.invalid") => Some(("Bad Request", &["The query request is invalid."])),
         (400, "request.invalid") => Some(("Bad Request", &["The request is invalid."])),
@@ -5483,6 +5490,10 @@ fn problem_contract(
         (403, "profile.not-authorized") => Some((
             "Forbidden",
             &["No access profile admits this caller for this request."],
+        )),
+        WRITE_OUTSIDE_BOUNDARY_RESPONSE => Some((
+            WRITE_OUTSIDE_BOUNDARY.title(),
+            &[WRITE_OUTSIDE_BOUNDARY.description()],
         )),
         (503, "action.evidence-failed") => Some((
             "Service Unavailable",
@@ -8842,6 +8853,14 @@ journeys:
             let (_, details) = problem_contract(status, Some(code)).expect("registered problem");
             assert_eq!(details.len(), 1, "{code} carries exactly one detail");
         }
+        assert_eq!(
+            problem_contract(403, Some("write.outside-boundary")),
+            Some((
+                "Forbidden",
+                &["The write falls outside what the selected access profile may write: its row boundary or a disclosure condition."][..],
+            )),
+        );
+        assert!(problem_contract(412, Some("write.outside-boundary")).is_none());
         assert!(problem_contract(400, Some("request.plan_refused")).is_none());
         assert!(problem_contract(503, Some("request.plan_refused")).is_none());
     }
