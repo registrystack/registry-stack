@@ -209,8 +209,9 @@ and close it for the other.
 Text that does not display as written is refused: control characters other than a line break or
 tab, characters that reorder text, zero-width and tag characters.
 A client must show message text as text, never as markup.
-A write or a mark-read advances the Proposal revision, and a write records its receipt in the same
-transaction.
+A message write advances the Proposal revision and records its receipt in the same transaction.
+Mark Read advances the Proposal revision only when it moves the read marker on an open Proposal
+(`draft` or `submitted`).
 A receipt containing a thread requires the current message grant and the held items must still
 match the visible thread. An authorized replay returns the original response and conditions.
 That revision never fences automatic application: the worker's Apply is fenced by its claimed lease,
@@ -222,7 +223,7 @@ later rounds that could replay that text.
 
 {/* Evidence: crates/registry-breg/tests/postgres_proposal_messages.rs;
     crates/registry-breg/tests/proposal_messages_compiler.rs;
-    crates/registry-breg/src/mutation/proposal/messages.rs;
+    crates/registry-breg/src/mutation/proposal/messages.rs, record_messages_read();
     crates/registry-breg/src/proposal_retention.rs;
     crates/registry-casework-breg/tests/context_provider.rs,
     display_passes_the_live_message_thread_through_and_preflight_never_requests_it. */}
