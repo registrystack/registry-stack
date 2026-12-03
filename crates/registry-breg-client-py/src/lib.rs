@@ -525,7 +525,10 @@ fn proposal_message_result(
     let breg_client_sdk::BRegProposalMessageOutcome::Proposal(inner) = outcome else {
         return Err(to_py_err(
             py,
-            MappedError::binding("protocol", "Expected a Proposal message response"),
+            MappedError {
+                outcome_unknown: true,
+                ..MappedError::binding("protocol", "Expected a Proposal message response")
+            },
         ));
     };
     Ok(Proposal {
