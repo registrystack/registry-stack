@@ -5752,6 +5752,11 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
         if matches!(variant, Variant::MembershipDeclared) {
             link["membership"] =
                 serde_json::json!({"key":"asset","principal":"principal","active":"active"});
+            // The successor also installs a read policy on the retained table.
+            link["accessProfiles"]["auditor"] = serde_json::json!({
+                "requiredScopes":["records:audit"],"rowBoundaries":"unrestricted",
+                "principalClaim":"principal","operations":["get"],"readableFields":["asset"]
+            });
         }
         source["recordTypes"]["link"] = link;
         return serde_json::to_vec(&source).unwrap();
@@ -9580,6 +9585,16 @@ async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_re
     let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
         .await
         .unwrap();
+    let active_catalog = ExpectedManagedCatalog::compiled(&fields);
+    verify_catalog_identity_for_catalog(
+        &database.admin,
+        &active,
+        &active_catalog,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the predecessor starts with its exact managed catalog");
     let assets = quote(&fields.entities()["asset"].physical_table);
     let link = &fields.entities()["link"];
     let table = quote(&link.physical_table);
@@ -9631,6 +9646,36 @@ async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_re
         },
     );
     assert_non_ready_target(&database, &active, &successor, "failed").await;
+    let failed_activation = activation_at(&database, 2).await;
+    let failed = durable_snapshot(&database).await;
+    assert_eq!(
+        failed.0,
+        [
+            (
+                active.package_digest.clone(),
+                "initial".to_owned(),
+                "applied".to_owned()
+            ),
+            (
+                successor.package_digest().to_owned(),
+                "successor".to_owned(),
+                "failed".to_owned()
+            ),
+        ]
+    );
+    let assessment = reconcile_with_catalog(&database, &successor, &active, &active_catalog, false)
+        .await
+        .expect("read-only reconciliation assesses the pinned successor");
+    assert_eq!(
+        assessment.outcome,
+        ReconcileOutcome::Revertible,
+        "{assessment:?}"
+    );
+    assert!(assessment.active_catalog_finding.is_none());
+    assert!(assessment.target_catalog_finding.is_some());
+    assert_eq!(assessment.plan_kind, "compiled-additive");
+    assert!(!assessment.executed);
+    assert_eq!(durable_snapshot(&database).await, failed);
     database
         .admin
         .execute(
@@ -9649,6 +9694,7 @@ async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_re
     )
     .await
     .expect("repaired rows admit the exact pinned successor");
+    assert_eq!(active.activation_id, failed_activation);
     assert_ready_target(&database, &active).await;
     // The index now refuses a second live row for the same key and principal.
     let error = database

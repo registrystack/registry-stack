@@ -1832,7 +1832,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
         let engine_features = if installs_record_timer_store {
             connection
-                .install_successor_engine_features(
+                .reconcile_exact_target_catalog(
                     request.package.registry(),
                     &target,
                     MaintenanceTransition {
@@ -1878,9 +1878,23 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             .map(Activated::Applied);
     }
 
+    // On retry the compiler DDL may already be installed. Reconcile the
+    // engine-owned schema and runtime grants only if the resulting catalog
+    // matches the exact target. Otherwise the compiler DDL runs with the
+    // predecessor catalog still intact.
     if !installs_record_timer_store
         && connection
-            .reconcile_runtime_acl(request.package.registry(), request.roles.runtime)
+            .reconcile_exact_target_catalog(
+                request.package.registry(),
+                &target,
+                MaintenanceTransition {
+                    ledger: &ledger,
+                    expected_catalog: &expected_catalog,
+                    migration_role: request.roles.migration,
+                    runtime_role: request.roles.runtime,
+                },
+                request.timeouts.statement,
+            )
             .await
             .is_ok()
     {
@@ -1907,7 +1921,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
 
     let ddl_result = if current.is_some() && installs_record_timer_store && statements.is_empty() {
         connection
-            .install_successor_engine_features(
+            .reconcile_exact_target_catalog(
                 request.package.registry(),
                 &target,
                 MaintenanceTransition {
