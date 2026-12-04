@@ -2908,6 +2908,26 @@ class MirrorBuildkitWorkflowStructureTest(unittest.TestCase):
 
 
 class SupportingWorkflowStructureTest(unittest.TestCase):
+    def test_release_manifest_ci_uses_the_event_comparison_source(self) -> None:
+        _, document = workflow("ci.yml")
+        step = next(
+            item
+            for item in document["jobs"]["release-tool"]["steps"]
+            if item.get("name") == "Validate release manifest"
+        )
+        self.assertEqual(
+            step["env"]["RELEASE_MANIFEST_BASE_REF"],
+            "${{ needs.changes.outputs.archive_base_ref }}",
+        )
+        self.assertEqual(
+            step["env"]["RELEASE_MANIFEST_COMPARISON_REQUIRED"],
+            "${{ needs.changes.outputs.archive_comparison_required }}",
+        )
+        run = step["run"]
+        self.assertIn("registry-release validate-current-ci", run)
+        self.assertIn('--base-ref "${RELEASE_MANIFEST_BASE_REF}"', run)
+        self.assertNotIn("registry-release validate-current\n", run)
+
     def test_render_golden_pins_go_and_scopes_its_native_cache(self) -> None:
         _, document = workflow("render-golden.yml")
         assert_pinned_go(self, document, "golden")

@@ -576,6 +576,29 @@ fn canonical(value: &Value) -> String {
 }
 
 #[test]
+fn snapshots_refuse_the_previous_review_submission_contract() {
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/standalone-review");
+    let current = Definition::load(&project).unwrap().snapshot().unwrap();
+    assert!(Definition::from_snapshot(&current).is_ok());
+
+    let mut prior: Value = serde_json::from_str(&current).unwrap();
+    let review_submission = prior["operationIdentities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|identity| identity["id"] == "casework.submit-review-request/v1")
+        .unwrap();
+    review_submission["version"] = json!(1);
+
+    assert_eq!(
+        refused(Definition::from_snapshot(&canonical(&prior))).code,
+        "definition.abi",
+    );
+    assert!(Definition::from_snapshot(&fixture().snapshot().unwrap()).is_ok());
+}
+
+#[test]
 fn snapshots_refuse_missing_changed_extra_or_reordered_operation_contracts() {
     let original: Value = serde_json::from_str(&fixture().snapshot().unwrap()).unwrap();
     assert_eq!(original["operationIdentities"].as_array().unwrap().len(), 2);

@@ -497,7 +497,11 @@ async fn native_observers_refuse_callback_candidates_before_action_grant_lookup(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_observer_candidates_have_no_application_authority_even_under_a_forged_owner() {
     let mut source = model::source(json!([model::local_hook("candidate", json!(["started"]))]));
-    source["recordTypes"]["target"]["hooks"] = json!([{"id":"record-candidate","phase":"after","trigger":"created","projection":["name"],"principal":"clerk","handler":{"type":"rhai","script":"hooks/candidate.rhai","abi":"registry.hook-handler/v1"}}]);
+    source["accessProfiles"]["record-hook"] = json!({
+        "principalClaim": "sub",
+        "requiredScopes": "unrestricted"
+    });
+    source["recordTypes"]["target"]["hooks"] = json!([{"id":"record-candidate","phase":"after","trigger":"created","projection":["name"],"principal":"record-hook","handler":{"type":"rhai","script":"hooks/candidate.rhai","abi":"registry.hook-handler/v1"}}]);
     let registry = compile(source, &[("candidate", CANDIDATE)]);
     let (_root, destinations) = runtime(&registry, None);
     let fixture = client_http::ClientFixture::start(registry, claims()).await;
@@ -505,7 +509,7 @@ async fn native_observer_candidates_have_no_application_authority_even_under_a_f
     let native_id = "events.proposals.correct-name.candidate.webhook";
     let forged_id = "events.target.record-candidate.webhook";
     // The migrated outbox contract remains native even if an adversarial row
-    // substitutes a compiled Record owner with a proposing principal.
+    // substitutes a compiled Record owner with an authored hook principal.
     fixture.database.admin.execute("INSERT INTO registry_internal.registry_webhook_deliveries SELECT (jsonb_populate_record(NULL::registry_internal.registry_webhook_deliveries,to_jsonb(d)||jsonb_build_object('compiled_delivery_id',$2::text))).* FROM registry_internal.registry_webhook_deliveries d WHERE compiled_delivery_id=$1",&[&native_id,&forged_id]).await.unwrap();
     fixture.database.admin.execute("INSERT INTO registry_internal.registry_webhook_delivery_state SELECT (jsonb_populate_record(NULL::registry_internal.registry_webhook_delivery_state,to_jsonb(s)||jsonb_build_object('compiled_delivery_id',$2::text))).* FROM registry_internal.registry_webhook_delivery_state s WHERE compiled_delivery_id=$1",&[&native_id,&forged_id]).await.unwrap();
     fixture.database.admin.execute("DELETE FROM registry_internal.registry_webhook_delivery_state WHERE compiled_delivery_id=$1",&[&native_id]).await.unwrap();

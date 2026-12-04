@@ -4671,6 +4671,10 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
             "review-recovery.submission.ineligible",
             "the current request is blocked by a refused Apply (application-refused); its requester must Rebase and submit for fresh Review, or Cancel it".to_owned(),
         ),
+        ReviewRecoveryCliError::Ineligible { reason: "initiator-upgrade", .. } => (
+            "review-recovery.submission.ineligible",
+            format!("initiator-upgrade: {}", registry_breg::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE),
+        ),
         ReviewRecoveryCliError::Ineligible {
             reason,
             state,
@@ -8479,6 +8483,14 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 DiagnosticArtifact::DataOperation,
                 SuggestedAction::CorrectDataBinding,
             ),
+            error @ registry_breg::migration::MigrationError::ReviewInitiatorUpgrade => {
+                return source_failure(
+                    command,
+                    diagnostic("apply.review.initiator-upgrade", "database", &error.to_string()),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::RestoreActiveProposalRecovery,
+                );
+            }
             registry_breg::migration::MigrationError::ActiveProposalRecoveryUnavailable => (
                 "apply.proposals.recovery-required",
                 "proposal",
@@ -17746,6 +17758,27 @@ mod tests {
         assert!(encoded.contains("review-recovery.submission.ineligible"));
         assert!(encoded
             .contains("reason request-erased, state failed, code result-poll-attempts-exhausted"));
+    }
+
+    #[test]
+    fn older_initiator_recovery_uses_the_upgrade_remedy() {
+        let report = review_recovery_failure(
+            "review-recovery resubmit",
+            ReviewRecoveryCliError::Ineligible {
+                reason: "initiator-upgrade",
+                state: "failed".into(),
+                code: Some("operator-closed".into()),
+            },
+        );
+        let encoded = serde_json::to_string(&report).unwrap();
+        for expected in [
+            "review-recovery.submission.ineligible",
+            "initiator-upgrade",
+            "previous matching Registry Stack release",
+            "finish or cancel the affected work",
+        ] {
+            assert!(encoded.contains(expected));
+        }
     }
 
     #[test]

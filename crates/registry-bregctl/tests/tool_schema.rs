@@ -181,6 +181,39 @@ fn model_selection_registry_title_uses_display_text() {
     }
 }
 
+#[test]
+fn model_selection_reporting_requires_a_purpose_and_explicit_fields() {
+    let documents = documents().expect("the tool schemas generate");
+    let schema = compile(&documents["model-selection.v1alpha1.schema.json"]);
+    let mut selection = example("crates/registry-linkml/publicschema/starters/household.yaml");
+    selection["reporting"] = json!({
+        "purpose": "directory-statistics",
+        "records": [{"recordType": "person", "readableFields": ["given-name"]}]
+    });
+    assert!(schema.is_valid(&selection));
+    let mut duplicate = selection.clone();
+    duplicate["reporting"]["records"][0]["readableFields"] = json!(["given-name", "given-name"]);
+    assert!(!schema.is_valid(&duplicate));
+    for (pointer, value) in [
+        ("/reporting/purpose", json!("")),
+        ("/reporting/purpose", json!("staff reporting")),
+        (
+            "/reporting/purpose",
+            json!("x".repeat(registry_platform_config::identity_facts::MAXIMUM_NAME_BYTES + 1)),
+        ),
+        ("/reporting/records", json!([])),
+        ("/reporting/records/0/readableFields", json!([])),
+        (
+            "/reporting/records/0/readableFields",
+            json!({"upToClassification": "internal"}),
+        ),
+    ] {
+        let mut refused = selection.clone();
+        *refused.pointer_mut(pointer).unwrap() = value;
+        assert!(!schema.is_valid(&refused), "{pointer}");
+    }
+}
+
 /// Every committed file under `root` named `name`, outside hidden
 /// directories.
 fn committed(root: &str, name: &str) -> Vec<String> {

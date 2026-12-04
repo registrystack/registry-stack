@@ -42,7 +42,7 @@ fn the_pin_matches_the_embedded_root_schema() {
 fn the_snapshot_has_the_pinned_shape() {
     let model = publicschema::model().expect("the snapshot reads");
     assert_eq!(model.classes.len(), 146);
-    assert_eq!(model.slots.len(), 633);
+    assert_eq!(model.slots.len(), 635);
     assert_eq!(model.enums.len(), 132);
     let values: usize = model.enums.values().map(|e| e.values.len()).sum();
     assert_eq!(values, 10_301);
@@ -177,6 +177,23 @@ fn slot_conventions_read_from_the_snapshot() {
 }
 
 #[test]
+fn public_service_subject_sensitivity_is_declared_by_each_class() {
+    let model = publicschema::model().expect("the snapshot reads");
+    let subject = &model.slots["subject_uri"];
+    assert_eq!(sensitivity(subject).unwrap(), None);
+    for concept in ["ServiceApplication", "AdministrativeDecision"] {
+        let slots = model.induced_slots(concept).expect("the class resolves");
+        assert!(slots.iter().any(|slot| slot.name == subject.name));
+        assert_eq!(
+            publicschema::sensitivity_in_class(&model, &model.classes[concept], subject)
+                .expect("the contextual sensitivity is valid"),
+            Some(Sensitivity::Sensitive),
+            "{concept}.subject_uri",
+        );
+    }
+}
+
+#[test]
 fn inline_value_classes_and_list_properties_are_explicit_in_the_snapshot() {
     let model = publicschema::model().expect("the snapshot reads");
     let inline_classes: Vec<&str> = model
@@ -228,7 +245,7 @@ fn draft_starter_concepts_preserve_typed_holder_semantics() {
     let model = publicschema::model().expect("the snapshot reads");
     assert_eq!(
         publicschema::pin().unwrap().commit,
-        "e5cfbbc0161e4d2c802d1acd752ec193253f7820"
+        "af10377ab57a416b07e93cc8277764895e974689"
     );
     assert_eq!(
         model.classes["Farm"].uri,

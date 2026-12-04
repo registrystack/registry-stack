@@ -146,6 +146,7 @@ fn hook_project_json(
           "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
           "kind":"BRegProject",
           "project":{{"id":"hook-proposal-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
+          "package":{{"sourceRevision":"hook-proposal-fixture"}},
           "datasets":{{"test-dataset": {{}}}},
           "recordTypes":{{"case":{{"primaryDataset":"test-dataset","route":"cases","mutationMode":"create-only","classification":"restricted",
             "fields":[
@@ -184,7 +185,7 @@ fn hook_project_json(
               "rowBoundaries":[{{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}}]
             }}]}}
           }},"case-hook":{{
-            "principalClaim":"registry_principal","requiredScopes":["records:write"],
+            "principalClaim":"registry_principal","requiredScopes":"unrestricted",
             "permissions":{{"actions":[{{
               "action":"open-followup","operations":["invoke"],
               "targets":[{{"recordType":"followup","rowBoundaries":"unrestricted"}}],
@@ -240,12 +241,19 @@ fn compile_proposal_registry_with_grant(
         hook_project_json(case_hooks, followup_hooks, case_hook_results, extra_writes).as_bytes(),
     )
     .expect("hook proposal fixture parses");
+    compile_hook_registry(&project, hook_assets)
+}
+
+fn compile_hook_registry(
+    project: &registry_breg::contract::RegistryProject,
+    hook_assets: &[ModuleAssetSource],
+) -> CompiledRegistry {
     let mut assets = vec![rhai_asset(
         "scripts/open-followup.rhai",
         ACTION_HANDLER_SCRIPT,
     )];
     assets.extend(hook_assets.iter().cloned());
-    compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)
+    compile_project_with_assets(project, &[], &assets, CompileProfile::Authoring)
         .expect("hook proposal fixture compiles")
 }
 
@@ -344,13 +352,9 @@ fn dispositions_registry() -> CompiledRegistry {
 }
 
 fn principal_less_registry() -> CompiledRegistry {
-    compile_proposal_registry(
-        &format!(
-            "[{}]",
-            hook_json("principal-less-proposer", false, PROPOSING_RHAI_HANDLER)
-        ),
-        "[]",
-        &[rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT)],
+    compile_notification_registry(
+        &hook_json("principal-less-proposer", false, PROPOSING_RHAI_HANDLER),
+        rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT),
     )
 }
 
@@ -373,18 +377,29 @@ fn invalid_proposal_registry() -> CompiledRegistry {
 }
 
 fn silent_registry() -> CompiledRegistry {
-    compile_proposal_registry(
-        &format!(
-            "[{}]",
-            hook_json(
-                "silent-observer",
-                false,
-                r#"{"type":"rhai","script":"hooks/silent.rhai","abi":"registry.hook-handler/v1"}"#
-            )
+    compile_notification_registry(
+        &hook_json(
+            "silent-observer",
+            false,
+            r#"{"type":"rhai","script":"hooks/silent.rhai","abi":"registry.hook-handler/v1"}"#,
         ),
-        "[]",
-        &[rhai_asset("hooks/silent.rhai", SILENT_HOOK_SCRIPT)],
+        rhai_asset("hooks/silent.rhai", SILENT_HOOK_SCRIPT),
     )
+}
+
+fn compile_notification_registry(hook: &str, asset: ModuleAssetSource) -> CompiledRegistry {
+    let mut source: Value = serde_json::from_str(&hook_project_json(
+        &format!("[{hook}]"),
+        "[]",
+        r#""results":["followup"]"#,
+        "",
+    ))
+    .expect("notification fixture is JSON");
+    // Without a bound hook this is an ordinary profile. Keep Invoke scoped.
+    source["accessProfiles"]["case-hook"]["requiredScopes"] = json!(["records:write"]);
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap())
+        .expect("notification fixture parses");
+    compile_hook_registry(&project, &[asset])
 }
 
 /// The hidden-result journey registry: the action declares a second write slot
@@ -2606,6 +2621,79 @@ async fn real_postgres_a_proposal_without_a_declared_principal_is_dead_lettered_
 
     setup.teardown().await;
     receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation() {
+    let hooks = format!(
+        "[{}]",
+        hook_json("case-created", true, PROPOSING_RHAI_HANDLER)
+    );
+    let source: Value = serde_json::from_str(&hook_project_json(
+        &hooks,
+        "[]",
+        r#""results":["followup"]"#,
+        "",
+    ))
+    .expect("hook proposal fixture is JSON");
+    for (member, value) in [
+        ("requiredScopes", json!(["registry.write"])),
+        ("actorKind", json!("service")),
+        ("requiredPurposes", json!(["case-management"])),
+        ("requesterClients", json!(["hook-client"])),
+    ] {
+        let mut source = source.clone();
+        source["accessProfiles"]["case-hook"][member] = value;
+        let project =
+            parse_project_json(&serde_json::to_vec(&source).unwrap()).expect("hook fixture parses");
+        let receiver = HttpsReceiver::start().await;
+        let setup = setup(
+            compile_hook_registry(
+                &project,
+                &[rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT)],
+            ),
+            &receiver,
+            false,
+        )
+        .await;
+        let mut mutation_client = setup
+            .pool
+            .get_for_test()
+            .await
+            .expect("runtime mutation connection is available");
+        let event = create_case(&setup, &mut mutation_client, member).await;
+        let delivery_id = single_delivery(&event).to_owned();
+        drop(mutation_client);
+
+        assert_eq!(
+            setup.service.deliver_once().await,
+            Ok(HookWorkOutcome::Delivered),
+            "{member}: the incompatible proposal settles as a refusal"
+        );
+        let row = delivery_row(&setup, event.event_id, &delivery_id).await;
+        assert_eq!(row.state, "delivered", "{member}");
+        assert_eq!(row.disposition.as_deref(), Some("refused"), "{member}");
+        assert_eq!(row.resulting_revision, None, "{member}");
+        assert_eq!(
+            row.code.as_deref(),
+            Some("hook.proposal.unauthorized"),
+            "{member}"
+        );
+        assert_eq!(
+            row.summary.as_deref(),
+            Some("The declared principal's grant requires caller context a hook does not carry."),
+            "{member}: the live hook-authority guard produced the refusal"
+        );
+        assert_eq!(
+            record_count(&setup, "followup").await,
+            0,
+            "{member}: a caller-dependent hook grant applies no Record mutation"
+        );
+        assert_eq!(record_count(&setup, "case").await, 1, "{member}");
+
+        setup.teardown().await;
+        receiver.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -16,10 +16,13 @@ use registry_breg::{Diagnostic, RelatedDiagnostic};
 use registry_linkml::publicschema::{self, Sensitivity, LANGUAGES};
 use registry_linkml::{ClassDef, EnumDef, Model, Range, SlotDef};
 use registry_manifest_core::MAX_CODELIST_CONCEPTS;
+use registry_platform_config::identity_facts::{valid_purpose, MAXIMUM_NAME_BYTES};
 use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
 use serde_json::{json, Value};
 
-use super::selection::{EntitySelection, PropertySelection, Selection, VocabularyMode};
+use super::selection::{
+    EntitySelection, PropertySelection, ReportingSelection, Selection, VocabularyMode,
+};
 use crate::diagnostic;
 
 /// An enumeration with more values than this is carried as a bounded code
@@ -127,6 +130,7 @@ pub(crate) struct Plan {
     pub registry_title: String,
     pub model: ModelFacts,
     pub entities: Vec<PlannedEntity>,
+    pub reporting: Option<PlannedReporting>,
     /// The closed vocabularies at least one field draws from, in identifier
     /// order.
     pub vocabularies: Vec<PlannedVocabulary>,
@@ -137,6 +141,20 @@ pub(crate) struct Plan {
     /// the selected ones, for the README to name beside an entity nothing
     /// links.
     pub connectors: Vec<Connector>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedReporting {
+    pub purpose: String,
+    pub records: Vec<PlannedReportingRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedReportingRecord {
+    pub record_type: String,
+    pub route: String,
+    pub readable_fields: Vec<String>,
+    pub filterable_identifier: Option<String>,
 }
 
 impl Plan {
@@ -282,6 +300,13 @@ impl PlannedEntity {
     /// The identifier first, then the selected properties in selection order.
     pub(crate) fn all_fields(&self) -> impl Iterator<Item = &PlannedField> {
         std::iter::once(&self.identifier).chain(self.fields.iter())
+    }
+
+    pub(super) fn reporting_fields(&self) -> impl Iterator<Item = &PlannedField> {
+        self.all_fields().filter(|field| {
+            self.classification != Classification::Restricted
+                && field.classification != Classification::Restricted
+        })
     }
 }
 
@@ -573,15 +598,94 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
         .map(|entity| entity.concept.clone())
         .collect();
     let connectors = connectors(model, &concepts)?;
+    let reporting = selection
+        .reporting
+        .as_ref()
+        .map(|reporting| resolve_reporting(reporting, &entities))
+        .transpose()?;
 
     Ok(Plan {
         registry_id: selection.registry.id.clone(),
         registry_title: selection.registry.title.trim().to_owned(),
         model: facts,
         entities,
+        reporting,
         vocabularies,
         classification_ceiling,
         connectors,
+    })
+}
+
+fn resolve_reporting(
+    reporting: &ReportingSelection,
+    entities: &[PlannedEntity],
+) -> Result<PlannedReporting, Diagnostic> {
+    let refusal = |path: &str, message: &str| diagnostic("init.selection.reporting", path, message);
+    if !valid_purpose(&reporting.purpose) {
+        return Err(refusal(
+            "/reporting/purpose",
+            &format!("write a reporting purpose of 1 to {MAXIMUM_NAME_BYTES} printable ASCII characters without spaces"),
+        ));
+    }
+    if reporting.records.is_empty() {
+        return Err(refusal(
+            "/reporting/records",
+            "name at least one reporting Record type",
+        ));
+    }
+    let mut record_types = BTreeSet::new();
+    let mut records = Vec::new();
+    for (index, grant) in reporting.records.iter().enumerate() {
+        let path = format!("/reporting/records/{index}");
+        let record_type_path = format!("{path}/recordType");
+        let entity = entities
+            .iter()
+            .find(|entity| entity.id == grant.record_type)
+            .ok_or_else(|| refusal(&record_type_path, "name a generated Record type by its id"))?;
+        if entity.classification == Classification::Restricted {
+            return Err(refusal(
+                &record_type_path,
+                "choose a public or internal Record type for whole-collection reporting",
+            ));
+        }
+        if !record_types.insert(entity.id.as_str()) {
+            return Err(refusal(
+                &record_type_path,
+                "list each reporting Record type once",
+            ));
+        }
+        if grant.readable_fields.is_empty() {
+            return Err(refusal(
+                &format!("{path}/readableFields"),
+                "name at least one readable field",
+            ));
+        }
+        let eligible: BTreeSet<&str> = entity
+            .reporting_fields()
+            .map(|field| field.id.as_str())
+            .collect();
+        for (index, field) in grant.readable_fields.iter().enumerate() {
+            let field_path = format!("{path}/readableFields/{index}");
+            if !eligible.contains(field.as_str()) {
+                return Err(refusal(
+                    &field_path,
+                    "name a generated public or internal field on this Record type",
+                ));
+            }
+        }
+        records.push(PlannedReportingRecord {
+            record_type: entity.id.clone(),
+            route: entity.route.clone(),
+            readable_fields: grant.readable_fields.clone().into_vec(),
+            filterable_identifier: grant
+                .readable_fields
+                .contains(&entity.identifier.id)
+                .then(|| entity.identifier.id.clone()),
+        });
+    }
+    Ok(PlannedReporting {
+        purpose: reporting.purpose.clone(),
+        records,
     })
 }
 
@@ -755,7 +859,7 @@ fn resolve_entity(
                 ),
             ));
         }
-        let classification = slot_classification(slot)
+        let classification = slot_classification(model, class, slot)
             .map_err(|error| convention_error(&property_path, &error))?
             .max(floor);
         fields.push(PlannedField {
@@ -1165,7 +1269,7 @@ fn object_schema(model: &Model, class: &ClassDef) -> Option<InlineObject> {
             }
             Range::Class(_) => continue,
         };
-        classification = classification.max(slot_classification(slot).ok()?);
+        classification = classification.max(slot_classification(model, class, slot).ok()?);
         let schema = if slot.multivalued {
             json!({"type": "array", "maxItems": LIST_MAX_ITEMS, "items": item})
         } else {
@@ -1186,12 +1290,18 @@ fn object_schema(model: &Model, class: &ClassDef) -> Option<InlineObject> {
     })
 }
 
-/// The classification a property's own sensitivity earns.
-fn slot_classification(slot: &SlotDef) -> Result<Classification, publicschema::ConventionError> {
-    Ok(match publicschema::sensitivity(slot)? {
-        Some(Sensitivity::Sensitive | Sensitivity::Restricted) => Classification::Restricted,
-        None => Classification::Internal,
-    })
+/// The classification a property earns in the concept that carries it.
+fn slot_classification(
+    model: &Model,
+    class: &ClassDef,
+    slot: &SlotDef,
+) -> Result<Classification, publicschema::ConventionError> {
+    Ok(
+        match publicschema::sensitivity_in_class(model, class, slot)? {
+            Some(Sensitivity::Sensitive | Sensitivity::Restricted) => Classification::Restricted,
+            None => Classification::Internal,
+        },
+    )
 }
 
 /// The schema of a GeoJSON geometry: the object shape every geometry shares,
@@ -1689,6 +1799,72 @@ mod tests {
             "recordTypes:\n  - concept: Person\n    properties:\n      - name: given_name\n",
         );
         assert_eq!(plan.classification_ceiling, Classification::Internal);
+    }
+
+    #[test]
+    fn contextual_subject_sensitivity_is_limited_to_the_two_public_service_contexts() {
+        for concept in ["ServiceApplication", "AdministrativeDecision"] {
+            let plan = resolved(&format!(
+                "recordTypes:\n  - concept: {concept}\n    properties:\n      - name: subject_uri\n"
+            ));
+            assert_eq!(
+                field(&plan, &kebab_case(concept), "subject-uri").classification,
+                Classification::Restricted,
+                "{concept}.subject_uri"
+            );
+            assert_eq!(plan.classification_ceiling, Classification::Restricted);
+        }
+
+        let unrelated = resolved(
+            "recordTypes:\n  - concept: ServiceCapacityObservation\n    properties:\n      - name: subject_uri\n",
+        );
+        assert_eq!(
+            field(&unrelated, "service-capacity-observation", "subject-uri").classification,
+            Classification::Internal
+        );
+        assert_eq!(unrelated.classification_ceiling, Classification::Internal);
+    }
+
+    #[test]
+    fn reporting_requires_a_purpose_and_distinct_generated_records() {
+        let source = "recordTypes:\n  - concept: Person\n    id: residents\n    properties:\n      - name: given_name\n";
+        for (entries, location) in [
+            (
+                "purpose: ' '\n  records: [{recordType: residents, readableFields: [given-name]}]",
+                "/reporting/purpose",
+            ),
+            (
+                "purpose: 'staff reporting'\n  records: [{recordType: residents, readableFields: [given-name]}]",
+                "/reporting/purpose",
+            ),
+            ("purpose: directory\n  records: []", "/reporting/records"),
+            (
+                "purpose: directory\n  records: [{recordType: person, readableFields: [given-name]}]",
+                "/reporting/records/0/recordType",
+            ),
+            (
+                "purpose: directory\n  records: [{recordType: residents, readableFields: []}]",
+                "/reporting/records/0/readableFields",
+            ),
+            (
+                "purpose: directory\n  records: [{recordType: residents, readableFields: [missing]}]",
+                "/reporting/records/0/readableFields/0",
+            ),
+            (
+                "purpose: directory\n  records:\n    - {recordType: residents, readableFields: [given-name]}\n    - {recordType: residents, readableFields: [residents-code]}",
+                "/reporting/records/1/recordType",
+            ),
+        ] {
+            let error = refused(&format!("{source}reporting:\n  {entries}\n"));
+            assert_eq!(error.code, "init.selection.reporting", "{entries}");
+            assert_eq!(error.path, location, "{entries}");
+        }
+        let too_long = "x".repeat(registry_platform_config::identity_facts::MAXIMUM_NAME_BYTES + 1);
+        let error = refused(&format!(
+            "{source}reporting:\n  purpose: {too_long}\n  records: [{{recordType: residents, readableFields: [given-name]}}]\n"
+        ));
+        assert_eq!(error.code, "init.selection.reporting");
+        assert_eq!(error.path, "/reporting/purpose");
     }
 
     #[test]

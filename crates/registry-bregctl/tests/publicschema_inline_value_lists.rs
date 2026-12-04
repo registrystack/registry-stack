@@ -222,7 +222,7 @@ fn journey_source() -> String {
     let reader_claims = json!({
         "principal": "inline-value-list-reader",
         "scopes": ["registry:inline-value-list:read"],
-        "purpose": "registry-reporting"
+        "purpose": "licensing-report"
     });
     let operator_step = |id: &str, record_type: &str, request: Value, expect: Value| {
         json!({
@@ -285,6 +285,16 @@ fn journey_source() -> String {
             "professional-license-code": "LICENSE-1",
             "profession-code": revised_professions
         }}
+    }));
+    let mut no_purpose = reader_claims.clone();
+    no_purpose.as_object_mut().unwrap().remove("purpose");
+    steps.push(json!({
+        "id": "reader-without-purpose-is-refused",
+        "recordType": "professional-license",
+        "accessProfile": "reader",
+        "claims": no_purpose,
+        "request": {"type": "get", "recordCapture": "revised-license"},
+        "expect": {"outcome": "refusal", "status": 403, "problemCode": "profile.not-authorized"}
     }));
     steps.push(operator_step(
         "reject-missing-code-scheme",
@@ -417,6 +427,10 @@ fn credential_source() -> String {
         ("get-license", "operator-token"),
         ("patch-license", "operator-token"),
         ("reader-gets-license", "reader-token"),
+        (
+            "reader-without-purpose-is-refused",
+            "reader-without-purpose-token",
+        ),
         ("reject-missing-code-scheme", "operator-token"),
         ("reject-more-than-fifty-professions", "operator-token"),
         (
@@ -516,7 +530,17 @@ impl ProjectFixture {
                 "aud": AUDIENCE,
                 "registry_actor_kind": "service",
                 "registry_principal": "inline-value-list-reader",
-                "registry_purpose": "registry-reporting",
+                "registry_purpose": "licensing-report",
+                "scope": "registry:inline-value-list:read",
+            }))
+            .as_bytes(),
+        );
+        write_secret(
+            &secrets.join("reader-without-purpose-token"),
+            idp.mint_token(json!({
+                "aud": AUDIENCE,
+                "registry_actor_kind": "service",
+                "registry_principal": "inline-value-list-reader",
                 "scope": "registry:inline-value-list:read",
             }))
             .as_bytes(),
@@ -559,6 +583,13 @@ recordTypes:
   - concept: DrivingEntitlement
     properties:
       - name: driving_condition_codes
+reporting:
+  purpose: licensing-report
+  records:
+    - recordType: professional-license
+      readableFields: [professional-license-code, profession-code]
+    - recordType: driving-entitlement
+      readableFields: [driving-entitlement-code]
 "#
 }
 

@@ -109,6 +109,9 @@ pub enum MigrationError {
     /// package. The bounded inventory contains compiled identifiers only.
     #[error("retained local hook deliveries prevent activation")]
     RetainedLocalHooks(crate::postgres::RetainedLocalHookDeliveries),
+    /// Retained Review requests must settle on the release that created them.
+    #[error("{}", crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE)]
+    ReviewInitiatorUpgrade,
     /// Refused before maintenance: legacy data contains more than one run
     /// which still occupies an import authority. Each creator can recover it
     /// through the authenticated run routes of the still-serving runtime.
@@ -1426,6 +1429,24 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 Err(error) => {
                     let _ = connection.release().await;
                     return Err(refusal_before_maintenance(error));
+                }
+            }
+            // Hold the registry lock before checking any retained work, even
+            // when plan would otherwise return an unchanged activation.
+            match crate::review_store::review_initiator_upgrade_required(
+                connection.client_for_proposal_retention_guard(),
+                request.package.registry().registry_id(),
+            )
+            .await
+            {
+                Ok(false) => {}
+                Ok(true) => {
+                    let _ = connection.release().await;
+                    return Err(MigrationError::ReviewInitiatorUpgrade);
+                }
+                Err(_) => {
+                    let _ = connection.release().await;
+                    return Err(MigrationError::DatabaseUnavailable);
                 }
             }
         }

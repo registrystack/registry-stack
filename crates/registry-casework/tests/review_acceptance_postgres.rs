@@ -33,7 +33,7 @@ fn project_value(source: bool, routing: bool) -> Value {
       "clocks":["deadline"],"retention":{"terminalRetentionDays":30,"accountabilityRetentionDays":90},
       "outcomes":{"approved":{"label":"Approve","settlement":"approved","reasonRequired":false,"publicReason":"optional"},"rejected":{"label":"Reject","settlement":"rejected","reasonRequired":true,"publicReason":"required"}},
       "displaySchema":{"type":"object","additionalProperties":false,"required":["title","region"],"properties":{"title":{"type":"string","maxLength":160},"region":{"type":"string","maxLength":20}}}}},
-     "trustedProducers":{"notice-service":{"profile":"producer","issuer":"https://issuer.test","subject":"notice-service","trustedInitiatorIssuer":"https://issuer.test","sourceNamespaces":["notice-source"],"reviewPolicies":["notice-review"],"retention":{"receiptRetentionDays":7}}}
+     "trustedProducers":{"notice-service":{"profile":"producer","issuer":"https://issuer.test","subject":"notice-service","trustedInitiatorIssuer":"https://issuer.test","trustedInitiatorPrincipalClaim":"sub","sourceNamespaces":["notice-source"],"reviewPolicies":["notice-review"],"retention":{"receiptRetentionDays":7}}}
     });
     if source {
         let bytes = registry_platform_canonical_json::canonicalize_json(
@@ -269,6 +269,7 @@ impl Fixture {
             requester_reference: format!("ref-{id}"),
             initiator: Some(HumanIdentity {
                 issuer: "https://issuer.test".into(),
+                principal_claim: "sub".into(),
                 subject: "initiator".into(),
             }),
             context: if self.project.context_providers.is_empty() {

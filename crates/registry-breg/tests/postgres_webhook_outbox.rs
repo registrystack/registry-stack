@@ -71,6 +71,17 @@ async fn real_postgres_webhook_outbox_capture_is_atomic_package_bound_and_determ
         Some(MutationError::Unavailable),
         "a source/inventory mismatch is a service fault before mutation I/O"
     );
+    let mut mismatched_value =
+        serde_json::to_value(&compiled).expect("compiled registry serializes");
+    mismatched_value["eventDeliveryInventory"]["deliveries"][0]["principal"] =
+        json!("substituted-hook-authority");
+    let mismatched =
+        serde_json::from_value(mismatched_value).expect("strict mismatch deserializes");
+    assert_eq!(
+        MutationPlan::from_compiled(&mismatched, "records.case.create").err(),
+        Some(MutationError::Unavailable),
+        "a source/authority mismatch is a service fault before mutation I/O"
+    );
 
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

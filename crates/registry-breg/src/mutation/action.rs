@@ -1255,6 +1255,12 @@ impl MutationTransaction {
                 "The declared principal may not invoke the proposed action.",
             );
         }
+        if !grant.is_caller_independent_hook_authority() {
+            return refused_proposal(
+                "hook.proposal.unauthorized",
+                "The declared principal's grant requires caller context a hook does not carry.",
+            );
+        }
         if grant.results.is_empty() {
             return refused_proposal(
                 "hook.proposal.no-visible-results",

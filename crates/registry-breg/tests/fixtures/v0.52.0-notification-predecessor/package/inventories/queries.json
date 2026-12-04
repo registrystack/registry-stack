@@ -1,0 +1,1 @@
+{"operations":[{"allowCount":false,"filterFields":[],"id":"records.entry.reader.list","kind":"list","maxPageSize":100,"processingFields":["name"],"profileId":"reader","projectionFields":["name"],"recordType":"entry","routeId":"records.entry.list","sortFields":[],"stableTieBreaker":"record_id"}]}

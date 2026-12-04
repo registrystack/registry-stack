@@ -36,12 +36,12 @@ historical manifests that record earlier release inputs.
 `crates/registry-linkml/publicschema/` vendors a snapshot of the
 [PublicSchema](https://publicschema.org) reference model: repository
 `https://github.com/PublicSchema/publicschema.org`, commit
-`e5cfbbc0161e4d2c802d1acd752ec193253f7820` from 2026-09-24, version 0.3.0,
+`af10377ab57a416b07e93cc8277764895e974689` from 2026-12-03, version 0.3.0,
 licensed Creative Commons Attribution 4.0 International. It is a current
 vendored input, not a historical one. This commit, on upstream `main`,
 includes the draft government and agricultural holder concepts used by the
-maintained BReg starters; the unchanged version string alone does not identify
-those draft semantics.
+maintained BReg starters. It also supplies class-specific sensitivity for the
+subject links of service applications and administrative decisions.
 
 `crates/registry-linkml/publicschema/sync-snapshot.sh` refreshes the vendored
 files from a local checkout of the upstream repository and writes `PIN.yaml`

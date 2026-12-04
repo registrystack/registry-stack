@@ -12,7 +12,7 @@
 //! it assigns, and the property groups it presents a class by. They are
 //! observations about the published model, not registry semantics.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_yaml::{EnvelopeRule, Expect, FormatSpec, Reader, Report};
 use serde::Deserialize;
@@ -407,7 +407,44 @@ pub fn property_groups(class: &ClassDef) -> Result<Vec<PropertyGroup>, Conventio
 
 /// The sensitivity PublicSchema assigns to a property, when it assigns one.
 pub fn sensitivity(slot: &SlotDef) -> Result<Option<Sensitivity>, ConventionError> {
-    match slot.annotations.get("sensitivity").map(String::as_str) {
+    parse_sensitivity(
+        slot,
+        slot.annotations.get("sensitivity").map(String::as_str),
+    )
+}
+
+/// Read class usage before inherited usage and the shared slot annotation.
+pub fn sensitivity_in_class(
+    model: &Model,
+    class: &ClassDef,
+    slot: &SlotDef,
+) -> Result<Option<Sensitivity>, ConventionError> {
+    if let Some(value) = class.slot_sensitivity.get(&slot.name) {
+        return parse_sensitivity(slot, Some(value.as_str()));
+    }
+    // Follow LinkML's class-ancestor order: discover direct mixins and the
+    // superclass before walking their parents, with the last discovered first.
+    let mut seen = BTreeSet::from([class.name.as_str()]);
+    let mut pending = vec![class];
+    while let Some(context) = pending.pop() {
+        for name in context.mixins.iter().chain(&context.is_a) {
+            if seen.insert(name.as_str()) {
+                let ancestor = &model.classes[name];
+                if let Some(value) = ancestor.slot_sensitivity.get(&slot.name) {
+                    return parse_sensitivity(slot, Some(value.as_str()));
+                }
+                pending.push(ancestor);
+            }
+        }
+    }
+    sensitivity(slot)
+}
+
+fn parse_sensitivity(
+    slot: &SlotDef,
+    value: Option<&str>,
+) -> Result<Option<Sensitivity>, ConventionError> {
+    match value {
         None => Ok(None),
         Some("sensitive") => Ok(Some(Sensitivity::Sensitive)),
         Some("restricted") => Ok(Some(Sensitivity::Restricted)),
@@ -454,6 +491,7 @@ mod tests {
             mixins: Vec::new(),
             is_abstract: false,
             slots: Vec::new(),
+            slot_sensitivity: BTreeMap::new(),
             annotations: annotations
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))

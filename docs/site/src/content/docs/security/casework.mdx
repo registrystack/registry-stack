@@ -314,12 +314,15 @@ The residuals refer to these obligations by number.
    Revoke the key at the issuer and at every other relying party (`CASEWORK-RES-09`).
    {/* Evidence: crates/registry-casework/src/config.rs, revoked_key_ids,
        a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure. */}
-10. Issue every person's tokens with the same principal claim.
+10. Issue every person's tokens with the same principal claim, and pin that claim on each producer
+    trusted to name an initiator.
     Casework applies the same principal claim rule across the trusted issuer set. It refuses a
     `casework.yaml` whose reviewer, initiator and requester
     access profiles name different `principalClaim` values, because one person would then appear as
     two principals and separation-of-duties and one-seat checks would compare the wrong identities
     (`CASEWORK-SEC-16`).
+    Set `trustedInitiatorPrincipalClaim` beside `trustedInitiatorIssuer` to that same claim. Casework
+    refuses a producer's initiator when the submitted issuer or claim name differs.
     Producer profiles, which are services, share one claim among themselves.
 
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The

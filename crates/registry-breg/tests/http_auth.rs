@@ -181,6 +181,81 @@ accessProfiles:
             - {field: tenant, claim: tenant, operator: equals}
 "#;
 
+const PROPOSING_HOOK_PROFILE_PROJECT: &str = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: proposing-hook-profile
+  version: 0.1.0
+  defaultLanguage: en
+  canonicalBaseIri: https://authoring.example.test
+package:
+  sourceRevision: proposing-hook-profile-fixture
+datasets:
+  cases: {}
+recordTypes:
+  case:
+    primaryDataset: cases
+    route: cases
+    mutationMode: mutable
+    fields:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+    hooks:
+      - id: case-created
+        phase: after
+        trigger: created
+        principal: hook-worker
+        projection: [label]
+        handler: {type: url, destinationId: case-events}
+  followup:
+    primaryDataset: cases
+    route: followups
+    mutationMode: create-only
+    fields:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+actions:
+  open-followup:
+    execution: {mode: immediate}
+    inputs:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+    plan:
+      type: fixed
+      effects:
+        - id: followup
+          target: {recordType: followup}
+          operation: create
+          set: {label: {fromInput: label}}
+accessProfiles:
+  ordinary-reader:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    requiredPurposes: [case-management-never-rendered]
+    permissions:
+      records:
+        - recordType: case
+          operations: [get]
+          readableFields: [label]
+          rowBoundaries: unrestricted
+  hook-worker:
+    principalClaim: registry_principal
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: case
+          operations: [get]
+          readableFields: [label]
+          rowBoundaries:
+            - {field: id, claim: registry_principal, operator: equals}
+      actions:
+        - action: open-followup
+          operations: [invoke]
+          targets:
+            - recordType: followup
+              rowBoundaries: unrestricted
+          results: [followup]
+"#;
+
 const CANONICAL_ID_BOUNDARY_PROJECT: &str = r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
 kind: BRegProject
@@ -4508,6 +4583,115 @@ fn an_unknown_access_profile_on_an_issuer_entry_is_refused() {
     assert_eq!(
         diag.path,
         "/authentication/oidc/issuers/first/accessProfiles/0"
+    );
+    assert!(diag
+        .suggested_action
+        .contains("exclude profiles reserved for proposing Record hooks"));
+}
+
+#[test]
+fn an_issuer_entry_cannot_explicitly_reach_a_proposing_hook_profile() {
+    let project =
+        parse_project_yaml(PROPOSING_HOOK_PROFILE_PROJECT.as_bytes()).expect("hook project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("hook project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    std::fs::write(
+        &path,
+        two_issuer_runtime_yaml(
+            "        accessProfiles: [hook-worker]",
+            "        accessProfiles: [ordinary-reader]",
+        ),
+    )
+    .expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    let diag = check
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.runtime.hook-profile-http-reachable")
+        .unwrap_or_else(|| panic!("expected hook-profile refusal: {:?}", check.diagnostics));
+    assert_eq!(
+        diag.path,
+        "/authentication/oidc/issuers/first/accessProfiles/0"
+    );
+    assert!(
+        !diag.message.contains("hook-worker"),
+        "the diagnostic stays value-free: {}",
+        diag.message
+    );
+}
+
+#[tokio::test]
+async fn authenticator_construction_refuses_an_explicit_proposing_hook_profile() {
+    let project =
+        parse_project_yaml(PROPOSING_HOOK_PROFILE_PROJECT.as_bytes()).expect("hook project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("hook project compiles");
+    let idp = MockIdp::start().await;
+
+    let Err(error) = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![
+            AuthenticatorIssuer::new("issuer", verifier_config(&idp), key_source(&idp))
+                .with_access_profiles(["hook-worker".to_owned()]),
+        ],
+        authority_claims(),
+    ) else {
+        panic!("an HTTP issuer must not reach internal hook authority");
+    };
+
+    assert_eq!(error, AuthenticationConfigError::HookProfileHttpReachable);
+}
+
+#[tokio::test]
+async fn an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes() {
+    let harness = Harness::with_source(PROPOSING_HOOK_PROFILE_PROJECT).await;
+    let mut ordinary_claims = valid_claims();
+    ordinary_claims["registry_principal"] = json!(RECORD_ID);
+    let ordinary = harness.idp.mint_token(ordinary_claims);
+    let response = harness
+        .send(
+            &format!("/v1/records/cases/{RECORD_ID}"),
+            &[bearer(&ordinary)],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
+
+    let hook_token = harness.signed_token(
+        json!({
+            "aud": AUDIENCE,
+            "registry_actor_kind": "service",
+            "registry_principal": RECORD_ID,
+            "scope": "hook.invoke",
+            "purpose": "hook-response"
+        }),
+        "JWT",
+    );
+    let denied = harness
+        .send(
+            &format!("/v1/records/cases/{RECORD_ID}?accessProfile=hook-worker"),
+            &[bearer(&hook_token)],
+            None,
+        )
+        .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(denied).await["code"], "profile.not-authorized");
+    assert_eq!(
+        harness.records.calls.load(Ordering::SeqCst),
+        1,
+        "the hook profile is denied before the read service despite its Record grant"
     );
 }
 

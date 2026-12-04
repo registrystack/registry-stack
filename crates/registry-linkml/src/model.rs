@@ -49,6 +49,8 @@ pub struct ClassDef {
     /// The slots the class declares itself, in declaration order. Inherited
     /// slots are not listed here; see [`Model::induced_slots`].
     pub slots: Vec<String>,
+    /// Sensitivity refinements this class declares for slots it carries.
+    pub slot_sensitivity: BTreeMap<String, String>,
     /// Scalar annotations, with booleans and numbers rendered as text.
     pub annotations: BTreeMap<String, String>,
     /// The `name` of the schema file that defined the class.

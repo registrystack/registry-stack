@@ -58,6 +58,7 @@ pub(crate) fn compile_immediate_actions(
     review_authorities: &[crate::contract::ReviewAuthoritySource],
     project: &crate::contract::RegistryProject,
     timer_actions: &BTreeSet<String>,
+    hook_profiles: &BTreeSet<&str>,
 ) -> Result<CompiledActionInventory, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     validate_action_permission_sources(actions, profiles, &mut errors);
@@ -76,6 +77,7 @@ pub(crate) fn compile_immediate_actions(
             review_authorities,
             project,
             timer_actions,
+            hook_profiles,
             &mut wasm_module_count,
             &mut errors,
         ) {
@@ -128,6 +130,7 @@ fn compile_action(
     review_authorities: &[crate::contract::ReviewAuthoritySource],
     project: &crate::contract::RegistryProject,
     timer_actions: &BTreeSet<String>,
+    hook_profiles: &BTreeSet<&str>,
     wasm_module_count: &mut usize,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CompiledAction> {
@@ -370,6 +373,7 @@ fn compile_action(
         profiles,
         &target_uses,
         &result_effects,
+        hook_profiles,
         errors,
     );
     if permissions.is_empty() && !timer_actions.contains(&action.id) {
@@ -388,6 +392,7 @@ fn compile_action(
         profiles,
         review_authorities,
         &target_uses,
+        hook_profiles,
         errors,
     );
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &mut execution {
@@ -2499,6 +2504,7 @@ fn compile_permissions(
     profiles: &[ProjectAccessProfileSource],
     target_uses: &[CompiledActionTargetUse],
     result_effects: &BTreeSet<String>,
+    hook_profiles: &BTreeSet<&str>,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledActionPermission> {
     let mut grants = Vec::new();
@@ -2531,8 +2537,14 @@ fn compile_permissions(
                     "Action permissions support only the invoke operation",
                 ));
             }
-            let target_locks =
-                compile_permission_targets(entities, profile, grant, target_uses, errors);
+            let target_locks = compile_permission_targets(
+                entities,
+                profile,
+                grant,
+                target_uses,
+                !hook_profiles.contains(profile.id.as_str()),
+                errors,
+            );
             validate_permission_covers_uses(&target_locks, target_uses, errors);
             let targets = discriminate_permission_targets(&target_locks, target_uses, errors);
             for result in grant.results.iter() {
@@ -2594,6 +2606,7 @@ fn compile_permission_targets(
     profile: &ProjectAccessProfileSource,
     grant: &crate::contract::ActionPermissionSource,
     target_uses: &[CompiledActionTargetUse],
+    http_reachable: bool,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<PermissionTargetLock> {
     let mut seen = BTreeSet::new();
@@ -2632,6 +2645,7 @@ fn compile_permission_targets(
         });
         let membership_boundaries = compile_target_memberships(
             entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+            http_reachable,
             true,
             writes,
             &format!("accessProfiles[id={}].permissions.actions[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.entity),
@@ -2654,6 +2668,7 @@ fn compile_target_memberships(
     entity: &CompiledEntity,
     row_boundaries: &[RowBoundarySource],
     entries: &[crate::contract::MembershipRowBoundarySource],
+    http_reachable: bool,
     write_grant: bool,
     writes_record: bool,
     location: &str,
@@ -2662,6 +2677,7 @@ fn compile_target_memberships(
     crate::membership::validate_write_admission(
         profile.required_scopes.is_empty(),
         profile.requester_clients.is_empty(),
+        http_reachable,
         &profile.principal_claim,
         write_grant,
         writes_record && entity.membership.is_some(),
@@ -3355,6 +3371,7 @@ fn compile_execution(
     profiles: &[ProjectAccessProfileSource],
     authorities: &[crate::contract::ReviewAuthoritySource],
     target_uses: &[CompiledActionTargetUse],
+    hook_profiles: &BTreeSet<&str>,
     errors: &mut Vec<Diagnostic>,
 ) -> crate::model::CompiledActionExecution {
     use crate::contract::*;
@@ -3655,6 +3672,7 @@ fn compile_execution(
                     });
                 let membership_boundaries = compile_target_memberships(
                     entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+                    !hook_profiles.contains(profile.id.as_str()),
                     write_grant,
                     writes,
                     &format!("accessProfiles[id={}].permissions.proposals[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.record_type),
@@ -4408,6 +4426,7 @@ mod membership_target_tests {
             profile,
             &profile.permissions.actions[0],
             uses,
+            true,
             &mut errors,
         );
         let targets = discriminate_permission_targets(&locks, uses, &mut errors);
@@ -4432,6 +4451,7 @@ mod membership_target_tests {
             &project.access_profiles,
             &project.review_authorities,
             &action.target_uses,
+            &BTreeSet::new(),
             &mut errors,
         );
         let crate::model::CompiledActionExecution::Proposal { proposal } = execution else {

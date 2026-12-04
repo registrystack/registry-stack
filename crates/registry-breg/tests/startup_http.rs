@@ -512,7 +512,7 @@ const AUDIT_DESTINATION_REASON: &str = "the audit file could not be opened: audi
 
 const EVENT_DESTINATION_REASON: &str = "the configured delivery key file is unavailable";
 
-fn startup_errors() -> [StartupError; 41] {
+fn startup_errors() -> [StartupError; 42] {
     [
         // The wrapped cause never changes the rendered operational message: it
         // only lets `bregctl doctor` name it. Any `RuntimeConfigError` variant
@@ -577,6 +577,7 @@ fn startup_errors() -> [StartupError; 41] {
             configured_instance_id: "instance-id-private-canary".to_owned(),
             pending_deliveries: 2,
         },
+        StartupError::ReviewInitiatorUpgrade,
         StartupError::ReviewAuthorityMissing {
             authority: "review-authority-private-canary".to_owned(),
             retained_submissions: 2,
@@ -863,6 +864,9 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         }
         StartupError::ReviewBindings | StartupError::ReviewAuthorityMissing { .. } => {
             "the Registry retained review bindings were refused"
+        }
+        StartupError::ReviewInitiatorUpgrade => {
+            "retained Review requests use the previous release's initiator format. Use the previous matching Registry Stack release to finish or cancel the affected work before retrying"
         }
         StartupError::AttachmentStorage => {
             "the Registry attachment storage or verification binding was refused"

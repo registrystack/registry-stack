@@ -330,6 +330,8 @@ fn production_admits_a_membership_bound_immediate_action_target() {
 fn a_hook_cannot_use_an_action_grant_with_membership() {
     let mut project = action_project();
     project["recordTypes"]["child"]["hooks"][0]["principal"] = json!("registrar");
+    project["recordTypes"]["child"]["hooks"][0]["handler"] =
+        json!({"type":"url","destinationId":"record-events"});
     project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
         ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
     assert_refusal(&project, "breg.access.membership-hook-unsupported",

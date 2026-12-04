@@ -460,6 +460,7 @@ class PolicyIdSelection(TypedDict):
 PolicySelection: TypeAlias = PolicyIdSelection | PolicyBinding
 class HumanIdentity(TypedDict):
     issuer: str
+    principalClaim: str
     subject: str
 class SourceContextBinding(TypedDict):
     reference: str

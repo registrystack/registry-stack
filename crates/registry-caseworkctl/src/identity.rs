@@ -469,7 +469,7 @@ mod tests {
                 "command": "generate-identity-facts",
                 "output": report["output"],
                 "product": "casework",
-                "claims": 1,
+                "claims": 2,
                 "accessProfiles": 4,
                 "assertionIssuers": 0,
             })

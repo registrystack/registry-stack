@@ -250,6 +250,7 @@ pub fn compile_project_with_assets(
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
 /// A v0.51.0 package can declare writable references without target grants.
+/// A v0.52.0 package can carry an undeclared notification hook profile name.
 #[cfg(feature = "tooling")]
 pub(crate) fn compile_verified_predecessor_for_rehearsal(
     project: &RegistryProject,
@@ -358,6 +359,13 @@ fn compile_with_source_rules(
         &mut diagnostics,
     );
     validate_project_entity_access_profiles(project, &mut diagnostics);
+    let hook_profiles = validate_hook_proposal_authorities(
+        &sources,
+        &project.access_profiles,
+        &origins.hook_paths,
+        source_rules,
+        &mut diagnostics,
+    );
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
     disclosure::validate_module_access_reason_operations(&sources, &mut diagnostics);
     let module_profiles = crate::access::module_profile_keys(&sources);
@@ -379,7 +387,13 @@ fn compile_with_source_rules(
         source_rules == SourceRules::Current,
         &mut diagnostics,
     );
-    crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
+    crate::membership::validate(
+        project,
+        &action_sources,
+        &sources,
+        &hook_profiles,
+        &mut diagnostics,
+    );
     crate::proposal_subject::validate_field_writes(
         project,
         &action_sources,
@@ -473,6 +487,7 @@ fn compile_with_source_rules(
         &project.review_authorities,
         project,
         &timer_actions,
+        &hook_profiles,
     )
     .map_err(|errors| {
         stopped_compile_failure(
@@ -4072,6 +4087,51 @@ fn validate_project_entity_access_profiles(
     }
 }
 
+/// A proposing Record hook binds an existing project access profile. Only
+/// hooks with handlers enter the delivery inventory, whose principal bindings
+/// authentication excludes from every HTTP issuer.
+/// An undeclared predecessor binding stays in the delivery inventory as metadata.
+fn validate_hook_proposal_authorities<'a>(
+    entities: &BTreeMap<String, EntitySource>,
+    profiles: &'a [ProjectAccessProfileSource],
+    hook_paths: &HookPathMap,
+    source_rules: SourceRules,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeSet<&'a str> {
+    let profiles = profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut hook_profiles = BTreeSet::new();
+    for entity in entities.values() {
+        for hook in &entity.hooks {
+            let Some(principal) = hook.principal.as_deref() else {
+                continue;
+            };
+            let Some(&profile_id) = profiles.get(principal) else {
+                if source_rules == SourceRules::Current {
+                    let hook_path = hook_paths
+                        .get(&(entity.id.clone(), hook.id.clone()))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id)
+                        });
+                    errors.push(Diagnostic::error(
+                        "breg.event.hook-authority-unknown",
+                        format!("{hook_path}.principal"),
+                        "a proposing hook must bind an existing project access profile",
+                    ));
+                }
+                continue;
+            };
+            if hook.handler.is_some() {
+                hook_profiles.insert(profile_id);
+            }
+        }
+    }
+    hook_profiles
+}
+
 /// A task grant is authored only in project `accessProfiles`, where
 /// `expand_project_access` checks its ceiling and compiles its collection
 /// bounds. Before that expansion, every entity profile was contributed by a
@@ -7143,11 +7203,16 @@ fn validate_hooks(
                 None
             }
             None => {
-                if profile == CompileProfile::Production {
+                if hook.principal.is_some() || profile == CompileProfile::Production {
+                    let message = if hook.principal.is_some() {
+                        "a proposing event requires a supported delivery"
+                    } else {
+                        "a production event requires a supported delivery"
+                    };
                     errors.push(Diagnostic::error(
                         "breg.event.delivery-required",
                         format!("{hook_path}.handler"),
-                        "a production event requires a supported delivery",
+                        message,
                     ));
                 }
                 continue;

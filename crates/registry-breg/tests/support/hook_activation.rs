@@ -789,6 +789,7 @@ async fn classified_proposal_across_activation(
             .unwrap()
             .remove("principal")
             .is_some());
+        project["accessProfiles"]["case-hook"]["requiredScopes"] = json!(["records:write"]);
     }
     let initial = package(&project, &assets, None).await;
     let mut setup = activated_setup(&initial, &receiver, false).await;

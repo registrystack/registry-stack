@@ -3,15 +3,15 @@ kind: CaseworkProject
 project: {id: licensing-review, version: "1"}
 accessProfiles:
   administrator:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: ["casework:admin"]
     actsAs: administrator
   reviewer:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: ["casework:review"]
     actsAs: staff
   supervisor:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: ["casework:supervise"]
     actsAs: supervisor
   intake:
@@ -54,6 +54,7 @@ trustedProducers:
     issuer: https://identity.licensing.example.test
     subject: intake
     trustedInitiatorIssuer: https://identity.licensing.example.test
+    trustedInitiatorPrincipalClaim: registry_principal
     sourceNamespaces: [licensing]
     reviewPolicies: [licensing-approval]
     retention: {receiptRetentionDays: 7}

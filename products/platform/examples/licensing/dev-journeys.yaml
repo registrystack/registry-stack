@@ -41,7 +41,7 @@ journeys:
             # SHA-256 of the synthetic submitted snapshot's canonical JSON.
             digest: "sha256:847c1042e1013e5b80dc8bdb7c021b584be3a7b778a4f242e42777b07539b9e5"
           requesterReference: application-001
-          initiator: {issuer: https://identity.licensing.example.test, subject: applicant}
+          initiator: {issuer: https://identity.licensing.example.test, principalClaim: registry_principal, subject: applicant}
           context:
             mode: submitted
             snapshot: {reference: application-001, profession: Surveyor}

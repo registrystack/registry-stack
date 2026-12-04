@@ -31,7 +31,7 @@ fn project_value() -> Value {
             "outcomes":{"approved":{"label":"Approve","settlement":"approved","reasonRequired":false,"publicReason":"optional"},"rejected":{"label":"Reject","settlement":"rejected","reasonRequired":true,"publicReason":"required"}},
             "displaySchema":{"type":"object","additionalProperties":false,"required":["title"],"properties":{"title":{"type":"string","maxLength":160}}}
         }},
-        "trustedProducers":{"notice-service":{"profile":"producer","issuer":"https://issuer.example","subject":"notice-service","trustedInitiatorIssuer":"https://people.example","initiatorProfile":"initiator","sourceNamespaces":["notice-source"],"reviewPolicies":["notice-review"],"retention":{"receiptRetentionDays":7}}}
+        "trustedProducers":{"notice-service":{"profile":"producer","issuer":"https://issuer.example","subject":"notice-service","trustedInitiatorIssuer":"https://people.example","trustedInitiatorPrincipalClaim":"principal","initiatorProfile":"initiator","sourceNamespaces":["notice-source"],"reviewPolicies":["notice-review"],"retention":{"receiptRetentionDays":7}}}
     })
 }
 
@@ -51,6 +51,43 @@ fn refusals(value: &Value) -> Vec<(String, String)> {
 #[test]
 fn the_baseline_project_loads() {
     assert_eq!(refusals(&project_value()), Vec::new());
+}
+
+#[test]
+fn an_initiator_excluding_producer_pins_the_human_principal_claim() {
+    for (member, code) in [
+        (
+            "trustedInitiatorPrincipalClaim",
+            "casework.review-producer.missing-trusted-initiator-principal-claim",
+        ),
+        (
+            "trustedInitiatorIssuer",
+            "casework.review-producer.missing-trusted-initiator-issuer",
+        ),
+    ] {
+        let mut value = project_value();
+        value["trustedProducers"]["notice-service"]
+            .as_object_mut()
+            .unwrap()
+            .remove(member);
+        let refused = refusals(&value);
+        assert!(
+            refused.iter().any(|finding| finding.0 == code),
+            "{member}: {refused:?}"
+        );
+    }
+
+    let mut value = project_value();
+    value["trustedProducers"]["notice-service"]["trustedInitiatorPrincipalClaim"] =
+        json!("registry_principal");
+    let refused = refusals(&value);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(
+        refused[0].0,
+        "casework.review-producer.incompatible-trusted-initiator-principal-claim"
+    );
+    assert!(refused[0].1.contains("registry_principal"));
+    assert!(refused[0].1.contains("principal"));
 }
 
 #[test]
@@ -88,6 +125,8 @@ fn one_claim_everywhere_loads() {
         {
             profile["principalClaim"] = json!(claim);
         }
+        value["trustedProducers"]["notice-service"]["trustedInitiatorPrincipalClaim"] =
+            json!(claim);
         assert_eq!(refusals(&value), Vec::new(), "{claim}");
     }
 }

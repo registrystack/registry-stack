@@ -23,10 +23,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::proposal_retention::{ProposalRetentionError, ProposalRetentionOperatorService};
+use crate::review_store::{PREVIOUS_REVIEW_INITIATOR, REVIEW_RESULT_RECORDED};
 
 /// Codes a failed review may carry and still be resubmitted: each one means
 /// BReg gave up waiting, never that the authority refused or decided.
-const RESUBMITTABLE_FAILURE_CODES: [&str; 3] = [
+pub(crate) const RESUBMITTABLE_FAILURE_CODES: [&str; 3] = [
     "result-poll-attempts-exhausted",
     "submission-recovery-expired",
     "operator-closed",
@@ -72,6 +73,8 @@ pub enum ReviewRecoveryRefusal {
     ApplicationRefused,
     /// The submission's state and code do not call for this operation.
     SubmissionState,
+    /// The retained initiator predates claim binding and requires the previous release.
+    InitiatorUpgrade,
     /// The application job has no transient failure with remaining attempts.
     ApplicationState,
     /// The exact proposal no longer has an unexpired approval.
@@ -88,6 +91,7 @@ impl ReviewRecoveryRefusal {
             Self::PackageChanged => "package-changed",
             Self::ApplicationRefused => "application-refused",
             Self::SubmissionState => "submission-state",
+            Self::InitiatorUpgrade => "initiator-upgrade",
             Self::ApplicationState => "application-state",
             Self::ApprovalUnavailable => "approval-unavailable",
         }
@@ -183,7 +187,8 @@ impl ReviewRecoveryOperatorService {
     ///
     /// Accepted only for a review the authority answered as unknown, or one
     /// BReg failed for waiting too long, while its proposal still awaits
-    /// review. The authority that still holds the request replays its
+    /// review. A named initiator from before claim binding must be settled on
+    /// the previous release. The authority that still holds the request replays its
     /// original acceptance. If a previously accepted request was lost, a new
     /// acceptance is refused and the author must submit a new Proposal version.
     pub async fn resubmit(&self, scope: ReviewRecoveryScope<'_>) -> Result<ReviewRecovery> {
@@ -326,19 +331,19 @@ impl ReviewRecoveryOperatorService {
         }
         let row = transaction
             .query_opt(
-                "SELECT s.state,s.last_error_code,s.withdrawn,s.authority,
-                        s.create_request <> '{}'::jsonb,
-                        EXISTS (
-                            SELECT 1 FROM registry_internal.registry_proposal_review_results r
-                             WHERE (r.action_id,r.proposal_id,r.submission_version)
-                                   =(s.action_id,s.proposal_id,s.submission_version)),
+                &format!(
+                    "SELECT s.state,s.last_error_code,s.withdrawn,s.authority,
+                        s.create_request <> '{{}}'::jsonb,
+                        {REVIEW_RESULT_RECORDED},
                         w.state='submitted' AND w.submission_version=s.submission_version,
-                        CASE WHEN w.submission_version=s.submission_version THEN w.blocked_reason END
+                        CASE WHEN w.submission_version=s.submission_version THEN w.blocked_reason END,
+                        ({PREVIOUS_REVIEW_INITIATOR}) IS TRUE
                    FROM registry_internal.registry_proposal_review_submissions s
                    LEFT JOIN registry_internal.registry_proposal_state w
                      ON (w.action_id,w.proposal_id)=(s.action_id,s.proposal_id)
                   WHERE s.action_id=$1 AND s.proposal_id=$2 AND s.submission_version=$3
-                  FOR UPDATE OF s",
+                  FOR UPDATE OF s"
+                ),
                 &[
                     &scope.action_id,
                     &scope.proposal_id,
@@ -387,6 +392,14 @@ impl ReviewRecoveryOperatorService {
         let (next_state, next_code) = match operation {
             Operation::RetryApplication => unreachable!("application recovery handled above"),
             Operation::Resubmit => {
+                if row.get::<_, bool>(8) {
+                    return Err(ReviewRecoveryError::Ineligible {
+                        reason: ReviewRecoveryRefusal::InitiatorUpgrade,
+                        state,
+                        code,
+                    }
+                    .into());
+                }
                 // Retry the original request and key while preserving any concrete
                 // acceptance. A different acceptance cannot replace it even
                 // when the original selector delegated policy selection.

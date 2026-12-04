@@ -404,6 +404,11 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             "reviewBindings",
             "the retained review authority or executor bindings were refused",
         ),
+        StartupError::ReviewInitiatorUpgrade => (
+            "startup.review.initiator-upgrade",
+            "reviewBindings",
+            "retained Review requests use the previous release's initiator format. Use the previous matching Registry Stack release to finish or cancel the affected work before retrying",
+        ),
         StartupError::AttachmentStorage => (
             "startup.attachment-storage.refused",
             "attachmentStorage",
