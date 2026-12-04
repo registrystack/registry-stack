@@ -922,6 +922,9 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     }
     verify_clusters(expected, document, &mut findings);
     runtime_layers(document, &mut findings);
+    if expected.runtime_layer.is_some() {
+        regex_program_size(document, &mut findings);
+    }
     credential_logs(document, &mut findings);
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
@@ -1173,6 +1176,59 @@ fn runtime_layers(document: &Value, findings: &mut Vec<String>) {
                  this check cannot see whether it sets the service's runtime keys"
             ));
         }
+    }
+}
+
+/// The values a static runtime layer gives `key`, in any of the forms Envoy
+/// joins with `.`: written whole or nested.
+fn runtime_values<'a>(prefix: &str, value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    if let Value::Object(map) = value {
+        for (name, child) in map {
+            let joined = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if joined == key {
+                out.push(child);
+            } else {
+                runtime_values(&joined, child, key, out);
+            }
+        }
+    }
+}
+
+/// With a source pair, the bound on a compiled regular expression that the
+/// sender routes' patterns need, as the generated runtime layer sets it.
+/// Envoy takes a runtime key from the last layer that sets it, so the last
+/// static layer that sets the bound must set it at least as high; an admin
+/// layer starts empty. Without it Envoy refuses the configuration at start.
+fn regex_program_size(document: &Value, findings: &mut Vec<String>) {
+    let layers = document
+        .get("layered_runtime")
+        .map_or(&[][..], |runtime| array(runtime, "layers"));
+    let last = layers.iter().rev().find_map(|layer| {
+        let mut values = Vec::new();
+        runtime_values("", layer.get("static_layer")?, REGEX_SIZE_KEY, &mut values);
+        // A layer that writes the key in two forms counts at its lower value.
+        let lowest = values
+            .iter()
+            .map(|value| status_value(value).unwrap_or(0))
+            .min()?;
+        Some((name_of(layer), lowest))
+    });
+    match last {
+        None => findings.push(format!(
+            "no static runtime layer sets {REGEX_SIZE_KEY}, which the sender routes' path \
+             patterns need at {REGEX_PROGRAM_SIZE} or more: add the generated \
+             runtime-layer.yaml after the host's other layers"
+        )),
+        Some((name, size)) if size < u64::from(REGEX_PROGRAM_SIZE) => findings.push(format!(
+            "runtime layer {name}, the last to set {REGEX_SIZE_KEY}, sets it below \
+             {REGEX_PROGRAM_SIZE}, which the sender routes' path patterns need: put the \
+             generated runtime-layer.yaml after it"
+        )),
+        Some(_) => {}
     }
 }
 
@@ -2387,7 +2443,7 @@ mod tests {
                 .into_iter()
                 .map(|name| json!({"name": name, "type": "STATIC"})),
         );
-        json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
+        let mut document = json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
             "name": "envoy.filters.network.http_connection_manager",
             "typed_config": {
                 "@type": MANAGER_TYPE,
@@ -2400,7 +2456,15 @@ mod tests {
                     {"name": "app", "domains": [authority], "routes": routes}
                 ]},
             },
-        }]}]}]}})
+        }]}]}]}});
+        if generated
+            .iter()
+            .any(|file| file.name == "runtime-layer.yaml")
+        {
+            document["layered_runtime"] =
+                json!({"layers": [fragment_of(&generated, "runtime-layer.yaml")]});
+        }
+        document
     }
 
     fn assembled() -> Value {
@@ -2817,6 +2881,50 @@ mod tests {
         assert!(clusters
             .iter()
             .any(|cluster| cluster["name"] == "registry-session-sender"));
+    }
+
+    #[test]
+    fn a_paired_assembly_needs_the_regex_program_size_of_its_runtime_layer() {
+        let runtime = paired_text();
+        let generated = json!({"name": "registry-session",
+            "static_layer": {"re2.max_program_size.error_level": 1024}});
+        let key = "re2.max_program_size.error_level";
+        let document = assembled_from(&runtime);
+        assert_eq!(document["layered_runtime"], json!({"layers": [generated]}));
+        for layers in [
+            json!([{"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 4096}}}}]),
+            json!([{"name": "host", "static_layer": {key: 100}}, generated]),
+            json!([generated, {"name": "host", "static_layer": {key: 2048}}, {"name": "admin", "admin_layer": {}}]),
+        ] {
+            let mut document = assembled_from(&runtime);
+            document["layered_runtime"] = json!({ "layers": layers });
+            verified_against(&runtime, &document)
+                .unwrap_or_else(|error| panic!("{layers}: {error}"));
+        }
+        let mut document = assembled_from(&runtime);
+        document
+            .as_object_mut()
+            .expect("document")
+            .remove("layered_runtime");
+        paired_refuses(&document, key);
+        for layers in [
+            json!([]),
+            json!([{"name": "host", "static_layer": {"overload.global_downstream_max_connections": 10}}]),
+            json!([generated, {"name": "host", "static_layer": {key: 100}}]),
+            json!([generated, {"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 100}}}}]),
+            json!([generated, {"name": "host", "static_layer": {key: "many"}}]),
+            json!([{"name": "registry-session", "static_layer": {key: 1023}}]),
+        ] {
+            let mut document = assembled_from(&runtime);
+            document["layered_runtime"] = json!({ "layers": layers });
+            let found = paired_findings(&document);
+            assert!(
+                found.iter().any(|finding| finding.contains(key)),
+                "{layers}: {found:?}"
+            );
+        }
+        // Without a source pair no pattern needs the larger bound.
+        verified_against(FIXTURE, &assembled()).expect("no runtime layer needed");
     }
 
     #[test]
