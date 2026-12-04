@@ -9,17 +9,64 @@ use registry_breg::migration_reconcile::{
     UNRESOLVABLE_IDENTITY_DIFFERS, UNRESOLVABLE_LEDGER_DIFFERS,
 };
 use registry_breg::mutation::install_mutation_schema;
-use registry_breg::package::{VerifiedPackage, VerifiedPredecessorPackage};
+use registry_breg::package::{PreparedPackage, VerifiedPackage, VerifiedPredecessorPackage};
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
 use tokio_postgres::Client;
 
+#[test]
+fn v051_proposal_ownership_comparison_preserves_the_full_governed_model() {
+    let sealed = fingerprint(1);
+    let archive = archived_proposal_package(sealed.clone());
+    let predecessor = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
+    let (_target_archive, no_op) = proposal_store_only_successor(&predecessor, sealed.clone());
+    let archived_model = fs::read(archive.root.path().join("effective-model.json")).unwrap();
+    assert_eq!(
+        predecessor.migration_baseline().registry_revision,
+        format!("sha256:{}", hex(&Sha256::digest(&archived_model))),
+    );
+    assert_eq!(predecessor.package_digest(), archive.digest());
+    assert_eq!(
+        no_op.manifest().migration_plan.prior_baseline.as_ref(),
+        Some(predecessor.migration_baseline())
+    );
+    let target_model = no_op
+        .manifest()
+        .files
+        .iter()
+        .find(|file| file.role == PackageFileRole::GovernedModel)
+        .unwrap();
+    assert_ne!(
+        target_model.sha256,
+        predecessor.migration_baseline().registry_revision
+    );
+    assert!(successor_plan_is_empty_with_predecessor(
+        &no_op,
+        &predecessor
+    ));
+
+    let path = archive.root.path();
+    let mut model: Value = serde_json::from_slice(&archived_model).unwrap();
+    model["historicalExtension"] = json!({"value": "retained in the comparison"});
+    write_signed_files(
+        path,
+        [("effective-model.json", canonicalize_json(&model).unwrap())],
+    );
+    let changed = load_predecessor_package(path, &archive.context()).unwrap();
+    let (_target_archive, metadata) = proposal_store_only_successor(&changed, sealed);
+    assert_ne!(changed.package_digest(), predecessor.package_digest());
+    assert!(!successor_plan_is_empty_with_predecessor(
+        &metadata, &changed
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v051_proposal_store_only_successor_plans_and_applies() {
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
-    let registry = compile_fixture_registry(PlanChoice::Schema);
+    let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+    let registry = fixture.registry().clone();
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -239,6 +286,10 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
     assert_eq!(after.identity, activated);
     assert_eq!(after.maintenance_status, "ready");
     assert_eq!(after.ledger.len(), 2);
+    assert_eq!(
+        after.active_entry().unwrap().migration_kind,
+        "metadata-only"
+    );
     assert_eq!(stored_rows().await, retained);
     assert_eq!(stored_record().await, retained_record);
     let pool = database.runtime_config.build_pool().unwrap();
@@ -264,7 +315,8 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
 async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
-    let registry = compile_fixture_registry(PlanChoice::Schema);
+    let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+    let registry = fixture.registry().clone();
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -274,7 +326,7 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     // A metadata-only successor has the same Registry DDL. Even when it
     // declares the legacy fingerprint, the target cannot use that inventory.
     let (target_archive, target) =
-        metadata_only_successor(&predecessor, current.schema_fingerprint.clone(), registry);
+        metadata_only_successor(&predecessor, current.schema_fingerprint.clone());
     assert_eq!(v051_predecessor_catalog_for_test(target.registry()), legacy);
     let activation_id = pin_failed_successor(&migration, &database, &predecessor, &target).await;
 
@@ -444,7 +496,8 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
 async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
-    let registry = compile_fixture_registry(PlanChoice::Schema);
+    let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+    let registry = fixture.registry().clone();
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -621,7 +674,7 @@ async fn install_v051_predecessor(
     ));
     measure.rollback().await.unwrap();
 
-    let archive = PackageFixture::build(None, sealed.clone(), PlanChoice::Schema);
+    let archive = archived_proposal_package(sealed.clone());
     let predecessor = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
     let mut current = initialize_compiled_registry_state_for_test(
         migration,
@@ -669,20 +722,9 @@ fn proposal_store_only_successor(
     let archive = PackageFixture {
         root: TempRoot::create(),
     };
-    let module_bytes = module_bytes(PlanChoice::Schema);
-    let module = parse_module_yaml(&module_bytes).unwrap();
-    prepare_package(build_request(BuildRequestParts {
-        prior_revision: Some(predecessor.package_digest()),
-        schema_fingerprint,
-        project_bytes: project_bytes(&module_digest(&module)),
-        module_bytes,
-        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
-            prior_baseline: Box::new(predecessor.migration_baseline().clone()),
-        },
-    }))
-    .unwrap()
-    .publish_to_directory(archive.root.path())
-    .unwrap();
+    prepare_proposal_store_package(schema_fingerprint, Some(predecessor), |_| {})
+        .publish_to_directory(archive.root.path())
+        .unwrap();
     let target = load_package(archive.root.path(), &archive.context()).unwrap();
     assert!(target.manifest().migration_plan.statements.is_empty());
     assert!(target.manifest().migration_plan.changes.is_empty());
@@ -701,38 +743,130 @@ fn proposal_store_only_successor(
 fn metadata_only_successor(
     predecessor: &VerifiedPredecessorPackage,
     schema_fingerprint: String,
-    registry: registry_breg::CompiledRegistry,
 ) -> (PackageFixture, VerifiedPackage) {
     let archive = PackageFixture {
         root: TempRoot::create(),
     };
-    let module_bytes = module_bytes(PlanChoice::Schema);
-    let module = parse_module_yaml(&module_bytes).unwrap();
-    let mut project: Value =
-        serde_json::from_slice(&project_bytes(&module_digest(&module))).unwrap();
-    project["recipients"] = json!({
-        "organizations": [{
-            "id": "fixture",
-            "name": "Fixture organization",
-            "contact": "contact@example.test",
-            "clients": ["fixture-portal"]
-        }]
-    });
-    prepare_package(build_request(BuildRequestParts {
-        prior_revision: Some(predecessor.package_digest()),
-        schema_fingerprint,
-        project_bytes: serde_json::to_vec(&project).unwrap(),
-        module_bytes,
-        migration_plan: PackageMigrationPlanInput::Successor {
-            prior_registry: Box::new(registry),
-        },
-    }))
-    .unwrap()
+    prepare_proposal_store_package(schema_fingerprint, Some(predecessor), |project| {
+        project["recipients"] = json!({
+            "organizations": [{
+                "id": "fixture",
+                "name": "Fixture organization",
+                "contact": "contact@example.test",
+                "clients": ["fixture-portal"]
+            }]
+        });
+    })
     .publish_to_directory(archive.root.path())
     .unwrap();
     let target = load_package(archive.root.path(), &archive.context()).unwrap();
     assert!(target.manifest().migration_plan.statements.is_empty());
+    assert!(!successor_plan_is_empty_with_predecessor(
+        &target,
+        predecessor
+    ));
     (archive, target)
+}
+
+fn prepare_proposal_store_package(
+    schema_fingerprint: String,
+    predecessor: Option<&VerifiedPredecessorPackage>,
+    edit_project: impl FnOnce(&mut Value),
+) -> PreparedPackage {
+    let module_bytes = module_bytes(PlanChoice::Schema);
+    let module = parse_module_yaml(&module_bytes).unwrap();
+    let mut project: Value =
+        serde_json::from_slice(&project_bytes(&module_digest(&module))).unwrap();
+    project["actions"] = json!({"correction": {
+        "execution": {"mode": "proposal", "proposal": {
+            "review": {"type": "none"}, "retention": {"mode": "retain"}
+        }},
+        "inputs": [{"id": "code", "type": "string", "required": true,
+            "maximumLength": 8, "classification": "internal"}],
+        "plan": {"type": "fixed", "effects": [{"id": "created",
+            "target": {"recordType": "neutral-record"}, "operation": "create",
+            "set": {"code": {"fromInput": "code"}}}]}
+    }});
+    let targets = json!([{"recordType": "neutral-record", "rowBoundaries": "unrestricted"}]);
+    project["accessProfiles"] = json!({
+        "submitter": {"principalClaim": "principal", "requiredScopes": ["proposals:submit"],
+            "permissions": {
+                "actions": [{"action": "correction", "operations": ["start"], "targets": targets}],
+                "proposals": [{"action": "correction", "operations": ["get", "submit"],
+                    "party": "owner", "readableInputs": ["code"], "targets": targets}]
+            }},
+        "observer": {"principalClaim": "principal", "requiredScopes": ["proposals:observe"],
+            "permissions": {"proposals": [{"action": "correction", "operations": ["list"],
+                "targets": targets}]}}
+    });
+    edit_project(&mut project);
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: predecessor.map(VerifiedPredecessorPackage::package_digest),
+        schema_fingerprint,
+        project_bytes: serde_json::to_vec(&project).unwrap(),
+        module_bytes,
+        migration_plan: predecessor.map_or(
+            PackageMigrationPlanInput::InitialCompiledDdl,
+            |prior| PackageMigrationPlanInput::SuccessorFromBaseline {
+                prior_baseline: Box::new(prior.migration_baseline().clone()),
+            },
+        ),
+    }))
+    .unwrap()
+}
+
+fn archived_proposal_package(schema_fingerprint: String) -> PackageFixture {
+    let archive = PackageFixture {
+        root: TempRoot::create(),
+    };
+    let prepared = prepare_proposal_store_package(schema_fingerprint, None, |_| {});
+    prepared.publish_to_directory(archive.root.path()).unwrap();
+    write_signed_files(
+        archive.root.path(),
+        [
+            (
+                "effective-model.json",
+                historical_proposal_ownership(
+                    &prepared,
+                    "effective-model.json",
+                    "/actionInventory",
+                ),
+            ),
+            (
+                "inventories/actions.json",
+                historical_proposal_ownership(&prepared, "inventories/actions.json", ""),
+            ),
+        ],
+    );
+    archive
+}
+
+fn historical_proposal_ownership(
+    prepared: &PreparedPackage,
+    path: &str,
+    inventory: &str,
+) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(&prepared.file_bytes()[path]).unwrap();
+    let grants = value
+        .pointer_mut(&format!(
+            "{inventory}/actions/0/execution/proposal/permissions"
+        ))
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    assert_eq!(grants.len(), 2);
+    for grant in grants {
+        // v0.51.0's generated minimal and facility inventories use caller and null.
+        let members = grant.as_object_mut().unwrap();
+        let ownership = match (members["profileId"].as_str().unwrap(), members.get("party")) {
+            ("submitter", Some(party)) if party == "owner" => json!("caller"),
+            ("observer", None) => Value::Null,
+            _ => panic!("the fixture must cover both historical ownership values"),
+        };
+        members.remove("party");
+        members.insert("ownership".to_owned(), ownership);
+    }
+    canonicalize_json(&value).unwrap()
 }
 
 async fn pin_failed_successor(
