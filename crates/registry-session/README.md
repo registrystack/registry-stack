@@ -207,7 +207,11 @@ For each request the sender:
    under [Ordinary Casework routes](#ordinary-casework-routes).
 2. refuses a browser `Authorization`, `Registry-Source-Authorization` or
    `Registry-Source-Profile`, a repeated header it reads, and a
-   `Content-Encoding`.
+   `Content-Encoding`. Behind a generated gateway a browser
+   `Registry-Source-Authorization` never reaches the sender: the gateway
+   removes it on every route, and the call goes on with the session's own
+   pair. The sender refuses one only when it is reached without that gateway,
+   and the preview gateway refuses one too.
 3. requires `Registry-Client: page` and `Sec-Fetch-Site` absent or
    `same-origin` on reads as well as writes, and on a write an `Origin`
    equal to `publicOrigin`.
@@ -241,7 +245,10 @@ For each request the sender:
    (in a header as written, in the body as written or spelled with JSON
    string escapes),
    and in production is not marked `Registry-Posture: development`.
-   Otherwise the browser gets 502 `session.upstream-unavailable`. These are
+   Otherwise the browser gets 502 `session.upstream-unavailable`. The
+   sender does not parse JSON: it checks the declared content type and the
+   size, not that the body decodes. A Casework answer declared JSON that does
+   not decode reaches the page as sent, with Casework's status. These are
    rules on the answer: the call has already reached Casework, so a write
    refused here for its answer may have taken effect. Only
    `Content-Type`, `ETag`, `Retry-After`, `Content-Language` and

@@ -630,6 +630,11 @@ A send over either cap answers 503 `session.busy` with `Retry-After: 1` at once,
 Every sent call, read or write, needs `Registry-Client: page` and `Sec-Fetch-Site` absent or `same-origin`.
 A write also needs an `Origin` equal to `publicOrigin`.
 The TypeScript page client sends these.
+A page sends no token and no source profile of its own.
+The sender refuses a browser `Authorization` or `Registry-Source-Profile` with 403 `session.refused`.
+The generated gateway removes a browser `Registry-Source-Authorization` on every route, so the sender never sees one.
+The call goes on with the session's own pair.
+The preview gateway refuses that header instead.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
 Casework also reads other spellings as the same call: upper-case hex, 32 hex digits, braces, `urn:uuid:` or a percent-encoded segment.
 The check refuses those with a marked 403 `session.refused`.
@@ -637,7 +642,10 @@ So is a `HEAD` on one of the calls' `GET` paths.
 A path that names none of the 25 calls keeps the ordinary Casework route.
 A query name the call does not define does not change the route: the sender refuses it with a marked 400 `session.refused`.
 
-{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules;
+{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules, no_credentials;
+    crates/registry-session/src/sender/tests.rs browser_credentials_are_refused_before_the_session_is_read;
+    crates/registry-session/src/gateway.rs http_filters, service_route_rules;
+    clients/typescript/preview/gateway.mjs sourceHeaders;
     crates/registry-session/src/check.rs every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair,
     a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair;
     crates/registry-session/src/sender/shapes.rs identifier_segment,
@@ -659,6 +667,9 @@ The sender adds three problems a page can recognise, each with the answer marker
 It answers 408 `session.request-timeout` when the browser's body does not arrive in time, or when the deadline passes before the call is sent.
 Nothing reaches Casework then.
 It answers 502 `session.upstream-unavailable` when Casework cannot be reached or answers something the sender does not pass on.
+The sender does not parse JSON, in a request body or an answer.
+It checks the declared content type and the size, not that the body decodes.
+So a Casework answer declared JSON that does not decode reaches the page as sent, with Casework's status.
 It answers 504 `session.upstream-timeout` when Casework does not answer in time.
 It also answers `session.refused` with 400 for a malformed request, 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`.
 Casework's own answers reach the page unmarked.
