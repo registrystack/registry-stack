@@ -31,7 +31,7 @@ async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   context.on('request', request => {
     const url = new URL(request.url())
     const scope = url.origin === origin ? 'app' : url.origin === issuer ? 'issuer' : undefined
-    authorizationEvidence.observe(request, scope, stage)
+    authorizationEvidence.observe(request, scope, stage, url.pathname)
     if (url.origin === origin && url.pathname === '/session/sign-in') starts.push(request)
     if (request.method() === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
       && url.searchParams.get('redirect_uri') === origin + '/session/callback') {
