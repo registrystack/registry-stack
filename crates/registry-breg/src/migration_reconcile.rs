@@ -62,6 +62,8 @@ pub const UNRESOLVABLE_LEDGER_DIFFERS: &str =
     "the open activation ledger differs from the verified migration plan";
 pub const UNRESOLVABLE_STEPS_COMMITTED: &str =
     "a reviewed migration committed steps that only the same target can finish";
+pub const UNRESOLVABLE_TARGET_FIELD_KEY_BOUND: &str =
+    "the first field-encryption key is bound to the stopped activation";
 pub const UNRESOLVABLE_CATALOG_UNMATCHED: &str =
     "the managed catalog matches neither the pinned target nor the active package";
 
@@ -500,6 +502,12 @@ async fn reconcile_under_lock(
         None
     };
     report.outcome = classify(&report, progress, &snapshot);
+    if report.outcome == ReconcileOutcome::Revertible
+        && connection.has_target_field_encryption_key(ledger).await?
+    {
+        report.outcome = ReconcileOutcome::Unresolvable;
+        report.unresolvable_reason = Some(UNRESOLVABLE_TARGET_FIELD_KEY_BOUND);
+    }
     if report.outcome == ReconcileOutcome::Unresolvable && report.unresolvable_reason.is_none() {
         report.unresolvable_reason = Some(unresolvable_reason(progress));
     }
