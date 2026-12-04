@@ -457,6 +457,72 @@ is refused, the protected page asks for sign-in again, and the second registrar
 can still read its Record. It checks application requests for browser-sent
 Authorization headers throughout.
 
+## Add the Coordinator proof
+
+The [Coordinator overlay](coordinator/compose.yaml) adds an independent,
+synthetic workflow. It reads ThunderID's public discovery document over
+verified HTTPS and returns the issuer identifier. A separate, short-lived
+fixture bearer can start and read this one workflow. The proof discovers the
+active revision, starts a run once, checks that a read without a bearer
+returns 401, and reads back the same run and revision until the expected
+output is finished. Business submissions still use the BReg Action. This
+fixture has no business trigger, registry access or Casework authority.
+
+Use the release source and a verified release manifest that contains both the
+`registry-session` and `coordinator` image records. Stage the signed
+`coordinatorctl` executable for Linux amd64 with the same-version tools in
+`REFERENCE_ARTIFACTS` and verify it against that manifest. Complete the BReg
+manual startup above before adding the overlay. Use the same Compose project
+and environment file.
+
+```bash
+reference_image_digest() {
+  jq -er --arg name "$1" '
+    [.images[] | select(.name == $name) | .digest]
+    | select(length == 1) | .[0]
+    | select(test("^sha256:[0-9a-f]{64}$") and . != ("sha256:" + ("0" * 64)))' \
+    "$RELEASE_MANIFEST"
+}
+REFERENCE_SESSION_DIGEST=$(reference_image_digest registry-session)
+REFERENCE_COORDINATOR_DIGEST=$(reference_image_digest coordinator)
+export REFERENCE_SESSION_DIGEST REFERENCE_COORDINATOR_DIGEST
+
+umask 077
+mkdir -p "$REFERENCE_CONFIG/coordinator"
+"$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
+  --project "$RECIPE/coordinator/workflow" \
+  --output "$REFERENCE_CONFIG/coordinator/package" \
+  > "$REFERENCE_CONFIG/coordinator/package-report.json"
+coordinator_digest=$(jq -er '.packageDigest' "$REFERENCE_CONFIG/coordinator/package-report.json")
+node "$RECIPE/coordinator/prepare.mjs" "$REFERENCE_CONFIG" "$coordinator_digest"
+
+compose+=(--file "$RECIPE/coordinator/compose.yaml")
+"${compose[@]}" pull session coordinator
+coordinator_admin=("${compose[@]}" run -T --rm coordinator-admin \
+  --runtime-config /run/coordinator/runtime.yaml --posture production)
+"${coordinator_admin[@]}" check --deny-warnings
+"${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
+"${coordinator_admin[@]}" apply
+"${coordinator_admin[@]}" deployment-status
+"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator
+timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof
+```
+
+The setup uses the existing private PostgreSQL server and creates a separate
+`reference_coordinator` database with distinct migration and runtime roles
+and verified TLS. The administrator and migration URLs are mounted only for
+setup. The proof's signing key is mounted only for the one-shot proof. The
+Coordinator listener binds loopback inside the private upstream namespace,
+with no edge route or host port. Use the extended Compose command for teardown.
+
+For a source-checkout run, build `registry-coordinator` with the same build
+command as the other reference binaries, and pass `coordinator` in place of
+`casework` to `tests/run-reference.sh`. This selects the existing local
+overlay plus the [Coordinator local overlay](coordinator/compose.local.yaml),
+using the local `coordinator` and `coordinatorctl` executables. The runner
+checks the BReg browser journey and includes the Coordinator run ID, workflow
+ID, revision and finished state in its receipt.
+
 ## Remove the instance
 
 Stop the containers and remove the project's volumes, networks and the

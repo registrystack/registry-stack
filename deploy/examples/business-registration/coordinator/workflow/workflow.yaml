@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+kind: CoordinatorProject
+project:
+  id: reference-coordinator
+  version: '1'
+operations:
+  read-issuer:
+    uses: external.get/v1
+    connection: identity-metadata
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    properties: {}
+  deadlineSeconds: 30
+  start: read
+  steps:
+    read:
+      type: call
+      operation: read-issuer
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: .well-known/openid-configuration}
+      next: checked
+    checked:
+      type: finish
+      outcome: issuer-checked
+      output:
+        type: fields
+        fields:
+          issuer: {type: step, step: read, path: /body/issuer}
+  outcomes:
+    issuer-checked:
+      type: object
+      additionalProperties: false
+      required: [issuer]
+      properties:
+        issuer: {type: string}

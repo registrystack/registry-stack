@@ -23,7 +23,7 @@ export function assertReceipt(profile, receipt) {
     assert.deepEqual(receipt.citizenCaseworkRefusal, refusal)
     return
   }
-  assert.equal(profile, 'breg')
+  assert.ok(profile === 'breg' || profile === 'coordinator')
   assert.equal(receipt.distinctSubjects, true)
   assert.equal(receipt.separateContexts, true)
   for (const asset of ['index.html', 'app.js', 'service.css']) {
