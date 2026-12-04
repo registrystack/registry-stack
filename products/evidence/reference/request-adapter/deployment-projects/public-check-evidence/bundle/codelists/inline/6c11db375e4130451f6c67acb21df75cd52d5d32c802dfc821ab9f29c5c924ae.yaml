@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/evidence/codelist/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/evidence/codelist/v1",
   "codes": [
     "valid",
     "suspended",

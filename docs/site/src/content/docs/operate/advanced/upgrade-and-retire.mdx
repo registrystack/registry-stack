@@ -560,11 +560,22 @@ Registry Manifest continues to use the [`registry-manifest/v1` metadata envelope
 
 Remove `execution: live` from `recordTypes.<id>.derived[]` and `extendRecordTypes.<id>.derived[]`.
 Derived SQL stays live, and this edit preserves the compiled representation and existing module
-lock digests for otherwise identical modules and assets. Run `bregctl check` on the project, using
-`--runtime-config` or `--file` to check the corresponding standalone files. Run
-`bregctl verify --runtime-config FILE` with the edited runtime file and the original sealed package
-and pin. Test and package a successor with the original package as `--baseline-package`, rehearse
-activation, and repeat the same derived reads. Follow [Plan and apply registry changes](../../breg-changes/).
+lock digests for otherwise identical modules and assets.
+
+Use the predecessor release's `bregctl` to run `bregctl verify --runtime-config <original-runtime-file>`.
+The original runtime file points to the retained sealed package and its pin. With the successor
+release's `bregctl`, run `bregctl check` on the edited project, using `--runtime-config` or `--file` to
+check the corresponding standalone files. Pass the original sealed package as `--baseline-package`
+to both `bregctl test` and `bregctl package`.
+
+Make a separate copy of the edited runtime file for the successor. Set its `package.root` to the
+sealed successor package and its `package.expectedDigest` to the successor digest. Run
+`bregctl verify --runtime-config <successor-runtime-file>` with the successor release's `bregctl`.
+
+Once both packages verify, rehearse `bregctl plan` and `bregctl apply` with the edited runtime file
+that points to the predecessor and holds its pin. Pass the successor with `--package` and its
+verified digest with `--expected-digest`. After activation, restart BReg with the verified successor
+runtime file and repeat the same derived reads. Follow [Plan and apply registry changes](../../breg-changes/).
 
 If the project declares `statisticalDatasets`, rename `unit` to `recordType` and convert each
 `measures` list to a map keyed by measure ID. Keep the population text. A sealed legacy package
@@ -627,6 +638,7 @@ and apply local acceptance before use. Follow [Configure Registry Discovery](../
 
 {/* Evidence: products/platform/config-formats.yaml;
     products/breg/CHANGELOG.md, Unreleased; products/breg/contracts/event-record-view/EventRecordView.schema.json;
+    crates/registry-bregctl/src/package_inspection.rs, inspect_runtime_package() and inspect_baseline_package();
     crates/registry-breg/tests/postgres_statistics_http.rs;
     products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/pinned_work.rs;
     products/coordinator/CHANGELOG.md, Unreleased;

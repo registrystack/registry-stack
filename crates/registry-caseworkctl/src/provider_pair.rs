@@ -443,6 +443,25 @@ mod tests {
         )
         .unwrap();
 
+        let export_bytes = fs::read(&description).unwrap();
+        let with_comment = [b"# YAML comment\n".as_slice(), &export_bytes].concat();
+        fs::write(&description, with_comment).unwrap();
+        let comparison = compare(
+            &project,
+            &package,
+            Some("facility-proposal-context"),
+            &bregctl,
+        )
+        .expect_err("agreement requires the runtime JSON grammar");
+        assert!(matches!(
+            comparison.downcast_ref::<crate::project::ProjectRefusal>(),
+            Some(crate::project::ProjectRefusal::ProviderExportInvalid)
+        ));
+        let rejected_package = temporary.path().join("rejected-package");
+        assert!(crate::project::package(&project, &rejected_package, None).is_err());
+        assert!(!rejected_package.exists());
+        fs::write(&description, export_bytes).unwrap();
+
         let retained = paired.replace(
             "trustedProducers:",
             "# Keep this body note when pairing again.\ntrustedProducers:",
