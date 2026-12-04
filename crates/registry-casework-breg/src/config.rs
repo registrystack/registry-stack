@@ -69,6 +69,11 @@ pub struct BregContextExport {
     pub schema_bytes: String,
 }
 impl BregContextExport {
+    /// Read a current native context export using the runtime JSON grammar.
+    pub fn read_current(description: &[u8]) -> Result<Self, PackageContextExportError> {
+        Self::decode(description, false)
+    }
+
     /// Decode the exact export captured from a verified package. The v0.52
     /// envelope is understood only with the verified v0.52 project format.
     pub fn read_verified(
@@ -80,6 +85,10 @@ impl BregContextExport {
         if verified.file_digest(path).as_deref() != Some(sha256_uri(description).as_str()) {
             return Err(PackageContextExportError::FileChanged);
         }
+        Self::decode(description, predecessor)
+    }
+
+    fn decode(description: &[u8], predecessor: bool) -> Result<Self, PackageContextExportError> {
         let value = registry_breg_client::decode_exact_json(description)
             .map_err(|_| PackageContextExportError::Invalid)?;
         let version = value.get("apiVersion").and_then(Value::as_str);

@@ -3,9 +3,10 @@ use anyhow::{bail, Context, Result};
 use registry_casework::{
     open_audit, package_limits, secret_resolver, PostgresStore, RuntimeConfig, PACKAGE_COMMAND,
 };
-use registry_casework_breg::{BregContextExport, CONTEXT_EXPORT_FORMAT};
+use registry_casework_breg::{BregContextExport, PackageContextExportError, CONTEXT_EXPORT_FORMAT};
 use registry_casework_core::{
     CaseworkActsAs, CaseworkProject, ClockPolicy, ConfigLoadError, ReviewContextPolicy,
+    ReviewContextProviderPolicy,
 };
 use registry_platform_config::{
     plan_package, write_package, DeclaredPosture, DevelopmentWitness, LoadedRuntimeConfig, Posture,
@@ -73,7 +74,7 @@ impl std::fmt::Display for ProjectRefusal {
                 formatter.write_str("context schema type nesting exceeds 16")
             }
             Self::ProviderExportInvalid => {
-                formatter.write_str("provider export is not a valid native context description")
+                formatter.write_str("provider export must be a valid native JSON context description. Run `caseworkctl provider pair --apply` to regenerate it")
             }
             Self::ProviderNamespaceMismatch => {
                 formatter.write_str("provider export namespace differs from its compiled binding")
@@ -483,20 +484,7 @@ fn check_impl(project: &Path, production: bool, deny_warnings: bool) -> Result<V
             if let Some(description) = &provider.description {
                 files_checked.insert(description.clone());
                 let export = read_context_export(project, description)?;
-                if export.source_namespace != provider.source_namespace {
-                    return Err(ProjectRefusal::ProviderNamespaceMismatch.into());
-                }
-                for review in &policy.review_policies {
-                    if let ReviewContextPolicy::CurrentSource {
-                        provider: id,
-                        contract,
-                    } = &review.context
-                    {
-                        if id == &provider.id && contract != &export.contract {
-                            return Err(ProjectRefusal::ProviderContractMismatch.into());
-                        }
-                    }
-                }
+                check_provider_export(&policy, provider, &export)?;
             }
         }
         if production {
@@ -711,14 +699,41 @@ fn holiday_file_diagnostic(
 }
 pub(crate) fn read_context_export(project: &Path, description: &str) -> Result<BregContextExport> {
     let bytes = read_package_input(&project_input_path(project, description)?)?;
-    let export = Reader::new(description)
-        .decode::<BregContextExport>(&bytes, &Expect::one(&CONTEXT_EXPORT_FORMAT))?
-        .value;
-    export
-        .check()
-        .map_err(|_| ProjectRefusal::ProviderExportInvalid)?;
-    Ok(export)
+    decode_context_export(description, &bytes)
 }
+
+fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextExport> {
+    let result = BregContextExport::read_current(bytes);
+    if matches!(&result, Err(PackageContextExportError::RetiredVersion)) {
+        // Keep the positioned replacement guidance for recognized retired JSON envelopes.
+        Reader::new(description)
+            .decode::<BregContextExport>(bytes, &Expect::one(&CONTEXT_EXPORT_FORMAT))?;
+    }
+    result.map_err(|_| ProjectRefusal::ProviderExportInvalid.into())
+}
+
+fn check_provider_export(
+    policy: &CaseworkProject,
+    provider: &ReviewContextProviderPolicy,
+    export: &BregContextExport,
+) -> Result<()> {
+    if export.source_namespace != provider.source_namespace {
+        return Err(ProjectRefusal::ProviderNamespaceMismatch.into());
+    }
+    for review in &policy.review_policies {
+        if let ReviewContextPolicy::CurrentSource {
+            provider: id,
+            contract,
+        } = &review.context
+        {
+            if id == &provider.id && contract != &export.contract {
+                return Err(ProjectRefusal::ProviderContractMismatch.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn explain(project: &Path) -> Result<Value> {
     check(project, false, false)?;
     let policy = load_and_check_policy(project)?;
@@ -873,15 +888,26 @@ pub(crate) fn read_package_input(path: &Path) -> Result<Vec<u8>> {
 }
 pub(crate) fn package_contents(project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     check(project, true, true)?;
-    let policy = load_and_check_policy(project)?;
-    let policy_bytes = read_package_input(&project.join("casework.yaml"))?;
-    registry_casework::package_inputs(&policy, &policy_bytes)?
-        .into_iter()
-        .map(|path| {
-            let bytes = read_package_input(&project_input_path(project, &path)?)?;
-            Ok((path, bytes))
-        })
-        .collect()
+    let policy_file = project.join(registry_casework::POLICY_FILE);
+    let policy_bytes = read_package_input(&policy_file)?;
+    let policy = CaseworkProject::read(&policy_file.display().to_string(), &policy_bytes)?.value;
+    let mut paths = registry_casework::package_inputs(&policy, &policy_bytes)?;
+    paths.remove(registry_casework::POLICY_FILE);
+    let mut inputs = BTreeMap::from([(registry_casework::POLICY_FILE.to_owned(), policy_bytes)]);
+    for path in paths {
+        let bytes = read_package_input(&project_input_path(project, &path)?)?;
+        inputs.insert(path, bytes);
+    }
+    for provider in &policy.context_providers {
+        if let Some(description) = &provider.description {
+            let bytes = inputs
+                .get(description)
+                .ok_or(ProjectRefusal::PackageInputInvalid)?;
+            let export = decode_context_export(description, bytes)?;
+            check_provider_export(&policy, provider, &export)?;
+        }
+    }
+    Ok(inputs)
 }
 pub(super) fn package(project: &Path, output: &Path, revision: Option<&str>) -> Result<Value> {
     let inputs = package_contents(project)?;
