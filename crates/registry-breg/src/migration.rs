@@ -1892,9 +1892,9 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             connection
                 .execute_initial_package_ddl(
                     registry,
-                    &target.activation_id,
                     &statements,
-                    request.roles.runtime,
+                    &target,
+                    transition(),
                     request.timeouts.statement,
                 )
                 .await
