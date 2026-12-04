@@ -579,8 +579,9 @@ the 25 calls by method and path, so a failure of the ordinary Casework route
 keeps its own answer.
 
 The generated routes and mappers add no marker and no sealing headers to
-other answers on a sender route. A literal security header the host adds
-where absent may still apply to them, when Envoy has matched the route. They
+other answers on a sender route. A literal security header the host adds on
+the route configuration or virtual host may still apply to them, once Envoy
+has matched the route. They
 include the cross-site defence's 403
 `Invalid origin`, Envoy's 408 from `request_timeout` or
 `request_headers_timeout` (both before dispatch), codec refusals such as 400
@@ -672,7 +673,16 @@ it does not try to model the rest of Envoy.
   is a per-route entry that only switches its filter off (`disabled: true`).
   `ext_authz` and `ext_proc` host filters stay under the cluster checks, and a
   CEL access-log filter only decides whether a line is written. Put host code
-  in a separate Envoy process.
+  in a separate Envoy process. No HTTP tap filter or tap transport socket may
+  appear either, wrapped or not: a tap writes whole requests and answers,
+  cookies and bearers included, to a sink.
+- **CEL formats.** In every assembly, a `%CEL(...)%` command (in any letter
+  case), or a `formatters` entry of type `envoy.extensions.formatter.cel.`,
+  counts as copying a credential wherever the checks read a format: access
+  and upstream log formats (text or JSON), the local reply body format and a
+  mapper's override, header values and host filter configurations. An
+  expression can read any header without naming it. The CEL access-log
+  filter (`ExpressionFilter`) stays allowed.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or
