@@ -1963,20 +1963,6 @@ impl DedicatedApplyConnection {
         .await
     }
 
-    /// Reconciles the exact compiler-owned runtime ACL inventory while the
-    /// dedicated session-level apply lock remains held.
-    pub(crate) async fn reconcile_runtime_acl(
-        &mut self,
-        registry: &CompiledRegistry,
-        runtime_role: &SqlIdentifier,
-    ) -> Result<()> {
-        validate_runtime_acl_reconciliation_request(self.locked)?;
-        let transaction = self.client.transaction().await?;
-        reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
     /// Activates a re-apply that changes only the roles the registry serves
     /// with. The move of each spatial candidate view to the serving bbox
     /// role, the control-plane and runtime grants, the retirement of the
@@ -4798,10 +4784,6 @@ async fn verify_successor_resumable_state(
     Ok(())
 }
 
-fn validate_runtime_acl_reconciliation_request(lock_held: bool) -> Result<()> {
-    ensure_apply_lock(lock_held)
-}
-
 fn validate_failed_resume_request(
     lock_held: bool,
     current: &ExpectedRegistryIdentity,
@@ -5167,12 +5149,16 @@ mod tests {
     }
 
     #[test]
-    fn runtime_acl_reconciliation_requires_the_dedicated_apply_lock() {
+    fn exact_catalog_reconciliation_requires_a_verified_apply_session() {
         assert!(matches!(
-            validate_runtime_acl_reconciliation_request(false),
+            ensure_verified_package_session(false, true),
             Err(PostgresKernelError::RegistryUnavailable)
         ));
-        assert!(validate_runtime_acl_reconciliation_request(true).is_ok());
+        assert!(matches!(
+            ensure_verified_package_session(true, false),
+            Err(PostgresKernelError::RoleInvariant(_))
+        ));
+        assert!(ensure_verified_package_session(true, true).is_ok());
     }
 
     #[test]
