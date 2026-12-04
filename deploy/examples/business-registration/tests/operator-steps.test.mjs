@@ -68,3 +68,21 @@ test('staging a serving copy takes the runtime, the package and only the serving
   const again = spawnSync('bash', [join(recipe, 'stage-runtime.sh'), root, 'breg'], { encoding: 'utf8' })
   assert.notEqual(again.status, 0, 'Staging refuses an existing serving copy.')
 })
+
+test('the reviewed-notice runner proves backup and restore after the token check and before the receipt', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
+  const call = runner.indexOf('bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" ' +
+    '"$REFERENCE_ISSUER_PORT" \\\n  "${compose[@]}" >"$scratch/backup-restore.log" 2>&1')
+  assert.notEqual(call, -1, 'The runner calls backup-restore.sh with its project, inputs, scratch, issuer port and Compose.')
+  assert.ok(runner.indexOf("phase 'check logs and audit files carry no token'") < call,
+    'The token check reads the journey logs before the restore replaces the containers.')
+  assert.ok(call < runner.indexOf('>"$proof" <<\'JS\''), 'A failed restore leaves no receipt.')
+})
+
+test('the restore check reads and writes the private inputs as root on Linux, as the README does', () => {
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
+  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --exclude "\.\/relay\/\*" -cpzf "\$backup\/reference-config\.tgz" \.\n/)
+  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" -xpzf "\$backup\/reference-config\.tgz"\n/)
+  assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
+})

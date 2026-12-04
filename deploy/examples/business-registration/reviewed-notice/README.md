@@ -72,6 +72,10 @@ The journey checks, in order:
    Messaging for the notice. The run finishes `notice-accepted` and the sink
    holds exactly one message, to the address on record.
 6. Service logs and every product's audit file carry no bearer token.
+7. The instance is backed up while stopped, destroyed and restored with the
+   [base recipe's commands](../README.md#back-up-and-restore-the-instance).
+   The issuer keeps its signing keys, BReg its activation ledger and the run
+   its state, and the restored instance files one more application.
 
 The runner writes the receipt only after Compose removed every container,
 volume and network of its project. On a failure it keeps its scratch directory
@@ -100,8 +104,8 @@ listener in `upstreams` serves the same path on the private namespace at
 
 ## Not covered
 
-- Backup, restore and upgrade of this composition. Each product's operate
-  page covers its own; no runner rehearses them together here.
+- Upgrade of this composition. Each product's operate page covers its own;
+  no runner rehearses them together here.
 - A staff application. The desk page proves sign-in only; the journey calls
   the Casework API through the gateway as a browser would.
 - The workflow's other branches (changed application, withdrawn notice

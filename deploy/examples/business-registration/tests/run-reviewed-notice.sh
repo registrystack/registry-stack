@@ -466,6 +466,13 @@ for (const file of files) {
 if (files.length < 6) throw new Error('Expected service logs and audit files from every product.')
 JS
 
+phase 'back up, destroy and restore the instance'
+if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_ISSUER_PORT" \
+  "${compose[@]}" >"$scratch/backup-restore.log" 2>&1; then
+  tail -c 4000 "$scratch/backup-restore.log" >&2
+  exit 1
+fi
+
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \
   "${version:-local}" >"$proof" <<'JS'
 import { readFileSync } from 'node:fs'

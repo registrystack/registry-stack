@@ -4415,7 +4415,7 @@ on:
             ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
             [
                 "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
-                "$recipe/tests/reviewed-notice-inputs.test.mjs",
+                "$recipe/tests/reviewed-notice-inputs.test.mjs", "$recipe/tests/jwks-diff.test.mjs",
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-notice.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
