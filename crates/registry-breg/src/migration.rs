@@ -1695,7 +1695,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         return refuse_and_release(connection, attempt, &target, refused).await;
     }
 
-    if declares_encrypted_fields {
+    if declares_encrypted_fields && reviewed_plan.is_none() {
         let key_source = request
             .field_encryption
             .as_ref()
@@ -1716,7 +1716,8 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     }
 
-    if let Some((_, predecessor_descriptor)) = successor_history {
+    if let Some((_, predecessor_descriptor)) = successor_history.filter(|_| reviewed_plan.is_none())
+    {
         if connection
             .ensure_successor_history_ready(
                 current.ok_or(MigrationError::PackageBinding)?,
@@ -1798,6 +1799,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 predecessor_baseline: successor_history.and_then(|(baseline, _)| baseline),
                 predecessor_history_descriptor: successor_history
                     .and_then(|(_, descriptor)| descriptor),
+                declares_encrypted_fields,
                 field_encryption: request.field_encryption.as_ref().map(|key_source| {
                     ReviewedFieldEncryptionContext {
                         provider: key_source.provider,
