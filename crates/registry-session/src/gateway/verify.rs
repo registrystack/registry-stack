@@ -401,6 +401,9 @@ fn standalone_document(
                     "typed_config": {
                         "@type": MANAGER_TYPE,
                         "stat_prefix": "registry_session",
+                        "normalize_path": false,
+                        "merge_slashes": false,
+                        "path_with_escaped_slashes_action": "KEEP_UNCHANGED",
                         "strip_trailing_host_dot": true,
                         "strip_matching_host_port": strip_port,
                         "route_config": {
@@ -927,7 +930,17 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         if let Some(configuration) = manager.get("route_config") {
             verify_route_shapes(configuration, place, &mut findings);
         }
-        if !can_serve(manager, &expected.authority) {
+        let serves = can_serve(manager, &expected.authority);
+        if serves || reaches_session(expected, manager) {
+            let mut found = Vec::new();
+            verify_path_processing(manager, &mut found);
+            findings.extend(
+                found
+                    .into_iter()
+                    .map(|finding| format!("{place}: {finding}")),
+            );
+        }
+        if !serves {
             let mut found = Vec::new();
             verify_private_manager(manager, &mut found);
             findings.extend(
@@ -1706,6 +1719,65 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
     verify_routes(expected, configuration, findings);
 }
 
+/// Whether a connection manager's routes name a Session cluster.
+fn reaches_session(expected: &Expected, manager: &Value) -> bool {
+    let configuration = manager.get("route_config").unwrap_or(&Value::Null);
+    expected
+        .session_clusters
+        .iter()
+        .any(|cluster| mentions(configuration, name_of(cluster)))
+}
+
+/// The path processing the generated routes rely on: none. A route matches
+/// the path as the browser sent it, the sender matches that same spelling
+/// again, and a near miss (an empty segment, a dot segment, an escaped slash)
+/// reaches the ordinary module route. A manager that merged slashes,
+/// normalised the path or unescaped slashes first would hand a near miss to a
+/// sender route in its canonical form. Each option is written out: left out,
+/// `normalize_path` and the escaped-slash action follow runtime keys. Refusing
+/// a path with an escaped slash rewrites nothing, so it passes too.
+fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
+    let keeps_escapes = match manager.get("path_with_escaped_slashes_action") {
+        Some(Value::String(action)) => ["KEEP_UNCHANGED", "REJECT_REQUEST"]
+            .iter()
+            .any(|kept| action.eq_ignore_ascii_case(kept)),
+        Some(Value::Number(action)) => matches!(action.as_u64(), Some(1 | 2)),
+        _ => false,
+    };
+    for (member, want, holds) in [
+        (
+            "normalize_path",
+            "false",
+            manager.get("normalize_path") == Some(&Value::Bool(false)),
+        ),
+        (
+            "merge_slashes",
+            "false",
+            manager.get("merge_slashes") == Some(&Value::Bool(false)),
+        ),
+        (
+            "path_with_escaped_slashes_action",
+            "KEEP_UNCHANGED or REJECT_REQUEST",
+            keeps_escapes,
+        ),
+    ] {
+        if !holds {
+            findings.push(format!(
+                "the connection manager must set {member} to {want}: the generated routes and \
+                 the sender read the path as the browser sent it, and a manager that rewrites \
+                 it first can turn a near miss into a sender path"
+            ));
+        }
+    }
+    if manager.get("path_normalization_options").is_some() {
+        findings.push(
+            "the connection manager sets path_normalization_options, which rewrite the path \
+             before the generated routes match it: remove them"
+                .to_owned(),
+        );
+    }
+}
+
 /// The rules for a connection manager that cannot serve the public authority.
 /// Its routes may reach the module and page clusters, as an internal hop
 /// does, but nothing in it may name the check or the sender cluster: those
@@ -2319,6 +2391,9 @@ mod tests {
             "name": "envoy.filters.network.http_connection_manager",
             "typed_config": {
                 "@type": MANAGER_TYPE,
+                "normalize_path": false,
+                "merge_slashes": false,
+                "path_with_escaped_slashes_action": "KEEP_UNCHANGED",
                 "http_filters": chain,
                 "local_reply_config": reply["local_reply_config"],
                 "route_config": {"name": "local", "virtual_hosts": [
@@ -3630,6 +3705,110 @@ mod tests {
             json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "casework"}}]),
         ));
         verified_against(&runtime, &document).expect("an internal route to a product passes");
+    }
+
+    #[test]
+    fn a_manager_that_routes_to_session_keeps_the_path_as_sent() {
+        for member in [
+            "normalize_path",
+            "merge_slashes",
+            "path_with_escaped_slashes_action",
+        ] {
+            let mut document = assembled();
+            manager(&mut document)
+                .as_object_mut()
+                .expect("manager")
+                .remove(member);
+            refuses(&document, member);
+        }
+        for (member, value) in [
+            ("normalize_path", json!(true)),
+            ("merge_slashes", json!(true)),
+            (
+                "path_with_escaped_slashes_action",
+                json!("UNESCAPE_AND_FORWARD"),
+            ),
+            (
+                "path_with_escaped_slashes_action",
+                json!("unescape_and_redirect"),
+            ),
+            ("path_with_escaped_slashes_action", json!(4)),
+            (
+                "path_with_escaped_slashes_action",
+                json!("IMPLEMENTATION_SPECIFIC_DEFAULT"),
+            ),
+            (
+                "path_normalization_options",
+                json!({"forwarding_transformation": {"operations": [{"merge_slashes": {}}]}}),
+            ),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)[member] = value.clone();
+            refuses(&document, member);
+        }
+        // Neither keeping nor refusing an escaped slash rewrites the path.
+        for value in [
+            json!("keep_unchanged"),
+            json!(1),
+            json!("REJECT_REQUEST"),
+            json!(2),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["path_with_escaped_slashes_action"] = value.clone();
+            verified_against(FIXTURE, &document).unwrap_or_else(|error| panic!("{value}: {error}"));
+        }
+        // An internal manager that reaches a Session listener is held to the
+        // same processing; one that reaches only products is not.
+        let mut document = assembled();
+        listeners(&mut document).push(listener(
+            "internal",
+            json!(["documents.internal"]),
+            json!([{"name": "session", "match": {"prefix": "/"},
+                    "route": {"cluster": "registry-session-public"}}]),
+        ));
+        refuses(
+            &document,
+            "listener internal: the connection manager must set merge_slashes",
+        );
+    }
+
+    #[test]
+    fn a_near_miss_becomes_a_sender_path_only_when_the_manager_rewrites_it() {
+        use crate::gateway::tests::{matching_sender_routes, paired_fixture, sender_routes_of};
+        let routes = sender_routes_of(&paired_fixture());
+        let canonical = "/api/casework/v1/review-tasks";
+        assert_eq!(
+            matching_sender_routes(&routes, "GET", canonical),
+            [LIST.to_owned()]
+        );
+        // Each near miss is the path a browser sends; each option, set, hands
+        // the routes and the sender the canonical path instead.
+        for (member, value, near_miss) in [
+            (
+                "merge_slashes",
+                json!(true),
+                "/api/casework//v1/review-tasks",
+            ),
+            (
+                "normalize_path",
+                json!(true),
+                "/api/casework/v1/./review-tasks",
+            ),
+            (
+                "path_with_escaped_slashes_action",
+                json!("UNESCAPE_AND_FORWARD"),
+                "/api/casework/v1%2Freview-tasks",
+            ),
+        ] {
+            assert_eq!(
+                matching_sender_routes(&routes, "GET", near_miss),
+                Vec::<String>::new(),
+                "{near_miss} as sent reaches the ordinary route"
+            );
+            let mut document = assembled_from(&paired_text());
+            manager(&mut document)[member] = value;
+            paired_refuses(&document, member);
+        }
     }
 
     #[test]

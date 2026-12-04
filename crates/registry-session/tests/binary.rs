@@ -301,6 +301,17 @@ fn gateway_writes_a_deterministic_checked_standalone_configuration() {
         document.pointer("/static_resources/listeners/0/address/socket_address/address"),
         Some(&serde_json::json!("127.0.0.1"))
     );
+    // The routes match the path as the browser sent it, and the file says so
+    // rather than leave it to Envoy's defaults and runtime keys.
+    let manager = document
+        .pointer("/static_resources/listeners/0/filter_chains/0/filters/0/typed_config")
+        .expect("the connection manager");
+    assert_eq!(manager["normalize_path"], serde_json::json!(false));
+    assert_eq!(manager["merge_slashes"], serde_json::json!(false));
+    assert_eq!(
+        manager["path_with_escaped_slashes_action"],
+        serde_json::json!("KEEP_UNCHANGED")
+    );
     assert_eq!(
         document
             .pointer("/static_resources/clusters")

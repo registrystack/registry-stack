@@ -2166,7 +2166,7 @@ end
     }
 
     /// The generated sender routes, parsed, in output order.
-    fn sender_routes_of(config: &RuntimeConfig) -> Vec<Value> {
+    pub(super) fn sender_routes_of(config: &RuntimeConfig) -> Vec<Value> {
         sequence(fragment_of(&files(config), "routes.yaml"))
             .into_iter()
             .filter(|route| text(route, "name").is_some_and(|name| name.starts_with(SENDER_PREFIX)))
@@ -2192,7 +2192,11 @@ end
     }
 
     /// The names of the sender routes `method` and `path` would match.
-    fn matching_sender_routes(routes: &[Value], method: &str, path: &str) -> Vec<String> {
+    pub(super) fn matching_sender_routes(
+        routes: &[Value],
+        method: &str,
+        path: &str,
+    ) -> Vec<String> {
         routes
             .iter()
             .filter(|route| route_method(route) == method && path_pattern(route).is_match(path))
