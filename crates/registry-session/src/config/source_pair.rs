@@ -1086,6 +1086,74 @@ pub(crate) mod tests {
         assert_eq!(pair.maximum_concurrent_sends_per_session.get(), 32);
     }
 
+    /// A rewrite still to come from the environment, on the paired module or
+    /// a page, loads offline and is checked once it resolves.
+    #[test]
+    fn a_deferred_rewrite_is_checked_once_it_resolves() {
+        let routed = |casework_prefix: &str, rewrite: &str| {
+            format!(
+                "{}gateway:\n  service:\n    host: 10.0.0.5\n    publicPort: 8120\n    \
+                 checkPort: 8121\n    senderPort: 8122\n",
+                paired()
+            )
+            .replace(
+                "    prefix: /api/registry/\n",
+                "    prefix: /api/registry/\n    upstream: {cluster: breg}\n",
+            )
+            .replace(
+                "    prefix: /api/documents/\n",
+                "    prefix: /api/documents/\n    upstream: {cluster: documents}\n",
+            )
+            .replace(
+                "    prefix: /api/casework/\n",
+                &format!(
+                    "    prefix: {casework_prefix}\n    upstream:\n      cluster: casework\n      \
+                     prefixRewrite: {rewrite}\n"
+                ),
+            )
+            .replace(
+                "    signIn: citizen\n",
+                "    signIn: citizen\n    upstream:\n      cluster: pages\n      \
+                 prefixRewrite: ${SESSION_TEST_UNSET_PAGE_REWRITE}\n",
+            )
+            .replace(
+                "    signIn: staff\n",
+                "    signIn: staff\n    upstream: {cluster: pages}\n",
+            )
+        };
+        for prefix in ["/api/casework/", "/api/casework"] {
+            let text = routed(prefix, "${SESSION_TEST_UNSET_CASEWORK_REWRITE}");
+            let (_directory, path) = written(&text);
+            let check = check_runtime(&path, false, TEST_PRODUCTION);
+            assert!(
+                check.diagnostics.is_empty(),
+                "{prefix}: {:?}",
+                check.diagnostics
+            );
+        }
+        // Resolved, the rewrite is held to the sender's mapping.
+        std::env::set_var("SESSION_TEST_SET_CASEWORK_REWRITE", "/v1/");
+        std::env::set_var("SESSION_TEST_SET_PAGE_REWRITE", "/");
+        let text = routed("/api/casework/", "${SESSION_TEST_SET_CASEWORK_REWRITE}").replace(
+            "${SESSION_TEST_UNSET_PAGE_REWRITE}",
+            "${SESSION_TEST_SET_PAGE_REWRITE}",
+        );
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, true, TEST_PRODUCTION);
+        let codes: Vec<_> = check
+            .diagnostics
+            .iter()
+            .map(|found| (found.code.clone(), found.path.clone()))
+            .collect();
+        assert_eq!(
+            codes,
+            [(
+                code("source-pair-rewrite-differs"),
+                "/modules/2/upstream/prefixRewrite".to_owned()
+            )]
+        );
+    }
+
     #[test]
     fn the_gateway_reaches_the_sender_on_its_own_port() {
         let gateway = "gateway:\n  service:\n    host: 10.0.0.5\n    publicPort: 8120\n    \
