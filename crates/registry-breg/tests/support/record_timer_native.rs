@@ -4509,61 +4509,73 @@ fn timer_free_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
 }
 
 fn business_refusal_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
-    let project =
-        std::str::from_utf8(project_bytes).expect("public future-activation project is UTF-8");
-    let paused_field =
-        "      - {id: paused, type: boolean, required: true, classification: internal}\n";
-    let permission_field = "            - paused\n";
-    let operation_input =
-        "      - {id: operation-id, type: uuid, required: true, classification: internal}\n";
-    assert_eq!(
-        project.matches(paused_field).count(),
-        1,
-        "public future-activation project has one paused field"
+    let mut project = future_activation_project_value(project_bytes);
+    let fields = project["recordTypes"]["service"]["fields"]
+        .as_array_mut()
+        .expect("public future-activation service fields are an array");
+    let paused_field = json!({
+        "id": "paused",
+        "type": "boolean",
+        "required": true,
+        "classification": "internal"
+    });
+    let paused = fields
+        .iter()
+        .position(|field| field == &paused_field)
+        .expect("public future-activation service has the required internal Boolean paused field");
+    let mut approved_field = paused_field;
+    approved_field["id"] = json!("approved");
+    fields.insert(paused + 1, approved_field);
+
+    let service_permission = project["accessProfiles"]["service-editor"]["permissions"]["records"]
+        .as_array_mut()
+        .expect("public future-activation Record permissions are an array")
+        .iter_mut()
+        .find(|permission| permission["recordType"] == "service")
+        .expect("public future-activation service editor has a service permission");
+    for key in ["readableFields", "writableFields"] {
+        let fields = service_permission[key]
+            .as_array_mut()
+            .expect("public future-activation service permission fields are arrays");
+        let paused = fields
+            .iter()
+            .position(|field| field == "paused")
+            .expect("public future-activation service permission includes paused");
+        fields.insert(paused + 1, json!("approved"));
+    }
+
+    let action = project["actions"]["activate-service"]
+        .as_object_mut()
+        .expect("public future-activation activate-service Action is a mapping");
+    let previous = action.insert(
+        "commitGuards".to_owned(),
+        json!({
+            "targets": [{
+                "input": "service",
+                "field": "approved",
+                "equals": true,
+                "reason": "service-not-approved"
+            }]
+        }),
     );
-    assert_eq!(
-        project.matches(permission_field).count(),
-        2,
-        "public future-activation project exposes paused through read and write authority"
+    assert!(
+        previous.is_none(),
+        "public future-activation activate-service Action has no commit guards"
     );
-    assert_eq!(
-        project.matches(operation_input).count(),
-        1,
-        "public future-activation project has one timer operation input"
-    );
-    project
-        .replacen(
-            paused_field,
-            concat!(
-                "      - {id: paused, type: boolean, required: true, classification: internal}\n",
-                "      - {id: approved, type: boolean, required: true, classification: internal}\n"
-            ),
-            1,
-        )
-        .replacen(
-            permission_field,
-            "            - paused\n            - approved\n",
-            2,
-        )
-        .replacen(
-            operation_input,
-            concat!(
-                "      - {id: operation-id, type: uuid, required: true, classification: internal}\n",
-                "    commitGuards:\n",
-                "      targets:\n",
-                "        - {input: service, field: approved, equals: true, reason: service-not-approved}\n"
-            ),
-            1,
-        )
-        .into_bytes()
+
+    serde_json::to_vec(&project).expect("business refusal project serializes")
 }
 
-fn fairness_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
-    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+fn future_activation_project_value(project_bytes: &[u8]) -> serde_json::Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
         .scan(project_bytes)
         .expect("public future-activation project scans")
         .expect("public future-activation project has one document")
-        .to_json_value();
+        .to_json_value()
+}
+
+fn fairness_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
+    let mut project = future_activation_project_value(project_bytes);
 
     let datasets = project["datasets"]
         .as_object_mut()
@@ -4674,21 +4686,22 @@ fn publish_package(
 fn reviewed_predicate_successor_project_bytes() -> Vec<u8> {
     let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/breg/examples/future-activation");
-    let source = fs::read_to_string(fixture_root.join("registry.yaml"))
-        .expect("public future-activation project reads as UTF-8");
-    let predecessor_gate = "equals: {status: scheduled, paused: false}";
+    let source = fs::read(fixture_root.join("registry.yaml"))
+        .expect("public future-activation project reads");
+    let mut project = future_activation_project_value(&source);
+    let timer = project["recordTypes"]["service"]["timers"]
+        .as_array_mut()
+        .expect("public future-activation service timers are an array")
+        .iter_mut()
+        .find(|timer| timer["id"] == "activate")
+        .expect("public future-activation service has an activate timer");
     assert_eq!(
-        source.matches(predecessor_gate).count(),
-        1,
-        "public future-activation project has one timer predicate"
+        timer["when"],
+        json!({"type": "fields", "equals": {"status": "scheduled", "paused": false}}),
+        "public future-activation activate timer has the expected predecessor predicate"
     );
-    source
-        .replacen(
-            predecessor_gate,
-            "equals: {status: scheduled, paused: true}",
-            1,
-        )
-        .into_bytes()
+    timer["when"]["equals"]["paused"] = json!(true);
+    serde_json::to_vec(&project).expect("reviewed predicate successor project serializes")
 }
 
 #[cfg(feature = "tooling")]
