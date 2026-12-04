@@ -168,6 +168,8 @@ pub enum CommitmentAnswer<T> {
     Replay { status_code: u16, receipt: Value },
 }
 
+pub(crate) const RECEIPT_FAILED_CHECK: &str = "failedCheck";
+
 pub use crate::refusal::RefusalCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -2030,6 +2032,13 @@ impl SchedulingService {
                     |_| ServiceError::internal("stored attendance is invalid"),
                 )?))
             }
+            CommitmentAnswer::Replay {
+                status_code,
+                receipt,
+            } if is_authority_refusal_receipt(&receipt) => Ok(CommitmentAnswer::Replay {
+                status_code,
+                receipt,
+            }),
             CommitmentAnswer::Replay { receipt, .. } => {
                 let document = serde_json::from_value::<AttendanceDocument>(receipt)
                     .map_err(|_| ServiceError::internal("stored attendance receipt is invalid"))?;
@@ -2939,6 +2948,7 @@ impl SchedulingService {
             }
             Err(error) => {
                 let mut problem = problem_of(&error);
+                let mut check = failed_check_of(&error);
                 // Every commitment answers its request entry, refused as much
                 // as allowed, and one nothing decided as well. The match is
                 // exhaustive on purpose: a new variant must state which side
@@ -3015,7 +3025,7 @@ impl SchedulingService {
                                     &commitment,
                                     scope,
                                     problem.http_status(),
-                                    problem_receipt(problem),
+                                    problem_receipt(problem, check),
                                 )
                                 .await
                             {
@@ -3040,6 +3050,7 @@ impl SchedulingService {
                                     failure @ (CommitError::KeyReused | CommitError::KeyExpired),
                                 ) => {
                                     problem = problem_of(&failure);
+                                    check = None;
                                     response = Unanswered::Unfinished(key_refusal_reason(&failure));
                                 }
                                 Err(failure) => {
@@ -3076,21 +3087,8 @@ impl SchedulingService {
                     .map(|record| unfinished_record(record, reason)),
                 };
                 self.record_refusal(correlation, record).await?;
-                Err(match RefusalCode::of(problem) {
-                    // `CommitError::Unauthorized`, `CommitError::NotAttendable`
-                    // and `CommitError::GrantLapsed` are the only commit
-                    // failures that refuse authority: the target is not this
-                    // caller's to change, the appointment takes no attendance
-                    // in its current state, or the grant or its access token
-                    // lapsed inside the transaction.
-                    Some(code) => ServiceError::Refused {
-                        code,
-                        check: match error {
-                            CommitError::GrantLapsed => FailedCheck::TaskGrantExpired,
-                            CommitError::NotAttendable => FailedCheck::Visibility,
-                            _ => FailedCheck::Ownership,
-                        },
-                    },
+                Err(match check {
+                    Some(check) => ServiceError::operation_refused(check),
                     None => ServiceError::Problem(problem),
                 })
             }
@@ -3958,6 +3956,22 @@ fn problem_of(error: &CommitError) -> ProblemCode {
     }
 }
 
+/// The authority check that refused the commitment: the target belongs to
+/// another caller, takes no attendance in its current state, or the grant or
+/// access token lapsed inside the transaction.
+fn failed_check_of(error: &CommitError) -> Option<FailedCheck> {
+    match error {
+        CommitError::Unauthorized => Some(FailedCheck::Ownership),
+        CommitError::NotAttendable => Some(FailedCheck::Visibility),
+        CommitError::GrantLapsed => Some(FailedCheck::TaskGrantExpired),
+        _ => None,
+    }
+}
+
+fn is_authority_refusal_receipt(receipt: &Value) -> bool {
+    receipt["problem"]["code"].as_str() == Some(ProblemCode::OperationNotAuthorized.code())
+}
+
 /// The decision a stored receipt carries, as its replay's `response` entry
 /// records it. A success receipt was allowed. A refusal receipt was written
 /// only for a decision the ledger took, so it keeps the reason its first
@@ -3968,19 +3982,17 @@ fn replayed_decision(status_code: u16, receipt: &Value) -> (AuthorizationOutcome
     if status_code < 400 {
         return (AuthorizationOutcome::Allowed, "authorization.allowed");
     }
-    let unauthorized =
-        receipt["problem"]["code"].as_str() == Some(ProblemCode::OperationNotAuthorized.code());
-    if unauthorized {
+    if is_authority_refusal_receipt(receipt) {
         (AuthorizationOutcome::Denied, "authorization.refused")
     } else {
         (AuthorizationOutcome::Denied, "authorization.profile")
     }
 }
 
-/// The stored body a replayed refusal answers with: the pinned problem
-/// without a trace id, so the edge stamps the answering request's own trace.
-fn problem_receipt(problem: ProblemCode) -> Value {
-    json!({
+/// Store the pinned problem without a trace id, so the edge stamps the
+/// answering request's own trace. The failed check is receipt metadata.
+fn problem_receipt(problem: ProblemCode, check: Option<FailedCheck>) -> Value {
+    let mut receipt = json!({
         "problem": {
             "type": type_uri(problem.code()),
             "title": problem.title(),
@@ -3988,7 +4000,11 @@ fn problem_receipt(problem: ProblemCode) -> Value {
             "detail": problem.detail(),
             "code": problem.code(),
         }
-    })
+    });
+    if let Some(check) = check {
+        receipt[RECEIPT_FAILED_CHECK] = Value::from(check.as_str());
+    }
+    receipt
 }
 
 fn canonical_hash(value: &Value) -> Result<String, ServiceError> {
@@ -4746,11 +4762,34 @@ mod tests {
 
     #[test]
     fn problem_receipts_carry_the_pinned_problem_without_a_trace() {
-        let receipt = problem_receipt(ProblemCode::CapacityExhausted);
+        let receipt = problem_receipt(ProblemCode::CapacityExhausted, None);
         let problem = &receipt["problem"];
         assert_eq!(problem["code"], "capacity.exhausted");
         assert_eq!(problem["status"], 409);
         assert!(problem.get("traceId").is_none());
+        assert!(receipt.get("failedCheck").is_none());
+    }
+
+    #[test]
+    fn authority_refusal_receipts_pin_each_failed_check() {
+        for (error, check) in [
+            (CommitError::Unauthorized, FailedCheck::Ownership),
+            (CommitError::NotAttendable, FailedCheck::Visibility),
+            (CommitError::GrantLapsed, FailedCheck::TaskGrantExpired),
+        ] {
+            let problem = problem_of(&error);
+            let failed_check = failed_check_of(&error);
+            assert_eq!(failed_check, Some(check));
+            let receipt = problem_receipt(problem, failed_check);
+            assert_eq!(receipt["problem"]["code"], "operation.not-authorized");
+            assert_eq!(receipt["failedCheck"], check.as_str());
+            assert!(receipt["problem"].get("failedCheck").is_none());
+            assert!(receipt["problem"].get("traceId").is_none());
+            assert_eq!(
+                replayed_decision(problem.http_status(), &receipt),
+                (AuthorizationOutcome::Denied, "authorization.refused")
+            );
+        }
     }
 
     #[test]
@@ -4804,7 +4843,10 @@ mod tests {
             (AuthorizationOutcome::Allowed, "authorization.allowed")
         );
         assert_eq!(
-            replayed_decision(403, &problem_receipt(ProblemCode::OperationNotAuthorized)),
+            replayed_decision(
+                403,
+                &problem_receipt(ProblemCode::OperationNotAuthorized, None)
+            ),
             (AuthorizationOutcome::Denied, "authorization.refused")
         );
         for refusal in [
@@ -4813,7 +4855,7 @@ mod tests {
             ProblemCode::CancellationCutoffPassed,
         ] {
             assert_eq!(
-                replayed_decision(refusal.http_status(), &problem_receipt(refusal)),
+                replayed_decision(refusal.http_status(), &problem_receipt(refusal, None)),
                 (AuthorizationOutcome::Denied, "authorization.profile")
             );
         }
@@ -4920,7 +4962,7 @@ mod tests {
 
         let refused: CommitmentAnswer<ClaimRow> = CommitmentAnswer::Replay {
             status_code: 409,
-            receipt: problem_receipt(ProblemCode::CapacityExhausted),
+            receipt: problem_receipt(ProblemCode::CapacityExhausted, None),
         };
         assert!(matches!(
             claim_or_replay(refused, |claim, _| claim.clone()),
