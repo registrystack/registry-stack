@@ -12,8 +12,9 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_json};
 use registry_breg::migration::{
-    apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest, MigrationError, ReviewedMigrationFaultPoint,
+    apply_verified_package, read_activation_status, ActivationDeployment, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
+    ReviewedMigrationFaultPoint,
 };
 use registry_breg::migration_plan::{
     ArtifactDigestBinding, ChunkCursorProtocol, MigrationRehearsalReceipt, RehearsalFixture,
@@ -21,6 +22,10 @@ use registry_breg::migration_plan::{
     ReviewedMigrationDescriptor, ReviewedMigrationFile, ReviewedMigrationObject,
     ReviewedMigrationObjectKind, ReviewedMigrationRecovery, ReviewedMigrationSource,
     ReviewedMigrationStepDescriptor,
+};
+use registry_breg::migration_reconcile::{
+    reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileOutcome,
+    ReconcileRequest, ReconcileTimeouts,
 };
 use registry_breg::package::{
     compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeCode,
@@ -45,6 +50,138 @@ const SOURCE_REVISION: &str = "generated-identifier-migration-source";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewed_activation_preserves_and_reserves_an_empty_retained_identifier() {
+    let (database, initial, active, successor) = reviewed_successor_fixture().await;
+    let candidate = successor.registry();
+    seed_retained_rows(&database, initial.registry(), &active).await;
+
+    let interrupted = apply_verified_package(
+        apply_request(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .with_fault_for_test(ReviewedMigrationFaultPoint::AfterCommittedChunk(1)),
+    )
+    .await;
+    assert_eq!(interrupted, Err(MigrationError::ApplyFailed));
+    assert_eq!(
+        backfill_step(&database, &successor).await,
+        ("applying".to_owned(), 1)
+    );
+    assert_eq!(
+        retained_codes(&database, candidate).await,
+        vec![String::new(), "legacy-two".to_owned()],
+        "the first backfill chunk is durable"
+    );
+    assert!(
+        allocator_tables_are_absent(&database).await,
+        "allocator installation stays behind the reviewed backfill"
+    );
+    assert!(
+        !unique_constraint_exists(&database, candidate).await,
+        "uniqueness stays behind the reviewed backfill"
+    );
+    let interrupted_activation = activation_for(&database, &successor).await;
+
+    let activated = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the exact reviewed successor resumes and activates");
+    assert_eq!(activated.activation_id, interrupted_activation);
+    assert_eq!(
+        backfill_step(&database, &successor).await,
+        ("completed".to_owned(), 2)
+    );
+    assert_eq!(
+        retained_codes(&database, candidate).await,
+        vec![String::new(), "REG-000008".to_owned()]
+    );
+    assert_eq!(
+        reserved_values(&database).await,
+        vec![String::new(), "REG-000008".to_owned()]
+    );
+    assert_eq!(sequence_head(&database).await, "9");
+    assert!(
+        unique_constraint_exists(&database, candidate).await,
+        "the scoped unique constraint lands after retained values are reserved"
+    );
+    assert!(
+        generated_identifier_is_not_null(&database, candidate).await,
+        "the upgraded column matches a freshly installed generated identifier"
+    );
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn false_reviewed_precondition_preserves_the_predecessor_catalog() {
+    let (database, initial, active, successor) = reviewed_successor_fixture().await;
+    assert!(allocator_tables_are_absent(&database).await);
+
+    // The reviewed pre-assertion expects two retained records. Leave the
+    // predecessor empty so the valid assertion evaluates to false.
+    let refused = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await;
+    assert_eq!(refused, Err(MigrationError::ApplyFailed));
+    assert!(
+        allocator_tables_are_absent(&database).await,
+        "a false pre-assertion leaves both allocator tables absent"
+    );
+
+    let prior_catalog = ExpectedManagedCatalog::compiled(initial.registry());
+    let audit = database.activation_audit();
+    let report = reconcile_failed_migration(ReconcileRequest {
+        config: &database.migration_config,
+        target_package: &successor,
+        current: &active,
+        current_catalog: ReconcileActiveCatalog::Compiled(&prior_catalog),
+        migration_role: &database.migration_role,
+        runtime_role: &database.runtime_role,
+        timeouts: ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("reconciliation timeouts are bounded"),
+        audit: ReconcileAudit::Assess(audit.profile()),
+        operator_reference: "false-generated-identifier-precondition",
+        proposal_activation_compatibility_inventory: None,
+    })
+    .await
+    .expect("the failed successor can be assessed");
+    assert_eq!(report.active_catalog_finding, None);
+    assert_eq!(report.durable_step_progress, Some(false));
+    assert_eq!(report.outcome, ReconcileOutcome::Revertible);
+    assert!(!report.executed);
+
+    let status = read_activation_status(
+        &database.migration_config,
+        &database.migration_role,
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("status timeouts are bounded"),
+    )
+    .await
+    .expect("activation status reads")
+    .expect("the predecessor remains active");
+    assert_eq!(status.identity, active);
+    assert_eq!(status.maintenance_status, "failed");
+    assert_eq!(
+        status.maintenance_target_package_digest.as_deref(),
+        Some(successor.package_digest())
+    );
+
+    database.cleanup().await;
+}
+
+async fn reviewed_successor_fixture() -> (
+    TestDatabase,
+    VerifiedPackage,
+    ExpectedRegistryIdentity,
+    VerifiedPackage,
+) {
     let database = TestDatabase::create(1).await;
     database
         .admin
@@ -70,7 +207,6 @@ async fn reviewed_activation_preserves_and_reserves_an_empty_retained_identifier
     let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
         .await
         .expect("initial package activates");
-    seed_retained_rows(&database, &prior, &active).await;
 
     let changes = compiled_registry_change_set(&prior, &candidate, &active.package_digest)
         .changes
@@ -94,7 +230,7 @@ async fn reviewed_activation_preserves_and_reserves_an_empty_retained_identifier
             Some(&active.package_digest),
             &candidate_fingerprint,
             PackageMigrationPlanInput::ReviewedSuccessor {
-                prior_registry: Box::new(prior.clone()),
+                prior_registry: Box::new(prior),
                 prior_schema_fingerprint: active.schema_fingerprint.clone(),
                 migrations: reviewed_migrations(
                     &active,
@@ -107,63 +243,7 @@ async fn reviewed_activation_preserves_and_reserves_an_empty_retained_identifier
         .expect("reviewed successor package prepares"),
     );
 
-    let interrupted = apply_verified_package(
-        apply_request(
-            &database,
-            &successor,
-            ApplyPrecondition::Successor { current: &active },
-        )
-        .with_fault_for_test(ReviewedMigrationFaultPoint::AfterCommittedChunk(1)),
-    )
-    .await;
-    assert_eq!(interrupted, Err(MigrationError::ApplyFailed));
-    assert_eq!(
-        backfill_step(&database, &successor).await,
-        ("applying".to_owned(), 1)
-    );
-    assert_eq!(
-        retained_codes(&database, &candidate).await,
-        vec![String::new(), "legacy-two".to_owned()],
-        "the first backfill chunk is durable"
-    );
-    assert_eq!(reservation_count(&database).await, 0);
-    assert!(
-        !unique_constraint_exists(&database, &candidate).await,
-        "reservation seeding and uniqueness stay behind the reviewed backfill"
-    );
-    let interrupted_activation = activation_for(&database, &successor).await;
-
-    let activated = apply(
-        &database,
-        &successor,
-        ApplyPrecondition::Successor { current: &active },
-    )
-    .await
-    .expect("the exact reviewed successor resumes and activates");
-    assert_eq!(activated.activation_id, interrupted_activation);
-    assert_eq!(
-        backfill_step(&database, &successor).await,
-        ("completed".to_owned(), 2)
-    );
-    assert_eq!(
-        retained_codes(&database, &candidate).await,
-        vec![String::new(), "REG-000008".to_owned()]
-    );
-    assert_eq!(
-        reserved_values(&database).await,
-        vec![String::new(), "REG-000008".to_owned()]
-    );
-    assert_eq!(sequence_head(&database).await, "9");
-    assert!(
-        unique_constraint_exists(&database, &candidate).await,
-        "the scoped unique constraint lands after retained values are reserved"
-    );
-    assert!(
-        generated_identifier_is_not_null(&database, &candidate).await,
-        "the upgraded column matches a freshly installed generated identifier"
-    );
-
-    database.cleanup().await;
+    (database, initial, active, successor)
 }
 
 struct Source {
@@ -638,17 +718,20 @@ async fn retained_codes(database: &TestDatabase, registry: &CompiledRegistry) ->
         .collect()
 }
 
-async fn reservation_count(database: &TestDatabase) -> i64 {
+async fn allocator_tables_are_absent(database: &TestDatabase) -> bool {
     database
         .admin
         .query_one(
-            "SELECT pg_catalog.count(*)
-               FROM registry_internal.registry_generated_identifier_reservations
-              WHERE entity_id = 'record' AND field_id = 'registration-code'",
+            "SELECT pg_catalog.to_regclass(
+                        'registry_internal.registry_generated_identifier_reservations'
+                    ) IS NULL
+                AND pg_catalog.to_regclass(
+                        'registry_internal.registry_generated_identifier_counters'
+                    ) IS NULL",
             &[],
         )
         .await
-        .expect("reservation count reads")
+        .expect("allocator table presence reads")
         .get(0)
 }
 
