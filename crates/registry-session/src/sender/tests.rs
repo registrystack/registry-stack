@@ -1808,6 +1808,67 @@ async fn a_peer_answer_outside_the_rules_is_refused_as_upstream_unavailable() {
     assert_eq!(reply.body.len(), 4 * 1024 * 1024);
 }
 
+const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+#[tokio::test]
+async fn a_well_formed_answer_traceparent_passes_and_any_other_is_dropped() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let answer = |traceparents: &[&str]| {
+        let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        headers.extend(
+            traceparents
+                .iter()
+                .map(|value| ("traceparent".to_owned(), (*value).to_owned())),
+        );
+        Answer {
+            headers,
+            ..Answer::default()
+        }
+    };
+    harness.casework.answer(answer(&[TRACEPARENT]));
+    let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+    assert_sent(&reply);
+    assert_eq!(reply.header("traceparent"), Some(TRACEPARENT));
+
+    for refused in [
+        vec!["00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01"],
+        vec!["01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"],
+        vec!["00-00000000000000000000000000000000-00f067aa0ba902b7-01"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1"],
+        vec![TRACEPARENT, TRACEPARENT],
+    ] {
+        harness.casework.answer(answer(&refused));
+        let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+        assert_sent(&reply);
+        assert!(reply.headers.get("traceparent").is_none(), "{refused:?}");
+    }
+}
+
+/// Casework answers a draft read with no draft with an empty 404 that carries
+/// its trace context: the browser receives both.
+#[tokio::test]
+async fn an_empty_casework_not_found_passes_with_its_traceparent() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    harness.casework.answer(Answer {
+        status: StatusCode::NOT_FOUND,
+        headers: vec![("traceparent".to_owned(), TRACEPARENT.to_owned())],
+        body: Vec::new(),
+        ..Answer::default()
+    });
+    let draft = format!("/v1/review-tasks/{TASK}/draft");
+    let reply = harness.run(harness.get(&cookie, &draft)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.is_empty());
+    assert!(reply.headers.get(ANSWER_MARKER_HEADER).is_none());
+    assert!(reply.headers.get(header::CONTENT_TYPE).is_none());
+    assert_eq!(reply.header("traceparent"), Some(TRACEPARENT));
+    assert_sender_headers(&reply);
+}
+
 #[tokio::test]
 async fn an_answer_that_echoes_a_token_is_refused() {
     let harness = Harness::new().await;

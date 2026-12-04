@@ -130,6 +130,17 @@ fn traceparent(value: &[u8]) -> bool {
         })
 }
 
+/// A version `00` W3C trace context as a peer answer may carry it: the shape
+/// [`traceparent`] checks, with a trace id and a parent id that are not all
+/// zero.
+pub(super) fn answer_traceparent(value: &[u8]) -> bool {
+    let not_zero = |field: &[u8]| field.iter().any(|byte| *byte != b'0');
+    traceparent(value)
+        && value.starts_with(b"00-")
+        && not_zero(&value[3..35])
+        && not_zero(&value[36..52])
+}
+
 /// The call comes from the service's own page: `Registry-Client: page`, a
 /// `Sec-Fetch-Site` of `same-origin` when present, and on a write an `Origin`
 /// equal to the public origin. These hold on reads too: a read through the
@@ -276,6 +287,21 @@ mod tests {
             b"",
         ] {
             assert!(!traceparent(refused));
+        }
+    }
+
+    #[test]
+    fn an_answer_trace_context_is_version_00_with_non_zero_ids() {
+        assert!(answer_traceparent(
+            b"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+        ));
+        for refused in [
+            &b"01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"[..],
+            b"00-00000000000000000000000000000000-b7ad6b7169203331-01",
+            b"00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01",
+            b"00-0AF7651916CD43DD8448EB211C80319C-B7AD6B7169203331-01",
+        ] {
+            assert!(!answer_traceparent(refused));
         }
     }
 
