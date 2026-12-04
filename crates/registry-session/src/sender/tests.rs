@@ -209,6 +209,22 @@ fn stalled() -> Body {
     Body::new(Trickle(None))
 }
 
+/// A body ready at once that counts how often the sender polls it.
+struct Watched(Arc<AtomicUsize>, Option<Bytes>);
+
+impl http_body::Body for Watched {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Poll::Ready(self.1.take().map(|bytes| Ok(Frame::data(bytes))))
+    }
+}
+
 /// A body that sends what its sender gives it, then ends.
 struct Gated(Option<tokio::sync::oneshot::Receiver<Bytes>>);
 
@@ -1349,6 +1365,37 @@ async fn a_deadline_that_passes_during_a_renewal_is_a_request_timeout() {
         StatusCode::REQUEST_TIMEOUT,
         "session.request-timeout",
     );
+    assert_eq!(harness.casework.arrived(), 0);
+    harness.issuer.open_gate();
+}
+
+#[tokio::test]
+async fn no_body_byte_is_read_once_a_renewal_has_used_up_the_deadline() {
+    let harness = Harness::with(Options {
+        deadline: Duration::from_millis(500),
+        ..Options::default()
+    })
+    .await;
+    let cookie = harness.sign_in("staff");
+    // Due but still valid: the renewal waits at the issuer until the deadline,
+    // and the session read after it still finds both tokens valid.
+    harness.clock.advance(Duration::from_secs(250));
+    harness.issuer.close_gate();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let body = Body::new(Watched(
+        polls.clone(),
+        Some(Bytes::from_static(br#"{"note":"x"}"#)),
+    ));
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
+    let reply = harness
+        .run(harness.call(Some(&cookie), "POST", &decide).body(body))
+        .await;
+    assert_problem(
+        &reply,
+        StatusCode::REQUEST_TIMEOUT,
+        "session.request-timeout",
+    );
+    assert_eq!(polls.load(Ordering::SeqCst), 0, "the body was read");
     assert_eq!(harness.casework.arrived(), 0);
     harness.issuer.open_gate();
 }

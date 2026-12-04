@@ -434,7 +434,8 @@ impl<G: Grants> Sender<G> {
         let key = self.admitted(call, headers)?;
         let _slots = self.slots(key)?;
         // A wait below that ends past the deadline answers as out of time,
-        // whatever else it found: nothing has been sent.
+        // whatever else it found, and the next step does not start: nothing
+        // has been sent.
         let in_time = |failure| {
             if Instant::now() >= deadline {
                 Failure::RequestTimeout
@@ -442,11 +443,19 @@ impl<G: Grants> Sender<G> {
                 failure
             }
         };
+        let still_in_time = || {
+            if Instant::now() >= deadline {
+                Err(Failure::RequestTimeout)
+            } else {
+                Ok(())
+            }
+        };
         // Renew a token now due, and refuse a session without both grants,
         // before any body byte is read.
         self.session(call, headers, deadline)
             .await
             .map_err(in_time)?;
+        still_in_time()?;
         let body = if shape.json_body {
             let content_type = headers
                 .get(header::CONTENT_TYPE)
@@ -462,6 +471,7 @@ impl<G: Grants> Sender<G> {
         // The wait for the body may outlast the session or its tokens: read
         // the session again, renewing a token now due, and send the pair it
         // holds at this moment.
+        still_in_time()?;
         let granted = self
             .session(call, headers, deadline)
             .await
