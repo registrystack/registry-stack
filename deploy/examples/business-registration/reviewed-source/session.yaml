@@ -1,0 +1,100 @@
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+listener:
+  bind: 127.0.0.1:8120
+  tlsTermination: operator-controlled-upstream
+checkListener: 127.0.0.1:8121
+# The sender sends the reviewer's Casework calls that need the source pair.
+senderListener: 127.0.0.1:8122
+publicOrigin: https://127.0.0.1:8443
+secretProviders:
+  file:
+    root: /run/session-secrets
+issuer:
+  id: https://identity.reference.test:9443
+  authorization: https://identity.reference.test:9443/oauth2/authorize
+  endSession: https://identity.reference.test:9443/oauth2/logout
+  token: https://identity.reference.test:9443/oauth2/token
+  revocation: https://identity.reference.test:9443/oauth2/revoke
+  jwks: https://identity.reference.test:9443/oauth2/jwks
+personAudience: urn:example:registry
+gateway:
+  service:
+    host: 127.0.0.1
+    publicPort: 8120
+    checkPort: 8121
+    senderPort: 8122
+# The desk pages people sign in to. Each checked route has its own cluster;
+# the edge relays the operator's cluster to the same desk page as the
+# reviewer's.
+pages:
+  - prefix: /review/
+    signIn: reviewer
+    upstream:
+      cluster: pages
+      prefixRewrite: /
+  - prefix: /operate/
+    signIn: operator
+    upstream:
+      cluster: operator-pages
+      prefixRewrite: /
+  - prefix: /admin/
+    signIn: review-admin
+    upstream:
+      cluster: admin-pages
+      prefixRewrite: /
+modules:
+  # The operator files records and proposals, and the reviewer reads records,
+  # in BReg.
+  - id: registry
+    product: breg
+    prefix: /registry/
+    audience: person
+    signIns: [reviewer, operator]
+    upstream:
+      cluster: registry
+      prefixRewrite: /
+  # The reviewer decides in Casework. Casework reads the record live from
+  # BReg with the reviewer's own BReg token, which the sender adds to the
+  # calls that need it. Session reaches Casework on the edge's loopback relay.
+  - id: review-tasks
+    product: casework
+    prefix: /casework/
+    audience: urn:example:casework
+    signIns: [reviewer]
+    upstream:
+      cluster: review-tasks
+      prefixRewrite: /
+    sourcePair:
+      sourceAudience: person
+      sourceProfiles:
+        reviewer: reviewer
+      peer: http://127.0.0.1:8500/
+      peerTransport: controlled-loopback
+      maximumRequestBytes: 65536
+  # The administrator staffs the queue on a route of its own, so the source
+  # pair covers exactly the reviewer.
+  - id: review-admin
+    product: casework
+    prefix: /casework-admin/
+    audience: urn:example:casework
+    signIns: [review-admin]
+    upstream:
+      cluster: review-admin
+      prefixRewrite: /
+signIns:
+  reviewer:
+    clientId: staff
+    clientSecretRef: secret:file/staff-client
+    scopes: [registry:review, casework:staff]
+  operator:
+    clientId: registry-operator
+    clientSecretRef: secret:file/operator-client
+    scopes: [registry:generic:operate]
+  review-admin:
+    clientId: review-admin
+    clientSecretRef: secret:file/review-admin-client
+    scopes: [casework:admin]
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: /var/lib/session/audit.jsonl

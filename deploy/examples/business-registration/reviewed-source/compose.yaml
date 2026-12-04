@@ -1,0 +1,37 @@
+# The reviewed-source service on the reference host. Apply after compose.yaml
+# and casework/compose.yaml: BReg holds the records and Casework reviews each
+# proposed correction, reading the record live from BReg with the reviewer's
+# own BReg token. Session's sender adds that token to the reviewer's Casework
+# calls. Both products share the private upstream namespace behind the same
+# edge, Session and gateway.
+x-node: &node
+  image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  # The desk stands in for adopter code, so it runs in the function host's
+  # namespace, never on the products' loopback.
+  network_mode: service:function-relay
+
+services:
+  # The business-registration function host is not part of this service.
+  application: !reset null
+
+  gateway-check:
+    command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway, registry]
+
+  thunderid:
+    volumes:
+      - ./reviewed-notice/thunderid.sh:/run/reference/thunderid.sh:ro
+  thunderid-setup:
+    volumes:
+      - ./reviewed-notice/thunderid.sh:/run/reference/thunderid.sh:ro
+
+  # The desk page Session signs people into. It serves one fixed page; the
+  # staff application replaces it.
+  desk:
+    <<: *node
+    command: [node, /run/reference/desk.mjs]
+    volumes:
+      - ./reviewed-notice/desk.mjs:/run/reference/desk.mjs:ro

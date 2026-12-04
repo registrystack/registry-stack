@@ -1,0 +1,74 @@
+apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+kind: BRegRuntimeConfig
+listener:
+  bind: 127.0.0.1:8100
+  publicOrigin: https://127.0.0.1:8443/registry
+identity:
+  environment: reference
+  instanceId: reviewed-source-registry
+  databaseId: reviewed-source-registry
+secretProviders:
+  file:
+    root: /run/breg/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+  pool:
+    maximumConnections: 4
+  roles:
+    runtime: breg_runtime
+    migration: breg_migration
+package:
+  root: /run/breg/package
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:registry
+        allowedAlgorithm: RS256
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [staff, registry-operator, context-status, applier]
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 30000
+  authorityClaims:
+    principal: registry_principal
+    purpose: registry_purpose
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: /var/lib/breg/audit.jsonl
+cursor:
+  secretRef: secret:file/cursor-key
+# The project's asked hook has a destination; nothing listens on it, and the
+# journey asks nothing.
+destinations:
+  hooks:
+    ask-observer:
+      origin: http://127.0.0.1:8199
+      path: /events
+      networkProfile: loopback-http
+      dnsFamily: dual-stack-strict
+      allowedPrivateCidrs: []
+      hmacSha256KeyRef: secret:file/ask-hook-key
+      classificationCeiling: internal
+      deliveryCeilings:
+        attemptTimeoutMilliseconds: 1000
+        maximumAttempts: 3
+# Casework shares the private upstream namespace, so BReg files each
+# submitted proposal on loopback, as the registry-producer machine client.
+reviewAuthorities:
+  casework:
+    endpoint: http://127.0.0.1:8500
+    profile: requester
+    producerId: registry
+    recoveryDays: 7
+    privateKeyJwt:
+      tokenEndpoint: https://identity.reference.test:9443/oauth2/token
+      clientIdRef: secret:file/producer-client-id
+      clientAssertionKeyRef: secret:file/producer-jwk
+      assertionAudience: https://identity.reference.test:9443
+      resource: urn:example:casework
+      scopes: [casework:request]
