@@ -49,7 +49,7 @@ class ReviewedNoticeOverlay(unittest.TestCase):
 
     def test_products_serve_in_production_posture_on_the_private_namespace(self):
         services = self.render()
-        for product in (*PRODUCTS, "mail-relay", "desk"):
+        for product in (*PRODUCTS, "mail-relay"):
             service = services[product]
             self.assertEqual(service["network_mode"], "service:upstreams", product)
             self.assertTrue(service["read_only"], product)
@@ -57,6 +57,17 @@ class ReviewedNoticeOverlay(unittest.TestCase):
         for product in PRODUCTS:
             command = services[product]["command"]
             self.assertEqual(command[command.index("--posture") + 1], "production", product)
+
+    def test_adopter_code_runs_outside_the_products_namespace(self):
+        services = self.render(COMPOSE_PROFILES="setup")
+        members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
+        self.assertEqual(members, {*PRODUCTS, "mail-relay", "issuer-ready"})
+        for name in ("desk", "intake"):
+            self.assertEqual(services[name]["network_mode"], "service:function-relay", name)
+        relay = services["function-relay"]
+        self.assertEqual(list(relay["networks"]), ["issuer"])
+        config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
+        self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
 
     def test_admin_tools_and_the_intake_backend_run_only_in_setup(self):
         services = self.render(COMPOSE_PROFILES="setup")

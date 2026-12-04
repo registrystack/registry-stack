@@ -137,6 +137,18 @@ function compose(...args) {
   }
   return result.stdout
 }
+// Run one Node script in the products' namespace, in the image and as the
+// user the desk runs with, read-only and with no capabilities.
+function inProducts(script) {
+  const products = compose('ps', '-q', 'upstreams').trim()
+  assert.match(products, /^[0-9a-f]{12,64}$/, 'The products namespace is not running.')
+  const desk = JSON.parse(compose('config', '--format', 'json')).services.desk
+  const result = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', `container:${products}`,
+    '--user', desk.user, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+    desk.image, 'node', '--input-type=module', '-e', script], { encoding: 'utf8', maxBuffer: 1 << 20 })
+  if (result.status !== 0) throw new Error('The products namespace probe failed.\n' + result.stderr.slice(-2000))
+  return result.stdout
+}
 const intake = (...args) => JSON.parse(compose('run', '-T', '--rm', '--no-deps', 'intake', ...args).trim().split('\n').at(-1))
 
 async function status(runId, until, seconds) {
@@ -240,7 +252,9 @@ proof.messageId = finished.output.messageId
 proof.resultId = finished.output.resultId
 check('run-finished-notice-accepted')
 
-const mailbox = JSON.parse(compose('run', '-T', '--rm', '--no-deps', '--entrypoint', 'node', 'intake', '--input-type=module', '-e', `
+// The mail sink listens on the products' loopback, so a test-only probe joins
+// that namespace for one read; no recipe service outside it can reach the sink.
+const mailbox = JSON.parse(inProducts(`
   const response = await fetch('http://127.0.0.1:8025/api/v1/messages', { signal: AbortSignal.timeout(5000) })
   const { messages } = await response.json()
   console.log(JSON.stringify(messages.map(item => ({ to: item.To.map(to => to.Address), subject: item.Subject }))))
