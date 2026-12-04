@@ -17,6 +17,7 @@ FIXTURE = CHART / "tests" / "fixtures" / "complete.yaml"
 EXTENSIONS = CHART / "tests" / "fixtures" / "extensions.yaml"
 ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
 CASEWORK_SENDER = CHART / "tests" / "fixtures" / "casework-sender.yaml"
+WORKFLOW = CHART / "tests" / "fixtures" / "workflow.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -1361,6 +1362,174 @@ class CaseworkSenderSlotTest(ChartTest):
             (["--set-string", "session.caseworkSender.peer=http://casework.registry.example"], "caseworkSender"),
             (["--set-string", "session.caseworkSender.caBundleKey="], "caseworkSender"),
             (["--set-json", "session.caseworkSender.egress=[]"], "caseworkSender"),
+        ]
+        for args, fragment in cases:
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=self.VALUES)
+
+
+class WorkflowModulesTest(ChartTest):
+    """Coordinator and Messaging serving beside BReg and Casework."""
+
+    VALUES = (FIXTURE, WORKFLOW)
+    COORDINATOR = "pilot-registry-stack-coordinator"
+    MESSAGING = "pilot-registry-stack-messaging"
+    EXPECTED = {
+        "coordinator": {
+            "image": "ghcr.io/registrystack/coordinator@sha256:" + "8" * 64,
+            "args": ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"],
+            "port": 8108,
+            "mounts": {
+                "runtime-private": "/etc/registry-coordinator/runtime.yaml",
+                "secret-private": "/etc/registry-coordinator/secrets",
+                "package": "/var/lib/registry-coordinator/package",
+                "audit": "/var/lib/registry-coordinator/audit",
+            },
+        },
+        "messaging": {
+            "image": "ghcr.io/registrystack/messaging@sha256:" + "4" * 64,
+            "args": ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"],
+            "port": 8107,
+            "mounts": {
+                "runtime-private": "/etc/registry-messaging/runtime.yaml",
+                "secret-private": "/etc/registry-messaging/secrets",
+                "package": "/var/lib/registry-messaging/package",
+                "audit": "/var/lib/registry-messaging/audit",
+            },
+        },
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(values=cls.VALUES)
+
+    def peer(self, component):
+        return {"podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "registry-stack",
+            "app.kubernetes.io/instance": RELEASE,
+            "app.kubernetes.io/component": component,
+        }}}
+
+    def ingress_ports(self, name):
+        """Each ingress rule of a component's policy as (port, peers)."""
+        policy = named(self.docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+        return [(rule["ports"][0]["port"], rule["from"]) for rule in policy["spec"]["ingress"]]
+
+    def egress_to(self, name, component):
+        policy = named(self.docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+        return [rule["ports"] for rule in policy["spec"]["egress"] if rule["to"] == [self.peer(component)]]
+
+    def test_lint_and_invariants(self):
+        command = [HELM, "lint", str(CHART)]
+        for path in self.VALUES:
+            command += ["--values", str(path)]
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invariants(self.docs, "workflow")
+
+    def test_modules_are_off_by_default(self):
+        names = {d["metadata"]["name"] for d in render()}
+        self.assertNotIn(self.COORDINATOR, names)
+        self.assertNotIn(self.MESSAGING, names)
+
+    def test_resource_inventory(self):
+        found = sorted((d["kind"], d["metadata"]["name"]) for d in self.docs
+                       if d["metadata"]["name"] in (self.COORDINATOR, self.MESSAGING))
+        self.assertEqual(found, sorted(
+            [(kind, self.COORDINATOR) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
+            + [(kind, self.MESSAGING) for kind in ("Deployment", "Service", "NetworkPolicy")]
+        ))
+
+    def test_serving_pods(self):
+        for part, expected in self.EXPECTED.items():
+            with self.subTest(part=part):
+                deployment = named(self.docs, "Deployment", f"pilot-registry-stack-{part}")
+                self.assertEqual(deployment["spec"]["replicas"], 1)
+                self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
+                self.assertEqual(pod_labels(deployment)["registrystack.org/database-client"], "true")
+                [main] = containers(deployment)
+                self.assertEqual((main["name"], main["image"], main["args"]), (part, expected["image"], expected["args"]))
+                self.assertEqual(main["ports"], [{"name": "http", "containerPort": expected["port"], "protocol": "TCP"}])
+                self.assertEqual(main["livenessProbe"]["httpGet"], {"path": "/health", "port": "http"})
+                self.assertEqual(main["readinessProbe"]["httpGet"], {"path": "/ready", "port": "http"})
+                self.assertEqual({k: v["mountPath"] for k, v in mounts(main).items()}, expected["mounts"])
+                self.assertEqual(writable(main), {"audit"})
+                self.assertEqual(claims(deployment), {"package": f"{part}-package", "audit": f"{part}-audit"})
+                service = named(self.docs, "Service", f"pilot-registry-stack-{part}")
+                self.assertEqual(service["spec"]["type"], "ClusterIP")
+                self.assertEqual(service["spec"]["ports"][0]["port"], expected["port"])
+        coordinator = container(named(self.docs, "Deployment", self.COORDINATOR), "coordinator")
+        self.assertEqual(env(coordinator), {"SSL_CERT_FILE": "/etc/registry-coordinator/secrets/https-ca.pem"})
+
+    def test_workflow_paths_are_admitted(self):
+        ingress_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}
+        # Coordinator: the listed peers and Casework's completion hook.
+        self.assertEqual(self.ingress_ports("coordinator"), [(8108, [ingress_system, self.peer("casework")])])
+        # Messaging: only Coordinator sends notices.
+        self.assertEqual(self.ingress_ports("messaging"), [(8107, [self.peer("coordinator")])])
+        # BReg and Casework admit Coordinator beside their listed peers.
+        self.assertIn(self.peer("coordinator"), self.ingress_ports("breg")[0][1])
+        self.assertIn(self.peer("coordinator"), self.ingress_ports("casework")[0][1])
+        # Coordinator reaches each served product at its Pod port.
+        for component, port in (("breg", 8080), ("casework", 8100), ("messaging", 8107)):
+            self.assertEqual(self.egress_to("coordinator", component), [[{"protocol": "TCP", "port": port}]])
+        self.assertEqual(self.egress_to("casework", "coordinator"), [[{"protocol": "TCP", "port": 8108}]])
+
+    def test_without_coordinator_nothing_is_admitted_for_it(self):
+        docs = render(["--set", "coordinator.serve=false"], values=self.VALUES)
+        for name in ("breg", "casework", "messaging"):
+            policy = named(docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+            self.assertNotIn(self.peer("coordinator"), [p for r in policy["spec"]["ingress"] for p in r["from"]])
+
+    def operation(self, product, kind, *extra):
+        args = ["--set", f"{product}.serve=false", *operation(product, "op1", kind), *extra]
+        return render(args, f"templates/{product}-operation-job.yaml", values=self.VALUES)
+
+    def test_operations(self):
+        cases = {
+            ("messaging", "plan"): ["/usr/local/bin/messagingctl", "plan", "--runtime-config",
+                                    "/etc/registry-messaging/runtime.yaml", "--format", "json"],
+            ("messaging", "status"): ["/usr/local/bin/messagingctl", "status", "--runtime-config",
+                                      "/etc/registry-messaging/runtime.yaml", "--format", "json"],
+            ("messaging", "apply"): ["/usr/local/bin/messagingctl", "apply", "--runtime-config",
+                                     "/etc/registry-messaging/runtime.yaml", "--format", "json",
+                                     "--operator-reference", "CHANGE-1"],
+            ("coordinator", "plan"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                      "/etc/registry-coordinator/runtime.yaml", "plan"],
+            ("coordinator", "doctor"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                        "/etc/registry-coordinator/runtime.yaml", "doctor"],
+            ("coordinator", "deployment-status"): ["/usr/local/bin/coordinatorctl", "--format", "json",
+                                                   "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
+                                                   "deployment-status"],
+            ("coordinator", "apply"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                       "/etc/registry-coordinator/runtime.yaml", "apply"],
+        }
+        for (product, kind), argv in cases.items():
+            with self.subTest(product=product, kind=kind):
+                # coordinatorctl apply takes no operator reference.
+                extra = ["--set-string", "messaging.operation.operatorReference=CHANGE-1"] if product == "messaging" else []
+                docs = self.operation(product, kind, *extra)
+                self.assert_invariants(docs, f"{product} {kind}")
+                job = named(docs, "Job", f"pilot-registry-stack-{product}-op1")
+                [main] = containers(job)
+                self.assertEqual(main["command"] + main["args"], argv)
+                self.assertEqual(pod_labels(job)["registrystack.org/database-client"], "true")
+                migration = f"{product}-migration-inputs"
+                self.assertEqual(migration in secret_names(job), kind == "apply")
+                named(docs, "NetworkPolicy", f"pilot-registry-stack-{product}-op1")
+
+    def test_refusals(self):
+        cases = [
+            (["--set-string", "coordinator.image.digest="], "/coordinator"),
+            (["--set-string", "messaging.package.existingClaim="], "/messaging"),
+            (["--set", "messaging.operation.enabled=true", "--set-string", "messaging.operation.name=op1"],
+             "/messaging"),
+            (["--set", "coordinator.serve=false", "--set", "coordinator.operation.enabled=true",
+              "--set-string", "coordinator.operation.name=op1",
+              "--set-string", "coordinator.operation.kind=provision"], "/coordinator"),
+            (["--set", "messaging.serve=false", "--set", "messaging.operation.enabled=true",
+              "--set-string", "messaging.operation.name=op1", "--set-string", "messaging.migrationSecrets.secretName=",
+              "--set-string", "messaging.operation.kind=apply"], "/messaging"),
         ]
         for args, fragment in cases:
             with self.subTest(args=args):

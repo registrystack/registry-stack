@@ -223,6 +223,148 @@ casework:
   tolerations: []
   affinity: {}
 
+coordinator:
+  enabled: false
+  # Serving remains fenced until the reviewed package is active.
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: ""
+  # Migration database files, mounted only by the apply operation Job.
+  migrationSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
+  caBundleKey: ""
+  package:
+    existingClaim: ""
+    expectedDigest: ""
+    mountPath: /var/lib/registry-coordinator/package
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-coordinator/audit
+  service:
+    type: ClusterIP
+    port: 8108
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # One coordinatorctl command as a Job: plan, apply, deployment-status or doctor.
+  operation:
+    enabled: false
+    name: ""
+    kind: plan
+    ttlSecondsAfterFinished: 86400
+    activeDeadlineSeconds: 1800
+  # Casework's completion hook is admitted automatically when Casework is
+  # served. List the intake callers here.
+  networkPolicy:
+    enabled: true
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    dependencyEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+messaging:
+  enabled: false
+  # Serving remains fenced until the reviewed package is active.
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: ""
+  # Migration database files, mounted only by the apply operation Job.
+  migrationSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
+  caBundleKey: ""
+  package:
+    existingClaim: ""
+    expectedDigest: ""
+    mountPath: /var/lib/registry-messaging/package
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-messaging/audit
+  service:
+    type: ClusterIP
+    port: 8107
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # One messagingctl command as a Job: plan, apply or status.
+  operation:
+    enabled: false
+    name: ""
+    kind: plan
+    operatorReference: ""
+    backupReferences: []
+    ttlSecondsAfterFinished: 86400
+    activeDeadlineSeconds: 1800
+  # Coordinator is admitted automatically when it is served. dependencyEgress
+  # must admit PostgreSQL, the issuer and the mail relay.
+  networkPolicy:
+    enabled: true
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    dependencyEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 evidence:
   enabled: false
   # Serving is fenced until the reviewed authority has been activated.

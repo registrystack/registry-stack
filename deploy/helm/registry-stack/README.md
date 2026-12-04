@@ -19,11 +19,13 @@ Adopters pin every image by digest from the release manifest of the version
 they run. The chart `appVersion` stays 0.52.0 until a later release is tested,
 so it does not follow newer releases automatically.
 
-This chart deploys six independently controlled workloads:
+This chart deploys eight independently controlled workloads:
 
 - Base Registry Engine (BReg) from a Registry Stack release image.
 - Registry Casework from the same Registry Stack release.
 - Registry Evidence from the same Registry Stack release.
+- Registry Coordinator from the same Registry Stack release.
+- Registry Messaging from the same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
   project, from the same Registry Stack release.
@@ -52,7 +54,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, `-evidence`, `-session`, or `-application`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-evidence`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -64,6 +66,8 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `breg.image.repository` and `breg.image.digest` from the Registry Stack
   release manifest.
 - `casework.image.repository` and `casework.image.digest` from that manifest.
+- `coordinator.image.repository` and `.digest`, and
+  `messaging.image.repository` and `.digest`, from that manifest.
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
@@ -301,6 +305,48 @@ at Pod scope, while `dependencyEgress` admits Evidence issuer and source paths.
 Secret separation, the Unix socket, provider policy, and Evidence's fixed
 source bindings remain the authorisation boundaries.
 
+## Coordinator and Messaging input contract
+
+Coordinator runs reviewed workflows across the other products, and Messaging
+sends their notices. Each serves one replica from the same release image as
+Casework does, and each has its own database roles. The inputs follow the
+Casework contract:
+
+| Value | Existing input | Pod path |
+| --- | --- | --- |
+| `<product>.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-<product>/runtime.yaml` |
+| `<product>.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-<product>/secrets/*` |
+| `<product>.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-<product>/secrets/*` |
+| `<product>.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-<product>/package` read-only |
+| `<product>.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-<product>/audit` read-write |
+
+`<product>` is `coordinator` or `messaging`. Coordinator listens on 8108 and
+Messaging on 8107. Use the runtime files the Compose reference host's
+reviewed-notice service uses, changed only where the chart differs:
+
+- the listener binds `0.0.0.0:<port>` with `networkExposure: container-private`;
+- `secretProviders.file.root`, the package root or roots, and the audit path
+  point at the Pod paths above;
+- each connection's `baseUrl` names the served product's Service, for example
+  `http://<release>-registry-stack-casework.<namespace>.svc:8100`, and
+  Casework's completion hook names Coordinator's;
+- Messaging's SMTP provider names the institution's relay with `tls: starttls`
+  or `implicit`, because the chart runs no relay in the Pod.
+
+Provision each database before the first apply, as the database owner, with
+`coordinatorctl provision` or `messagingctl provision` and the administrator
+URL, or apply the script `--print-sql` prints. The chart holds no database
+administrator credential. `<product>.operation` then renders one Job:
+`plan`, `apply`, `deployment-status` or `doctor` for Coordinator, and `plan`,
+`apply` or `status` for Messaging. Set `serve: false` while it runs.
+
+The network policies follow the workflow. When Coordinator is served, BReg,
+Casework and Messaging admit it, Casework may reach Coordinator's completion
+endpoint, and Coordinator reaches each served product at its Pod port.
+Coordinator's `networkPolicy.ingress` lists the callers that start runs.
+Each product's `dependencyEgress` admits PostgreSQL and the issuer, and
+Messaging's also admits the mail relay.
+
 ## Session, gateway and application input contract
 
 Registry Session holds a person's tokens and answers the gateway's per-call
@@ -440,8 +486,8 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework and App Kit serving Pods. It also sets it on BReg and
-Casework operation Pods.
+label on BReg, Casework, Coordinator, Messaging and App Kit serving Pods. It
+also sets it on the BReg, Casework, Coordinator and Messaging operation Pods.
 Evidence and extension Pods do not carry it.
 
 A bounded test environment may lack real TLS names in cluster DNS, and an
