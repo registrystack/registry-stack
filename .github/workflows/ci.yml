@@ -4634,7 +4634,8 @@ jobs:
           set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
-          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-notice-inputs.test.mjs"
+          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-notice-inputs.test.mjs" \
+            "$recipe/tests/jwks-diff.test.mjs"
           bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 

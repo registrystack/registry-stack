@@ -21,6 +21,13 @@ ubuntu=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8f
 evidence="$scratch/backup-restore"
 install -d -m 0700 "$evidence"
 
+# On Linux the private inputs belong to the services' users, so the operator
+# archives and restores them as root, as the README does. OrbStack ignores host
+# ownership.
+as_root_tar() {
+  if [[ "$(uname -s)" == Linux ]]; then sudo -n tar "$@"; else tar "$@"; fi
+}
+
 jwks() {
   curl --disable --silent --fail --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem" \
     --connect-to "identity.reference.test:9443:127.0.0.1:$issuer_port" \
@@ -47,7 +54,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
     "$ubuntu" tar -C /from -cpzf "/to/$volume.tgz" .
 done
-tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-config.tgz" .
+as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-config.tgz" .
 
 # Destroy the instance and keep the replaced configuration aside.
 "${compose[@]}" --profile setup down --volumes --remove-orphans
@@ -57,7 +64,7 @@ mv "$REFERENCE_CONFIG" "$scratch/replaced-config"
 install -d -m 0700 "$REFERENCE_CONFIG"
 
 # The README's restore.
-tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+as_root_tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
 "${compose[@]}" create --no-build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
