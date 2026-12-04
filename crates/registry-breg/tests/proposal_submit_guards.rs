@@ -293,7 +293,7 @@ fn peer_guard_ids_and_labels_follow_authored_identifier_conventions() {
     equivalent_labels["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
         ["identity"] = json!([
         {"id":"primary-identity","display":{"label":"Café"}},
-        {"id":"secondary-identity","display":{"label":"CA​FÉ"}}
+        {"id":"secondary-identity","display":{"label":"CA\u{200b}FÉ"}}
     ]);
     let bytes = serde_json::to_vec(&equivalent_labels).unwrap();
     let decoded = read_project_yaml("registry.json", &bytes).unwrap();
