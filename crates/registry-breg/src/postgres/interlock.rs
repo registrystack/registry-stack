@@ -556,20 +556,6 @@ impl DedicatedApplyConnection {
         })
         .await?;
 
-        // Reviewed successors execute compiler DDL before runtime ACL
-        // reconciliation. The seed step needs allocation state during that
-        // compiler phase, including when the predecessor predates this feature.
-        if compiler_statements
-            .iter()
-            .any(|statement| is_generated_identifier_seed(statement))
-        {
-            let transaction = self.client.transaction().await?;
-            crate::generated_identifiers::install(&transaction, runtime_role)
-                .await
-                .map_err(|_| PostgresKernelError::Connection)?;
-            transaction.commit().await?;
-        }
-
         self.ensure_successor_history_ready(current, predecessor_history_descriptor)
             .await?;
 
@@ -894,6 +880,13 @@ impl DedicatedApplyConnection {
             if complete && !rerun_when_complete {
                 transaction.commit().await?;
                 continue;
+            }
+            // The first generated identifier may need an allocation store.
+            // Its install, retained-value seed, and checkpoint commit together.
+            if is_generated_identifier_seed(statement) {
+                crate::generated_identifiers::install(&transaction, runtime_role)
+                    .await
+                    .map_err(|_| PostgresKernelError::Connection)?;
             }
             execute_compiled_ddl_statement(
                 &transaction,
