@@ -72,10 +72,16 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
             with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
                     unittest.mock.patch.object(session.os, "umask"), \
+                    unittest.mock.patch.object(session.secrets, "token_hex", return_value="synthetic"), \
                     unittest.mock.patch.dict(session.os.environ):
                 session.serve(args)
 
-            journey.start_dev_issuer.assert_called_once_with(owner, session.HERE)
+            receiver = "http://127.0.0.1:18102/v1/review-completions"
+            journey.start_dev_issuer.assert_called_once_with(owner, session.HERE, receiver)
+            journey.review_casework.assert_called_once_with(
+                owner, journey.casework_resource, 18103, receiver, root / "coordinator-review-secrets",
+            )
+            fixture.free_ports.assert_called_once_with(2)
             self.assertTrue(fixture.Journey.call_args.kwargs["use_dev_issuer"])
             journey.coordinator_service.assert_called_once()
             self.assertEqual(journey.coordinator_service.call_args.args[:2], (owner, "reviewed-notice"))
@@ -85,6 +91,84 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
 
 class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
+    def test_dead_supervisor_recovers_with_the_frozen_breg_tools(self):
+        session = load_session()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "owned/bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("rstack", "breg", "bregctl"):
+                (bin_dir / name).touch(mode=0o700)
+            issuer, managed = "1" * 32, "2" * 32
+            session.write_private(root / session.STATE, {
+                "status": "failed", "supervisorPid": 99, "cleanupStatus": "failed",
+                "ownedBinDir": str(bin_dir), "ownedRuns": [issuer, managed], "ownedIssuerRun": issuer,
+            })
+            args = SimpleNamespace(session_dir=root, command_timeout=1)
+
+            with unittest.mock.patch.object(session, "alive", return_value=False), \
+                    unittest.mock.patch.dict(session.os.environ, {
+                        "RSTACK_BREG_BIN": "/synthetic/other-breg",
+                        "RSTACK_BREGCTL_BIN": "/synthetic/other-bregctl",
+                    }, clear=True), \
+                    unittest.mock.patch.object(session.subprocess, "run", side_effect=[
+                        subprocess.CompletedProcess([], code) for code in (1, 0, 0, 1, 0)
+                    ]) as run:
+                session.signal_command(args, "stop")
+
+            expected_commands = [
+                (managed, "--clean"), (managed, "--recover"), (managed, "--clean"),
+                (issuer,), (issuer, "--recover"),
+            ]
+            self.assertEqual(run.call_count, len(expected_commands))
+            for actual, options in zip(run.call_args_list, expected_commands, strict=True):
+                self.assertEqual(actual.args, ([str(bin_dir / "rstack"), "--format", "json", "dev", "stop", *options],))
+                self.assertEqual(actual.kwargs["timeout"], 120)
+                self.assertTrue(actual.kwargs["capture_output"])
+                environment = actual.kwargs["env"]
+                self.assertEqual(environment["RSTACK_DEV_STATE_DIR"], str(root / "owned/rstack-runs"))
+                self.assertEqual(environment["RSTACK_BREG_BIN"], str(bin_dir / "breg"))
+                self.assertEqual(environment["RSTACK_BREGCTL_BIN"], str(bin_dir / "bregctl"))
+            self.assertEqual(session.read_state(root)["cleanupStatus"], "complete")
+            self.assertTrue((root / "control/stop.done").is_file())
+
+    def test_run_cleanup_refuses_missing_or_unowned_executables(self):
+        session = load_session()
+        for problem in ("missing breg", "nonexecutable bregctl", "symlinked bregctl",
+                        "directory rstack", "foreign bin", "symlinked bin"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bin_dir = root / "owned/bin"
+                bin_dir.parent.mkdir()
+                tools = root / "other-bin" if problem in ("foreign bin", "symlinked bin") else bin_dir
+                tools.mkdir()
+                for name in ("rstack", "breg", "bregctl"):
+                    executable = tools / name
+                    if problem == f"missing {name}":
+                        continue
+                    if problem == f"directory {name}":
+                        executable.mkdir()
+                    elif problem == f"symlinked {name}":
+                        target = root / "other-tool"
+                        target.touch(mode=0o700)
+                        executable.symlink_to(target)
+                    else:
+                        executable.touch(mode=0o600 if problem == f"nonexecutable {name}" else 0o700)
+                if problem == "symlinked bin":
+                    bin_dir.symlink_to(tools, target_is_directory=True)
+                state = {"ownedBinDir": str(tools if problem == "foreign bin" else bin_dir),
+                         "ownedRuns": ["2" * 32]}
+
+                with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
+                        unittest.mock.patch.object(session.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
+                    with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                        session.retry_cleanup(root, state)
+                self.assertEqual(run.call_count, 0)
+                retained = session.read_state(root)
+                self.assertEqual(retained["cleanupStatus"], "failed")
+                self.assertIn("owned", retained["cleanupError"])
+                self.assertFalse((root / "control/stop.done").exists())
+
     def test_dead_failed_session_retries_and_records_completed_cleanup(self):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:

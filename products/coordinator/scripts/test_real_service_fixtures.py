@@ -26,7 +26,7 @@ finally:
 
 class NativeFixtureContracts(unittest.TestCase):
 
-    def test_dev_issuer_bootstrap_declares_only_the_breg_reader_connection(self):
+    def test_dev_issuer_stages_the_reader_and_completion_destination_before_reading_facts(self):
         project = native.REPO / "products/coordinator/examples/reviewed-notice"
         with tempfile.TemporaryDirectory() as directory:
             journey = native.Journey.__new__(native.Journey)
@@ -42,11 +42,25 @@ class NativeFixtureContracts(unittest.TestCase):
             (owner / "registry.yaml").write_text("{}\n")
 
             issuer_dir = journey.root / "dev-issuer"
-            with patch.object(journey, "ctl", side_effect=[
-                {"workflow": "reviewed-notice"},
-                {"run_id": "issuer-run", "issuer": "http://127.0.0.1:8125", "clients": {}},
-            ]):
-                journey.start_dev_issuer(owner, project)
+            completion_url = "http://127.0.0.1:8126/v1/review-completions"
+
+            def ctl_reply(binary, *args, **kwargs):
+                if binary == "coordinatorctl":
+                    return {"workflow": "reviewed-notice"}
+                self.assertEqual((binary, *args[:2]), ("rstack", "dev", "issuer"))
+                casework = args[2] / "casework"
+                policy = json.loads((casework / "casework.yaml").read_text())
+                completion = policy["trustedProducers"]["coordinator"]["completion"]
+                runtime = json.loads((casework / "runtime.yaml").read_text())
+                self.assertEqual(runtime["destinations"]["hooks"], {completion["destinationId"]: {
+                    "url": completion_url,
+                    "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key",
+                }})
+                self.assertFalse((journey.root / "coordinator-review-secrets").exists())
+                return {"run_id": "issuer-run", "issuer": "http://127.0.0.1:8125", "clients": {}}
+
+            with patch.object(journey, "ctl", side_effect=ctl_reply):
+                journey.start_dev_issuer(owner, project, completion_url)
 
             runtime = json.loads((issuer_dir / "coordinator/runtime.yaml").read_text())
             self.assertEqual(runtime["connections"], {"applications": {
@@ -104,7 +118,9 @@ class NativeFixtureContracts(unittest.TestCase):
                     return reports[binary]
 
                 with patch.object(journey, "ctl", side_effect=ctl_reply) as ctl:
-                    self.assertEqual(journey.start_dev_issuer(owner, project), issuer_report)
+                    self.assertEqual(journey.start_dev_issuer(
+                        owner, project, "http://127.0.0.1:8126/v1/review-completions",
+                    ), issuer_report)
 
                 issuer_dir = journey.root / "dev-issuer"
                 coordinator = issuer_dir / "coordinator"
