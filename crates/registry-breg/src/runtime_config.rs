@@ -4461,9 +4461,9 @@ struct RawOidcVerifierConfig {
     /// Optional JWKS fetch and cache tuning. Defaults to bounded cache behavior.
     #[serde(default)]
     jwks_cache: RawJwksCacheConfig,
-    /// The compiled access profiles this issuer entry may reach. Omitted, it
-    /// reaches every profile in the package; written, it lists at least one
-    /// profile identifier.
+    /// The compiled access profiles this issuer entry may reach. Omit the list
+    /// to reach all HTTP-reachable profiles. An explicit list needs at least
+    /// one profile identifier. Record hook profiles are reserved for delivery.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

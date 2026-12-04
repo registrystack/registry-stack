@@ -295,7 +295,7 @@ struct IssuerRules {
     /// the allowance for a task-grant token's `iat` ahead of this clock.
     leeway: Duration,
     /// The compiled access profiles this issuer entry may reach, or `None` for
-    /// every profile in the package.
+    /// all HTTP-reachable profiles.
     access_profiles: Option<BTreeSet<String>>,
 }
 
