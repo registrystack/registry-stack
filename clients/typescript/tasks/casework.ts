@@ -164,7 +164,13 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
   }
 
   function serial<T>(taskId: string, run: () => Promise<T>): Promise<T> {
-    const result = (tails.get(taskId) ?? Promise.resolve()).then(run)
+    // After a write that may have landed, no earlier draft attempt stands: retrying one sends it, under the
+    // revision this instance knows, and Casework refuses it as stale if the other write landed. The task is not
+    // read first, so retrying the write whose answer was lost sends the same request under the same key.
+    const result = (tails.get(taskId) ?? Promise.resolve()).then(run).catch((error: unknown) => {
+      if (error instanceof RegistryError && error.outcomeUnknown) landed.delete(taskId)
+      throw error
+    })
     const tail = result.then(() => {}, () => {})
     tails.set(taskId, tail)
     void tail.then(() => { if (tails.get(taskId) === tail) tails.delete(taskId) })
@@ -289,6 +295,7 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
       await guarded('decideReviewTask', client.call('decideReviewTask', { ...values, body }))
       // A decided task takes no further write from this page.
       own.delete(task.taskId)
+      landed.delete(task.taskId)
     }),
 
     ask: (task, request, opts = {}) => serial(task.taskId, async () => {
