@@ -52,6 +52,7 @@ const casework = {
 
 test('baseline receipt pins the two registrar sessions and logout', () => {
   assertReceipt('breg', baseline)
+  assertReceipt('coordinator', baseline)
   assert.throws(() => assertReceipt('unknown', baseline))
   for (const [key, value] of Object.entries({
     distinctSubjects: false,
