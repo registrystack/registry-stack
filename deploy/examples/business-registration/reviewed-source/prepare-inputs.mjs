@@ -4,7 +4,7 @@
 // credential, the identity deployment beside the service's own service.yaml,
 // and the Session and relay configuration. It writes no value to stdout.
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -133,14 +133,10 @@ await yaml('breg/rehearsal/credentials.yaml', {
   bindings,
 })
 
-// Identity generation reads service.yaml beside the deployment file. The roles
-// come from the service's own file; each also names registry_principal, the
-// claim every BReg and Casework profile of this service reads the principal
-// from, so the issuer projects it.
+// Identity generation reads service.yaml beside the deployment file, so the
+// deployment sits next to a link to the service's own file, never a copy.
 await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
-const { apiVersion, kind, roles } = await read(join(service, 'service.yaml'))
-for (const role of Object.values(roles)) role.claims = [...new Set([...(role.claims ?? []), 'registry_principal'])]
-await yaml('identity/service.yaml', { apiVersion, kind, roles })
+await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
 // Session and the relays carry exactly the BReg, desk page and Casework first
 // hops. The desk runs in the function host's namespace, which reaches only

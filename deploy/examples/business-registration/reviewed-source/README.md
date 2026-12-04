@@ -9,8 +9,8 @@ The service is the
 [`reviewed-evidence-journey`](../../../../products/breg/acceptance/reviewed-evidence-journey/)
 acceptance project without Evidence. Its `service.yaml` names the roles. The
 runner generates the issuer from that file with `rstack identity generate
-thunderid`. It adds `registry_principal` to each role's claims, because every
-BReg and Casework profile in the project reads the principal from it.
+thunderid`. Each role names `registry_principal`, the claim every BReg and
+Casework profile in the project reads the principal from.
 
 ## How the reviewer's calls carry two tokens
 

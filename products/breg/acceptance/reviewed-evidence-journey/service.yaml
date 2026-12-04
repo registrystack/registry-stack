@@ -1,36 +1,46 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+# Every BReg and Casework profile of this project reads the principal from
+# registry_principal, so each role names that claim for the issuer.
 roles:
   operator:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       breg: [operator]
   evidence-source:
     actorKind: service
+    claims: [registry_principal]
     accessProfiles:
       breg: [evidence-source]
   applier:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       breg: [applier]
   reviewer:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       breg: [reviewer]
   staff:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       casework: [staff]
   administrator:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       casework: [administrator]
   requester:
     actorKind: service
+    claims: [registry_principal]
     accessProfiles:
       casework: [requester]
   review-status:
     actorKind: service
+    claims: [registry_principal]
     accessProfiles:
       breg: [review-status]
