@@ -4244,7 +4244,7 @@
     },
     "SubmitGuardsSource": {
       "additionalProperties": false,
-      "description": "Submit-time conditions grouped by their verification kind.",
+      "description": "Submit-time conditions grouped by their kind.",
       "properties": {
         "identity": {
           "items": {

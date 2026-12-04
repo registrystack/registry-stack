@@ -990,7 +990,7 @@ pub const MAXIMUM_SUBMIT_IDENTITY_GUARDS: usize = 16;
 /// Maximum UTF-8 size of a frozen guard or attestation label.
 pub const MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES: usize = 256;
 
-/// Submit-time conditions grouped by their verification kind.
+/// Submit-time conditions grouped by their kind.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

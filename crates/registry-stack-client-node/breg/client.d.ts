@@ -1190,7 +1190,7 @@ export interface BRegProposalSubmitGuard {
   readonly id: string
   /** `identity` in this release. Future guard kinds remain visible as served. */
   readonly kind: string
-  /** `attested` in this release. Future verification bases remain visible as served. */
+  /** `attested` in this release. Future bases remain visible as served. */
   readonly basis: string
   readonly label: string
   readonly sourceLabel: string
