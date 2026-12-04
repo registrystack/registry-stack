@@ -342,6 +342,8 @@ install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -349,9 +351,6 @@ import { pathToFileURL } from 'node:url'
 const [yaml, config, generated, profile] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const read = async path => parse(await readFile(path, 'utf8'))
-const base = await read(join(config, 'thunderid/bootstrap.yaml'))
-const deployment = await read(join(generated, 'deployment.yaml'))
-await writeFile(join(config, 'thunderid/deployment.yaml'), stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }))
 if (profile === 'casework') {
   const policyPath = join(config, 'casework/project/casework.yaml')
   const policy = await read(policyPath)
@@ -399,20 +398,8 @@ if [[ "$profile" == casework ]]; then
 fi
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
 "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
-stage_runtime() {
-  local product=$1 root="$REFERENCE_CONFIG/$1"
-  install -d "$root/runtime/secrets"
-  cp -R "$root/admin/package" "$root/runtime/package"
-  install -m 0600 "$root/admin/runtime.yaml" "$root/runtime/"
-  for name in runtime-database-url database-ca audit-key; do
-    install -m 0600 "$root/admin/secrets/$name" "$root/runtime/secrets/"
-  done
-  if [[ "$product" == breg ]]; then
-    install -m 0600 "$root/admin/secrets/cursor-key" "$root/runtime/secrets/"
-  fi
-}
-stage_runtime breg
-if [[ "$profile" == casework ]]; then stage_runtime casework; fi
+bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
+if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
 if [[ "$profile" == coordinator ]]; then
   phase 'package and activate the synthetic Coordinator workflow'
   install -d "$REFERENCE_CONFIG/coordinator"

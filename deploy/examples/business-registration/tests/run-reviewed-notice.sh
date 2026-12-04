@@ -309,6 +309,8 @@ install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunder
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
 # The serving issuer keeps the supplied base and takes the generated stores.
+node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 # Casework trusts and Coordinator admits the generated machine subjects.
 node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$projects/casework/casework.yaml" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -317,10 +319,6 @@ import { pathToFileURL } from 'node:url'
 const [yaml, config, generated, casework] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const read = path => parse(readFileSync(path, 'utf8'))
-const base = read(join(config, 'thunderid/bootstrap.yaml'))
-const deployment = read(join(generated, 'deployment.yaml'))
-writeFileSync(join(config, 'thunderid/deployment.yaml'),
-  stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }), { mode: 0o600 })
 const receipt = read(join(generated, 'identity-receipt.json'))
 const machine = id => {
   const client = receipt.clients[id]
@@ -425,14 +423,7 @@ admin breg-admin apply --posture production --initial --runtime-config /run/breg
 # Serving copies hold the runtime file, the package and only the secrets the
 # service reads, never the administrator or migration URLs.
 stage_runtime() {
-  local product=$1 root="$REFERENCE_CONFIG/$1" name
-  shift
-  install -d "$root/runtime/secrets"
-  cp -R "$root/admin/package" "$root/runtime/package"
-  install -m 0600 "$root/admin/runtime.yaml" "$root/runtime/"
-  for name in runtime-database-url database-ca audit-key "$@"; do
-    install -m 0600 "$root/admin/secrets/$name" "$root/runtime/secrets/"
-  done
+  bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" "$@"
 }
 stage_runtime breg cursor-key
 stage_runtime casework review-completion-key
