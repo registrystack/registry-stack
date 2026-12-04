@@ -557,10 +557,15 @@ cookie kept, `Registry-Source-Authorization` removed in both directions,
 a timeout of `deadlineSeconds` plus one second. A sender route keeps the
 answer marker. Casework's answers lose theirs at the sender. The sender
 cluster's circuit breaker holds `maximumConcurrentSends` calls. The local
-reply fragment gains two mappers. When that cluster is full, the browser gets
-the sender's own marked 503 `session.busy`, with `Retry-After: 1` and the
-sender's `nosniff` and content security policy. When the gateway cannot reach
-the sender, the browser gets a marked 503 `session.unavailable`. Both match
+reply fragment gains three mappers. When that cluster is full (`UO`), the
+browser gets the sender's own marked 503 `session.busy`, with `Retry-After: 1`
+and the sender's `nosniff` and content security policy. When the gateway does
+not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
+`session.unavailable`. When the call fails after the gateway sent it on (`UR`,
+`UC`, `URX`, `LR`), the browser gets a marked 502
+`session.upstream-unavailable`: the call may have reached Casework, so a write
+may have taken effect, and the TypeScript client reports a write's outcome
+as unknown. All three match
 the 25 calls by method and path, so a failure of the ordinary Casework route
 keeps its own answer.
 
@@ -598,12 +603,14 @@ it does not try to model the rest of Envoy.
   with any port or a trailing dot). Every public manager gets the full check, HTTP/3
   listeners included. An internal manager must name exact internal domains, none of
   them the authority's host. It may route to module and page clusters, but it may
-  not name the check or sender cluster, or pick its cluster at request time, since
+  not name the check or sender cluster, pick its cluster at request time, or
+  put a virtual host's routes in a `matcher` the check cannot read, since
   either listener answers a session cookie with credentials.
 - **Private listener endpoints.** At the check or sender listener's port (as the
   gateway reaches it or as it is bound), no other cluster may have an endpoint
   that is a DNS name, a loopback or unspecified address, the listener's own
-  address or `gateway.service.host`. For a listener bound to every address, no
+  address or `gateway.service.host`, compared in canonical form (an
+  IPv4-mapped IPv6 address counts as its IPv4 address). For a listener bound to every address, no
   address at that port passes. A `named_port` endpoint is refused everywhere.
   The check reads only the gateway file. It cannot tell whether another literal
   address belongs to the Session host, and it cannot see a NAT rule, port
@@ -628,8 +635,11 @@ it does not try to model the rest of Envoy.
   add only the literal headers `strict-transport-security`,
   `x-content-type-options`, `x-frame-options`, `referrer-policy` and
   `content-security-policy` to the sender's answers, and remove none. The
-  last two only with `append_action: ADD_IF_ABSENT` and no `append`, so the
-  sender's own policy stays.
+  last two may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
+  `append: true`) or added with `ADD_IF_ABSENT`, never with an overwrite
+  action, `append: false`, or both `append` and `append_action`. An appended
+  `x-content-type-options` must be `nosniff`. No request header added at those
+  levels may copy a credential header or hold a `raw_value`.
 - **Filter order.** The four filters (`registry-session.strip-source-authorization`,
   `registry-session.csrf`, `registry-session.check`,
   `registry-session.strip-cookies`) go at the head of the
@@ -640,8 +650,9 @@ it does not try to model the rest of Envoy.
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
   path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
-  sender call answered as `session.busy`, then a 503 with an upstream failure
-  flag on a sender call. Envoy uses the first mapper that matches. A host route's
+  sender call answered as `session.busy`, then a 503 with a flag for a sender
+  not reached, then a 503 with a flag for a failure after dispatch, answered as
+  a 502 `session.upstream-unavailable`. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
   the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a

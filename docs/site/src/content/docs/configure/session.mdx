@@ -340,7 +340,7 @@ Splice the fragments into your static Envoy configuration:
 3. Add `clusters.yaml` to the host's cluster list.
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
    Keep their generated order: failed check first, unreachable `/session/` route second.
-   With a source pair, a full sender cluster comes third and an unreachable sender fourth.
+   With a source pair, three sender mappers follow: a full sender cluster, a sender not reached, then a sender call that failed after dispatch.
 5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
    No later layer may set `re2.max_program_size.error_level` lower.
 6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
@@ -392,9 +392,11 @@ It also refuses each of these:
 - a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
 - a later local reply mapper or a local reply body format that does the same
 - with a source pair, a response header those levels add to the sender's answers, unless it is a literal `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` or `content-security-policy` header
-- with a source pair, a `content-security-policy` or `x-content-type-options` header added there other than with `append_action: ADD_IF_ABSENT` and no `append`
+- with a source pair, a `content-security-policy` or `x-content-type-options` header added there with an overwrite action, with `append: false`, or with both `append` and `append_action`
+- with a source pair, an appended `x-content-type-options` whose value is not `nosniff`
+- a request header added at the route configuration or virtual host level that copies a credential header or holds a `raw_value`
 - with a source pair, a response header those levels remove from the sender's answers
-- any other connection manager that names the check or sender cluster, or picks its cluster at request time
+- any other connection manager that names the check or sender cluster, picks its cluster at request time, or has a virtual host `matcher`
 - any other cluster with an endpoint that could be the check or sender listener (see [the security page](../../security/session/#operator-obligations))
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
@@ -410,7 +412,9 @@ A standalone file written by an earlier `registry-session` lacks the step 6 sett
     an_internal_manager_may_not_reach_the_check_or_sender_listener,
     PrivateListener, SENDER_SEALED_HEADERS,
     a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused,
-    host_security_headers_leave_the_senders_own_policy_in_place;
+    host_security_headers_leave_the_senders_own_policy_in_place,
+    a_request_header_above_the_routes_that_copies_a_credential_is_refused,
+    a_virtual_host_matcher_in_an_internal_manager_is_refused;
     crates/registry-session/src/main.rs. */}
 
 ## 4. Check the running service
@@ -574,6 +578,9 @@ modules:
 - `sourceProfiles` names the source profile for each sign-in kind.
   The module must list `signIns`, and the profiles must name exactly those kinds.
 - `peer` is Casework's origin as the service reaches it, with an optional base path ending in `/`.
+  The module's ordinary route must reach the same Casework path.
+  Its `upstream.prefixRewrite`, or the module prefix when there is none, must equal the peer's base path.
+  Otherwise the check reports `source-pair-rewrite-differs`.
 - `caBundleRef` names the PEM roots that verify an `https` peer.
   It is required for `https` and refused for `http`.
   The service never uses the system roots for this peer.
@@ -585,6 +592,7 @@ modules:
     every_admitted_kind_has_exactly_one_source_profile,
     the_source_audience_is_declared_distinct_and_not_another_products,
     the_peer_is_one_origin_with_an_optional_base_path,
+    rewrite_findings, the_paired_modules_ordinary_rewrite_keeps_the_senders_mapping,
     an_https_peer_needs_its_own_roots,
     the_sender_listener_comes_with_a_source_pair_and_stands_alone,
     the_gateway_reaches_the_sender_on_its_own_port;
@@ -658,10 +666,12 @@ A query name the call does not define does not change the route: the sender refu
     identifiers_are_lower_case_hyphenated_uuids_only. */}
 
 Regenerate the gateway fragments after adding the block.
-The routes fragment gains one route per call before the Casework route, and the local reply fragment gains two mappers.
+The routes fragment gains one route per call before the Casework route, and the local reply fragment gains three mappers.
 A call that finds the gateway's sender cluster full gets the sender's own 503 `session.busy` with `Retry-After: 1`.
 The cluster's limit equals `maximumConcurrentSends`.
 A call that cannot reach the sender gets a marked 503 `session.unavailable`.
+A call that fails after the gateway sent it on, by a reset or a lost connection, gets a marked 502 `session.upstream-unavailable`.
+The call may have reached Casework then, so a write may have taken effect, and the TypeScript client reports a write's outcome as unknown.
 A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
 Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
 Without it, Envoy refuses to load the configuration.
