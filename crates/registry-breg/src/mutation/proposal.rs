@@ -3889,14 +3889,8 @@ impl MutationTransaction {
         {
             return Err(MutationError::PreconditionFailed);
         }
-        let accepted = crate::review_store::load_status_binding(
-            tx,
-            registry,
-            &document.action_id,
-            document.proposal_id,
-            frozen,
-        )
-        .await?;
+        let accepted =
+            crate::review_store::load_review_status_binding(tx, registry, document, frozen).await?;
         if let Some(row) = tx
             .query_opt(
                 "SELECT authority,result_id,result,status,completed_at,available_until
@@ -4155,12 +4149,8 @@ impl MutationTransaction {
                     frozen.review_requirement(),
                     CompiledProposalReview::Required { .. }
                 ) {
-                    if let Some(accepted) = crate::review_store::load_status_binding(
-                        tx,
-                        registry,
-                        &document.action_id,
-                        document.proposal_id,
-                        frozen,
+                    if let Some(accepted) = crate::review_store::load_review_status_binding(
+                        tx, registry, document, frozen,
                     )
                     .await?
                     {

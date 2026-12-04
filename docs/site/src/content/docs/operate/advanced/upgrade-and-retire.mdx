@@ -89,9 +89,12 @@ operator could still resubmit. If `bregctl review-recovery resubmit` reports
 `initiator-upgrade`, finish or cancel the affected work on the previous
 matching release. Coordinator holds runs sealed with the earlier Review
 operation binding before dispatch.
-Record any needed BReg review status for older reviews with a named initiator
-before upgrading. Reading this status afterward requires a pre-upgrade backup
-and its matching release.
+
+After upgrading, you can still follow the `reviewStatus` link for a retained
+terminal BReg Proposal, including one with a named initiator from the previous
+release. Your current access profile must grant review status. The response
+displays the retained result status and, after acceptance, the provider's
+request ID. Review context and initiator details stay private.
 
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
@@ -99,6 +102,7 @@ for its retained-state requirements before restarting the paired runtimes and
 clients on the same release.
 
 {/* Evidence: crates/registry-breg/src/review_store.rs, check_review_initiator_upgrade;
+    crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_terminal_status_for_a_previous_named_initiator;
     crates/registry-breg/src/review_recovery.rs, ReviewRecoveryRefusal::InitiatorUpgrade;
     crates/registry-breg/src/startup.rs, review_binding_startup_error;
     crates/registry-breg/src/migration.rs, activate;

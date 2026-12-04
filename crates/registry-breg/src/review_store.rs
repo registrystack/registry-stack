@@ -20,6 +20,11 @@ use registry_review_client::{
     ReviewResultResponse, ReviewResultsQuery, SourceContextBinding, SubjectBinding,
     SubmissionDigest,
 };
+use registry_review_protocol::{
+    canonical_bytes, ProtocolError, SubmissionIdentity, MAXIMUM_CANONICAL_CREATE_BYTES,
+    MAXIMUM_IDENTIFIER_BYTES, MAXIMUM_REFERENCE_BYTES,
+};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,6 +35,7 @@ use uuid::Uuid;
 use crate::model::{CompiledProposalReview, CompiledRegistry};
 use crate::mutation::MutationError;
 use crate::postgres::SqlIdentifier;
+use crate::proposal_store::ProposalDocument;
 use crate::proposal_workflow::ProposalSnapshot;
 
 const APPLICATION_LEASE_MINIMUM_SECONDS: i64 = 30;
@@ -54,13 +60,27 @@ pub(crate) fn stored_submission_digest_compatibility(
     stored: &SubmissionDigest,
     accepted: Option<&ReviewRequestAccepted>,
 ) -> Result<(StoredSubmissionDigestCompatibility, SubmissionDigest), MutationError> {
-    let current = submission_digest(producer, &request.subject.source, request)
-        .map_err(|_| MutationError::PreconditionFailed)?;
+    stored_submission_digest_compatibility_with(
+        &request.subject.source,
+        registry_id,
+        stored,
+        accepted,
+        |namespace| submission_digest(producer, namespace, request),
+    )
+}
+
+fn stored_submission_digest_compatibility_with(
+    source: &str,
+    registry_id: &str,
+    stored: &SubmissionDigest,
+    accepted: Option<&ReviewRequestAccepted>,
+    digest: impl Fn(&str) -> Result<SubmissionDigest, ProtocolError>,
+) -> Result<(StoredSubmissionDigestCompatibility, SubmissionDigest), MutationError> {
+    let current = digest(source).map_err(|_| MutationError::PreconditionFailed)?;
     let compatibility = if *stored == current {
         StoredSubmissionDigestCompatibility::Current
     } else {
-        let legacy = submission_digest(producer, registry_id, request)
-            .map_err(|_| MutationError::PreconditionFailed)?;
+        let legacy = digest(registry_id).map_err(|_| MutationError::PreconditionFailed)?;
         if *stored != legacy {
             return Err(MutationError::PreconditionFailed);
         }
@@ -70,6 +90,63 @@ pub(crate) fn stored_submission_digest_compatibility(
         return Err(MutationError::PreconditionFailed);
     }
     Ok((compatibility, current))
+}
+
+/// Verify the predecessor's named initiator only for a terminal status read.
+/// Its stored request must serialize exactly as issued, with no claim member.
+fn verify_previous_status_digest(
+    producer: &str,
+    registry_id: &str,
+    request: &ReviewCreateRequest,
+    stored_request: &Value,
+    stored_digest: &SubmissionDigest,
+    accepted: Option<&ReviewRequestAccepted>,
+) -> Result<(), MutationError> {
+    fn bounded_text(value: &str, maximum: usize) -> bool {
+        !value.trim().is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
+    }
+
+    let valid_initiator = request.initiator.as_ref().is_some_and(|initiator| {
+        initiator.principal_claim.is_empty()
+            && bounded_text(&initiator.issuer, MAXIMUM_REFERENCE_BYTES)
+            && bounded_text(&initiator.subject, MAXIMUM_REFERENCE_BYTES)
+    });
+    if !valid_initiator
+        || serde_json::to_value(request).map_err(|_| MutationError::PreconditionFailed)?
+            != *stored_request
+        || canonical_bytes(request)
+            .map_err(|_| MutationError::PreconditionFailed)?
+            .len()
+            > MAXIMUM_CANONICAL_CREATE_BYTES
+    {
+        return Err(MutationError::PreconditionFailed);
+    }
+    let mut without_initiator = request.clone();
+    without_initiator.initiator = None;
+    without_initiator
+        .check()
+        .map_err(|_| MutationError::PreconditionFailed)?;
+
+    stored_submission_digest_compatibility_with(
+        &request.subject.source,
+        registry_id,
+        stored_digest,
+        accepted,
+        |namespace| {
+            if !bounded_text(producer, MAXIMUM_IDENTIFIER_BYTES)
+                || !bounded_text(namespace, MAXIMUM_IDENTIFIER_BYTES)
+            {
+                return Err(ProtocolError::Text);
+            }
+            let bytes = canonical_bytes(&SubmissionIdentity {
+                producer,
+                source_namespace: namespace,
+                request,
+            })?;
+            Ok(SubmissionDigest::for_bytes(&bytes))
+        },
+    )?;
+    Ok(())
 }
 
 /// A review submission is claimable once it is due and no live lease holds
@@ -1546,14 +1623,45 @@ pub(crate) async fn load_handoff_status(
     })
 }
 
-/// Read the exact accepted correlation without treating worker state as authority.
-/// In particular, cancellation keeps the original accepted binding while it settles.
+/// Read the exact accepted correlation with the current request contract,
+/// without treating worker state as authority.
 pub(crate) async fn load_status_binding(
     client: &impl GenericClient,
     registry: &CompiledRegistry,
     action_id: &str,
     proposal_id: Uuid,
     frozen: &ProposalSnapshot,
+) -> Result<Option<ReviewRequestAccepted>, MutationError> {
+    load_status_binding_inner(client, registry, action_id, proposal_id, frozen, false).await
+}
+
+/// Read the exact accepted correlation for display-free status. Cancellation
+/// keeps the original accepted binding while it settles. Terminal work may
+/// also retain the previous release's frozen request format.
+pub(crate) async fn load_review_status_binding(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    document: &ProposalDocument,
+    frozen: &ProposalSnapshot,
+) -> Result<Option<ReviewRequestAccepted>, MutationError> {
+    load_status_binding_inner(
+        client,
+        registry,
+        &document.action_id,
+        document.proposal_id,
+        frozen,
+        document.header.is_terminal(),
+    )
+    .await
+}
+
+async fn load_status_binding_inner(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    action_id: &str,
+    proposal_id: Uuid,
+    frozen: &ProposalSnapshot,
+    allow_previous_initiator: bool,
 ) -> Result<Option<ReviewRequestAccepted>, MutationError> {
     let CompiledProposalReview::Required {
         authority: expected_authority,
@@ -1574,10 +1682,8 @@ pub(crate) async fn load_status_binding(
         .await
         .map_err(|_| MutationError::Unavailable)?
         .ok_or(MutationError::PreconditionFailed)?;
-    let create: registry_review_client::ReviewCreateRequest =
-        serde_json::from_value(row.get(3)).map_err(|_| MutationError::PreconditionFailed)?;
-    create
-        .check()
+    let stored_request: Value = row.get(3);
+    let create = ReviewCreateRequest::deserialize(&stored_request)
         .map_err(|_| MutationError::PreconditionFailed)?;
     let context_reference = format!(
         "breg:{}:{}:{}:{}",
@@ -1615,13 +1721,30 @@ pub(crate) async fn load_status_binding(
     {
         return Err(MutationError::PreconditionFailed);
     }
-    stored_submission_digest_compatibility(
-        &row.get::<_, String>(4),
-        registry.registry_id(),
-        &create,
-        &stored_digest,
-        accepted.as_ref(),
-    )?;
+    let producer: String = row.get(4);
+    if allow_previous_initiator
+        && create
+            .initiator
+            .as_ref()
+            .is_some_and(|initiator| initiator.principal_claim.is_empty())
+    {
+        verify_previous_status_digest(
+            &producer,
+            registry.registry_id(),
+            &create,
+            &stored_request,
+            &stored_digest,
+            accepted.as_ref(),
+        )?;
+    } else {
+        stored_submission_digest_compatibility(
+            &producer,
+            registry.registry_id(),
+            &create,
+            &stored_digest,
+            accepted.as_ref(),
+        )?;
+    }
     Ok(accepted)
 }
 
@@ -3175,6 +3298,97 @@ fn result_status(status: registry_review_client::ReviewResultStatus) -> &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_status_digest_requires_the_exact_frozen_request_and_acceptance() {
+        use registry_review_client::PolicyBinding;
+        use serde_json::json;
+
+        let producer = "review-producer";
+        let registry_id = "registry";
+        let source = "review-source";
+        let previous = json!({
+            "policy":{"id":"review-policy"},
+            "subject":{"source":source,"type":"proposal","id":"proposal-7","version":"1",
+                "digest":SubmissionDigest::for_bytes(b"effect")},
+            "requesterReference":"proposal-reference",
+            "initiator":{"issuer":"https://previous.example.test","subject":"previous-human"},
+            "context":{"mode":"current-source","binding":{"reference":"breg:registry:action:proposal-7:1"}}
+        });
+        let digest_for = |namespace: &str, value: &Value| {
+            let identity = json!({"producer":producer,"sourceNamespace":namespace,"request":value});
+            SubmissionDigest::for_bytes(&canonical_bytes(&identity).unwrap())
+        };
+        let request = ReviewCreateRequest::deserialize(&previous).unwrap();
+        let old_digest = digest_for(registry_id, &previous);
+        let source_digest = digest_for(source, &previous);
+        let mut accepted = ReviewRequestAccepted {
+            request_id: Uuid::from_u128(1),
+            subject: request.subject.clone(),
+            policy: PolicyBinding {
+                id: request.policy.id.clone(),
+                version: "1".to_owned(),
+                digest: SubmissionDigest::for_bytes(b"policy"),
+            },
+            submission_digest: old_digest.clone(),
+        };
+        assert!(request.check().is_err());
+        assert!(submission_digest(producer, source, &request).is_err());
+        assert!(verify_previous_status_digest(
+            producer,
+            registry_id,
+            &request,
+            &previous,
+            &source_digest,
+            None,
+        )
+        .is_ok());
+        assert!(verify_previous_status_digest(
+            producer,
+            registry_id,
+            &request,
+            &previous,
+            &old_digest,
+            Some(&accepted),
+        )
+        .is_ok());
+
+        accepted.submission_digest = source_digest;
+        assert!(verify_previous_status_digest(
+            producer,
+            registry_id,
+            &request,
+            &previous,
+            &old_digest,
+            Some(&accepted),
+        )
+        .is_err());
+        let changed = |key: &str, value: Value| {
+            let mut changed = previous.clone();
+            changed["initiator"][key] = value;
+            changed
+        };
+        let empty_claim = changed("principalClaim", json!(""));
+        let empty_issuer = changed("issuer", json!(""));
+        let different_subject = changed("subject", json!("different-human"));
+        for (different, digest) in [
+            (&different_subject, &old_digest),
+            (&empty_claim, &old_digest),
+            (&empty_claim, &digest_for(registry_id, &empty_claim)),
+            (&empty_issuer, &digest_for(registry_id, &empty_issuer)),
+        ] {
+            let parsed = ReviewCreateRequest::deserialize(different).unwrap();
+            assert!(verify_previous_status_digest(
+                producer,
+                registry_id,
+                &parsed,
+                different,
+                digest,
+                None,
+            )
+            .is_err());
+        }
+    }
 
     #[test]
     fn stored_digest_accepts_only_current_or_exact_legacy_request_and_binding() {
