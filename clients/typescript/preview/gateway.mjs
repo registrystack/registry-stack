@@ -336,6 +336,16 @@ function sourcePairQuery(shape, query) {
 
 const echoes = (text, secrets) => secrets.some(secret => secret.length > 0 && text.includes(secret))
 
+const jsonEscapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }
+
+// `text` with its JSON string escapes decoded, without parsing it, so a token
+// written as escapes in a JSON answer is still found. Read left to right, an
+// escaped backslash is one character and starts no escape.
+function decodedJsonEscapes(text) {
+  return text.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/gu,
+    (_, escape) => escape.length === 5 ? String.fromCharCode(Number.parseInt(escape.slice(1), 16)) : jsonEscapes[escape])
+}
+
 // The products one gateway reaches, keyed by service product ID. Each carries
 // its loopback origin, the access profile the gateway pins (or null for a
 // product that selects no profile by query), the routes the actor may use,
@@ -458,6 +468,7 @@ export async function startPreviewGateway({
     const secrets = [authorization, sourceAuthorization].map(value => value.replace(/^Bearer /u, ''))
     if ((answer.length > 0 || upstream.status !== 204) && !json
       || echoes(answer.toString('latin1'), secrets)
+      || echoes(decodedJsonEscapes(answer.toString('latin1')), secrets)
       || [...upstream.headers].some(([, value]) => echoes(value, secrets))) {
       throw new SourcePairError(502, 'Preview service unavailable')
     }

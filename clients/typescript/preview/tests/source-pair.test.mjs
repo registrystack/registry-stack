@@ -361,3 +361,25 @@ test('a page client reads the preview\'s unusable peer answer as a busy or unava
   assert.ok(error instanceof RegistryError, String(error))
   assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'busy', 502, 'session.upstream-unavailable'])
 })
+
+// The token's characters written as JSON escapes, so the raw bytes do not contain it.
+const escaped = (text, hex = digits => digits) => [...text]
+  .map((character, index) => index % 2 ? '\\u' + hex(character.charCodeAt(0).toString(16).padStart(4, '0')) : character).join('')
+
+test('a token written with JSON escapes in a peer answer is still an echo', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, body] of [
+    ['escaped value', '{"a":"' + escaped(caseworkToken.slice(7)) + '"}'],
+    ['escaped property name', '{"' + escaped(bregToken.slice(7)) + '":1}'],
+    ['escaped upper-case hex', '{"a":"' + escaped(bregToken.slice(7), digits => digits.toUpperCase()) + '"}'],
+  ]) {
+    next = { status: 200, headers: { 'content-type': 'application/json' }, body }
+    const answer = await call('GET', '/v1/review-tasks')
+    assert.equal(answer.status, 502, label)
+    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+  }
+  // An escaped backslash before a u is not an escape.
+  next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"a":"\\\\u006f"}' }
+  assert.equal((await call('GET', '/v1/review-tasks')).status, 200)
+})
