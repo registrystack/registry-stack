@@ -89,7 +89,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary.",
+        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -122,6 +122,20 @@ fn route_inventory_schema() -> Value {
                     "properties": {
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
                         "signIn": id
+                    }
+                }
+            },
+            "senderRoutes": {
+                "description": "Present only with a source pair: each Casework call the session service sends itself, with the source pair, instead of the module's upstream. The path is Casework's template under the module prefix; an identifier is a lower-case hyphenated UUID.",
+                "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["module", "operation", "method", "path"],
+                    "properties": {
+                        "module": id,
+                        "operation": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$"},
+                        "method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]},
+                        "path": {"type": "string", "maxLength": 512, "pattern": "^(?:/(?:[A-Za-z0-9._:~-]+|\\{[a-z][A-Za-z0-9]{0,63}\\}))+$"}
                     }
                 }
             }
