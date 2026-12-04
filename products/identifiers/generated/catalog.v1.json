@@ -7140,11 +7140,11 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "5b41cd361578cb90b4da1d0c947e5d31dd8829bccb9d0fbfc04b15b4b4a2917e"
+        "sha256": "a8e33ace7c4f6fd19a4c880c54cee4650e95bf5e2ddcfbf3372293a930c5f7a1"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "b732312a4fb335fd6c1afcd6d146a5f3a402cc65a9a32a5c3be54c9541a6951f",
+        "sha256": "7b2da5221a47f48160b028a2db2011a1036e61881dbc2f5774f3ca8eb512bd1b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7158,11 +7158,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "5b41cd361578cb90b4da1d0c947e5d31dd8829bccb9d0fbfc04b15b4b4a2917e"
+        "sha256": "a8e33ace7c4f6fd19a4c880c54cee4650e95bf5e2ddcfbf3372293a930c5f7a1"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "b92f717cf38bb5a10f834771a8f0390324ad34d0917f8ddde9d364b9e4f1ae23",
+        "sha256": "2d715fb7b80a5a55ddc063c99bde64d6dd8e1b16adba50ba13a5f87473279cb7",
         "mediaType": "application/schema+json"
       }
     },
