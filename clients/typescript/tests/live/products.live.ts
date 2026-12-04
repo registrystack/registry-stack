@@ -442,7 +442,7 @@ export function registerServerLiveMatrix(
     await expectUnauthorized(anon.call('getV1DocumentTypes'))
   })
 
-  register(`${tag} Discovery: public reads without token acquisition and validated 400 problem`, async () => {
+  register(`${tag} Discovery: public list and exact mapping resolution without token acquisition, with validated 400 problem`, async () => {
     let tokenCalls = 0
     const client = new DiscoveryClient(new Transport({
       baseUrl: manifest.products.discovery,
@@ -456,10 +456,20 @@ export function registerServerLiveMatrix(
     assert.equal(services.developmentPeer, true)
     assert.ok(Array.isArray(services.data.items))
 
-    const resolved = await client.call('postV1EvidenceTypesResolve', {
-      body: { requirementId: 'urn:example:requirement:adult-status:v1' },
-    })
+    const body = {
+      requirementId: 'urn:example:requirement:adult-status',
+      jurisdiction: 'urn:example:jurisdiction',
+    }
+    const resolved = await client.call('postV1EvidenceTypesResolve', { body })
     assert.equal(resolved.status, 200)
+    assert.equal(resolved.data.requirementId, body.requirementId)
+    assert.equal(resolved.data.jurisdiction, body.jurisdiction)
+    assert.deepEqual(resolved.data.alternatives, [{
+      mappingId: 'urn:example:mapping:adult-status',
+      mappingAuthorityId: 'urn:example:mapping-authority',
+      evidenceTypeListId: 'urn:example:evidence-type-list:adult-status',
+      evidenceTypeIds: ['urn:example:evidence-type:adult-status'],
+    }])
     assert.equal(tokenCalls, 0, 'Anonymous Discovery routes must never invoke token()')
 
     let caught: unknown
