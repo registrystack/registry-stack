@@ -3768,6 +3768,7 @@ class CiChangesTest(unittest.TestCase):
         inputs = set(re.findall(r"readJson\('\.\./\.\./\.\./(products/[^']+)\b'\)", test))
         self.assertEqual(inputs, {
             "products/breg/generated/facility/generated/openapi.json",
+            "products/casework/generated/registry-casework.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
         })
         for path in sorted(inputs):
