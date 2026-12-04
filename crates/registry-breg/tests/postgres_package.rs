@@ -47,22 +47,24 @@ use registry_breg::compiler::{
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
 use registry_breg::event_destination::EventDestinationCompatibilityInventory;
 use registry_breg::migration::{
-    apply_verified_package, plan_verified_package, read_recorded_registry_state,
-    ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest, MigrationError, PlannedActivation,
+    apply_verified_package, plan_verified_package, read_activation_status,
+    read_recorded_registry_state, ActivationDeployment, ApplyPrecondition, ApplyRoles,
+    ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError, PlannedActivation,
 };
 #[cfg(feature = "tooling")]
 use registry_breg::migration_plan::{
     MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
     ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
 };
+#[cfg(feature = "tooling")]
+use registry_breg::migration_reconcile::v051_predecessor_catalog_for_test;
 use registry_breg::package::{
     change_set_to_applicable_migration_plan, compiled_registry_change_set, load_package,
     load_package_with_verified_envelope, load_predecessor_package, prepare_package,
-    CompiledRegistryChangeClass, CompiledRegistryChangeCode, PackageBuildRequest, PackageEnvelope,
-    PackageError, PackageFile, PackageFileRole, PackageLoadContext, PackageManifest,
-    PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
-    MAX_PACKAGE_SOURCE_FILE_BYTES,
+    CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
+    PackageBuildRequest, PackageEngineFeature, PackageEnvelope, PackageError, PackageFile,
+    PackageFileRole, PackageLoadContext, PackageManifest, PackageMigrationPlanInput,
+    PackageModuleSource, PackageSourceFile, MAX_PACKAGE_SOURCE_FILE_BYTES,
 };
 use registry_breg::postgres::{
     begin_record_transaction, install_compiled_schema, managed_schema_fingerprint, ClaimContext,
@@ -1301,14 +1303,23 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() {
+    reviewed_metadata_only_query_access_change(true).await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_reviewed_metadata_only_activation_preserves_predecessor_catalog() {
+    reviewed_metadata_only_query_access_change(false).await;
+}
+
+#[cfg(feature = "tooling")]
+async fn reviewed_metadata_only_query_access_change(exact_target: bool) {
     let database = TestDatabase::create(1).await;
     database
         .admin
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs prerequisite");
-    let (mut migration, migration_task) = database.connect_migration().await;
-
     let hidden_note_field =
         r#",{"id":"review-note","type":"string","maximumLength":120,"classification":"internal"}"#;
     let first = publish_temporal_policy_package(
@@ -1319,32 +1330,14 @@ async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() 
     );
     let provisional_first = load_package(first.path(), &local_context())
         .expect("initial package verifies before fingerprinting");
-    let transaction = migration
-        .transaction()
-        .await
-        .expect("initial fingerprint transaction starts");
-    install_compiled_schema(
-        &transaction,
-        provisional_first.registry(),
-        &database.runtime_role,
-    )
-    .await
-    .expect("initial schema installs for fingerprinting");
-    let first_catalog = ExpectedManagedCatalog::compiled(provisional_first.registry());
     let first_fingerprint =
-        managed_schema_fingerprint(&transaction, &database.runtime_role, &first_catalog)
-            .await
-            .expect("initial fingerprint derives");
-    transaction
-        .rollback()
-        .await
-        .expect("initial fingerprint transaction rolls back");
+        measure_fresh_compiled_schema(&database, provisional_first.registry()).await;
     rewrite_unsigned(first.path(), |manifest| {
         manifest.schema_fingerprint.clone_from(&first_fingerprint);
     });
     let verified_first = load_package(first.path(), &local_context())
         .expect("initial package reloads with exact fingerprint");
-    let active_first = apply_package(
+    let mut active_first = apply_package(
         &database,
         &verified_first,
         ApplyPrecondition::InitialActivation,
@@ -1353,6 +1346,43 @@ async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() 
     )
     .await
     .expect("initial package applies");
+
+    let (migration, migration_task) = database.connect_migration().await;
+    let prior_catalog = if exact_target {
+        ExpectedManagedCatalog::compiled(verified_first.registry())
+    } else {
+        // Model the supported v0.51 inventory so ACL reconciliation has
+        // engine-owned DDL to roll back on a fingerprint refusal.
+        migration
+            .batch_execute(
+                "DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
+                 DROP TABLE registry_internal.registry_proposal_form_entries;
+                 DROP TABLE registry_internal.registry_proposal_messages;
+                 ALTER TABLE registry_internal.registry_proposal_state
+                     DROP COLUMN subject_reference,
+                     DROP COLUMN party_read_position,
+                     DROP COLUMN official_read_position;",
+            )
+            .await
+            .expect("test restores v0.51 Proposal storage");
+        let catalog = v051_predecessor_catalog_for_test(verified_first.registry());
+        active_first.schema_fingerprint =
+            managed_schema_fingerprint(&migration, &database.runtime_role, &catalog)
+                .await
+                .expect("v0.51 predecessor fingerprint measures");
+        assert_ne!(active_first.schema_fingerprint, first_fingerprint);
+        assert_eq!(
+            migration
+                .execute(
+                    "UPDATE registry_internal.registry_state SET schema_fingerprint = $1",
+                    &[&active_first.schema_fingerprint],
+                )
+                .await
+                .expect("test seals the predecessor fingerprint"),
+            1
+        );
+        catalog
+    };
 
     let successor_module_bytes =
         String::from_utf8(temporal_policy_module_bytes_with(true, hidden_note_field, ""))
@@ -1381,15 +1411,20 @@ async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() 
         change.code == CompiledRegistryChangeCode::QueryInventoryChanged
             && change.class == CompiledRegistryChangeClass::AccessOrDisclosureChange
     }));
+    let declared = if exact_target {
+        first_fingerprint.clone()
+    } else {
+        fingerprint(7)
+    };
     let review = metadata_only_review_source(
         &change_set.changes,
         &active_first.package_digest,
         &active_first.schema_fingerprint,
-        &active_first.schema_fingerprint,
+        &declared,
     );
     let successor = publish_temporal_policy_package(
         Some(&active_first.package_digest),
-        active_first.schema_fingerprint.clone(),
+        declared.clone(),
         successor_module_bytes,
         PackageMigrationPlanInput::ReviewedSuccessor {
             prior_registry: Box::new(verified_first.registry().clone()),
@@ -1405,7 +1440,7 @@ async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() 
         .migration_plan
         .statements
         .is_empty());
-    let active_successor = apply_package(
+    let result = apply_package(
         &database,
         &verified_successor,
         ApplyPrecondition::Successor {
@@ -1414,16 +1449,61 @@ async fn reviewed_metadata_only_query_access_change_applies_without_dummy_sql() 
         Duration::from_secs(1),
         Duration::from_secs(1),
     )
+    .await;
+    let status = read_activation_status(
+        &database.migration_config,
+        &database.migration_role,
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("status timeouts are bounded"),
+    )
     .await
-    .expect("reviewed metadata-only successor applies without dummy SQL");
-    assert_eq!(
-        ledger_apply_order(&database, &active_successor.activation_id).await,
-        2
-    );
-    assert_eq!(
-        active_successor.schema_fingerprint,
-        active_first.schema_fingerprint
-    );
+    .expect("activation status reads")
+    .expect("an activation is recorded");
+    let [_, target] = status.ledger.as_slice() else {
+        panic!("one predecessor and one activation attempt are recorded");
+    };
+    assert_eq!(target.package_digest, verified_successor.package_digest());
+    assert_eq!(target.migration_kind, "reviewed");
+    let durable_steps: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_migration_steps
+             WHERE activation_id = $1::text::uuid",
+            &[&target.activation_id],
+        )
+        .await
+        .expect("target checkpoints are readable")
+        .get(0);
+    assert_eq!(durable_steps, 0);
+
+    if exact_target {
+        let active_successor =
+            result.expect("reviewed metadata-only successor applies without dummy SQL");
+        assert_eq!(target.apply_order, 2);
+        assert_eq!(target.outcome, "applied");
+        assert_eq!(active_successor.schema_fingerprint, first_fingerprint);
+    } else {
+        assert_eq!(
+            result.err(),
+            Some(MigrationError::SchemaFingerprintMismatchAfterMaintenance {
+                declared,
+                measured: first_fingerprint,
+            })
+        );
+        assert_eq!(status.identity, active_first);
+        assert_eq!(status.maintenance_status, "failed");
+        assert_eq!(
+            status.maintenance_target_package_digest.as_deref(),
+            Some(verified_successor.package_digest())
+        );
+        assert_eq!(target.outcome, "failed");
+        assert_eq!(
+            managed_schema_fingerprint(&migration, &database.runtime_role, &prior_catalog)
+                .await
+                .expect("refused target leaves the full v0.51 inventory intact"),
+            active_first.schema_fingerprint
+        );
+    }
 
     migration_task.abort();
     database.cleanup().await;
@@ -1521,6 +1601,219 @@ async fn reviewed_timer_successor_plan_reports_bounded_activation_preview() {
     assert!(!preview.cached_predecessor.truncated);
     assert_eq!(database.activation_audit_entries().len(), audit_before);
 
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timer_store_successor_resumes_exact_catalog_without_replaying_compiler_ddl() {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs prerequisite");
+    let base = compile_fixture_registry(PlanChoice::Schema);
+    let candidate = compile_fixture_registry(PlanChoice::SecondTable);
+    let initial_fingerprint = measure_fresh_compiled_schema(&database, &base).await;
+    let target_fingerprint = measure_fresh_compiled_schema(&database, &candidate).await;
+    let initial_root = PackageFixture::build(None, initial_fingerprint, PlanChoice::Schema);
+    let initial =
+        load_package(initial_root.root.path(), &local_context()).expect("initial package verifies");
+    let lock_timeout = Duration::from_secs(1);
+    let statement_timeout = Duration::from_secs(5);
+    let active = apply_package(
+        &database,
+        &initial,
+        ApplyPrecondition::InitialActivation,
+        lock_timeout,
+        statement_timeout,
+    )
+    .await
+    .expect("initial package applies");
+
+    // Reconstruct the predecessor's engine inventory on this disposable
+    // database while retaining the activation and history set up by apply.
+    let mut baseline = CompiledRegistryMigrationBaseline::from_compiled(
+        initial.package_digest(),
+        initial.registry(),
+    );
+    assert!(baseline
+        .engine_features
+        .remove(&PackageEngineFeature::RecordTimerStore));
+    let (mut migration, migration_task) = database.connect_migration().await;
+    migration
+        .batch_execute(
+            "DROP FUNCTION registry_internal.prune_record_timer_retention(integer);
+             DROP TABLE registry_internal.registry_record_timer_attempts,
+                        registry_internal.registry_record_timer_current,
+                        registry_internal.registry_record_timer_generations,
+                        registry_internal.registry_record_timer_bindings,
+                        registry_internal.registry_record_timer_control;",
+        )
+        .await
+        .expect("test restores the catalog without the timer store");
+    let candidate_root = TempRoot::create();
+    let module_bytes = module_bytes(PlanChoice::SecondTable);
+    let module = parse_module_yaml(&module_bytes).expect("successor module parses");
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: Some(initial.package_digest()),
+        schema_fingerprint: target_fingerprint.clone(),
+        project_bytes: project_bytes(&module_digest(&module)),
+        module_bytes,
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(baseline),
+        },
+    }))
+    .expect("timer-store successor prepares")
+    .publish_to_directory(candidate_root.path())
+    .expect("timer-store successor publishes");
+    let successor = load_package(candidate_root.path(), &local_context())
+        .expect("timer-store successor verifies");
+    let plan = &successor.manifest().migration_plan;
+    assert!(plan.changes.iter().any(|change| {
+        change.code == CompiledRegistryChangeCode::RecordTimerStoreAdded
+            && change.class == CompiledRegistryChangeClass::CompatibleAdditive
+    }));
+    let create_table = plan
+        .statements
+        .iter()
+        .find(|statement| statement.sql.starts_with("CREATE TABLE "))
+        .expect("successor carries a compiler CREATE TABLE");
+    let table = format!(
+        "registry_data.{}",
+        quote_identifier(&successor.registry().entities()["second-record"].physical_table)
+    );
+
+    // Hold the compiler CREATE TABLE until the new ledger row can be
+    // locked independently. Apply then commits the exact target catalog
+    // and blocks on that row before it can activate the target.
+    let (mut ddl_blocker, ddl_blocker_task) = database.connect_migration().await;
+    let held_ddl = ddl_blocker
+        .transaction()
+        .await
+        .expect("DDL blocker transaction starts");
+    held_ddl
+        .batch_execute(&create_table.sql)
+        .await
+        .expect("uncommitted target table blocks compiler DDL");
+    let activation_blocker_pid: i32 = migration
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("activation blocker PID reads")
+        .get(0);
+    let apply = |lock_timeout| {
+        apply_package(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+            lock_timeout,
+            statement_timeout,
+        )
+    };
+    {
+        let interrupted = apply(statement_timeout);
+        tokio::pin!(interrupted);
+        tokio::select! {
+            result = &mut interrupted => panic!("apply exited before maintenance: {result:?}"),
+            () = wait_for_maintenance_status(&database.admin, "applying") => {}
+        }
+        let held_activation = migration
+            .transaction()
+            .await
+            .expect("activation blocker transaction starts");
+        held_activation
+            .query_one(
+                "SELECT 1 FROM registry_internal.registry_migrations
+             WHERE package_digest = $1 FOR UPDATE",
+                &[&successor.package_digest()],
+            )
+            .await
+            .expect("test locks the applying target ledger row");
+        held_ddl
+            .rollback()
+            .await
+            .expect("compiler DDL is unblocked");
+        ddl_blocker_task.abort();
+        let apply_pid = tokio::select! {
+            result = &mut interrupted => panic!("apply exited before the activation interlock: {result:?}"),
+            pid = wait_for_blocked_apply_backend(
+                &database.admin,
+                database.migration_role.as_str(),
+                activation_blocker_pid,
+            ) => pid,
+        };
+        let terminated: bool = database
+            .admin
+            .query_one("SELECT pg_terminate_backend($1)", &[&apply_pid])
+            .await
+            .expect("test interrupts the apply waiting to activate the exact target")
+            .get(0);
+        assert!(terminated);
+        assert_eq!(interrupted.await.err(), Some(MigrationError::ApplyFailed));
+        held_activation
+            .rollback()
+            .await
+            .expect("ledger row is unlocked");
+    }
+    let status = || {
+        read_activation_status(
+            &database.migration_config,
+            &database.migration_role,
+            ApplyTimeouts::new(lock_timeout, statement_timeout)
+                .expect("status timeouts are bounded"),
+        )
+    };
+    let stopped = status()
+        .await
+        .expect("stopped status reads")
+        .expect("the stopped activation is recorded");
+    let [_, target] = stopped.ledger.as_slice() else {
+        panic!("one predecessor and one activation attempt are recorded");
+    };
+    assert_eq!(stopped.identity, active);
+    assert_eq!(stopped.maintenance_status, "applying");
+    assert_eq!(
+        stopped.maintenance_target_package_digest.as_deref(),
+        Some(successor.package_digest())
+    );
+    assert_eq!(target.outcome, "applying");
+    let catalog = ExpectedManagedCatalog::compiled(successor.registry());
+    assert_eq!(
+        managed_schema_fingerprint(&migration, &database.runtime_role, &catalog)
+            .await
+            .expect("the stopped activation has the exact target catalog"),
+        target_fingerprint
+    );
+    let table_oid = || async {
+        database
+            .admin
+            .query_one("SELECT to_regclass($1)::oid", &[&table])
+            .await
+            .expect("candidate table OID reads")
+            .get::<_, u32>(0)
+    };
+    let stopped_table_oid = table_oid().await;
+    let resumed = apply(lock_timeout)
+        .await
+        .expect("the exact target resumes without replaying its CREATE TABLE");
+    assert_eq!(resumed.activation_id, target.activation_id);
+    assert_eq!(resumed.package_digest, successor.package_digest());
+    assert_eq!(resumed.schema_fingerprint, target_fingerprint);
+    assert_eq!(table_oid().await, stopped_table_oid);
+    let ready = status()
+        .await
+        .expect("resumed status reads")
+        .expect("the resumed activation is recorded");
+    assert_eq!(ready.identity, resumed);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.ledger.len(), 2);
+    assert_eq!(
+        ready.active_entry().expect("active ledger row").outcome,
+        "applied"
+    );
+
+    migration_task.abort();
     database.cleanup().await;
 }
 
@@ -4191,7 +4484,7 @@ async fn wait_for_maintenance_status(client: &impl GenericClient, expected: &str
 async fn wait_for_blocked_apply_backend(
     client: &impl GenericClient,
     migration_role: &str,
-    excluded_pid: i32,
+    blocker_pid: i32,
 ) -> i32 {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -4201,10 +4494,9 @@ async fn wait_for_blocked_apply_backend(
                      FROM pg_stat_activity
                      WHERE datname = current_database()
                        AND usename = $1
-                       AND pid <> $2
                        AND backend_type = 'client backend'
-                       AND wait_event_type = 'Lock'",
-                    &[&migration_role, &excluded_pid],
+                       AND $2 = ANY(pg_catalog.pg_blocking_pids(pid))",
+                    &[&migration_role, &blocker_pid],
                 )
                 .await
                 .expect("administrator observes blocked database sessions");
