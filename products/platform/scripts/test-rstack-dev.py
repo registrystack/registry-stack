@@ -810,6 +810,17 @@ def exercise_runs(root, bin_dir, pg, checkout, state, env, pg_env):
     )
 
 
+def fail_create_application_expectation(scenarios):
+    document = yaml.safe_load(scenarios.read_text())
+    journey = next(
+        item for item in document["journeys"] if item["id"] == "licensing-approval"
+    )
+    step = next(item for item in journey["steps"] if item["id"] == "create-application")
+    assert step["expect"]["status"] == 201, "create-application must expect HTTP 201"
+    step["expect"]["status"] = 202
+    scenarios.write_text(yaml.safe_dump(document, sort_keys=False))
+
+
 def verify_authored_journeys(root, bin_dir, checkout, state, env):
     project = root / "authored-journeys"
     shutil.copytree(checkout, project)
@@ -840,9 +851,7 @@ def verify_authored_journeys(root, bin_dir, checkout, state, env):
         assert [item["result"] for item in first["scenarios"]] == ["passed", "passed"], first
         assert first["scenarioDigest"] == first_revision, first
         assert "scenario_revision" not in first, first
-        changed = scenarios.read_text().replace("expect: {status: 201}", "expect: {status: 202}", 1)
-        assert changed != scenarios.read_text()
-        scenarios.write_text(changed)
+        fail_create_application_expectation(scenarios)
         status = dev(bin_dir, env, project, "status", first_run)
         assert status["scenarioDigest"] == first_revision, status
         assert "scenario_revision" not in status, status
@@ -870,10 +879,7 @@ def verify_failed_journey(root, bin_dir, checkout, state, env):
     project = root / "failed-journey"
     shutil.copytree(checkout, project)
     scenarios = project / "dev-journeys.yaml"
-    authored = scenarios.read_text()
-    expectation = "        expect: {status: 201}"
-    assert expectation in authored
-    scenarios.write_text(authored.replace(expectation, "        expect: {status: 202}", 1))
+    fail_create_application_expectation(scenarios)
     report = dev(bin_dir, env, project, "start", ".", expected=1)
     run = report["run_id"]
     try:
