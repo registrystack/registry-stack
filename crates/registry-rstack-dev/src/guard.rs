@@ -692,10 +692,6 @@ mod tests {
 
         fn shutdown(&mut self, timeout: Duration) -> Result<ExitStatus> {
             drop(self.guard.stdin.take());
-            self.wait_for_exit(timeout)
-        }
-
-        fn wait_for_exit(&mut self, timeout: Duration) -> Result<ExitStatus> {
             let deadline = Instant::now() + timeout;
             loop {
                 let status = self
@@ -714,15 +710,11 @@ mod tests {
 
     impl Drop for GuardFixture {
         fn drop(&mut self) {
-            // Give the guard time to stop and reap the workload group after EOF.
-            if let Err(error) = self.shutdown(FIXTURE_SHUTDOWN_WAIT) {
-                eprintln!("fixture guard shutdown failed: {error:#}");
-                if let Err(error) = self.guard.kill() {
-                    eprintln!("cannot kill the fixture guard: {error}");
-                }
-                if let Err(error) = self.wait_for_exit(FIXTURE_SHUTDOWN_WAIT) {
-                    eprintln!("cannot reap the fixture guard after forced shutdown: {error:#}");
-                }
+            // Close the controller on unwind too. Even after an assertion's
+            // deadline, keep the child until the guard finishes group cleanup.
+            drop(self.guard.stdin.take());
+            if let Err(error) = self.guard.wait() {
+                eprintln!("cannot reap the fixture guard after closing its controller: {error}");
             }
         }
     }
@@ -956,12 +948,18 @@ mod tests {
         // Keep the guard running until the shutdown attempt observes its deadline.
         let controller =
             rustix::io::fcntl_dupfd_cloexec(fixture.guard.stdin.as_ref().unwrap(), 0).unwrap();
+        let contender = open_lock(&command.test_launch.lock).unwrap();
 
         let error = fixture.shutdown(Duration::ZERO).unwrap_err();
+        assert_eq!(error.to_string(), "the process guard did not exit");
+        assert!(!direct_child_exited(&fixture.guard).unwrap());
+        assert_eq!(
+            flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap_err(),
+            rustix::io::Errno::WOULDBLOCK
+        );
         drop(controller);
         drop(fixture);
 
-        assert_eq!(error.to_string(), "the process guard did not exit");
         assert_eq!(
             waitid(
                 WaitId::Pid(guard),
@@ -971,6 +969,7 @@ mod tests {
             rustix::io::Errno::CHILD
         );
         complete_state(&command.test_launch.state_file).unwrap();
+        flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
         assert_eq!(
             rustix::process::getpgid(Some(leader)).unwrap_err(),
             rustix::io::Errno::SRCH
