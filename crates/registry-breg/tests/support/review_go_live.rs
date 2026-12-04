@@ -124,17 +124,25 @@ fn recovery(
     registry: &registry_breg::CompiledRegistry,
     identity: &ExpectedRegistryIdentity,
 ) -> ReviewRecoveryOperatorService {
-    ReviewRecoveryOperatorService::over_retention_service_for_test(
-        ProposalRetentionOperatorService::new_for_test(
-            registry.clone(),
-            identity.clone(),
-            ExpectedManagedCatalog::compiled(registry),
-            RegistryLockKey::derive(registry.registry_id()).unwrap(),
-            fixture.database.migration_config.clone(),
-            fixture.database.migration_role.clone(),
-            fixture.database.runtime_role.clone(),
-            fixture.database.activation_audit(),
-        ),
+    ReviewRecoveryOperatorService::over_retention_service_for_test(retention(
+        fixture, registry, identity,
+    ))
+}
+
+fn retention(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+) -> ProposalRetentionOperatorService {
+    ProposalRetentionOperatorService::new_for_test(
+        registry.clone(),
+        identity.clone(),
+        ExpectedManagedCatalog::compiled(registry),
+        RegistryLockKey::derive(registry.registry_id()).unwrap(),
+        fixture.database.migration_config.clone(),
+        fixture.database.migration_role.clone(),
+        fixture.database.runtime_role.clone(),
+        fixture.database.activation_audit(),
     )
 }
 
@@ -1154,7 +1162,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
         .unwrap();
         let before = snapshot().await;
         assert_eq!(
-            check_review_initiator_upgrade(&fixture.pool).await,
+            check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await,
             Err(MigrationError::ReviewInitiatorUpgrade),
             "{code}"
         );
@@ -1202,7 +1210,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
     assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
     let after: Value = snapshot().await.get(0);
     assert_eq!(after["create_request"], current);
@@ -1296,7 +1304,7 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
     let (package, active) = activate(&fixture, &source, &authority).await;
     let (http, _) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
@@ -1361,7 +1369,7 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
     verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
         .await
         .unwrap();
@@ -1456,6 +1464,7 @@ async fn upgrade_dispatches_previous_review_cancellation_after_incompatible_acti
 async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     use registry_breg::{
         migration::MigrationError,
+        proposal_retention::ProposalDetailErasureScope,
         review_store::{
             check_review_initiator_upgrade, verify_retained_bindings, RetainedReviewBindingError,
         },
@@ -1477,7 +1486,10 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
             .await
             .unwrap()
     );
-    assert_eq!(job(&fixture, id).await["error"], "result-unknown-to-authority");
+    assert_eq!(
+        job(&fixture, id).await["error"],
+        "result-unknown-to-authority"
+    );
     let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
     assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
     authority.state.refuse_create.store(true, Ordering::SeqCst);
@@ -1499,7 +1511,12 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
             "UPDATE registry_internal.registry_proposal_review_submissions
                 SET create_request=$2,expected_submission_digest=$3,accepted_binding=$4
               WHERE proposal_id=$1",
-            &[&id, &previous, &accepted.submission_digest.as_str(), &json!(accepted)],
+            &[
+                &id,
+                &previous,
+                &accepted.submission_digest.as_str(),
+                &json!(accepted),
+            ],
         )
         .await
         .unwrap(),
@@ -1507,7 +1524,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     );
     *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
 
-    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
     let ReviewRecoveryError::Ineligible { reason, state, code } =
         operator.resubmit(scope(id)).await.unwrap_err()
     else {
@@ -1531,7 +1548,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         let cancelled = client.execute_proposal(&cancel).await.unwrap().value;
         assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
         assert_eq!(job(&fixture, id).await["state"], "cancelling");
-        check_review_initiator_upgrade(&fixture.pool)
+        check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
             .await
             .expect("an owner withdrawal leaves only the retained cancellation to dispatch");
     }
@@ -1544,6 +1561,8 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .as_array_mut()
         .unwrap()
         .push(json!("review-note"));
+    successor["actions"]["correct-name"]["execution"]["proposal"]["retention"] =
+        json!({"mode":"operator-erase"});
     let (package, active) = proposal_activation::activate_with_compatibility(
         &fixture,
         &fixture.registry,
@@ -1569,7 +1588,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .await
         .unwrap();
         assert_eq!(
-            check_review_initiator_upgrade(&fixture.pool).await,
+            check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await,
             Err(MigrationError::ReviewInitiatorUpgrade)
         );
         assert_eq!(
@@ -1585,6 +1604,20 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .await
         .unwrap();
         assert_eq!(job(&fixture, id).await, cancelling);
+
+        let erased = retention(&fixture, package.registry(), &active)
+            .erase(ProposalDetailErasureScope {
+                action_id: "correct-name",
+                proposal_id: id,
+                submission_version: 1,
+            })
+            .await
+            .unwrap();
+        assert_eq!(erased.erasure.proposal_snapshots, 1);
+        assert_eq!(erased.erasure.review_accepted_bindings, 0);
+        verify_retained_bindings(&fixture.pool, package.registry(), Some(&authority.registry))
+            .await
+            .expect("detail erasure preserves the exact retained cancellation");
     }
 
     let ReviewRecoveryError::Ineligible { reason, .. } =
@@ -1604,10 +1637,16 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     let (http, mutations) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
     let requests = authority.state.requests.load(Ordering::SeqCst);
-    assert!(run_review_authority_once_for_test(&fixture.pool, &authority.registry, &mutations)
-        .await
-        .unwrap());
-    assert_eq!(authority.state.requests.load(Ordering::SeqCst), requests + 1);
+    assert_eq!(requests, 3, "only the original create, poll and recovery ran");
+    assert!(
+        run_review_authority_once_for_test(&fixture.pool, &authority.registry, &mutations)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        authority.state.requests.load(Ordering::SeqCst),
+        requests + 1
+    );
     let cancellations = authority.state.cancellations.lock().unwrap().clone();
     assert_eq!(cancellations.len(), 1);
     assert_eq!(cancellations[0].0, accepted.request_id);
@@ -1709,7 +1748,9 @@ async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
         )
         .await
         .unwrap();
-        check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+        check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+            .await
+            .unwrap();
         verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
             .await
             .unwrap();
@@ -1751,7 +1792,7 @@ async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
     let ReviewRecoveryError::Ineligible { reason, .. } = operator
         .resubmit(scope(id))
         .await

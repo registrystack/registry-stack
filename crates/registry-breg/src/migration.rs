@@ -1382,6 +1382,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             // when plan would otherwise return an unchanged activation.
             match crate::review_store::review_initiator_upgrade_required(
                 connection.client_for_proposal_retention_guard(),
+                request.package.registry().registry_id(),
             )
             .await
             {
