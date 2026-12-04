@@ -2,17 +2,46 @@ import { readFile } from 'node:fs/promises'
 
 const requestId = /^(app|issuer)-[1-9][0-9]{0,7}$/u
 const maxReportedRequests = 4
+const maxRequestLine = 128
+const maxEventLine = 64
 const resourceTypes = new Set([
   'document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack',
   'xhr', 'fetch', 'eventsource', 'websocket', 'manifest',
 ])
 
-function routeClass(scope, pathname) {
-  if (scope === 'issuer' && pathname === '/oauth2/logout') return 'logout'
-  if (scope === 'issuer' && pathname === '/oauth2/authorize') return 'authorize'
-  if (scope === 'app' && pathname === '/session/sign-out') return 'sign-out'
-  if (scope === 'app' && pathname === '/session/signed-out') return 'signed-out'
-  return 'other'
+const appRoutes = new Map([
+  ['/session/sign-in', 'sign-in'],
+  ['/session/callback', 'session-callback'],
+  ['/session/sign-out', 'sign-out'],
+  ['/session/signed-out', 'signed-out'],
+])
+const issuerRoutes = new Map([
+  ['/oauth2/logout', 'logout'],
+  ['/oauth2/authorize', 'authorize'],
+  ['/oauth2/auth/callback', 'issuer-callback'],
+  ['/.well-known/openid-configuration', 'discovery'],
+  ['/oauth2/jwks', 'jwks'],
+  ['/flow/meta', 'flow-meta'],
+  ['/flow/execute', 'flow-execute'],
+  ['/gate/signin', 'issuer-sign-in'],
+  ['/design/resolve', 'issuer-design'],
+])
+const issuerTextPath = /^\/i18n\/languages(?:\/[^/]+\/translations(?:\/ns\/[^/]+\/keys\/[^/]+)?\/resolve)?$/u
+const methods = new Set(['GET', 'POST', 'HEAD', 'OPTIONS', 'other'])
+const routes = new Set(['other', 'issuer-text', ...appRoutes.values(), ...issuerRoutes.values()])
+const edgeEvents = new Set(['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'])
+
+export function classifyBrowserRequest(scope, target, method) {
+  const pathname = target?.split('?', 1)[0]
+  const scopeRoutes = scope === 'app' ? appRoutes : scope === 'issuer' ? issuerRoutes : undefined
+  return {
+    route: scopeRoutes?.get(pathname) ?? (scope === 'issuer' && issuerTextPath.test(pathname) ? 'issuer-text' : 'other'),
+    method: methods.has(method) ? method : 'other',
+  }
+}
+
+export function isBrowserEdgeEvent(event) {
+  return edgeEvents.has(event)
 }
 
 export const browserStages = Object.freeze({
@@ -54,28 +83,50 @@ export class BrowserAuthorizationError extends Error {}
 export async function readBrowserAuthorizationRecords(path, maxRows) {
   try {
     const data = await readFile(path, 'utf8')
-    if (!data.endsWith('\n') || data.length > maxRows * 80) throw new Error()
+    if (!data.endsWith('\n') || data.length > maxRows * (maxRequestLine + edgeEvents.size * maxEventLine)) throw new Error()
     const lines = data.slice(0, -1).split('\n')
-    if (lines.length > maxRows) throw new Error()
-    return lines.map(line => JSON.parse(line))
+    if (lines.length > maxRows * (1 + edgeEvents.size)) throw new Error()
+    const recorded = new Map()
+    for (const line of lines) {
+      if (line.length >= maxRequestLine) throw new Error()
+      const { id, event, ...request } = JSON.parse(line)
+      if (typeof id !== 'string' || !requestId.test(id)) throw new Error()
+      const row = recorded.get(id)
+      if (event === undefined) {
+        if (row || recorded.size >= maxRows || !validRequestFields(request)) throw new Error()
+        recorded.set(id, { id, ...request, upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false })
+        continue
+      }
+      if (!row || line.length >= maxEventLine || Object.keys(request).length !== 0 || !isBrowserEdgeEvent(event)
+        || row[event] || (event === 'downstreamFinished' && !row.upstreamHeaders)) throw new Error()
+      row[event] = true
+    }
+    return [...recorded.values()]
   } catch {
     throw new BrowserAuthorizationError('Browser edge records missing, incomplete, or invalid.')
   }
 }
 
-function checkedRecordedRequestIds(recordedRequests) {
+function validRequestFields({ headerNames, route, method, ...extra }) {
+  return Object.keys(extra).length === 0 && routes.has(route) && methods.has(method)
+    && Array.isArray(headerNames) && headerNames.length <= 1
+    && (headerNames.length === 0 || headerNames[0] === 'authorization')
+}
+
+function checkedRecordedRequests(recordedRequests) {
   if (!Array.isArray(recordedRequests)) {
     throw new BrowserAuthorizationError('Browser authorization receipt is missing edge evidence.')
   }
 
-  const recorded = new Set()
+  const recorded = new Map()
   const counts = { app: 0, issuer: 0 }
   const present = []
   for (const row of recordedRequests) {
-    const { id, headerNames } = row ?? {}
+    const { id, upstreamHeaders, downstreamFinished, downstreamClosed, ...request } = row ?? {}
     if (typeof id !== 'string' || !requestId.test(id) || recorded.has(id)
-      || Object.keys(row).length !== 2 || !Array.isArray(headerNames)
-      || headerNames.length > 1 || (headerNames.length === 1 && headerNames[0] !== 'authorization')) {
+      || !validRequestFields(request) || typeof upstreamHeaders !== 'boolean'
+      || typeof downstreamFinished !== 'boolean' || typeof downstreamClosed !== 'boolean'
+      || (downstreamFinished && !upstreamHeaders)) {
       throw new BrowserAuthorizationError('Browser edge record is invalid or duplicated.')
     }
     const scope = id.slice(0, id.indexOf('-'))
@@ -83,8 +134,8 @@ function checkedRecordedRequestIds(recordedRequests) {
     if (id !== `${scope}-${counts[scope]}`) {
       throw new BrowserAuthorizationError('Browser edge record sequence is incomplete or out of order.')
     }
-    recorded.add(id)
-    if (headerNames.length === 1) present.push(`${id}: Authorization header present at the browser edge`)
+    recorded.set(id, row)
+    if (request.headerNames.length === 1) present.push(`${id}: Authorization header present at the browser edge`)
   }
   if (present.length) throw new BrowserAuthorizationError(present.join('\n'))
   return recorded
@@ -93,7 +144,7 @@ function checkedRecordedRequestIds(recordedRequests) {
 function unmatchedRecordedRows(recordedRequests, observedRequestIds) {
   let recorded
   try {
-    recorded = checkedRecordedRequestIds(recordedRequests)
+    recorded = checkedRecordedRequests(recordedRequests)
   } catch (error) {
     if (!(error instanceof BrowserAuthorizationError)) throw error
     return 'Unmatched recorded edge rows unavailable (edge records failed validation).'
@@ -101,8 +152,18 @@ function unmatchedRecordedRows(recordedRequests, observedRequestIds) {
   // Only a same-scope response marker can tie a browser observation to a row.
   for (const id of observedRequestIds) recorded.delete(id)
   const counts = { app: 0, issuer: 0 }
-  for (const id of recorded) counts[id.slice(0, id.indexOf('-'))] += 1
-  return `Unmatched recorded edge rows: app=${counts.app} issuer=${counts.issuer}.`
+  for (const id of recorded.keys()) counts[id.slice(0, id.indexOf('-'))] += 1
+  const lines = [`Unmatched recorded edge rows: app=${counts.app} issuer=${counts.issuer}.`]
+  const yesNo = value => value ? 'yes' : 'no'
+  for (const row of recorded.values()) {
+    if (lines.length > maxReportedRequests) break
+    lines.push(`edge ${row.id}: route-class=${row.route} method=${row.method}`
+      + ` upstream-headers=${yesNo(row.upstreamHeaders)} downstream-finished=${yesNo(row.downstreamFinished)}`
+      + ` downstream-closed=${yesNo(row.downstreamClosed)}`)
+  }
+  const remaining = recorded.size - (lines.length - 1)
+  if (remaining > 0) lines.push(`${remaining} more unmatched recorded edge rows.`)
+  return lines.join('\n')
 }
 
 export function assertBrowserAuthorizationEvidence(evidence) {
@@ -110,7 +171,7 @@ export function assertBrowserAuthorizationEvidence(evidence) {
   if (!Array.isArray(observedRequestIds)) {
     throw new BrowserAuthorizationError('Browser authorization receipt is missing edge evidence.')
   }
-  const recorded = checkedRecordedRequestIds(recordedRequests)
+  const recorded = checkedRecordedRequests(recordedRequests)
 
   const observed = new Set()
   const scopes = new Set()
@@ -135,7 +196,7 @@ export class BrowserAuthorizationEvidence {
     this.#limit = limit
   }
 
-  observe(request, scope, stage, pathname) {
+  observe(request, scope, stage, pathname, method) {
     if (this.#requests.has(request) || this.#requests.size >= this.#limit) {
       this.#invalid = true
       return
@@ -144,7 +205,7 @@ export class BrowserAuthorizationEvidence {
       ordinal: this.#requests.size + 1,
       scope: scope === 'app' || scope === 'issuer' ? scope : 'other',
       stage: knownStages.has(stage) ? stage : 'unknown',
-      route: routeClass(scope, pathname),
+      ...classifyBrowserRequest(scope, pathname, method),
       responded: false, outcome: 'pending', receipt: Promise.withResolvers(),
     })
   }
@@ -205,7 +266,7 @@ export class BrowserAuthorizationEvidence {
         const parent = request.redirectedFrom?.()
         const parentOrdinal = this.#requests.get(parent)?.ordinal ?? (parent ? 'unobserved' : 'none')
         missing.push(`request #${entry.ordinal}: no matching edge response marker before Chromium closed`
-          + ` (scope=${entry.scope}, stage="${entry.stage}", route-class=${entry.route},`
+          + ` (scope=${entry.scope}, stage="${entry.stage}", route-class=${entry.route}, method=${entry.method},`
           + ` resource-type=${resource}, redirect-parent-ordinal=${parentOrdinal},`
           + ` before close: ${entry.beforeClose ?? 'not observed'},`
           + ` after close: ${formatRequestState(marker, entry.outcome)})`)

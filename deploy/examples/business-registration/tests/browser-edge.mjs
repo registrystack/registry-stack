@@ -4,6 +4,7 @@ import { createServer, request } from 'node:https'
 import { checkServerIdentity } from 'node:tls'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { classifyBrowserRequest, isBrowserEdgeEvent } from './browser-authorization.mjs'
 
 export const browserEvidenceHeader = 'x-registry-reference-request-id'
 export const browserEvidenceFilename = 'browser-authorization.jsonl'
@@ -12,10 +13,10 @@ export const maxBrowserEvidenceRows = 2048
 export function createBrowserHeaderRecorder(path) {
   const counts = { app: 0, issuer: 0 }
   let identity, size = 0, rows = 0, failed = false
-  return (scope, rawHeaders) => {
+  function append(record) {
     let fd
     try {
-      if (failed || !Object.hasOwn(counts, scope) || !Array.isArray(rawHeaders) || rawHeaders.length % 2) throw new Error()
+      if (failed) throw new Error()
       try {
         fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       } catch (error) {
@@ -24,24 +25,13 @@ export function createBrowserHeaderRecorder(path) {
       }
       const stat = fstatSync(fd)
       if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.uid !== process.getuid() ||
-          stat.size !== size || (identity && identity !== `${stat.dev}:${stat.ino}`) ||
-          rows >= maxBrowserEvidenceRows) throw new Error()
+          stat.size !== size || (identity && identity !== `${stat.dev}:${stat.ino}`)) throw new Error()
       identity = `${stat.dev}:${stat.ino}`
-      // Inspect original names, including an empty field, before any forwarding.
-      const headerNames = []
-      for (let index = 0; index < rawHeaders.length; index += 2) {
-        if (rawHeaders[index].toLowerCase() === 'authorization') {
-          headerNames.push('authorization')
-          break
-        }
-      }
-      const id = `${scope}-${++counts[scope]}`
-      const row = `${JSON.stringify({ id, headerNames })}\n`
+      const row = `${JSON.stringify(record)}\n`
       if (writeSync(fd, row) !== Buffer.byteLength(row)) throw new Error()
       fsyncSync(fd)
       size += Buffer.byteLength(row)
-      rows++
-      return id
+      return true
     } catch {
       failed = true
       throw new Error('Browser edge evidence failed.')
@@ -52,6 +42,37 @@ export function createBrowserHeaderRecorder(path) {
           throw new Error('Browser edge evidence failed.')
         }
       }
+    }
+  }
+  return (scope, rawHeaders, target, method) => {
+    try {
+      if (failed || !Object.hasOwn(counts, scope) || !Array.isArray(rawHeaders) || rawHeaders.length % 2
+        || rows >= maxBrowserEvidenceRows) throw new Error()
+      // Inspect original names, including an empty field, before any forwarding.
+      const headerNames = []
+      for (let index = 0; index < rawHeaders.length; index += 2) {
+        if (rawHeaders[index].toLowerCase() === 'authorization') {
+          headerNames.push('authorization')
+          break
+        }
+      }
+      const id = `${scope}-${counts[scope] + 1}`
+      if (!append({ id, headerNames, ...classifyBrowserRequest(scope, target, method) })) return null
+      counts[scope]++
+      rows++
+      return {
+        id,
+        note(event) {
+          if (!isBrowserEdgeEvent(event)) {
+            failed = true
+            throw new Error('Browser edge evidence failed.')
+          }
+          append({ id, event })
+        },
+      }
+    } catch {
+      failed = true
+      throw new Error('Browser edge evidence failed.')
     }
   }
 }
@@ -101,14 +122,28 @@ export async function startBrowserEdge(config, upstreamPorts, listenPorts, onFai
         minVersion: 'TLSv1.2',
         maxHeaderSize: 16 * 1024,
       }, (incoming, outgoing) => {
-        let id
+        let evidence
         try {
-          id = record(scope, incoming.rawHeaders)
+          evidence = record(scope, incoming.rawHeaders, incoming.url, incoming.method)
         } catch {
           incoming.destroy()
           outgoing.destroy()
           fail()
           return
+        }
+        const id = evidence?.id
+        const note = event => {
+          try {
+            evidence?.note(event)
+            return true
+          } catch {
+            fail()
+            return false
+          }
+        }
+        if (id) {
+          outgoing.once('finish', () => note('downstreamFinished'))
+          outgoing.once('close', () => note('downstreamClosed'))
         }
         const upstream = request({
           hostname: '127.0.0.1', port: upstreamPorts[index], ca, rejectUnauthorized: true,
@@ -117,6 +152,8 @@ export async function startBrowserEdge(config, upstreamPorts, listenPorts, onFai
           method: incoming.method, path: incoming.url, headers: incoming.headers,
           agent: false,
         }, response => {
+          response.on('error', fail)
+          if (!note('upstreamHeaders')) return
           const headers = []
           for (let n = 0; n < response.rawHeaders.length; n += 2) {
             const name = response.rawHeaders[n].toLowerCase()
@@ -125,7 +162,6 @@ export async function startBrowserEdge(config, upstreamPorts, listenPorts, onFai
           }
           if (id) headers.push(browserEvidenceHeader, id, 'cache-control', 'no-store')
           outgoing.writeHead(response.statusCode, response.statusMessage, headers)
-          response.on('error', fail)
           response.pipe(outgoing)
         })
         upstream.on('socket', socket => {
