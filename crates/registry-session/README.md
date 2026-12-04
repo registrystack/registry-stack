@@ -212,6 +212,9 @@ For each request the sender:
    equal to `publicOrigin`.
 4. passes only the query names Casework defines for that call, each once,
    each value at most 512 bytes and the whole query at most 2 KiB.
+   Otherwise 400 `session.refused` from the sender: the gateway routes by
+   method and path, so a call with an unknown query name stays on the sender
+   route and never falls back to the ordinary Casework route.
 5. reads the session (no live session: 401 before any body byte), requires
    both tokens, and renews either through the check's own renewal when due.
    A send counts as use of the session, as a check does.
@@ -230,7 +233,9 @@ For each request the sender:
    redirect, has no `Content-Encoding`, is at most 4 MiB, is empty or
    `application/json` or `application/problem+json`, contains neither token,
    and in production is not marked `Registry-Posture: development`.
-   Otherwise the browser gets 502 `session.upstream-unavailable`. Only
+   Otherwise the browser gets 502 `session.upstream-unavailable`. These are
+   rules on the answer: the call has already reached Casework, so a write
+   refused here for its answer may have taken effect. Only
    `Content-Type`, `ETag`, `Retry-After`, `Content-Language` and
    `Registry-Posture` are passed on.
 

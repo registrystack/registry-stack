@@ -421,17 +421,47 @@ numeric loopback HTTPS public origin, so TLS mode suits a port-forward or a
 TCP pass-through. Behind an ingress controller that terminates TLS, generate
 without TLS and with the public HTTPS origin.
 
-`session.caseworkSender`, off by default, is reserved for the Session sender,
-which will call Casework directly through Casework's own TLS ingress, not the
-gateway. `peer` is that ingress's https URL, `caBundleKey` names the PEM roots
-for it in `session.runtimeSecrets`, and `egress` admits the ingress controller
-serving the host, for example the K3s Traefik Pods on port 8443. When the peer
+`session.caseworkSender`, off by default, serves the Session sender, which
+sends the Casework staff calls that carry a source credential itself, through
+Casework's own TLS ingress rather than the gateway. Enabling the slot does
+two things only: it adds `egress`, which admits the ingress controller serving
+the peer host (for example the K3s Traefik Pods on port 8443), and it records
+`peer` and the CA path from `caBundleKey` as Deployment annotations. It writes
+nothing into the Session runtime file and generates no gateway. When the peer
 host resolves only outside the cluster, map it to the ingress controller's
-ClusterIP with `session.hostAliases`. Enabling the slot adds that egress and
-records the peer and CA path as Deployment annotations. The chart writes
-nothing into the Session runtime file until the sender lands. Session's
-default memory request and limit, 256 MiB and 512 MiB, leave room for the
-about 160 MiB the sender can hold in flight.
+ClusterIP with `session.hostAliases`.
+
+For a paired deployment you also supply, yourself:
+
+- a Session runtime file whose Casework module has a `sourcePair`, with `peer`
+  set to the same https URL as `caseworkSender.peer` and
+  `caBundleRef: secret:file/<caBundleKey>`, the PEM roots stored under that
+  key in `session.runtimeSecrets` (the chart mounts that Secret at
+  `/run/session-secrets`, so declare that path as
+  `secretProviders.file.root`);
+- `senderListener` on the Pod's loopback, for example `127.0.0.1:8122`, and
+  `gateway.service.senderPort` set to the same port, beside the public and
+  check listeners. The chart opens no container port for it, so only the
+  gateway in the Pod reaches it;
+- the standalone gateway generated from that file with `registry-session
+  gateway envoy --standalone-out`, which then carries the sender routes, the
+  sender cluster and the runtime layer they need.
+
+Put both files in the ConfigMaps that `session.runtimeConfig` and
+`session.gateway.config` name, as for an unpaired deployment. The init
+containers check the runtime file with `--deny-warnings` and verify the
+gateway against it in the Pod, so a gateway generated before the
+`sourcePair` was added fails there. Nothing compares the annotations with the
+runtime file: keep `caseworkSender.peer` and `caBundleKey` equal to what the
+file says. `deploy/one_host_config.py` has no handling of its own for a
+`sourcePair` and has not been run on a paired file. A paired chart
+deployment has not been run live.
+
+The sender can hold `maximumConcurrentSends` x (`maximumRequestBytes` +
+4 MiB) in flight: about 136 MiB at the defaults and about 320 MiB at the
+largest values the runtime file accepts. Session's default memory limit of
+512 MiB covers the defaults. Raise `session.resources.limits.memory` if you
+raise the sender's caps towards their maxima.
 
 `session.networkPolicy` admits ingress on port 8080 from the listed peers and
 egress to DNS, to each upstream target, and to `dependencyEgress`, which must
