@@ -1130,6 +1130,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
         .unwrap()
     };
     let current = snapshot().await.get::<_, Value>(0)["create_request"].clone();
+    let accepted = json!(retained_binding(&fixture, id).await);
     let mut previous = current.clone();
     previous["initiator"] =
         json!({"issuer":"https://previous.example.test","subject":"older-human"});
@@ -1139,12 +1140,13 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
         "submission-recovery-expired",
         "operator-closed",
     ] {
+        let binding = (code != "submission-recovery-expired").then_some(&accepted);
         db.execute(
             "UPDATE registry_internal.registry_proposal_review_submissions
                 SET state='failed',last_error_code=$2,create_request=$3,attempt_count=3,
-                    result_poll_attempts=2
+                    result_poll_attempts=2,accepted_binding=$4
               WHERE proposal_id=$1",
-            &[&id, &code, &previous],
+            &[&id, &code, &previous, &binding],
         )
         .await
         .unwrap();
@@ -1202,6 +1204,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
     let after: Value = snapshot().await.get(0);
     assert_eq!(after["create_request"], current);
+    assert_eq!(after["accepted_binding"], accepted);
     assert_eq!(after["attempt_count"], 0);
     assert_eq!(after["result_poll_attempts"], 0);
     assert!(authority.state.creates.lock().unwrap().is_empty());

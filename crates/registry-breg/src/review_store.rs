@@ -93,7 +93,18 @@ const RETAINED_REVIEW_SUBMISSION: &str =
                (s.action_id,s.proposal_id,s.submission_version)
            AND w.state='submitted'))";
 
-pub(crate) const REVIEW_INITIATOR_UPGRADE_ADVICE: &str = "retained Review requests use the previous release's initiator format. Use the previous matching Registry Stack release to finish or cancel the affected work before retrying";
+/// A named initiator from before claim binding. The preflight and operator
+/// recovery read the same predicate on a review submission aliased as `s`.
+pub(crate) const PREVIOUS_REVIEW_INITIATOR: &str =
+    "jsonb_typeof(s.create_request->'initiator') = 'object'
+    AND NULLIF(s.create_request->'initiator'->>'principalClaim','') IS NULL";
+pub(crate) const REVIEW_RESULT_RECORDED: &str = "EXISTS (
+    SELECT 1 FROM registry_internal.registry_proposal_review_results r
+     WHERE (r.action_id,r.proposal_id,r.submission_version)
+           =(s.action_id,s.proposal_id,s.submission_version))";
+
+/// Operator guidance when work must settle on the release that created it.
+pub const REVIEW_INITIATOR_UPGRADE_ADVICE: &str = "retained Review requests use the previous release's initiator format. Use the previous matching Registry Stack release to finish or cancel the affected work before retrying";
 
 /// Inspect resumable Review work without claiming a job or rewriting a request.
 pub(crate) async fn review_initiator_upgrade_required(
@@ -109,16 +120,29 @@ pub(crate) async fn review_initiator_upgrade_required(
     if !has_review_store {
         return Ok(false);
     }
+    let resubmittable_codes = crate::review_recovery::RESUBMITTABLE_FAILURE_CODES
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    // Failed requests count for the format check exactly when operator
+    // recovery could requeue them. Authority retention has its own lifecycle.
     let row = client
         .query_one(
             &format!(
                 "SELECT EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_review_submissions s
-                     WHERE ({RETAINED_REVIEW_SUBMISSION})
-                       AND jsonb_typeof(s.create_request->'initiator') = 'object'
-                       AND NULLIF(s.create_request#>>'{{initiator,principalClaim}}','') IS NULL)"
+                     WHERE ({PREVIOUS_REVIEW_INITIATOR})
+                       AND (({RETAINED_REVIEW_SUBMISSION})
+                           OR (s.state='failed' AND NOT s.withdrawn
+                               AND s.last_error_code=ANY($1)
+                               AND NOT {REVIEW_RESULT_RECORDED}
+                               AND EXISTS (
+                                   SELECT 1 FROM registry_internal.registry_proposal_state w
+                                    WHERE (w.action_id,w.proposal_id,w.submission_version)
+                                          =(s.action_id,s.proposal_id,s.submission_version)
+                                      AND w.state='submitted' AND w.blocked_reason IS NULL))))"
             ),
-            &[],
+            &[&resubmittable_codes],
         )
         .await?;
     Ok(row.get(0))

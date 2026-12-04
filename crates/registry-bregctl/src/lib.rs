@@ -4670,6 +4670,10 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
             "review-recovery.submission.ineligible",
             "the current request is blocked by a refused Apply (application-refused); its requester must Rebase and submit for fresh Review, or Cancel it".to_owned(),
         ),
+        ReviewRecoveryCliError::Ineligible { reason: "initiator-upgrade", .. } => (
+            "review-recovery.submission.ineligible",
+            format!("initiator-upgrade: {}", registry_breg::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE),
+        ),
         ReviewRecoveryCliError::Ineligible {
             reason,
             state,
