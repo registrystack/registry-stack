@@ -54,6 +54,7 @@ Set `REGISTRY_STACK_VERSION` to the release version without the leading `v`
 and `REGISTRY_STACK_ASSETS` to the absolute path of the asset directory.
 The preparation checks the file hashes, gives the Linux binaries their
 command names, and keeps the macOS FIPS libraries beside the executables.
+Each attempt prepares the tools in a fresh private directory under `tutorial-work`.
 The session starts Registry Stack's development issuer through `rstack dev issuer`,
 which serves loopback ES256 keys and issues development-marked tokens for BReg,
 Casework, Coordinator, and the released Messaging container.
@@ -62,11 +63,12 @@ Casework, Coordinator, and the released Messaging container.
 : "${REGISTRY_STACK_VERSION:?set the verified release version without the leading v}"
 : "${REGISTRY_STACK_ASSETS:?set the absolute verified artifact directory}"
 mkdir -p tutorial-work
-python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" >tutorial-work/prepared-tools.json <<'PY'
-import hashlib, json, platform, shutil, sys
+prepared_tools="$(
+  python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" <<'PY'
+import hashlib, json, platform, shutil, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, "release/scripts")
-from macos_fips_packaging import extract_macos_binary_archive
+from macos_fips_packaging import extract_macos_binary_archive, extract_plain_macos_binary_archive
 
 version, assets = sys.argv[1], Path(sys.argv[2])
 if not assets.is_absolute():
@@ -92,14 +94,17 @@ files = [assets / (f"{tool}-v{version}-{target}" + (".tar.gz" if target == "maco
 for path in [*files, wheels[0]]:
     if checksums.get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
         raise SystemExit(f"Checksum mismatch: {path.name}")
-output = Path("tutorial-work/native-tools").resolve()
+attempt = Path(tempfile.mkdtemp(prefix="prepare-", dir=Path("tutorial-work").resolve()))
+output = attempt / "native-tools"
 output.mkdir(mode=0o700)
 for tool, path in zip(tools, files):
     stem = f"{tool}-v{version}-{target}"
     if target == "macos-arm64":
-        extracted = Path("tutorial-work/unpacked") / tool
-        extract_macos_binary_archive(path, extracted, stem)
-        source = extracted / stem
+        extracted = attempt / "unpacked" / tool
+        if tool == "rstack":
+            source = extract_plain_macos_binary_archive(path, extracted, stem)
+        else:
+            source = extract_macos_binary_archive(path, extracted, stem)
         for library in extracted.glob("libaws_lc_fips_*.dylib"):
             destination = output / library.name
             if destination.exists() and destination.read_bytes() != library.read_bytes():
@@ -112,6 +117,9 @@ for tool, path in zip(tools, files):
     (output / tool).chmod(0o755)
 print(json.dumps({"tools": str(output), "clientWheel": str(wheels[0])}))
 PY
+)"
+COORDINATOR_TUTORIAL_BIN_DIR="$(printf '%s\n' "$prepared_tools" | jq -er .tools)"
+REGISTRY_STACK_CLIENT="$(printf '%s\n' "$prepared_tools" | jq -er .clientWheel)"
 
 release_manifest="$REGISTRY_STACK_ASSETS/registry-stack-v${REGISTRY_STACK_VERSION}-release-manifest.json"
 MESSAGING_IMAGE="$(
@@ -132,8 +140,8 @@ Docker pulls the Linux amd64 image for this local run.
 
 ```sh
 : "${REGISTRY_STACK_VERSION:?set the verified release version without the leading v}"
-: "${COORDINATOR_TUTORIAL_BIN_DIR:=$(jq -r .tools tutorial-work/prepared-tools.json)}"
-: "${REGISTRY_STACK_CLIENT:=$(jq -r .clientWheel tutorial-work/prepared-tools.json)}"
+: "${COORDINATOR_TUTORIAL_BIN_DIR:?prepare the verified native tools}"
+: "${REGISTRY_STACK_CLIENT:?prepare the verified Python wheel}"
 : "${MESSAGING_IMAGE:?set the published Messaging image digest}"
 export COORDINATOR_TUTORIAL_BIN_DIR REGISTRY_STACK_CLIENT
 for tool in rstack breg bregctl casework caseworkctl coordinator coordinatorctl; do
