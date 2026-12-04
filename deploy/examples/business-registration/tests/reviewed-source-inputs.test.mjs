@@ -3,7 +3,7 @@
 // package entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -40,14 +40,10 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
     assert.equal(JSON.parse(read(holder)).kid, id)
   }
 
-  // The roles are the service's own, each with the principal claim its
-  // products read.
-  const own = parse(readFileSync(join(service, 'service.yaml'), 'utf8')).roles
-  const roles = yaml('identity/service.yaml').roles
-  assert.deepEqual(Object.keys(roles), Object.keys(own))
-  for (const [name, role] of Object.entries(roles)) {
-    assert.deepEqual(role.accessProfiles, own[name].accessProfiles, name)
-    assert.ok(role.claims.includes('registry_principal'), name)
+  assert.equal(readlinkSync(join(root, 'identity/service.yaml')), join(service, 'service.yaml'))
+  // The issuer projects the principal claim every profile of the service reads.
+  for (const [name, role] of Object.entries(yaml('identity/service.yaml').roles)) {
+    assert.ok(role.claims?.includes('registry_principal'), name)
   }
 
   // One audience names the source for BReg, Session and Casework.
