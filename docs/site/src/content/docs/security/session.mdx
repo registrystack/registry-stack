@@ -81,8 +81,11 @@ The 25 Casework calls that take a source credential go to a third listener, the 
   For these calls the source bearer leaves the service only on that connection.
   The check refuses the 25 calls, so no check response carries it for them.
 - A path that the gateway, the service and Casework read differently can only reach the ordinary Casework route, without the source bearer, or a refusal.
+  The gateway matches the method and path only, so a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
   `--verify-assembled` requires the generated sender routes, in order, before the Casework route.
 - The sender passes on only an answer that is not a redirect, is unencoded, bounded, empty or JSON, and holds neither token.
+  In production it also refuses an answer marked `Registry-Posture: development`.
+  These rules apply to the answer: the call has already reached Casework, so a refused write may have taken effect.
   It drops every response header except a short allow-list, and drops any answer marker from Casework's answers.
 - The sender listener trusts the gateway's request headers and receives the session cookie and request bodies.
   It sends calls with a reviewer's tokens for anyone holding a session cookie.
@@ -97,7 +100,8 @@ The 25 Casework calls that take a source credential go to a third listener, the 
     crates/registry-session/src/sender/tests.rs no_check_response_on_a_casework_route_carries_the_source_bearer,
     the_check_refuses_every_sender_shape, near_misses_are_refused_before_the_session_is_read,
     the_peer_receives_the_pair_the_profile_and_allow_listed_headers_only,
-    an_answer_carries_only_allow_listed_headers_and_the_senders_own;
+    an_answer_carries_only_allow_listed_headers_and_the_senders_own,
+    only_the_shapes_query_names_are_sent_and_as_written, a_development_peer_is_refused_in_production_only;
     crates/registry-session/src/gateway.rs clusters, the_sender_cluster_is_bounded_by_the_global_cap;
     crates/registry-session/src/gateway/verify.rs a_missing_or_reordered_sender_route_is_refused. */}
 

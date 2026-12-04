@@ -612,6 +612,7 @@ A write also needs an `Origin` equal to `publicOrigin`.
 The TypeScript page client sends these.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
 Another spelling reaches the ordinary Casework route without the second token, and Casework refuses a current-source read there.
+A query name the call does not define does not change the route: the sender refuses it with a marked 400 `session.refused`.
 
 {/* Evidence: crates/registry-session/src/sender/browser.rs page_rules;
     crates/registry-session/src/sender/shapes.rs identifier_segment,
