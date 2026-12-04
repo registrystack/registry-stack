@@ -17,6 +17,14 @@ const PROJECT: &[u8] =
     include_bytes!("../../../products/breg/fixtures/organization-membership-access/registry.yaml");
 const STEWARD: &str = "organisation-steward";
 
+fn membership_project() -> Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(PROJECT)
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
 fn compile(project: &Value) -> Result<CompiledRegistry, CompileFailure> {
     let source = parse_project_yaml(&serde_json::to_vec_pretty(project).unwrap())?;
     compile_project(&source, &[], CompileProfile::Authoring)
@@ -65,7 +73,7 @@ fn assert_refused_at(project: &Value, code: &str, path: &str) {
 /// The membership fixture with a separate `stewardship` source: a leaf that
 /// only a registrar writes, keyed like `membership` by organisation.
 fn base() -> Value {
-    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    let mut project = membership_project();
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
@@ -881,7 +889,7 @@ fn a_function_ceiling_cannot_set_a_key_on_a_claim_bounded_target() {
 fn module_member(source_grant: Value) -> (Value, registry_breg::contract::RegistryModule) {
     use registry_breg::compiler::module_digest;
     use registry_breg::contract::parse_module_yaml;
-    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    let mut project = membership_project();
     let grant = project["accessProfiles"]["member"]["permissions"]["records"][0].clone();
     let mut profile = grant.as_object().unwrap().clone();
     profile.remove("recordType");
@@ -957,7 +965,7 @@ fn a_module_declared_profile_cannot_write_its_own_source() {
 fn a_bounded_member_cannot_apply_a_proposal_that_reactivates_its_source() {
     // Another profile starts and submits the Proposal. The bounded member
     // holds only the lifecycle grant that applies it.
-    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    let mut project = membership_project();
     project["actions"] = json!({"reactivate": {
         "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},
             "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}},
@@ -990,7 +998,7 @@ fn a_bounded_member_cannot_apply_a_proposal_that_reactivates_its_source() {
 
 #[test]
 fn a_separate_self_service_profile_cannot_reactivate_a_membership() {
-    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    let mut project = membership_project();
     project["accessProfiles"]
         .as_object_mut()
         .unwrap()

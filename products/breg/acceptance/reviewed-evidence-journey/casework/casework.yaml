@@ -55,7 +55,8 @@ reviewPolicies:
       requiredApprovals: 1
       excludeInitiator: true
       asks:
-        answerWithin: {hours: 1}
+        answerWithin:
+          hours: 1
     retention:
       terminalRetentionDays: 30
       accountabilityRetentionDays: 90

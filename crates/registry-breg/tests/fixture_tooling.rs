@@ -7,6 +7,7 @@ use registry_breg::compiler::{
 };
 use registry_breg::contract::{parse_module_yaml, parse_project_json, parse_project_yaml};
 use registry_breg::fixtures::{validate_fixture_journeys, FixtureError, LogicalReferenceRefusal};
+use serde_json::{json, Value};
 
 const PROJECT_TEMPLATE: &[u8] = include_bytes!("fixtures/fixture-tooling/project.yaml");
 const MODULE_SOURCE: &[u8] = include_bytes!("fixtures/fixture-tooling/module.yaml");
@@ -915,6 +916,18 @@ fn proposal_journey_source() -> String {
     std::fs::read_to_string(root.join("tests/journeys.yaml")).unwrap()
 }
 
+fn proposal_journey_document() -> Value {
+    registry_platform_yaml::Reader::new("journeys.yaml")
+        .scan(proposal_journey_source().as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
+fn proposal_journey_steps(journey: &mut Value) -> &mut Vec<Value> {
+    journey["journeys"][0]["steps"].as_array_mut().unwrap()
+}
+
 /// The shared reader's `(code, path)` pairs for a refused journeys document.
 fn document_diagnostics(error: &FixtureError) -> Vec<(&str, &str)> {
     let FixtureError::JourneyDocument(report) = error else {
@@ -1389,43 +1402,38 @@ journeys:
 #[test]
 fn fixture_proposal_planner_outcomes_are_submit_only() {
     let registry = compiled_proposal_fixture();
-    let source =
-        proposal_journey_source().replace("action: deactivate-facility", "action: correct-address");
+    let mut source = proposal_journey_document();
+    let steps = proposal_journey_steps(&mut source);
+    for step in steps {
+        if step["action"] == "deactivate-facility" {
+            step["action"] = json!("correct-address");
+        }
+    }
+    let with_expectation = |id: &str, expect: Value| {
+        let mut journey = source.clone();
+        let steps = proposal_journey_steps(&mut journey);
+        let index = steps.iter().position(|step| step["id"] == id).unwrap();
+        steps.truncate(index + 1);
+        let step = steps[index].as_object_mut().unwrap();
+        assert!(step.remove("capture").is_some());
+        assert!(step.insert("expect".to_owned(), expect).is_some());
+        serde_norway::to_string(&journey).unwrap()
+    };
     for expectation in [
-        "expect: {outcome: refusal, status: 422, problemCode: action.refused, refusalCode: invalid-postal-code}",
-        "expect: {outcome: refusal, status: 500, problemCode: action.handler-failed}",
-        "expect: {outcome: refusal, status: 503, problemCode: action.evidence-failed}",
+        json!({"outcome": "refusal", "status": 422, "problemCode": "action.refused", "refusalCode": "invalid-postal-code"}),
+        json!({"outcome": "refusal", "status": 500, "problemCode": "action.handler-failed"}),
+        json!({"outcome": "refusal", "status": 503, "problemCode": "action.evidence-failed"}),
     ] {
-        let changed = source
-            .replacen(
-                "expect: {outcome: success, status: 200, fields: {state: submitted}}",
-                expectation,
-                1,
-            )
-            .replacen("        capture: deactivation-submitted\n", "", 1);
-        let (changed, _) = changed
-            .split_once("      - id: recover-deactivation-submit")
-            .expect("the maintained journey has a step after Submit");
+        let changed = with_expectation("submit-deactivation", expectation);
         validate_fixture_journeys(changed.as_bytes(), &registry)
             .expect("Proposal Submit admits runtime planner outcomes");
     }
 
-    for (transition, capture) in [
-        ("start", "        capture: deactivation-draft\n"),
-        ("edit", "        capture: deactivation-edited\n"),
-    ] {
-        let marker = if transition == "start" {
-            "expect: {outcome: success, status: 201, fields: {state: draft}}"
-        } else {
-            "expect: {outcome: success, status: 200, fields: {state: draft}}"
-        };
-        let changed = source
-            .replacen(
-                marker,
-                "expect: {outcome: refusal, status: 500, problemCode: action.handler-failed}",
-                1,
-            )
-            .replacen(capture, "", 1);
+    for id in ["start-deactivation", "edit-deactivation"] {
+        let changed = with_expectation(
+            id,
+            json!({"outcome": "refusal", "status": 500, "problemCode": "action.handler-failed"}),
+        );
         let error = validate_fixture_journeys(changed.as_bytes(), &registry).unwrap_err();
         assert_eq!(
             underlying_fixture_error(&error),
@@ -1476,11 +1484,14 @@ fn fixture_proposal_start_accepts_success_and_concealed_not_found() {
 #[test]
 fn fixture_authoring_rules_name_status_claim_and_refusal_keys_without_values() {
     let proposal_registry = compiled_proposal_fixture();
-    let wrong_start_status = proposal_journey_source().replacen(
-        "expect: {outcome: success, status: 201, fields: {state: draft}}",
-        "expect: {outcome: success, status: 200, fields: {state: draft}}",
-        1,
-    );
+    let mut wrong_start_status = proposal_journey_document();
+    let start = proposal_journey_steps(&mut wrong_start_status)
+        .iter_mut()
+        .find(|step| step["id"] == "start-deactivation")
+        .unwrap();
+    assert_eq!(start["expect"]["status"], 201);
+    start["expect"]["status"] = json!(200);
+    let wrong_start_status = serde_norway::to_string(&wrong_start_status).unwrap();
     let error =
         validate_fixture_journeys(wrong_start_status.as_bytes(), &proposal_registry).unwrap_err();
     assert_eq!(

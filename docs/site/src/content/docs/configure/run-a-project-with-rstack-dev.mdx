@@ -103,10 +103,15 @@ preview:
   functions: [assess-permit]
   actors:
     applicant:
-      breg: {post: [/v1/actions/submit-application]}
-      coordinator: {get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"], post: [/v1/runs]}
+      breg:
+        post: [/v1/actions/submit-application]
+      coordinator:
+        get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"]
+        post: [/v1/runs]
     officer:
-      casework: {get: [/v1/review-tasks], post: ["/v1/review-tasks/{taskId}/decisions"]}
+      casework:
+        get: [/v1/review-tasks]
+        post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
 
 A Coordinator `service-function` connection calls a preview function directly.

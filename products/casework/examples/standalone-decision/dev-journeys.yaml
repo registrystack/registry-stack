@@ -9,21 +9,28 @@ journeys:
         as: administrator
         method: POST
         path: /v1/directory/bootstrap
-        headers: {If-Match: '"0"', Idempotency-Key: staff-the-queue}
+        headers:
+          If-Match: '"0"'
+          Idempotency-Key: staff-the-queue
         body:
           teamId: decisions-team
-          staff: [{issuer: https://identity.standalone.example.test, subject: staff}]
+          staff:
+            - issuer: https://identity.standalone.example.test
+              subject: staff
           supervisors: []
           queueId: decisions
-        expect: {status: 200}
+        expect:
+          status: 200
       - id: request-a-decision
         product: casework
         as: requester
         method: POST
         path: /v1/review-requests
-        headers: {Idempotency-Key: request-a-decision}
+        headers:
+          Idempotency-Key: request-a-decision
         body:
-          policy: {id: decision}
+          policy:
+            id: decision
           subject:
             source: standalone
             type: batch
@@ -34,34 +41,59 @@ journeys:
           requesterReference: synthetic-batch-0042
           context:
             mode: submitted
-            snapshot: {summary: Confirm the prepared synthetic batch, reference: synthetic-batch-0042}
-        expect: {status: 201}
-        capture: {request: {type: pointer, pointer: /requestId}}
+            snapshot:
+              summary: Confirm the prepared synthetic batch
+              reference: synthetic-batch-0042
+        expect:
+          status: 201
+        capture:
+          request:
+            type: pointer
+            pointer: /requestId
       - id: find-the-task
         product: casework
         as: staff
         method: GET
         path: /v1/review-tasks?queue=decisions
-        expect: {status: 200, json: {/items/0/requestId: "{{request}}"}}
+        expect:
+          status: 200
+          json:
+            /items/0/requestId: "{{request}}"
         capture:
-          task: {type: pointer, pointer: /items/0/taskId}
-          task-revision: {type: pointer, pointer: /items/0/revision}
+          task:
+            type: pointer
+            pointer: /items/0/taskId
+          task-revision:
+            type: pointer
+            pointer: /items/0/revision
       - id: claim-the-task
         product: casework
         as: staff
         method: POST
         path: "/v1/review-tasks/{{task}}/claim"
-        headers: {If-Match: '"{{task-revision}}"', Idempotency-Key: claim-the-task}
-        expect: {status: 200}
-        capture: {claim-revision: {type: pointer, pointer: /revision}}
+        headers:
+          If-Match: '"{{task-revision}}"'
+          Idempotency-Key: claim-the-task
+        expect:
+          status: 200
+        capture:
+          claim-revision:
+            type: pointer
+            pointer: /revision
       - id: confirm
         product: casework
         as: staff
         method: POST
         path: "/v1/review-tasks/{{task}}/decisions"
-        headers: {If-Match: '"{{claim-revision}}"', Idempotency-Key: confirm}
-        body: {decision: {type: answer, outcome: confirmed}}
-        expect: {status: 204}
+        headers:
+          If-Match: '"{{claim-revision}}"'
+          Idempotency-Key: confirm
+        body:
+          decision:
+            type: answer
+            outcome: confirmed
+        expect:
+          status: 204
       - id: read-the-result
         product: casework
         as: requester

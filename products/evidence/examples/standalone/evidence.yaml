@@ -26,7 +26,9 @@ derivations:
     source: functions/derive-parent-relationship.rhai
 sources:
   person-record:
-    pack: {id: synthetic-register, version: '1'}
+    pack:
+      id: synthetic-register
+      version: '1'
     route: person
     connection: synthetic-register
     projection:
@@ -36,23 +38,36 @@ sources:
     acquisitionPosture: record-transformed
     inputs:
       recordId:
-        selector: {role: subject, profile: record-by-id, field: record-id}
+        selector:
+          role: subject
+          profile: record-by-id
+          field: record-id
   licence-record:
-    pack: {id: synthetic-register, version: '1'}
+    pack:
+      id: synthetic-register
+      version: '1'
     route: licence
     connection: synthetic-register
     acquisitionPosture: record-transformed
     inputs:
       recordId:
-        selector: {role: licence, profile: record-by-id, field: record-id}
+        selector:
+          role: licence
+          profile: record-by-id
+          field: record-id
   parent-record:
-    pack: {id: synthetic-register, version: '1'}
+    pack:
+      id: synthetic-register
+      version: '1'
     route: parents
     connection: synthetic-register
     acquisitionPosture: record-transformed
     inputs:
       recordId:
-        selector: {role: child, profile: record-by-id, field: record-id}
+        selector:
+          role: child
+          profile: record-by-id
+          field: record-id
 assertionDefinitions:
   adult-status:
     question: Is the subject at least 18 at observation time?

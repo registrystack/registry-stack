@@ -9,4 +9,5 @@ journeys:
         as: reader
         method: GET
         path: /.well-known/registry-adapter/effective-contract
-        expect: {status: 200}
+        expect:
+          status: 200

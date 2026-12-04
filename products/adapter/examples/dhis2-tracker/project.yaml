@@ -72,7 +72,7 @@ profile:
 pack:
   id: dhis2-tracker
   version: "1"
-  digest: sha256:808644889c0079677f79883ffa21b43301e5c61f0856eb83e61d67ac96370f40
+  digest: sha256:e5217eba17a7f1f8e85e4f01a505832c80e8b191681390f4c2e2d9ad6b5df00b
 recordTypes:
   - name: person
     fields:

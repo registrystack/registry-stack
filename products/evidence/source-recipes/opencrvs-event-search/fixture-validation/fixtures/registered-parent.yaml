@@ -6,30 +6,45 @@ common:
   selectors:
     child:
       profile: opencrvs-tracking-id-v1
-      values: {tracking_id: TrackingSynthetic01}
+      values:
+        tracking_id: TrackingSynthetic01
 cases:
 - id: success
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
       response:
         status: 200
-        body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
       response:
@@ -40,80 +55,147 @@ cases:
           - type: birth
             status: REGISTERED
             trackingId: TrackingSynthetic01
-            declaration: {mother.personReference: PersonSyntheticA}
-  expected: {lookup: match, derivationRuns: true, value: true, signed: true}
+            declaration:
+              mother.personReference: PersonSyntheticA
+  expected:
+    lookup: match
+    derivationRuns: true
+    value: true
+    signed: true
 - id: no-match
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
-      response: {status: 200, body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
+      response:
+        status: 200
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
-      response: {status: 200, body: {total: 0, results: []}}
-  expected: {lookup: no_match, publicProblem: evidence.unavailable, derivationRuns: false, signed: false}
+      response:
+        status: 200
+        body:
+          total: 0
+          results: []
+  expected:
+    lookup: no_match
+    publicProblem: evidence.unavailable
+    derivationRuns: false
+    signed: false
 - id: ambiguous
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
-      response: {status: 200, body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
+      response:
+        status: 200
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
       response:
         status: 200
         body:
           total: 2
-          results: [{declaration: {}}, {declaration: {}}]
-  expected: {lookup: ambiguous, publicProblem: evidence.unavailable, derivationRuns: false, signed: false}
+          results:
+            - declaration: {}
+            - declaration: {}
+  expected:
+    lookup: ambiguous
+    publicProblem: evidence.unavailable
+    derivationRuns: false
+    signed: false
 - id: event-type-protocol-mismatch
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
-      response: {status: 200, body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
+      response:
+        status: 200
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
       response:
@@ -124,28 +206,48 @@ cases:
           - type: death
             status: REGISTERED
             trackingId: TrackingSynthetic01
-            declaration: {mother.personReference: PersonSyntheticA}
-  expected: {error: source_protocol_error, derivationRuns: false, signed: false}
+            declaration:
+              mother.personReference: PersonSyntheticA
+  expected:
+    error: source_protocol_error
+    derivationRuns: false
+    signed: false
 - id: returned-identity-mismatch
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
-      response: {status: 200, body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
+      response:
+        status: 200
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
       response:
@@ -156,28 +258,48 @@ cases:
           - type: birth
             status: REGISTERED
             trackingId: TrackingSyntheticOther
-            declaration: {mother.personReference: PersonSyntheticA}
-  expected: {error: source_protocol_error, derivationRuns: false, signed: false}
+            declaration:
+              mother.personReference: PersonSyntheticA
+  expected:
+    error: source_protocol_error
+    derivationRuns: false
+    signed: false
 - id: returned-identity-type-mismatch
   acquisition:
     intercepts:
-    - {type: endpoint, endpoint: events}
-    - {type: token-endpoint, endpoint: events}
+    - type: endpoint
+      endpoint: events
+    - type: token-endpoint
+      endpoint: events
     exchanges:
-    - request: {endpoint: events, tokenRequest: true, method: POST, path: /token}
-      response: {status: 200, body: {access_token: synthetic-replay-token, token_type: Bearer, expires_in: 300}}
+    - request:
+        endpoint: events
+        tokenRequest: true
+        method: POST
+        path: /token
+      response:
+        status: 200
+        body:
+          access_token: synthetic-replay-token
+          token_type: Bearer
+          expires_in: 300
     - request:
         endpoint: events
         method: POST
         path: /events/search
-        headers: {accept: application/json}
+        headers:
+          accept: application/json
         body:
           query:
             type: and
             clauses:
             - eventType: birth
-              status: {type: exact, term: REGISTERED}
-              trackingId: {type: exact, term: TrackingSynthetic01}
+              status:
+                type: exact
+                term: REGISTERED
+              trackingId:
+                type: exact
+                term: TrackingSynthetic01
           limit: 2
           offset: 0
       response:
@@ -188,8 +310,12 @@ cases:
           - type: birth
             status: REGISTERED
             trackingId: [TrackingSynthetic01]
-            declaration: {mother.personReference: PersonSyntheticA}
-  expected: {error: source_protocol_error, derivationRuns: false, signed: false}
+            declaration:
+              mother.personReference: PersonSyntheticA
+  expected:
+    error: source_protocol_error
+    derivationRuns: false
+    signed: false
 privacyExpectation:
   evidenceContains: [urn:example:concept:opencrvs-recipe-registered-parent:v1]
   evidenceExcludes: [record_tracking_id, parent_references, TrackingSynthetic01, PersonSyntheticA]

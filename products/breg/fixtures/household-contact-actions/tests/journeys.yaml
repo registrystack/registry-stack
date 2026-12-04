@@ -101,7 +101,8 @@ journeys:
           recordCapture: household-for-maintenance
           etagCapture: household-for-maintenance
           changes:
-            - {field: householdName, value: Rivera family household}
+            - field: householdName
+              value: Rivera family household
         expect:
           outcome: success
           status: 200

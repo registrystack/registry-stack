@@ -287,10 +287,26 @@ class GeneratedGateTests(unittest.TestCase):
                 project = Path(temporary) / "project"
                 shutil.copytree(fixture, project)
                 source = (SCRIPT_DIR / script).read_text()
-                marker = f'python3 - "${variable}/registry.yaml" <<\'PY\'\n'
-                snippet = source.split(marker, 1)[1].split("\nPY\n", 1)[0]
-                subprocess.run([sys.executable, "-", str(project / "registry.yaml")], input=snippet, text=True, check=True)
-                model = yaml.safe_load((project / "registry.yaml").read_text())
+                registry = project / "registry.yaml"
+                shell_arguments = ""
+                arguments = []
+                if script == "test-promotion.sh":
+                    legacy = re.search(r"(?m)^promotion_legacy_field='([^']+)'$", source)
+                    self.assertIsNotNone(legacy)
+                    shell_arguments = ' "$promotion_legacy_field"'
+                    arguments.append(legacy.group(1))
+
+                def edit(project_variable: str) -> None:
+                    marker = f'python3 - "${project_variable}/registry.yaml"{shell_arguments} <<\'PY\'\n'
+                    self.assertIn(marker, source)
+                    snippet = source.split(marker, 1)[1].split("\nPY\n", 1)[0]
+                    subprocess.run(
+                        [sys.executable, "-", str(registry), *arguments],
+                        input=snippet, text=True, check=True,
+                    )
+
+                edit(variable)
+                model = yaml.safe_load(registry.read_text())
                 self.assertEqual(
                     "https://generic-registry.example.test",
                     model["project"]["canonicalBaseIri"],
@@ -299,7 +315,14 @@ class GeneratedGateTests(unittest.TestCase):
                 records = model["recordTypes"]
                 self.assertEqual({"record", "record-group"}, records.keys())
                 if script == "test-promotion.sh":
-                    self.assertIn("legacy-note", {item["id"] for item in records["record"]["fields"]})
+                    fields = records["record"]["fields"]
+                    self.assertIn("legacy-note", {item["id"] for item in fields})
+                    edit("project_2")
+                    successor = yaml.safe_load(registry.read_text())
+                    self.assertEqual(
+                        [item for item in fields if item["id"] != "legacy-note"],
+                        successor["recordTypes"]["record"]["fields"],
+                    )
                     self.assertIn('model["recordTypes"]["record"]', source)
                 else:
                     grants = model["accessProfiles"]["loader"]["permissions"]["records"]

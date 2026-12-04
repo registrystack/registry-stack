@@ -32,7 +32,7 @@ Docker, `psql` and a disposable loopback PostgreSQL database are required. Set
 Use the actual Cargo target directory when it differs from `target`:
 
 ```sh
-python3 products/coordinator/scripts/test-breg-events.py \
+uv run --no-project --with PyYAML==6.0.2 python3 products/coordinator/scripts/test-breg-events.py \
   --bin-dir target/debug --output /private/tmp/coordinator-product-events
 ```
 
@@ -70,8 +70,10 @@ workflow:
       source: licensing
       eventType: licence-created-v1
       dataSchema: urn:example:licence-created:v1
-      event: {type: object}
-      input: {type: input}
+      event:
+        type: object
+      input:
+        type: input
 ```
 
 Intake accepts at most 1 MiB of signed JSON, and the admitted

@@ -2,7 +2,9 @@ static_resources:
   listeners:
     - name: from_registry
       address:
-        pipe: {path: /run/relay/registry.sock, mode: 384}
+        pipe:
+          path: /run/relay/registry.sock
+          mode: 384
       filter_chains:
         - filters:
             - name: envoy.filters.network.tcp_proxy
@@ -12,7 +14,9 @@ static_resources:
                 cluster: registry
     - name: from_pages
       address:
-        pipe: {path: /run/relay/pages.sock, mode: 384}
+        pipe:
+          path: /run/relay/pages.sock
+          mode: 384
       filter_chains:
         - filters:
             - name: envoy.filters.network.tcp_proxy
@@ -22,7 +26,9 @@ static_resources:
                 cluster: pages
     - name: from_functions
       address:
-        pipe: {path: /run/relay/functions.sock, mode: 384}
+        pipe:
+          path: /run/relay/functions.sock
+          mode: 384
       filter_chains:
         - filters:
             - name: envoy.filters.network.tcp_proxy
@@ -40,7 +46,9 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: {address: 127.0.0.1, port_value: 8100}
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 8100
     - name: pages
       type: STATIC
       connect_timeout: 2s
@@ -50,7 +58,9 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: {address: 127.0.0.1, port_value: 8200}
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 8200
     - name: functions
       type: STATIC
       connect_timeout: 2s
@@ -60,4 +70,6 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: {address: 127.0.0.1, port_value: 8300}
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 8300

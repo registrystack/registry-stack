@@ -9,16 +9,26 @@ journeys:
         as: operator-editor
         method: POST
         path: /v1/records/operators
-        headers: {Idempotency-Key: create-operator}
-        body: {data: {operatorCode: OP-EXAMPLE, status: active, jurisdiction: zone-a}}
-        expect: {status: 201}
-        capture: {operator: {type: pointer, pointer: /data/recordId}}
+        headers:
+          Idempotency-Key: create-operator
+        body:
+          data:
+            operatorCode: OP-EXAMPLE
+            status: active
+            jurisdiction: zone-a
+        expect:
+          status: 201
+        capture:
+          operator:
+            type: pointer
+            pointer: /data/recordId
       - id: register
         product: breg
         as: registrar
         method: POST
         path: /v1/actions/register-facility
-        headers: {Idempotency-Key: register-facility}
+        headers:
+          Idempotency-Key: register-facility
         body:
           input:
             facilityCode: FAC-EXAMPLE
@@ -28,10 +38,15 @@ journeys:
             postalCode: "10200"
             operatorId: "{{operator}}"
             jurisdiction: zone-a
-        expect: {status: 200}
+        expect:
+          status: 200
         capture:
-          facility: {type: pointer, pointer: /results/facility/recordId}
-          assignment: {type: pointer, pointer: /results/assignment/recordId}
+          facility:
+            type: pointer
+            pointer: /results/facility/recordId
+          assignment:
+            type: pointer
+            pointer: /results/assignment/recordId
       - id: read-facility
         product: breg
         as: reader
@@ -39,16 +54,19 @@ journeys:
         path: "/v1/records/facilities/{{facility}}"
         expect:
           status: 200
-          json: {/data/domainData/facilityCode: FAC-EXAMPLE}
+          json:
+            /data/domainData/facilityCode: FAC-EXAMPLE
       - id: read-assignment
         product: breg
         as: reader
         method: GET
         path: "/v1/records/facility-assignments/{{assignment}}"
-        expect: {status: 200}
+        expect:
+          status: 200
       - id: conceal-foreign-facility
         product: breg
         as: foreign-reader
         method: GET
         path: "/v1/records/facilities/{{facility}}"
-        expect: {status: 404}
+        expect:
+          status: 404

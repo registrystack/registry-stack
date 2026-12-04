@@ -10,11 +10,16 @@ journeys:
         claims:
           principal: applicant
           scopes: ["licensing:apply"]
-          directClaims: {application_reference: application-001}
+          directClaims:
+            application_reference: application-001
         request:
           type: create
-          data: {reference: application-001, profession: Surveyor}
+          data:
+            reference: application-001
+            profession: Surveyor
         expect:
           outcome: success
           status: 201
-          fields: {reference: application-001, profession: Surveyor}
+          fields:
+            reference: application-001
+            profession: Surveyor

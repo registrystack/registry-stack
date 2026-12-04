@@ -239,7 +239,9 @@ actions:
         hooks:
         - id: asked-observer
           transitions: [asked]
-          handler: {type: url, destinationId: ask-observer}
+          handler:
+            type: url
+            destinationId: ask-observer
         review:
           type: required
           authority: casework

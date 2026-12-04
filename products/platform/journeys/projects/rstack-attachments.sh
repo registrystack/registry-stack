@@ -142,7 +142,8 @@ attach_compose_database() {
 		journey_harness_failure "explicit private Compose attachment did not start; see $JOURNEY_STEP_STDOUT"
 	local config
 	config=$(jq -er '.runtimeConfigs.breg' "$START_FILE") || journey_harness_failure "the attached run names no BReg config"
-	journey_step attach -- python3 "$JOURNEY_LIB_DIR/projects/check-private-postgres.py" "$config" "$address" ||
+	journey_step attach -- uv run --no-project --with PyYAML==6.0.2 python3 \
+		"$JOURNEY_LIB_DIR/projects/check-private-postgres.py" "$config" "$address" ||
 		journey_harness_failure "BReg did not pin the private Compose address for both database roles"
 	origin=$(run_url breg)
 	issue_token attach "$RUN" editor token || journey_harness_failure "cannot issue the attached BReg editor credential"

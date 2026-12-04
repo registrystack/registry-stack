@@ -23,8 +23,12 @@ audit:
   hashKeyRef: secret:env/MCP_AUDIT_KEY
   destination: stdout
 rateLimits:
-  perPrincipal: {requestsPerMinute: 30, burst: 10}
-  perClient: {requestsPerMinute: 600, burst: 100}
+  perPrincipal:
+    requestsPerMinute: 30
+    burst: 10
+  perClient:
+    requestsPerMinute: 600
+    burst: 100
 bindings:
   - name: facility-adapter
     tools: [list_facilities]

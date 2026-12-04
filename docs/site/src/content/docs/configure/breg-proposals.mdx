@@ -1133,11 +1133,15 @@ A create or patch effect then names the Proposal slot that fills it:
       type: fixed
       effects:
         - id: application
-          target: {fromInput: application}
+          target:
+            fromInput: application
           operation: patch
-          set: {status: {fromInput: status}}
+          set:
+            status:
+              fromInput: status
           attachments:
-            evidence: {fromAttachment: supporting-document}
+            evidence:
+              fromAttachment: supporting-document
 ```
 
 The key is the record slot. `fromAttachment` names the Proposal slot.

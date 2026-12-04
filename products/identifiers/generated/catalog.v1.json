@@ -6198,7 +6198,7 @@
       "description": "Registry Casework fixture JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
+        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
       },
       "artifact": {
         "path": "products/casework/generated/fixture/fixture.schema.json",
@@ -6216,7 +6216,7 @@
       "description": "Registry Casework holiday set JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
+        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
       },
       "artifact": {
         "path": "products/casework/generated/holiday-set/holiday-set.schema.json",
@@ -6234,7 +6234,7 @@
       "description": "Registry Casework project JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "3be573681da7e36874d1b7689fdcd89f78603c4700866708442b3efef825bc9e"
+        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",

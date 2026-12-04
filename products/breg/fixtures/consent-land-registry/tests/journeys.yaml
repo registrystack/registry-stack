@@ -24,7 +24,9 @@ journeys:
             legalBasis: Consent of the right holder.
             withdrawalMethod: Withdraw at any land registry office or through the self-service portal.
             publishedAt: "2026-01-01T00:00:00Z"
-        expect: {outcome: success, status: 201}
+        expect:
+          outcome: success
+          status: 201
         capture: notice
       - id: publish-lender-a-clause
         recordType: tenure-right-notice-clause
@@ -35,12 +37,15 @@ journeys:
         request:
           type: create
           data:
-            notice: {recordCapture: notice}
+            notice:
+              recordCapture: notice
             recipient: lender-a
             purpose: credit-assessment
             scope: lender-assessment
             description: Lender A reads your tenure right to assess a loan secured on it.
-        expect: {outcome: success, status: 201}
+        expect:
+          outcome: success
+          status: 201
         capture: lender-a-clause
       - id: publish-consortium-clause
         recordType: tenure-right-notice-clause
@@ -51,12 +56,15 @@ journeys:
         request:
           type: create
           data:
-            notice: {recordCapture: notice}
+            notice:
+              recordCapture: notice
             recipient: lending-consortium
             purpose: credit-assessment
             scope: lender-assessment
             description: Every lender in the lending consortium reads your tenure right to assess a loan secured on it.
-        expect: {outcome: success, status: 201}
+        expect:
+          outcome: success
+          status: 201
         capture: consortium-clause
       - id: register-parcel
         recordType: parcel
@@ -68,8 +76,13 @@ journeys:
           requesterClient: land-registry-console
         request:
           type: create
-          data: {parcelCode: PARCEL-0042, district: river-district, areaSquareMetres: 1200}
-        expect: {outcome: success, status: 201}
+          data:
+            parcelCode: PARCEL-0042
+            district: river-district
+            areaSquareMetres: 1200
+        expect:
+          outcome: success
+          status: 201
         capture: parcel
       - id: register-tenure-right
         recordType: tenure-right
@@ -82,11 +95,14 @@ journeys:
         request:
           type: create
           data:
-            parcel: {recordCapture: parcel}
+            parcel:
+              recordCapture: parcel
             holderName: Imani Mwangi
             tenureKind: customary
             encumbered: false
-        expect: {outcome: success, status: 201}
+        expect:
+          outcome: success
+          status: 201
         capture: tenure-right
       - id: link-holder
         recordType: tenure-right-consent-link
@@ -96,8 +112,14 @@ journeys:
           scopes: ["consent:tenure-right:link"]
         request:
           type: create
-          data: {subject: {recordCapture: tenure-right}, principal: imani-self, active: true}
-        expect: {outcome: success, status: 201}
+          data:
+            subject:
+              recordCapture: tenure-right
+            principal: imani-self
+            active: true
+        expect:
+          outcome: success
+          status: 201
         capture: holder-link
       - id: lender-a-cannot-read-before-consent
         recordType: tenure-right
@@ -108,8 +130,13 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-a-portal
-        request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: tenure-right
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: holder-gives-consent-to-lender-a
         action: give-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -122,16 +149,21 @@ journeys:
           type: invoke
           idempotencyKey: imani-give-lender-a
           input:
-            link: {recordCapture: holder-link}
-            subject: {recordCapture: tenure-right}
-            clause: {recordCapture: lender-a-clause}
+            link:
+              recordCapture: holder-link
+            subject:
+              recordCapture: tenure-right
+            clause:
+              recordCapture: lender-a-clause
             recipient: lender-a
             purpose: credit-assessment
             scope: lender-assessment
             decision: given
             channel: self-service
             effectiveAt: "2026-09-01T00:00:00Z"
-        expect: {outcome: success, status: 200}
+        expect:
+          outcome: success
+          status: 200
       - id: lender-a-reads-the-tenure-right
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -141,11 +173,16 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-a-portal
-        request: {type: get, recordCapture: tenure-right}
+        request:
+          type: get
+          recordCapture: tenure-right
         expect:
           outcome: success
           status: 200
-          fields: {holderName: Imani Mwangi, tenureKind: customary, encumbered: false}
+          fields:
+            holderName: Imani Mwangi
+            tenureKind: customary
+            encumbered: false
       - id: lender-b-cannot-read-lender-a-consent
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -155,8 +192,13 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-b-portal
-        request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: tenure-right
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: holder-gives-consent-to-the-consortium
         action: give-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -169,16 +211,21 @@ journeys:
           type: invoke
           idempotencyKey: imani-give-consortium
           input:
-            link: {recordCapture: holder-link}
-            subject: {recordCapture: tenure-right}
-            clause: {recordCapture: consortium-clause}
+            link:
+              recordCapture: holder-link
+            subject:
+              recordCapture: tenure-right
+            clause:
+              recordCapture: consortium-clause
             recipient: lending-consortium
             purpose: credit-assessment
             scope: lender-assessment
             decision: given
             channel: self-service
             effectiveAt: "2026-09-01T01:00:00Z"
-        expect: {outcome: success, status: 200}
+        expect:
+          outcome: success
+          status: 200
       - id: lender-b-reads-through-the-consortium
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -188,8 +235,14 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-b-portal
-        request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: success, status: 200, fields: {holderName: Imani Mwangi}}
+        request:
+          type: get
+          recordCapture: tenure-right
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            holderName: Imani Mwangi
       - id: holder-withdraws-lender-a-consent
         action: withdraw-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -202,16 +255,21 @@ journeys:
           type: invoke
           idempotencyKey: imani-withdraw-lender-a
           input:
-            link: {recordCapture: holder-link}
-            subject: {recordCapture: tenure-right}
-            clause: {recordCapture: lender-a-clause}
+            link:
+              recordCapture: holder-link
+            subject:
+              recordCapture: tenure-right
+            clause:
+              recordCapture: lender-a-clause
             recipient: lender-a
             purpose: credit-assessment
             scope: lender-assessment
             decision: withdrawn
             channel: self-service
             effectiveAt: "2026-09-01T02:00:00Z"
-        expect: {outcome: success, status: 200}
+        expect:
+          outcome: success
+          status: 200
       - id: lender-a-still-reads-through-the-consortium
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -221,8 +279,14 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-a-portal
-        request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: success, status: 200, fields: {holderName: Imani Mwangi}}
+        request:
+          type: get
+          recordCapture: tenure-right
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            holderName: Imani Mwangi
       - id: holder-withdraws-consortium-consent
         action: withdraw-tenure-right-consent
         accessProfile: tenure-right-consent-self
@@ -235,16 +299,21 @@ journeys:
           type: invoke
           idempotencyKey: imani-withdraw-consortium
           input:
-            link: {recordCapture: holder-link}
-            subject: {recordCapture: tenure-right}
-            clause: {recordCapture: consortium-clause}
+            link:
+              recordCapture: holder-link
+            subject:
+              recordCapture: tenure-right
+            clause:
+              recordCapture: consortium-clause
             recipient: lending-consortium
             purpose: credit-assessment
             scope: lender-assessment
             decision: withdrawn
             channel: self-service
             effectiveAt: "2026-09-01T03:00:00Z"
-        expect: {outcome: success, status: 200}
+        expect:
+          outcome: success
+          status: 200
       - id: lender-a-cannot-read-after-both-withdrawals
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -254,8 +323,13 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-a-portal
-        request: {type: get, recordCapture: tenure-right}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: tenure-right
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: lender-b-cannot-read-after-both-withdrawals
         recordType: tenure-right
         accessProfile: lender-assessment
@@ -265,21 +339,33 @@ journeys:
           purpose: credit-assessment
           actorKind: service
           requesterClient: lender-b-portal
-        request: {type: list}
-        expect: {outcome: success, status: 200, count: 0}
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 0
       - id: lender-a-feed-shows-its-own-and-consortium-decisions
         recordType: tenure-right-consent-decision
         accessProfile: tenure-right-consent-recipient
         claims:
           principal: synthetic-lender-a-feed
           scopes: ["consent:tenure-right:read"]
-        request: {type: list}
-        expect: {outcome: success, status: 200, count: 4}
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 4
       - id: lender-b-feed-shows-only-consortium-decisions
         recordType: tenure-right-consent-decision
         accessProfile: tenure-right-consent-recipient
         claims:
           principal: synthetic-lender-b-feed
           scopes: ["consent:tenure-right:read"]
-        request: {type: list}
-        expect: {outcome: success, status: 200, count: 2}
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 2

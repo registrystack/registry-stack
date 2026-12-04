@@ -22,7 +22,10 @@ manifestProjection:
     - id: asset-registration-actions-authority
       name: Asset Registration Authority
       iri: https://asset-registration-actions.example.gov/authority
-  publicServices: [{id: asset-registration-actions-service, title: Asset Registration Actions Catalog, competentAuthority: asset-registration-actions-authority}]
+  publicServices:
+    - id: asset-registration-actions-service
+      title: Asset Registration Actions Catalog
+      competentAuthority: asset-registration-actions-authority
   datasets:
     - id: asset-registration-actions
       title: Asset Registration Actions Registry
@@ -54,10 +57,14 @@ accessProfiles:
           targets:
             - recordType: asset
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
             - recordType: asset-inspection
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
           results: [asset]
   asset-auditor:
     principalClaim: registry_principal
@@ -70,13 +77,17 @@ accessProfiles:
           readableFields: [asset-code, label, asset-type, jurisdiction]
           filterableFields: [asset-code, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: asset-inspection
           operations: [get, list]
           readableFields: [asset, observed-at, result, jurisdiction]
           filterableFields: [asset, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
 vocabularies:
   asset-type:
     values: [equipment, vehicle, furniture]

@@ -1,9 +1,14 @@
 apiVersion: id.registrystack.org/formats/evidence/source/v1alpha1
 kind: EvidenceSource
-pack: {id: dhis2-tracker, version: '1'}
+pack:
+  id: dhis2-tracker
+  version: '1'
 route: tracked-entity-status
 connection: dhis2-tracker
 acquisitionPosture: record-transformed
 inputs:
   recordReference:
-    selector: {role: subject, profile: dhis2-tracked-entity-id-v1, field: record_reference}
+    selector:
+      role: subject
+      profile: dhis2-tracked-entity-id-v1
+      field: record_reference

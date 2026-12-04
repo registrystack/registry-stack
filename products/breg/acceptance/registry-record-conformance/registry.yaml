@@ -1,224 +1,151 @@
-{
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
-  "kind": "BRegProject",
-  "project": {
-    "id": "cross-product-conformance",
-    "canonicalBaseIri": "https://cross-product.example.test",
-    "version": "0.1.0",
-    "defaultLanguage": "en"
-  },
-  "package": {
-    "sourceRevision": "cross-product-conformance-0.1.0"
-  },
-  "manifestProjection": {
-    "accessProfile": "public-reader",
-    "classificationCeiling": "public",
-    "catalog": {
-      "baseUrl": "https://cross-product.example.invalid",
-      "title": "Cross-product Registry Record conformance catalog",
-      "description": "Synthetic public and protected datasets used for local conformance proof.",
-      "publisher": {
-        "id": "cross-product-conformance-authority",
-        "name": "Synthetic Conformance Authority",
-        "iri": "https://cross-product.example.invalid/authority"
-      },
-      "conformsTo": [
-        "https://www.w3.org/TR/vocab-dcat-3/"
-      ],
-      "standards": {
-        "dcat": "3.0",
-        "jsonSchema": "2020-12"
-      }
-    },
-    "datasets": [
-      {
-        "id": "public-units",
-        "title": "Public synthetic units",
-        "description": "Public semantic canary records.",
-        "owner": "Synthetic Conformance Authority",
-        "status": "active",
-        "version": "1"
-      },
-      {
-        "id": "protected-units",
-        "title": "Protected synthetic units",
-        "description": "Protected semantic canary records.",
-        "owner": "Synthetic Conformance Authority",
-        "status": "active",
-        "version": "1",
-        "accessProfile": "protected-reader"
-      }
-    ],
-    "dataServices": [
-      {
-        "id": "registry-record-api",
-        "title": "Synthetic Registry Record API",
-        "endpointUrl": "https://cross-product.example.invalid/v1",
-        "endpointDescription": "https://cross-product.example.invalid/openapi.json",
-        "conformsTo": "https://spec.openapis.org/oas/v3.1.0",
-        "servesDatasets": [
-          "public-units",
-          "protected-units"
-        ]
-      }
-    ],
-    "distributions": [
-      {
-        "id": "public-units-json",
-        "dataset": "public-units",
-        "accessService": "registry-record-api",
-        "accessUrl": "https://cross-product.example.invalid/v1/records/public-units",
-        "mediaType": "application/json"
-      },
-      {
-        "id": "protected-units-json",
-        "dataset": "protected-units",
-        "accessService": "registry-record-api",
-        "accessUrl": "https://cross-product.example.invalid/v1/records/protected-units",
-        "mediaType": "application/json"
-      }
-    ],
-    "authorities": [
-      {
-        "id": "cross-product-conformance-authority",
-        "name": "Synthetic Conformance Authority",
-        "iri": "https://cross-product.example.invalid/authority"
-      }
-    ],
-    "publicServices": [
-      {
-        "id": "cross-product-conformance-service",
-        "title": "Cross-product Registry Record conformance service",
-        "competentAuthority": "cross-product-conformance-authority"
-      }
-    ]
-  },
-  "accessProfiles": {
-    "public-reader": {
-      "default": true,
-      "principalClaim": "registry_principal",
-      "requiredScopes": [
-        "records:public:read"
-      ],
-      "requiredPurposes": [
-        "public-read"
-      ],
-      "permissions": {
-        "records": [
-          {
-            "rowBoundaries": "unrestricted",
-            "operations": [
-              "get",
-              "list"
-            ],
-            "readableFields": [
-              "label"
-            ],
-            "recordType": "public-unit"
-          }
-        ]
-      }
-    },
-    "protected-reader": {
-      "default": true,
-      "principalClaim": "registry_principal",
-      "requiredScopes": [
-        "records:protected:read"
-      ],
-      "requiredPurposes": [
-        "bounded-read"
-      ],
-      "permissions": {
-        "records": [
-          {
-            "rowBoundaries": "unrestricted",
-            "operations": [
-              "get",
-              "list"
-            ],
-            "readableFields": [
-              "label"
-            ],
-            "recordType": "protected-unit"
-          }
-        ]
-      }
-    },
-    "fixture-writer": {
-      "default": true,
-      "principalClaim": "registry_principal",
-      "requiredScopes": [
-        "records:fixture:write"
-      ],
-      "requiredPurposes": [
-        "fixture-setup"
-      ],
-      "permissions": {
-        "records": [
-          {
-            "rowBoundaries": "unrestricted",
-            "operations": [
-              "create"
-            ],
-            "readableFields": [
-              "label"
-            ],
-            "writableFields": [
-              "label"
-            ],
-            "recordType": "public-unit"
-          },
-          {
-            "rowBoundaries": "unrestricted",
-            "operations": [
-              "create"
-            ],
-            "readableFields": [
-              "label"
-            ],
-            "writableFields": [
-              "label"
-            ],
-            "recordType": "protected-unit"
-          }
-        ]
-      }
-    }
-  },
-  "recordTypes": {
-    "public-unit": {
-      "primaryDataset": "public-units",
-      "route": "public-units",
-      "mutationMode": "mutable",
-      "classification": "public",
-      "fields": [
-        {
-          "id": "label",
-          "type": "string",
-          "required": true,
-          "maximumLength": 160,
-          "classification": "public"
-        }
-      ]
-    },
-    "protected-unit": {
-      "primaryDataset": "protected-units",
-      "route": "protected-units",
-      "mutationMode": "mutable",
-      "classification": "internal",
-      "fields": [
-        {
-          "id": "label",
-          "type": "string",
-          "required": true,
-          "maximumLength": 160,
-          "classification": "internal"
-        }
-      ]
-    }
-  },
-  "datasets": {
-    "public-units": {},
-    "protected-units": {}
-  }
-}
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: cross-product-conformance
+  canonicalBaseIri: https://cross-product.example.test
+  version: 0.1.0
+  defaultLanguage: en
+package:
+  sourceRevision: cross-product-conformance-0.1.0
+manifestProjection:
+  accessProfile: public-reader
+  classificationCeiling: public
+  catalog:
+    baseUrl: https://cross-product.example.invalid
+    title: Cross-product Registry Record conformance catalog
+    description: Synthetic public and protected datasets used for local conformance proof.
+    publisher:
+      id: cross-product-conformance-authority
+      name: Synthetic Conformance Authority
+      iri: https://cross-product.example.invalid/authority
+    conformsTo:
+      - https://www.w3.org/TR/vocab-dcat-3/
+    standards:
+      dcat: "3.0"
+      jsonSchema: 2020-12
+  datasets:
+    - id: public-units
+      title: Public synthetic units
+      description: Public semantic canary records.
+      owner: Synthetic Conformance Authority
+      status: active
+      version: "1"
+    - id: protected-units
+      title: Protected synthetic units
+      description: Protected semantic canary records.
+      owner: Synthetic Conformance Authority
+      status: active
+      version: "1"
+      accessProfile: protected-reader
+  dataServices:
+    - id: registry-record-api
+      title: Synthetic Registry Record API
+      endpointUrl: https://cross-product.example.invalid/v1
+      endpointDescription: https://cross-product.example.invalid/openapi.json
+      conformsTo: https://spec.openapis.org/oas/v3.1.0
+      servesDatasets:
+        - public-units
+        - protected-units
+  distributions:
+    - id: public-units-json
+      dataset: public-units
+      accessService: registry-record-api
+      accessUrl: https://cross-product.example.invalid/v1/records/public-units
+      mediaType: application/json
+    - id: protected-units-json
+      dataset: protected-units
+      accessService: registry-record-api
+      accessUrl: https://cross-product.example.invalid/v1/records/protected-units
+      mediaType: application/json
+  authorities:
+    - id: cross-product-conformance-authority
+      name: Synthetic Conformance Authority
+      iri: https://cross-product.example.invalid/authority
+  publicServices:
+    - id: cross-product-conformance-service
+      title: Cross-product Registry Record conformance service
+      competentAuthority: cross-product-conformance-authority
+accessProfiles:
+  public-reader:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes:
+      - records:public:read
+    requiredPurposes:
+      - public-read
+    permissions:
+      records:
+        - rowBoundaries: unrestricted
+          operations:
+            - get
+            - list
+          readableFields:
+            - label
+          recordType: public-unit
+  protected-reader:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes:
+      - records:protected:read
+    requiredPurposes:
+      - bounded-read
+    permissions:
+      records:
+        - rowBoundaries: unrestricted
+          operations:
+            - get
+            - list
+          readableFields:
+            - label
+          recordType: protected-unit
+  fixture-writer:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes:
+      - records:fixture:write
+    requiredPurposes:
+      - fixture-setup
+    permissions:
+      records:
+        - rowBoundaries: unrestricted
+          operations:
+            - create
+          readableFields:
+            - label
+          writableFields:
+            - label
+          recordType: public-unit
+        - rowBoundaries: unrestricted
+          operations:
+            - create
+          readableFields:
+            - label
+          writableFields:
+            - label
+          recordType: protected-unit
+recordTypes:
+  public-unit:
+    primaryDataset: public-units
+    route: public-units
+    mutationMode: mutable
+    classification: public
+    fields:
+      - id: label
+        type: string
+        required: true
+        maximumLength: 160
+        classification: public
+  protected-unit:
+    primaryDataset: protected-units
+    route: protected-units
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - id: label
+        type: string
+        required: true
+        maximumLength: 160
+        classification: internal
+datasets:
+  public-units: {}
+  protected-units: {}

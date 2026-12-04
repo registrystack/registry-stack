@@ -58,23 +58,27 @@ signIn:
   issuer: https://issuer.example
   clientId: citizen-review-page
   clientKeyRef: secret:file/client-key.jwk       # private JWK for private_key_jwt
-  scopes: [address-correction:self]             # 1 to 16, never openid
+  scopes: [address-correction:self]              # 1 to 16, never openid
 registry:
   baseUrl: https://registry.example
   resource: https://registry.example/citizen-address-correction
-  action: correct-address             # the proposal-mode Action
+  action: correct-address                        # the proposal-mode Action
   targetInput: address                           # the reference to the changed record
   accessProfile: citizen-review
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file                              # the default, or stdout
-  path: /var/lib/breg-review/audit.jsonl          # required for file
+  path: /var/lib/breg-review/audit.jsonl         # required for file
   rotateBytes: 104857600                         # optional
   retentionDays: 90                              # optional
-rateLimits:                                       # optional
-  perCitizen: { requestsPerMinute: 120, burst: 30 }      # each signed-in person
-  globalSignIn: { requestsPerMinute: 600, burst: 120 }   # everyone, sign-in routes only
-session:                                          # optional
+rateLimits:                                      # optional
+  perCitizen:
+    requestsPerMinute: 120
+    burst: 30                                    # each signed-in person
+  globalSignIn:
+    requestsPerMinute: 600
+    burst: 120                                   # everyone, sign-in routes only
+session:                                         # optional
   maximumSessions: 10000
   maximumPendingSignIns: 10000
   maximumLifetimeSeconds: 3600

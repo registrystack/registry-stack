@@ -140,11 +140,14 @@ fn sealed_sources_refuse_mixed_statistical_spellings_at_the_conflicting_member()
 }
 
 fn membership_source() -> Value {
-    serde_json::from_slice(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../products/breg/fixtures/organization-membership-access/registry.yaml"
-    )))
-    .expect("the maintained membership fixture parses")
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        )))
+        .expect("the maintained membership fixture uses the supported YAML subset")
+        .expect("the maintained membership fixture is nonempty")
+        .to_json_value()
 }
 
 fn historical_member_grant(source: &mut Value) {

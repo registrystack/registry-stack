@@ -4,14 +4,17 @@ use registry_adapter_engine::{
     artifacts::PackArtifactBytes,
     evidence::{compile_evidence_pack_with_protocols, EvidenceLimits},
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{fs, path::PathBuf};
 
 fn protocol_fixture(id: &str, config: &[u8]) -> (AdapterPack, PackArtifactBytes) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/evidence/examples/standalone/adapter-packs/synthetic-register");
-    let mut value: Value =
-        serde_json::from_slice(&fs::read(root.join("pack.yaml")).unwrap()).unwrap();
+    let mut value = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&fs::read(root.join("pack.yaml")).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     value.as_object_mut().unwrap().remove("apiVersion");
     value.as_object_mut().unwrap().remove("kind");
     value["endpoints"][0]["hostProtocol"] = json!({

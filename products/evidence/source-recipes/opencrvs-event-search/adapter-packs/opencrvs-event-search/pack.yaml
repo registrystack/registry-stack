@@ -6,12 +6,15 @@ testedVersions: []
 endpoints:
 - id: events
   component: http
-  authentication: {type: oauth2-client-credentials}
+  authentication:
+    type: oauth2-client-credentials
   attemptTimeoutMilliseconds: 3000
   maximumResponseBytes: 262144
   requestHeaders: [accept]
   responseHeaders: []
-  operations: [{id: registered-event-lookup, safeUpstream: true}]
+  operations:
+    - id: registered-event-lookup
+      safeUpstream: true
   testedVersions: []
 sourceRoutes:
 - id: registered-parent
@@ -26,10 +29,12 @@ sourceRoutes:
   steps:
   - setProperty:
       name: requestedTrackingId
-      value: {jsonpath: '$.trackingId'}
+      value:
+        jsonpath: '$.trackingId'
   - setHeader:
       name: Accept
-      value: {constant: application/json}
+      value:
+        constant: application/json
   - to:
       uri: http:events
       parameters:
@@ -37,14 +42,20 @@ sourceRoutes:
         path: /events/search
         operation: registered-event-lookup
         body:
-          rhai: {file: scripts/source-recipe.rhai, entrypoint: prepare_query}
+          rhai:
+            file: scripts/source-recipe.rhai
+            entrypoint: prepare_query
   - setBody:
-      rhai: {file: scripts/source-recipe.rhai, entrypoint: project_response}
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: project_response
   - validateSchema:
       path: schemas/provider-response.json
       digest: sha256:3bdbcfdc4dc3ced6677a096600723496e16fb5612bd14e1cc0f050337c967c91
   - setBody:
-      rhai: {file: scripts/source-recipe.rhai, entrypoint: lookup}
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: lookup
 scripts:
 - path: scripts/source-recipe.rhai
   digest: sha256:6e7fec1678bd08b17b03fad8aa7bff9369db4b20570fb6f710f33e7015ff9eb3

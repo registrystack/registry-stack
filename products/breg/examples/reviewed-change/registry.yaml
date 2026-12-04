@@ -6,31 +6,52 @@ project:
   canonicalBaseIri: https://directory.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display: {label: Reviewed directory, description: A contact directory with reviewed name corrections.}
+  display:
+    label: Reviewed directory
+    description: A contact directory with reviewed name corrections.
 
 datasets:
   directory:
-    display: {label: Directory, description: Institutional contact records.}
+    display:
+      label: Directory
+      description: Institutional contact records.
 
 reviewAuthorities:
   local-review:
     protocol: id.registrystack.org/protocols/review/v1
-    display: {label: Directory review, description: External review authority bound by deployment configuration.}
+    display:
+      label: Directory review
+      description: External review authority bound by deployment configuration.
 
 recordTypes:
   contact:
     route: contacts
     primaryDataset: directory
     mutationMode: mutable
-    mutationPolicy: {patch: proposal-required}
-    display: {label: Contact, description: A contact whose name changes require review.}
+    mutationPolicy:
+      patch: proposal-required
+    display:
+      label: Contact
+      description: A contact whose name changes require review.
     fields:
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 
 actions:
   correct-name:
-    display: {label: Correct contact name, description: Freeze one correction for independent review and automatic application.}
+    display:
+      label: Correct contact name
+      description: Freeze one correction for independent review and automatic application.
     execution:
       mode: proposal
       proposal:
@@ -40,29 +61,53 @@ actions:
           source: reviewed-directory
           # Optional exact-pin variant, with synthetic test values. Usually select by ID only.
           # To require an exact policy, replace these values with its compiled PolicyBinding.
-          policy: {id: directory-name-review, version: '1', digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}
+          policy:
+            id: directory-name-review
+            version: '1'
+            digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
         reviewContext:
           id: directory-name-context
           fields:
-            contactId: {type: input, input: contact}
-            currentName: {type: record, input: contact, field: name}
-            proposedName: {type: input, input: name}
+            contactId:
+              type: input
+              input: contact
+            currentName:
+              type: record
+              input: contact
+              field: name
+            proposedName:
+              type: input
+              input: name
         # Omitted application uses the automatic built-in executor after fresh approval.
-        retention: {mode: retain}
+        retention:
+          mode: retain
     inputs:
-      - {id: contact, apiName: contactId, type: reference, target: contact, required: true, classification: internal}
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - id: contact
+        apiName: contactId
+        type: reference
+        target: contact
+        required: true
+        classification: internal
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
     commitGuards:
       targets:
-        - {input: contact, revision: unchanged}
+        - input: contact
+          revision: unchanged
     plan:
       type: fixed
       effects:
         - id: contact-name
-          target: {fromInput: contact}
+          target:
+            fromInput: contact
           operation: patch
           set:
-            name: {fromInput: name}
+            name:
+              fromInput: name
 
 accessProfiles:
   directory-editor:
@@ -77,14 +122,18 @@ accessProfiles:
           readableFields: [name, jurisdiction]
           writableFields: [name, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       actions:
         - action: correct-name
           operations: [start]
           targets:
             - recordType: contact
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
       proposals:
         - action: correct-name
           operations: [get, list, submit, cancel]
@@ -93,7 +142,9 @@ accessProfiles:
           targets:
             - recordType: contact
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
   directory-reviewer:
     principalClaim: registry_principal
     requiredScopes: ["registry:directory:review"]
@@ -104,7 +155,9 @@ accessProfiles:
           operations: [get]
           readableFields: [name]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       proposals:
         - action: correct-name
           operations: [get-review-context]
@@ -112,4 +165,6 @@ accessProfiles:
           targets:
             - recordType: contact
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals

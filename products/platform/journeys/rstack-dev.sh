@@ -680,10 +680,9 @@ walk_product() {
 	elif [[ "$product" == discovery ]]; then
 		printf '%s\n' "Discovery's public index has no issuer."
 	else
-		jq -e '(.authentication.oidc // .deployment.authentication // .oidc).issuers
+		journey_runtime_json "$runtime_file" | jq -e '(.authentication.oidc // .deployment.authentication // .oidc).issuers
 				| select(type == "object" and length > 0)
-				| map_values({issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type})' \
-			"$runtime_file" >"$work/issuer.json" ||
+				| map_values({issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type})' >"$work/issuer.json" ||
 			journey_harness_failure "cannot read the issuer of $product from $runtime_file"
 	fi
 	journey_pass issuer
@@ -773,9 +772,9 @@ walk_product() {
 		fi
 		local audit='' first_start_file=$START_FILE
 		case "$product" in
-		breg) audit=$(jq -er '.audit.path' "$runtime_file") ;;
+		breg) audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path') ;;
 		scheduling)
-			audit=$(jq -er '.audit.path' "$runtime_file")
+			audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path')
 			audit=${audit%.jsonl}.schedulingctl.jsonl
 			;;
 		esac

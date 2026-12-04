@@ -14,8 +14,10 @@
     subjects:
     - role: child
       selectors: [opencrvs-tracking-id-v1]
-    acquisition: {source: opencrvs-event-search}
-    derive: {derivation: derive-registered-parent}
+    acquisition:
+      source: opencrvs-event-search
+    derive:
+      derivation: derive-registered-parent
     outputs:
       registered-parent-present:
         concept: urn:example:concept:opencrvs-recipe-registered-parent:v1

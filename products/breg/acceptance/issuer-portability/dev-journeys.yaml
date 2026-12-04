@@ -12,4 +12,5 @@ journeys:
         expect:
           status: 200
           checks:
-            - {pointer: /items, length: 0}
+            - pointer: /items
+              length: 0

@@ -122,8 +122,8 @@ fn a_real_write_only_breg_govstack_project_checks_with_the_fixed_target() {
             "id: contacts-writable-read\n    operation: writable-read",
         )
         .replace(
-            "contacts-retrieve: {script:",
-            "contacts-writable-read: {script:",
+            "  contacts-retrieve:\n    script:",
+            "  contacts-writable-read:\n    script:",
         )
         .replace("operations: [retrieve]", "operations: [writable-read]");
     std::fs::write(&project, text).unwrap();

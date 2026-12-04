@@ -33,7 +33,7 @@ use super::{
     database::{Database, DatabaseUrls},
     docker::Docker,
     explain::{breg_facts, BregFacts, InvalidBregProject},
-    guard,
+    generated_yaml, guard,
     issuer::Issuer,
     operational,
     plan::{self, ApplicationPlan, Plan, Product},
@@ -1551,7 +1551,7 @@ impl<'a> ProductRunner<'a> {
             self.additional_config(product, project, bind, &package, database_urls.as_ref())?;
         self.bind_signed_hooks(product, project, &mut configuration)?;
         let path = self.root.join(format!("{name}-runtime.yaml"));
-        write_private(&path, &serde_json::to_vec(&configuration)?)?;
+        write_private(&path, &generated_yaml(&configuration)?)?;
 
         if matches!(
             product,
@@ -1974,7 +1974,7 @@ impl<'a> ProductRunner<'a> {
             bindings.configure(product, &mut config);
         }
         let path = self.root.join(format!("{name}-runtime.yaml"));
-        write_private(&path, &serde_json::to_vec(&config)?)?;
+        write_private(&path, &generated_yaml(&config)?)?;
         Ok(path)
     }
 
@@ -3398,7 +3398,7 @@ fn check_casework_binding(
             json!(super::bindings::issuer_for_check(plan));
         super::bindings::render_for_check(plan, Product::Casework, &mut config);
         let path = root.join("casework-runtime.yaml");
-        write_private(&path, &serde_json::to_vec(&config)?)?;
+        write_private(&path, &generated_yaml(&config)?)?;
         tool_report(
             tool,
             "caseworkctl",
@@ -5608,7 +5608,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let casework: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let casework =
+                crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap();
             let breg_issuer = &breg["authentication"]["oidc"]["issuers"]["main"];
             assert_eq!(breg_issuer["issuer"], expected);
             assert_eq!(
@@ -5716,7 +5717,7 @@ mod tests {
         let path = runner
             .config(Product::Casework, "casework", "127.0.0.1:0", &package, urls)
             .unwrap();
-        let written: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let written = crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap();
 
         let rendered = casework_config(
             &runner.input.plan,
@@ -7100,7 +7101,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
                 database,
             )
             .unwrap();
-        let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+        let config = crate::read_generated_yaml(&config, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap();
         let metrics: std::net::SocketAddr = config["metricsListener"]["bind"]
             .as_str()
             .unwrap()
@@ -7126,8 +7127,11 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
                 urls,
             )
             .unwrap();
-        let text = fs::read_to_string(path).unwrap();
-        (serde_json::from_str(&text).unwrap(), text)
+        let text = fs::read_to_string(&path).unwrap();
+        (
+            crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap(),
+            text,
+        )
     }
 
     #[test]

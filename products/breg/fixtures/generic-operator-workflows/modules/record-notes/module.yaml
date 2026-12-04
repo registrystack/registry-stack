@@ -16,4 +16,7 @@ extendRecordTypes:
   # before a caller can see or set it.
   record:
     fields:
-      - {id: internal-note, type: string, maximumLength: 500, classification: internal}
+      - id: internal-note
+        type: string
+        maximumLength: 500
+        classification: internal

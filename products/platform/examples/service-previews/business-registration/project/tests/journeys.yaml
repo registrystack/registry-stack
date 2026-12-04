@@ -13,15 +13,19 @@ journeys:
           scopes: [registry:business:register]
           actorKind: human
           requesterClient: business-registrar
-          directClaims: {registry_office: central}
+          directClaims:
+            registry_office: central
         request:
           type: invoke
           idempotencyKey: register-native-test-business-2026-001
           input:
             legalName: Native Journey Trading Cooperative
             registrationNumber: BR-NATIVE-2026-001
-        expect: {outcome: success, status: 200}
-        captureResults: {business: registered-business}
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          business: registered-business
       - id: registrar-reads-business
         actor: registrar
         recordType: business
@@ -31,8 +35,11 @@ journeys:
           scopes: [registry:business:register]
           actorKind: human
           requesterClient: business-registrar
-          directClaims: {registry_office: central}
-        request: {type: get, recordCapture: registered-business}
+          directClaims:
+            registry_office: central
+        request:
+          type: get
+          recordCapture: registered-business
         expect:
           outcome: success
           status: 200

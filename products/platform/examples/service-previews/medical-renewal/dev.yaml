@@ -9,13 +9,15 @@ people:
     client: licence-holder
     roles: [holder]
     claims:
-      breg: {holder_ref: synthetic-doctor-holder}
+      breg:
+        holder_ref: synthetic-doctor-holder
   officer:
     subject: 00000000-0000-4000-8000-000000000102
     client: licence-officer
     roles: [officer]
     claims:
-      breg: {jurisdiction: north}
+      breg:
+        jurisdiction: north
 journeyFile: dev-journeys.yaml
 preview:
   actor: holder

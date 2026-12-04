@@ -58,7 +58,7 @@ profile:
 pack:
   id: opencrvs-events
   version: "1"
-  digest: sha256:e91fac3be8fad6d1251e2a595fbf1e6d6bd8e8a1569f57d96cbc1d15f3ceb521
+  digest: sha256:ffa2fce3d2ed2ae83721f3d8dd340af111efe0c9052c58e7dbbd97be488931e3
 recordTypes:
   - name: birth
     fields:

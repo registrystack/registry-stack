@@ -17,12 +17,18 @@ fn submitted_context_refuses_unknown_members_in_json_and_located_yaml() {
     )
     .is_err());
 
-    let changed = STANDALONE.replacen(
-        "context: {mode: submitted}",
-        "context: {mode: submitted, conformanceUnknown: 42}",
-        1,
-    );
-    assert_ne!(changed, STANDALONE);
+    let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(STANDALONE.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let context = authored["reviewPolicies"]["decision"]["context"]
+        .as_object_mut()
+        .expect("the standalone decision has a context mapping");
+    assert!(context
+        .insert("conformanceUnknown".into(), json!(42))
+        .is_none());
+    let changed = serde_norway::to_string(&authored).unwrap();
     let report = CaseworkProject::read("casework.yaml", changed.as_bytes()).unwrap_err();
     let finding = report
         .diagnostics()

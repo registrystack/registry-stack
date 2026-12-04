@@ -6,4 +6,5 @@ roles:
   registrar:
     actorKind: human
     claims: [registry_office]
-    accessProfiles: {breg: [business-registrar]}
+    accessProfiles:
+      breg: [business-registrar]

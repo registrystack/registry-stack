@@ -986,10 +986,11 @@ fn sqlite_extract_build_copies_the_statement_without_http_only_artifacts() {
         .join(&pack_prefix)
         .join("schemas/response.json")
         .is_file());
-    let pack: Value = serde_json::from_slice(
-        &fs::read(fixture.output.join(&pack_prefix).join("pack.yaml")).unwrap(),
-    )
-    .expect("captured SQLite Adapter pack");
+    let pack = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&fs::read(fixture.output.join(&pack_prefix).join("pack.yaml")).unwrap())
+        .unwrap()
+        .expect("captured SQLite Adapter pack")
+        .to_json_value();
     assert_eq!(pack["endpoints"][0]["component"], "sqlite-extract");
     assert!(pack["endpoints"]
         .as_array()

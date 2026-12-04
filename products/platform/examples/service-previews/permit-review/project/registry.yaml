@@ -31,40 +31,91 @@ recordTypes:
       titleField: activity
       description: One application for a permit.
     fields:
-      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: office, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: application-status, required: true, classification: internal}
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: office
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: application-status
+        required: true
+        classification: internal
 
 actions:
   submit-application:
     display:
       label: Submit application
       description: Create a submitted permit application from bounded applicant input.
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: application
-          target: {recordType: permit-application}
+          target:
+            recordType: permit-application
           operation: create
           set:
-            activity: {fromInput: activity}
-            site: {fromInput: site}
-            office: {value: central}
-            status: {value: submitted}
+            activity:
+              fromInput: activity
+            site:
+              fromInput: site
+            office:
+              value: central
+            status:
+              value: submitted
   approve-application:
     display:
       label: Approve application
       description: Record an approved review decision on one submitted application.
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: application, apiName: applicationId, type: reference, target: permit-application, required: true, classification: internal}
-      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - id: application
+        apiName: applicationId
+        type: reference
+        target: permit-application
+        required: true
+        classification: internal
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
     # The caller names the content it read and had reviewed. The write
     # applies only while the stored application still holds exactly that
     # content and has not been decided. This binds the decision to the review
@@ -73,26 +124,53 @@ actions:
     # field, and add no Action that edits activity or site.
     commitGuards:
       targets:
-        - {input: application, field: status, equals: submitted, reason: not-submitted}
-        - {input: application, field: activity, equalsFromInput: activity, reason: content-changed}
-        - {input: application, field: site, equalsFromInput: site, reason: content-changed}
+        - input: application
+          field: status
+          equals: submitted
+          reason: not-submitted
+        - input: application
+          field: activity
+          equalsFromInput: activity
+          reason: content-changed
+        - input: application
+          field: site
+          equalsFromInput: site
+          reason: content-changed
     plan:
       type: fixed
       effects:
         - id: decided-application
-          target: {fromInput: application}
+          target:
+            fromInput: application
           operation: patch
           set:
-            status: {value: approved}
+            status:
+              value: approved
   refuse-application:
     display:
       label: Refuse application
       description: Record a refused review decision on one submitted application.
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: application, apiName: applicationId, type: reference, target: permit-application, required: true, classification: internal}
-      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - id: application
+        apiName: applicationId
+        type: reference
+        target: permit-application
+        required: true
+        classification: internal
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
     # The caller names the content it read and had reviewed. The write
     # applies only while the stored application still holds exactly that
     # content and has not been decided. This binds the decision to the review
@@ -101,17 +179,28 @@ actions:
     # field, and add no Action that edits activity or site.
     commitGuards:
       targets:
-        - {input: application, field: status, equals: submitted, reason: not-submitted}
-        - {input: application, field: activity, equalsFromInput: activity, reason: content-changed}
-        - {input: application, field: site, equalsFromInput: site, reason: content-changed}
+        - input: application
+          field: status
+          equals: submitted
+          reason: not-submitted
+        - input: application
+          field: activity
+          equalsFromInput: activity
+          reason: content-changed
+        - input: application
+          field: site
+          equalsFromInput: site
+          reason: content-changed
     plan:
       type: fixed
       effects:
         - id: decided-application
-          target: {fromInput: application}
+          target:
+            fromInput: application
           operation: patch
           set:
-            status: {value: refused}
+            status:
+              value: refused
 
 accessProfiles:
   permit-applicant:
@@ -129,7 +218,9 @@ accessProfiles:
           targets:
             - recordType: permit-application
               rowBoundaries:
-                - {field: office, claim: registry_office, operator: equals}
+                - field: office
+                  claim: registry_office
+                  operator: equals
           results: [application]
   permit-reader:
     actorKind: human
@@ -145,7 +236,9 @@ accessProfiles:
           operations: [get, list]
           readableFields: [activity, site, office, status]
           rowBoundaries:
-            - {field: office, claim: registry_office, operator: equals}
+            - field: office
+              claim: registry_office
+              operator: equals
   permit-coordinator:
     actorKind: service
     requesterClients: [permit-coordinator]
@@ -160,21 +253,27 @@ accessProfiles:
           operations: [get]
           readableFields: [activity, site, office, status]
           rowBoundaries:
-            - {field: office, claim: registry_office, operator: equals}
+            - field: office
+              claim: registry_office
+              operator: equals
       actions:
         - action: approve-application
           operations: [invoke]
           targets:
             - recordType: permit-application
               rowBoundaries:
-                - {field: office, claim: registry_office, operator: equals}
+                - field: office
+                  claim: registry_office
+                  operator: equals
           results: [decided-application]
         - action: refuse-application
           operations: [invoke]
           targets:
             - recordType: permit-application
               rowBoundaries:
-                - {field: office, claim: registry_office, operator: equals}
+                - field: office
+                  claim: registry_office
+                  operator: equals
           results: [decided-application]
 
 vocabularies:

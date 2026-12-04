@@ -64,10 +64,13 @@ routeTemplates:
             httpMethod: GET
             path: /v1/records/{{route}}/{{id}}
             pathParameters:
-              route: {constant: "{{record-route}}"}
-              id: {exchangeProperty: bregRecordId}
+              route:
+                constant: "{{record-route}}"
+              id:
+                exchangeProperty: bregRecordId
             query:
-              accessProfile: {constant: "{{access-profile}}"}
+              accessProfile:
+                constant: "{{access-profile}}"
             operation: record-read
       - setBody:
           rhai:
@@ -135,10 +138,13 @@ routeTemplates:
                   httpMethod: POST
                   path: /v1/records/{{route}}:batch
                   pathParameters:
-                    route: {constant: "{{record-route}}"}
+                    route:
+                      constant: "{{record-route}}"
                   query:
-                    accessProfile: {constant: "{{access-profile}}"}
-                  body: {jsonpath: "$"}
+                    accessProfile:
+                      constant: "{{access-profile}}"
+                  body:
+                    jsonpath: "$"
                   operation: record-batch
             - setBody:
                 rhai:
@@ -206,10 +212,13 @@ routeTemplates:
                   httpMethod: POST
                   path: /v1/records/{{route}}:batch
                   pathParameters:
-                    route: {constant: "{{record-route}}"}
+                    route:
+                      constant: "{{record-route}}"
                   query:
-                    accessProfile: {constant: "{{access-profile}}"}
-                  body: {jsonpath: "$"}
+                    accessProfile:
+                      constant: "{{access-profile}}"
+                  body:
+                    jsonpath: "$"
                   operation: record-batch
             - setBody:
                 rhai:

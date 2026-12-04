@@ -30,9 +30,10 @@ const ASSET_MODULE: &str = include_str!(
     "../../../products/breg/fixtures/asset-registration-actions-compact/modules/asset-registration-actions-core/module.yaml"
 );
 
-const WITHDRAW_DECISION: &str = "{id: decision, type: vocabulary-code, vocabulary: consent-decision, values: [withdrawn], required: true, classification: internal}";
-const INSPECTION_RESULT_INPUT: &str = "{id: inspection-result, apiName: initialResult, type: vocabulary-code, vocabulary: inspection-result, required: true, classification: internal}";
-const IMPORT_SOURCE_REFERENCE: &str = "{id: source-reference, type: string, maximumLength: 255, required: true, classification: internal}";
+const WITHDRAW_DECISION: &str = "    - id: decision\n      type: vocabulary-code\n      vocabulary: consent-decision\n      values: [withdrawn]\n      required: true\n      classification: internal";
+const INSPECTION_RESULT_INPUT: &str = "      - id: inspection-result\n        apiName: initialResult\n        type: vocabulary-code\n        vocabulary: inspection-result\n        required: true\n        classification: internal";
+const SOURCE_REFERENCE: &str = "    - id: source-reference\n      type: string\n      maximumLength: 255\n      classification: internal";
+const IMPORT_SOURCE_REFERENCE: &str = "    - id: source-reference\n      type: string\n      maximumLength: 255\n      required: true\n      classification: internal";
 
 /// Compile an edited fixture, relocking its modules as `bregctl project lock`
 /// would after the edit.
@@ -206,13 +207,16 @@ fn an_action_status_widened_to_an_existing_code_is_a_reviewed_action_change() {
     let narrow = replace_once(
         ASSET_MODULE,
         INSPECTION_RESULT_INPUT,
-        &INSPECTION_RESULT_INPUT.replace("required: true", "values: [passed], required: true"),
+        &INSPECTION_RESULT_INPUT
+            .replace("required: true", "values: [passed]\n        required: true"),
     );
     let wide = replace_once(
         ASSET_MODULE,
         INSPECTION_RESULT_INPUT,
-        &INSPECTION_RESULT_INPUT
-            .replace("required: true", "values: [passed, failed], required: true"),
+        &INSPECTION_RESULT_INPUT.replace(
+            "required: true",
+            "values: [passed, failed]\n        required: true",
+        ),
     );
     let before = compile(ASSET_PROJECT, &[&narrow]);
     let after = compile(ASSET_PROJECT, &[&wide]);
@@ -252,8 +256,6 @@ fn an_unrelated_vocabulary_leaves_every_action_semantically_unchanged() {
 
 #[test]
 fn an_unrelated_target_text_limit_is_additive_while_a_related_action_input_needs_review() {
-    const SOURCE_REFERENCE: &str =
-        "{id: source-reference, type: string, maximumLength: 255, classification: internal}";
     let with_limit = |max_length: u32| {
         replace_once(
             CONSENT_MODULE,
@@ -323,8 +325,6 @@ fn an_unrelated_target_text_limit_is_additive_while_a_related_action_input_needs
 
 #[test]
 fn an_unrelated_target_string_minimum_is_additive_while_a_related_input_needs_review() {
-    const SOURCE_REFERENCE: &str =
-        "{id: source-reference, type: string, maximumLength: 255, classification: internal}";
     let with_minimum = |min_length: u32| {
         replace_once(
             CONSENT_MODULE,
@@ -369,13 +369,18 @@ fn an_unrelated_target_string_minimum_is_additive_while_a_related_input_needs_re
     let related_before = replace_once(
         CONSENT_MODULE,
         SOURCE_REFERENCE,
-        &SOURCE_REFERENCE.replace("maximumLength: 255", "minimumLength: 8, maximumLength: 255"),
+        &SOURCE_REFERENCE.replace(
+            "maximumLength: 255",
+            "minimumLength: 8\n      maximumLength: 255",
+        ),
     );
     let related_before = replace_once(
         &related_before,
         IMPORT_SOURCE_REFERENCE,
-        &IMPORT_SOURCE_REFERENCE
-            .replace("maximumLength: 255", "minimumLength: 8, maximumLength: 255"),
+        &IMPORT_SOURCE_REFERENCE.replace(
+            "maximumLength: 255",
+            "minimumLength: 8\n      maximumLength: 255",
+        ),
     );
     let related_after = related_before.replace("minimumLength: 8", "minimumLength: 2");
     assert_eq!(
@@ -402,8 +407,6 @@ fn an_unrelated_target_string_minimum_is_additive_while_a_related_input_needs_re
 
 #[test]
 fn a_narrowed_target_field_limit_stays_under_migration_review() {
-    const SOURCE_REFERENCE: &str =
-        "{id: source-reference, type: string, maximumLength: 255, classification: internal}";
     fn record_changes(
         changes: &CompiledRegistryChangeSet,
     ) -> Vec<(

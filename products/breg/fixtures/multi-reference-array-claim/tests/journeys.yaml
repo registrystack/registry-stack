@@ -14,8 +14,12 @@ journeys:
           purpose: permit-administration
         request:
           type: create
-          data: {code: AUTH-NORTH, jurisdiction: north-district}
-        expect: {outcome: success, status: 201}
+          data:
+            code: AUTH-NORTH
+            jurisdiction: north-district
+        expect:
+          outcome: success
+          status: 201
         capture: north-authority
       - id: create-south-authority
         actor: reference-loader
@@ -27,8 +31,12 @@ journeys:
           purpose: permit-administration
         request:
           type: create
-          data: {code: AUTH-SOUTH, jurisdiction: south-district}
-        expect: {outcome: success, status: 201}
+          data:
+            code: AUTH-SOUTH
+            jurisdiction: south-district
+        expect:
+          outcome: success
+          status: 201
         capture: south-authority
       - id: register-transfer-with-both-authorities-allowed
         actor: transfer-clerk
@@ -44,11 +52,16 @@ journeys:
           type: invoke
           idempotencyKey: both-authorities-allowed
           input:
-            sourceAuthorityId: {recordCapture: north-authority}
-            destinationAuthorityId: {recordCapture: south-authority}
+            sourceAuthorityId:
+              recordCapture: north-authority
+            destinationAuthorityId:
+              recordCapture: south-authority
             transferReference: TRANSFER-001
-        expect: {outcome: success, status: 200}
-        captureResults: {transfer: permitted-transfer}
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          transfer: permitted-transfer
       - id: refuse-one-reference-outside-claim
         actor: north-only-transfer-clerk
         action: register-authority-transfer
@@ -63,10 +76,15 @@ journeys:
           type: invoke
           idempotencyKey: one-authority-outside-claim
           input:
-            sourceAuthorityId: {recordCapture: north-authority}
-            destinationAuthorityId: {recordCapture: south-authority}
+            sourceAuthorityId:
+              recordCapture: north-authority
+            destinationAuthorityId:
+              recordCapture: south-authority
             transferReference: TRANSFER-002
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       - id: refuse-source-reference-outside-claim
         actor: south-only-transfer-clerk
         action: register-authority-transfer
@@ -81,10 +99,15 @@ journeys:
           type: invoke
           idempotencyKey: source-authority-outside-claim
           input:
-            sourceAuthorityId: {recordCapture: north-authority}
-            destinationAuthorityId: {recordCapture: south-authority}
+            sourceAuthorityId:
+              recordCapture: north-authority
+            destinationAuthorityId:
+              recordCapture: south-authority
             transferReference: TRANSFER-003
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       - id: refuse-missing-array-claim
         actor: transfer-clerk-without-claim
         action: register-authority-transfer
@@ -97,7 +120,12 @@ journeys:
           type: invoke
           idempotencyKey: missing-array-claim
           input:
-            sourceAuthorityId: {recordCapture: north-authority}
-            destinationAuthorityId: {recordCapture: south-authority}
+            sourceAuthorityId:
+              recordCapture: north-authority
+            destinationAuthorityId:
+              recordCapture: south-authority
             transferReference: TRANSFER-004
-        expect: {outcome: refusal, status: 403, problemCode: profile.not-authorized}
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: profile.not-authorized

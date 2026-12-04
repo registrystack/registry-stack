@@ -3,7 +3,7 @@
 # package whose SMS provider is the example mock provider, send one email and
 # one SMS, and require the SMS to be reported delivered by a signed callback,
 # the email to be submitted to Mailpit, and the session to remove its
-# containers when it stops. Needs Docker, curl, and python3.
+# containers when it stops. Needs Docker, curl, python3, and uv.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 

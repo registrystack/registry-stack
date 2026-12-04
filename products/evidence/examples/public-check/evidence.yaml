@@ -17,13 +17,18 @@ derivations:
     source: functions/derive-certificate-check.rhai
 sources:
   certificate-record:
-    pack: {id: synthetic-register, version: '1'}
+    pack:
+      id: synthetic-register
+      version: '1'
     route: certificate
     connection: synthetic-register
     acquisitionPosture: record-transformed
     inputs:
       recordId:
-        selector: {role: certificate, profile: certificate-number, field: number}
+        selector:
+          role: certificate
+          profile: certificate-number
+          field: number
 assertionDefinitions:
   certificate-status:
     question: What is the current status of this certificate, and what does it state?

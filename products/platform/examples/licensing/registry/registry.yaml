@@ -5,21 +5,37 @@ project:
   canonicalBaseIri: https://licensing.example.test
   version: 0.1.0
   defaultLanguage: en
-  display: {label: Licensing registry, description: Synthetic professional licence applications.}
+  display:
+    label: Licensing registry
+    description: Synthetic professional licence applications.
 package:
   sourceRevision: licensing-example-0.1.0
 datasets:
   licensing:
-    display: {label: Licensing, description: Applications awaiting an independent review.}
+    display:
+      label: Licensing
+      description: Applications awaiting an independent review.
 recordTypes:
   application:
     route: applications
     primaryDataset: licensing
     mutationMode: mutable
-    display: {label: Application, description: One licence application.}
+    display:
+      label: Application
+      description: One licence application.
     fields:
-      - {id: reference, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: internal}
-      - {id: profession, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: internal}
+      - id: reference
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: internal
+      - id: profession
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: internal
 accessProfiles:
   applicant:
     default: true
@@ -32,7 +48,9 @@ accessProfiles:
           readableFields: [reference, profession]
           writableFields: [reference, profession]
           rowBoundaries:
-            - {field: reference, claim: application_reference, operator: equals}
+            - field: reference
+              claim: application_reference
+              operator: equals
   auditor:
     principalClaim: registry_principal
     actorKind: human
@@ -44,4 +62,6 @@ accessProfiles:
           operations: [get]
           readableFields: [reference]
           rowBoundaries:
-            - {field: reference, claim: application_reference, operator: equals}
+            - field: reference
+              claim: application_reference
+              operator: equals

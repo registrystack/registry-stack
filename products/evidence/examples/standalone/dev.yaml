@@ -22,5 +22,6 @@ people:
     # The requester tag dev-authority.yaml admits.
     roles: [standalone-service]
     claims:
-      evidence: {evidence_audience: 'urn:example:audience:standalone-app'}
+      evidence:
+        evidence_audience: 'urn:example:audience:standalone-app'
 journeyFile: dev-journeys.yaml

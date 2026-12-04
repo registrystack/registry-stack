@@ -4,7 +4,7 @@
 
 use std::{fs, path::Path, process::Command};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn run(command: &str, project: &Path) -> (Option<i32>, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
@@ -99,12 +99,17 @@ fn an_unparseable_pack_is_refused_at_the_pack_file() {
 fn a_pack_with_an_unknown_key_is_refused_at_that_key() {
     let project = standalone_copy();
     let path = project.path().join(PACK);
-    let authored = fs::read_to_string(&path).unwrap();
-    fs::write(
-        &path,
-        authored.replacen("{\n", "{\n  \"bogusKey\": 1,\n", 1),
-    )
-    .unwrap();
+    let mut authored = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&fs::read(&path).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    assert!(authored
+        .as_object_mut()
+        .unwrap()
+        .insert("bogusKey".to_owned(), json!(1))
+        .is_none());
+    fs::write(&path, serde_norway::to_string(&authored).unwrap()).unwrap();
     let (code, report) = run("check", project.path());
     assert_eq!(code, Some(1), "{report}");
     let diagnostic = first_diagnostic(&report);

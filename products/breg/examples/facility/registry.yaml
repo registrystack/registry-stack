@@ -34,9 +34,24 @@ recordTypes:
       label: Directory entry
       description: A contact entry maintained through generated record routes.
     fields:
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: public}
-      - {id: email, type: string, required: true, minimumLength: 1, maximumLength: 254, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: public
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
   operator:
     route: operators
     primaryDataset: facility-registry
@@ -46,15 +61,33 @@ recordTypes:
       titleField: operator-code
       description: An organization permitted to operate a facility.
     fields:
-      - {id: operator-code, apiName: operatorCode, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: operator-status, required: true, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: operator-code
+        apiName: operatorCode
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: operator-status
+        required: true
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
   facility:
     route: facilities
     primaryDataset: facility-registry
     mutationMode: mutable
     readPaths:
-      - {id: operators, through: facility-assignment, to: operator, route: operators}
+      - id: operators
+        through: facility-assignment
+        to: operator
+        route: operators
     mutationPolicy:
       patch: proposal-required
     display:
@@ -62,32 +95,91 @@ recordTypes:
       titleField: name
       description: A registered facility whose corrections require a durable Proposal.
     fields:
-      - {id: facility-code, apiName: facilityCode, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 200, classification: internal}
-      - {id: address-line, apiName: addressLine, typeRef: address-line, required: true, classification: internal}
-      - {id: city, typeRef: city, required: true, classification: internal}
-      - {id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: facility-status, required: true, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: facility-code
+        apiName: facilityCode
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: internal
+      - id: address-line
+        apiName: addressLine
+        typeRef: address-line
+        required: true
+        classification: internal
+      - id: city
+        typeRef: city
+        required: true
+        classification: internal
+      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: facility-status
+        required: true
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
   facility-assignment:
     route: facility-assignments
     primaryDataset: facility-registry
     mutationMode: create-only
     indexes:
-      - {id: by-facility, fields: [facility]}
-      - {id: by-operator, fields: [operator]}
+      - id: by-facility
+        fields: [facility]
+      - id: by-operator
+        fields: [operator]
     display:
       label: Facility assignment
       description: The operator assigned when a facility is registered.
     fields:
-      - {id: facility, type: reference, target: facility, required: true, classification: internal, relationship: {inverseName: assignments}}
-      - {id: operator, type: reference, target: operator, required: true, classification: internal, relationship: {inverseName: facilityAssignments}}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: facility
+        type: reference
+        target: facility
+        required: true
+        classification: internal
+        relationship:
+          inverseName: assignments
+      - id: operator
+        type: reference
+        target: operator
+        required: true
+        classification: internal
+        relationship:
+          inverseName: facilityAssignments
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 
 valueTypes:
-  address-line: {type: string, minimumLength: 1, maximumLength: 240}
-  city: {type: string, minimumLength: 1, maximumLength: 120}
-  postal-code: {type: string, minimumLength: 1, maximumLength: 24}
+  address-line:
+    type: string
+    minimumLength: 1
+    maximumLength: 240
+  city:
+    type: string
+    minimumLength: 1
+    maximumLength: 120
+  postal-code:
+    type: string
+    minimumLength: 1
+    maximumLength: 24
 
 actionPlans:
   correct-address-plan:
@@ -96,47 +188,98 @@ actionPlans:
     entrypoint: plan
     abi: registry.action-plan/v1
     capabilities: []
-    limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
+    limits:
+      maximumOperations: 10000
+      maximumOutputBytes: 8192
 
 actions:
   register-facility:
     display:
       label: Register facility
       description: Create a facility and its initial operator assignment atomically.
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: facility-code, apiName: facilityCode, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 200, classification: internal}
-      - {id: address-line, apiName: addressLine, typeRef: address-line, required: true, classification: internal}
-      - {id: city, typeRef: city, required: true, classification: internal}
-      - {id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}
-      - {id: operator, apiName: operatorId, type: reference, target: operator, required: true, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: facility-code
+        apiName: facilityCode
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: internal
+      - id: address-line
+        apiName: addressLine
+        typeRef: address-line
+        required: true
+        classification: internal
+      - id: city
+        typeRef: city
+        required: true
+        classification: internal
+      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
+      - id: operator
+        apiName: operatorId
+        type: reference
+        target: operator
+        required: true
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
     commitGuards:
       targets:
-        - {input: operator, field: status, equals: active}
-        - {input: operator, field: jurisdiction, equalsFromInput: jurisdiction}
+        - input: operator
+          field: status
+          equals: active
+        - input: operator
+          field: jurisdiction
+          equalsFromInput: jurisdiction
     plan:
       type: fixed
       effects:
         - id: facility
-          target: {recordType: facility}
+          target:
+            recordType: facility
           operation: create
           set:
-            facility-code: {fromInput: facility-code}
-            name: {fromInput: name}
-            address-line: {fromInput: address-line}
-            city: {fromInput: city}
-            postal-code: {fromInput: postal-code}
-            status: {value: active}
-            jurisdiction: {fromInput: jurisdiction}
+            facility-code:
+              fromInput: facility-code
+            name:
+              fromInput: name
+            address-line:
+              fromInput: address-line
+            city:
+              fromInput: city
+            postal-code:
+              fromInput: postal-code
+            status:
+              value: active
+            jurisdiction:
+              fromInput: jurisdiction
         - id: assignment
-          target: {recordType: facility-assignment}
+          target:
+            recordType: facility-assignment
           operation: create
           set:
-            facility: {fromEffect: facility}
-            operator: {fromInput: operator}
-            jurisdiction: {fromInput: jurisdiction}
+            facility:
+              fromEffect: facility
+            operator:
+              fromInput: operator
+            jurisdiction:
+              fromInput: jurisdiction
   correct-address:
     display:
       label: Correct facility address
@@ -150,37 +293,75 @@ actions:
           source: facility-registry
           # The authority selects its current concrete policy when it first accepts
           # this submission. Add version and digest only for a strict owner pin.
-          policy: {id: facility-address-review}
+          policy:
+            id: facility-address-review
         reviewContext:
           id: facility-address-context
           fields:
-            facilityId: {type: input, input: facility}
-            currentAddressLine: {type: record, input: facility, field: address-line}
-            changes: {type: changes, recordType: facility, fields: [address-line, city, postal-code]}
-            supportingDocument: {type: document, slot: supporting-document}
-        retention: {mode: retain}
+            facilityId:
+              type: input
+              input: facility
+            currentAddressLine:
+              type: record
+              input: facility
+              field: address-line
+            changes:
+              type: changes
+              recordType: facility
+              fields: [address-line, city, postal-code]
+            supportingDocument:
+              type: document
+              slot: supporting-document
+        retention:
+          mode: retain
         attachments:
-          - {id: supporting-document, required: false, maximumBytes: 1048576, contentTypes: [application/pdf], classification: restricted}
+          - id: supporting-document
+            required: false
+            maximumBytes: 1048576
+            contentTypes:
+              - application/pdf
+            classification: restricted
     commitGuards:
       targets:
-        - {input: facility, revision: unchanged}
-        - {input: facility, field: status, equals: active}
+        - input: facility
+          revision: unchanged
+        - input: facility
+          field: status
+          equals: active
     inputs:
-      - {id: facility, apiName: facilityId, type: reference, target: facility, required: true, classification: internal}
-      - {id: address-line, apiName: addressLine, typeRef: address-line, required: true, classification: internal}
-      - {id: city, typeRef: city, required: true, classification: internal}
-      - {id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}
+      - id: facility
+        apiName: facilityId
+        type: reference
+        target: facility
+        required: true
+        classification: internal
+      - id: address-line
+        apiName: addressLine
+        typeRef: address-line
+        required: true
+        classification: internal
+      - id: city
+        typeRef: city
+        required: true
+        classification: internal
+      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
     plan:
       type: scripted
       actionPlan: correct-address-plan
       inputs: [facility, address-line, city, postal-code]
       writes:
         - id: facility-address
-          target: {fromInput: facility}
+          target:
+            fromInput: facility
           operation: patch
           fields: [address-line, city, postal-code]
       refusals:
-        - {code: invalid-postal-code, label: Postal code is invalid}
+        - code: invalid-postal-code
+          label: Postal code is invalid
   deactivate-facility:
     display:
       label: Deactivate facility
@@ -188,29 +369,44 @@ actions:
     execution:
       mode: proposal
       proposal:
-        review: {type: none}
-        application: {mode: manual}
-        retention: {mode: retain}
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: retain
     commitGuards:
       targets:
-        - {input: facility, revision: unchanged}
-        - {input: facility, field: status, equals: active}
+        - input: facility
+          revision: unchanged
+        - input: facility
+          field: status
+          equals: active
     inputs:
-      - {id: facility, apiName: facilityId, type: reference, target: facility, required: true, classification: internal}
+      - id: facility
+        apiName: facilityId
+        type: reference
+        target: facility
+        required: true
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: facility-status
-          target: {fromInput: facility}
+          target:
+            fromInput: facility
           operation: patch
           set:
-            status: {value: inactive}
+            status:
+              value: inactive
 
 # Every grant in this file reaches the rows of the caller's own jurisdiction.
 # Each grant still writes its own rowBoundaries, here as a reference.
 rowBoundarySets:
   same-jurisdiction:
-    - {field: jurisdiction, claim: jurisdiction, operator: equals}
+    - field: jurisdiction
+      claim: jurisdiction
+      operator: equals
 
 accessProfiles:
   operator-editor:
@@ -223,7 +419,8 @@ accessProfiles:
           operations: [create, get, list, patch]
           readableFields: [operator-code, status, jurisdiction]
           writableFields: [operator-code, status, jurisdiction]
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
   facility-reader:
     principalClaim: registry_principal
     requiredScopes: ["registry:facility:read"]
@@ -233,18 +430,29 @@ accessProfiles:
         - recordType: operator
           operations: [get, list]
           readableFields: [operator-code, status, jurisdiction]
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
         - recordType: facility
           operations: [get, list]
-          readableFields: [facility-code, name, address-line, city, postal-code, status, jurisdiction]
+          readableFields:
+            - facility-code
+            - name
+            - address-line
+            - city
+            - postal-code
+            - status
+            - jurisdiction
           readPaths:
-            - {path: operators, readableFields: [operator-code, status, jurisdiction]}
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+            - path: operators
+              readableFields: [operator-code, status, jurisdiction]
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
         - recordType: facility-assignment
           operations: [get, list]
           readableFields: [facility, operator, jurisdiction]
           filterableFields: [facility, operator]
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
   directory-editor:
     default: true
     principalClaim: registry_principal
@@ -256,7 +464,8 @@ accessProfiles:
           operations: [create, get, list, patch]
           readableFields: [name, email, jurisdiction]
           writableFields: [name, email, jurisdiction]
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
   facility-registrar:
     principalClaim: registry_principal
     requiredScopes: ["registry:facility:register"]
@@ -267,11 +476,14 @@ accessProfiles:
           operations: [invoke]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
             - recordType: facility-assignment
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
             - recordType: operator
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
           results: [facility, assignment]
   facility-correction-author:
     principalClaim: registry_principal
@@ -283,29 +495,51 @@ accessProfiles:
           operations: [start]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
         - action: deactivate-facility
           operations: [start]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
       proposals:
         - action: correct-address
-          operations: [get, list, edit, submit, revise, rebase, retry, cancel, get-review-status]
+          operations:
+            - get
+            - list
+            - edit
+            - submit
+            - revise
+            - rebase
+            - retry
+            - cancel
+            - get-review-status
           readableInputs: [facility, address-line, city, postal-code]
           readableAttachments: [supporting-document]
           writableAttachments: [supporting-document]
           party: owner
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
         - action: deactivate-facility
-          operations: [get, list, edit, submit, revise, rebase, retry, cancel, get-review-status]
+          operations:
+            - get
+            - list
+            - edit
+            - submit
+            - revise
+            - rebase
+            - retry
+            - cancel
+            - get-review-status
           readableInputs: [facility]
           party: owner
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
   facility-correction-applier:
     principalClaim: registry_principal
     requiredScopes: ["registry:facility:correction:apply"]
@@ -316,12 +550,14 @@ accessProfiles:
           operations: [get, list, apply]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
         - action: deactivate-facility
           operations: [get, list, apply]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
   proposal-reviewer:
     principalClaim: registry_principal
     requiredScopes: ["registry:proposal:review"]
@@ -331,14 +567,16 @@ accessProfiles:
         - recordType: facility
           operations: [get]
           readableFields: [address-line, city, postal-code]
-          rowBoundaries: {rowBoundarySet: same-jurisdiction}
+          rowBoundaries:
+            rowBoundarySet: same-jurisdiction
       proposals:
         - action: correct-address
           operations: [get-review-context]
           readableContextFields: [facilityId, currentAddressLine, changes, supportingDocument]
           targets:
             - recordType: facility
-              rowBoundaries: {rowBoundarySet: same-jurisdiction}
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
 
   casework-review-status:
     actorKind: service

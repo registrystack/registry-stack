@@ -13,7 +13,8 @@ package:
   sourceRevision: synthetic-licensing-0.1.0
 datasets:
   licensing:
-    display: {label: Licensing}
+    display:
+      label: Licensing
 
 recordTypes:
   licence:
@@ -21,40 +22,83 @@ recordTypes:
     primaryDataset: licensing
     mutationMode: mutable
     classification: internal
-    display: {label: Licence}
+    display:
+      label: Licence
     fields:
-      - {id: licence-number, type: string, required: true, maximumLength: 40, classification: internal}
-      - {id: holder-key, type: string, required: true, maximumLength: 40, classification: restricted}
-      - {id: jurisdiction, type: string, required: true, maximumLength: 40, classification: internal}
+      - id: licence-number
+        type: string
+        required: true
+        maximumLength: 40
+        classification: internal
+      - id: holder-key
+        type: string
+        required: true
+        maximumLength: 40
+        classification: restricted
+      - id: jurisdiction
+        type: string
+        required: true
+        maximumLength: 40
+        classification: internal
   licensed-business:
     route: licensed-businesses
     primaryDataset: licensing
     mutationMode: mutable
     classification: internal
-    display: {label: Licensed business}
+    display:
+      label: Licensed business
     fields:
-      - {id: licence-number, type: string, required: true, maximumLength: 40, classification: internal}
-      - {id: business-key, type: string, required: true, maximumLength: 40, classification: restricted}
-      - {id: jurisdiction, type: string, required: true, maximumLength: 40, classification: internal}
+      - id: licence-number
+        type: string
+        required: true
+        maximumLength: 40
+        classification: internal
+      - id: business-key
+        type: string
+        required: true
+        maximumLength: 40
+        classification: restricted
+      - id: jurisdiction
+        type: string
+        required: true
+        maximumLength: 40
+        classification: internal
 
 externalRecordTypes:
   person:
     authority: urn:example:population-register
     identifierScheme: urn:example:person-number
-    display: {label: Person}
+    display:
+      label: Person
     fields:
-      - {id: given-name, type: string, classification: restricted}
-      - {id: family-name, type: string, classification: restricted}
+      - id: given-name
+        type: string
+        classification: restricted
+      - id: family-name
+        type: string
+        classification: restricted
   holding:
     authority: urn:example:business-register
     identifierScheme: urn:example:holding-number
-    display: {label: Shareholding}
+    display:
+      label: Shareholding
     fields:
-      - {id: share-class, type: string, classification: internal}
-      - {id: share-count, type: integer, classification: internal}
-      - {id: shareholder-type, type: string, classification: internal}
-      - {id: shareholder-key, type: string, classification: restricted}
-      - {id: person-key, type: string, classification: restricted, nullable: true}
+      - id: share-class
+        type: string
+        classification: internal
+      - id: share-count
+        type: integer
+        classification: internal
+      - id: shareholder-type
+        type: string
+        classification: internal
+      - id: shareholder-key
+        type: string
+        classification: restricted
+      - id: person-key
+        type: string
+        classification: restricted
+        nullable: true
 
 externalProjections:
   person-live:
@@ -140,16 +184,23 @@ accessProfiles:
           operations: [get, list]
           readableFields: [licence-number, jurisdiction]
           allowCount: true
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: licensed-business
           operations: [get, list]
           readableFields: [licence-number, jurisdiction]
           allowCount: true
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       externalViews:
         - view: licence-holder-live
           links:
-            - {link: holder, readableFields: [given-name, family-name]}
+            - link: holder
+              readableFields: [given-name, family-name]
         - view: licence-holder-indexed
           links:
             - link: holder
@@ -159,7 +210,12 @@ accessProfiles:
               allowCount: true
         - view: business-holdings-live
           links:
-            - {link: holdings, readableFields: [share-class, share-count, shareholder-type, shareholder-key]}
+            - link: holdings
+              readableFields:
+                - share-class
+                - share-count
+                - shareholder-type
+                - shareholder-key
         - view: business-holdings-indexed
           links:
             - link: holdings
@@ -179,11 +235,17 @@ accessProfiles:
         - recordType: licence
           operations: [get, list]
           readableFields: [licence-number, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: licensed-business
           operations: [get, list]
           readableFields: [licence-number, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
   projection-refresh:
     actorKind: service
     requesterClients: [licensing-refresh]
@@ -195,11 +257,17 @@ accessProfiles:
         - recordType: licence
           operations: [list]
           readableFields: [holder-key, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: licensed-business
           operations: [list]
           readableFields: [business-key, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       refreshExternalProjections: [person-indexed, holdings-indexed]
   staff-refresh:
     actorKind: service
@@ -212,11 +280,17 @@ accessProfiles:
         - recordType: licence
           operations: [get, list]
           readableFields: [holder-key, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: licensed-business
           operations: [get, list]
           readableFields: [business-key, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       refreshExternalProjections: [person-indexed, holdings-indexed]
   fixture-editor:
     principalClaim: registry_principal

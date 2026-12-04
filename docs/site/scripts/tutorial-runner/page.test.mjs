@@ -236,7 +236,7 @@ test('a test-excerpt block checks a file at that point, or with no path the outp
   assert.deepEqual(errors, []);
   assert.deepEqual(steps.slice(1), [
     { kind: 'excerpt', line: 7, heading: 'Read', format: 'json', text: '{"a": 1}', runIndex: 0 },
-    { kind: 'excerpt', line: 11, heading: 'Read', format: 'text', text: 'b: 2', path: 'work/conf.yaml' },
+    { kind: 'excerpt', line: 11, heading: 'Read', format: 'yaml', text: 'b: 2', path: 'work/conf.yaml' },
   ]);
 });
 

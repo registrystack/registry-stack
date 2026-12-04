@@ -11,14 +11,18 @@ journeys:
         as: registrar
         method: POST
         path: /v1/actions/register-business
-        headers: {Idempotency-Key: seed-business-startup-2026-001}
+        headers:
+          Idempotency-Key: seed-business-startup-2026-001
         body:
           input:
             legalName: Registry Stack Startup Cooperative
             registrationNumber: BR-STARTUP-2026-001
-        expect: {status: 200}
+        expect:
+          status: 200
         capture:
-          business: {type: pointer, pointer: /results/business/recordId}
+          business:
+            type: pointer
+            pointer: /results/business/recordId
       - id: registrar-reads-startup-business
         product: breg
         as: registrar

@@ -88,7 +88,13 @@ deployment:
         requesterClients: [deployment-operator]
         subjects: [platform-operator]
         requiredScopes: [coordinator:operate]
-        actions: [doctor, restore-hold, release-restore-hold, release-admission-hold, complete-execution-recovery, retain]
+        actions:
+          - doctor
+          - restore-hold
+          - release-restore-hold
+          - release-admission-hold
+          - complete-execution-recovery
+          - retain
         operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key

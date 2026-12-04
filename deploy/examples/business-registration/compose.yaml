@@ -55,7 +55,11 @@ services:
     <<: *native
     network_mode: none
     entrypoint: [bash, /run/reference/check-gateway.sh]
-    command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway]
+    command:
+      - /opt/native/registry-session
+      - /run/reference
+      - /run/gateway-input/envoy.json
+      - /run/gateway
     volumes:
       - ./check-gateway.sh:/run/reference/check-gateway.sh:ro
       - ./session.yaml:/run/reference/session.yaml:ro

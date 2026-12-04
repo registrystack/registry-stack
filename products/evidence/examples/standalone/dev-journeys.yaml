@@ -15,5 +15,9 @@ journeys:
           purpose: age-check
           subjects:
             - role: subject
-              selector: {profile: record-by-id, values: {record-id: adult}}
-        expect: {status: 200}
+              selector:
+                profile: record-by-id
+                values:
+                  record-id: adult
+        expect:
+          status: 200

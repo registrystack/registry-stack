@@ -59,6 +59,7 @@ trap cleanup EXIT HUP INT TERM
 
 require_command openssl
 require_command psql
+require_command uv
 
 if [[ -z "${BREG_TEST_DATABASE_URL:-}" ]]; then
   printf '%s\n' 'BREG_TEST_DATABASE_URL must be set for the historical workflow.' >&2
@@ -129,6 +130,12 @@ for binary in "$bregctl" "$breg"; do
     exit 2
   fi
 done
+# Package resolution uses the caller's TLS trust settings.
+fixture_tls=(env -u SSL_CERT_FILE)
+if [[ -n "${SSL_CERT_FILE+x}" ]]; then
+  fixture_tls=(env "SSL_CERT_FILE=$SSL_CERT_FILE")
+fi
+yaml_python=("${fixture_tls[@]}" uv run --no-project --with PyYAML==6.0.2 python3)
 export SSL_CERT_FILE="$history_tls_ca_pem_path"
 
 sha256_file() {
@@ -927,12 +934,14 @@ assert_snapshot_answer "$temporary_root/consumer-first-after-restart.json" house
 checkpoint "v1 restart preserved snapshot bookmark"
 
 cp -R "$fixture" "$temporary_root/project-v2"
-python3 - "$temporary_root/project-v2/registry.yaml" <<'PY'
-import json
+"${yaml_python[@]}" - "$temporary_root/project-v2/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
+
+import yaml
+
 path = Path(sys.argv[1])
-source = json.loads(path.read_text(encoding="utf-8"))
+source = yaml.safe_load(path.read_text(encoding="utf-8"))
 record_type = source["recordTypes"]["membership-record"]
 if any(field["id"] == "review-note" for field in record_type["fields"]):
     raise SystemExit("membership successor field already exists")
@@ -940,7 +949,7 @@ record_type["fields"].append({
     "id": "review-note", "type": "string", "required": False,
     "maximumLength": 120, "classification": "internal",
 })
-path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+path.write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
 PY
 render_runtime_config "$temporary_root/runtime-test-v2.yaml" "$temporary_root/build-v1/package" \
   "secret:file/schema-test-v2-runtime-url" \
@@ -989,18 +998,20 @@ assert_snapshot_answer "$temporary_root/consumer-post-upgrade-snapshot.json" hou
 checkpoint "v2 post-upgrade write produced a queryable new snapshot"
 
 cp -R "$temporary_root/project-v2" "$temporary_root/project-v3"
-python3 - "$temporary_root/project-v3/registry.yaml" <<'PY'
-import json
+"${yaml_python[@]}" - "$temporary_root/project-v3/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
+
+import yaml
+
 path = Path(sys.argv[1])
-source = json.loads(path.read_text(encoding="utf-8"))
+source = yaml.safe_load(path.read_text(encoding="utf-8"))
 profile = source["accessProfiles"]["eligibility-consumer"]
 permission = next(item for item in profile["permissions"]["records"] if item["recordType"] == "membership-record")
 if permission["operations"] != ["list", "snapshot"]:
     raise SystemExit("consumer snapshot grant was not the expected predecessor")
 permission["operations"].remove("snapshot")
-path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+path.write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
 PY
 render_runtime_config "$temporary_root/runtime-test-v3.yaml" "$temporary_root/build-v2/package" \
   "secret:file/schema-test-v3-runtime-url" \

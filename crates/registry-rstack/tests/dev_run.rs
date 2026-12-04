@@ -1149,9 +1149,9 @@ const CASEWORK_FACTS_COMMAND: &str = concat!(
     "\n",
     r#"  input=$(<"$7")"#,
     "\n",
-    r#"  issuer_pattern='"issuer":"([^"]+)"'"#,
+    r#"  issuer_pattern='[[:blank:]]issuer: ([^[:space:]]+)'"#,
     "\n",
-    r#"  audience_pattern='"audience":"([^"]+)"'"#,
+    r#"  audience_pattern='[[:blank:]]audience: ([^[:space:]]+)'"#,
     "\n",
     r#"  [[ $input =~ $issuer_pattern ]]"#,
     "\n",
@@ -1187,7 +1187,7 @@ fn fake_casework_tool_with_status_profile(
             "[[ $1 == --format && $2 == json && -f $4/casework.yaml ]]\n",
             "if [[ $3 == check ]]; then\n",
             "  [[ $# -eq 6 && $5 == --runtime-config && -f $6 ]]\n",
-            "  if grep -q '\"resource\":\"registry\"' \"$6\"; then\n",
+            "  if grep -qE '^[[:blank:]]+resource: registry$' \"$6\"; then\n",
             "    printf '%s\\n' '",
             "{\"apiVersion\":\"id.registrystack.org/formats/casework/report/v1alpha2\",",
             "\"kind\":\"CaseworkReport\",\"command\":\"check\",\"status\":\"domain-refusal\",\"ok\":false,",
@@ -2462,8 +2462,8 @@ fn browser_run_issuer_checks_both_bindings_before_start_requires_application_roo
         "  [[ $# -eq 6 && $5 == --runtime-config && -f $6 ]]",
         concat!(
             "  [[ $# -eq 6 && $5 == --runtime-config && -f $6 ]]\n",
-            "  grep -q '\"issuer\":\"http://127.0.0.1:1\"' \"$6\"\n",
-            "  grep -q '\"clientAssertionAudience\":\"http://127.0.0.1:1\"' \"$6\"",
+            "  grep -qE '^[[:blank:]]+issuer: http://127[.]0[.]0[.]1:1$' \"$6\"\n",
+            "  grep -qE '^[[:blank:]]+clientAssertionAudience: http://127[.]0[.]0[.]1:1$' \"$6\"",
         ),
     );
     fs::write(&tool, script).unwrap();

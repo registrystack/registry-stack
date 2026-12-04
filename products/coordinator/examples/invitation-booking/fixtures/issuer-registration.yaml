@@ -2,7 +2,9 @@ clients:
   - id: invitation-source-agent
     accessProfiles: [invitation-workflow]
     scopes: [invitations:workflow]
-    claims: {registry_actor_kind: service, invitation_source: invitation-source-agent}
+    claims:
+      registry_actor_kind: service
+      invitation_source: invitation-source-agent
   - id: institution-issuer
     accessProfiles: []
     scopes: [coordinator:issue-invitation]

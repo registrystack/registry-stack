@@ -21,7 +21,8 @@ connections:
         additionalProperties: false
         required: [status, body]
         properties:
-          status: {const: 200}
+          status:
+            const: 200
           body:
             type: object
             additionalProperties: false
@@ -35,12 +36,17 @@ connections:
                   additionalProperties: false
                   required: [id]
                   properties:
-                    id: {type: string, minLength: 1, maxLength: 128}
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
       # A busy or failing gateway reaches the workflow only on the final
       # attempt, so the workflow decides what it means once retries run out.
       - type: object
         additionalProperties: false
         required: [status, body]
         properties:
-          status: {enum: [404, 429, 502, 503, 504]}
-          body: {type: "null"}
+          status:
+            enum: [404, 429, 502, 503, 504]
+          body:
+            type: "null"

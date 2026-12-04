@@ -1,9 +1,12 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/scheduling/project/project.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1
 kind: SchedulingProject
-project: {id: reservation-review, version: "1"}
+project:
+  id: reservation-review
+  version: "1"
 services:
-  room-reservation: {label: Reviewed room reservation}
+  room-reservation:
+    label: Reviewed room reservation
 offerings:
   room-reservation:
     service: room-reservation
@@ -23,7 +26,9 @@ offerings:
       startIncrementMinutes: 60
       maximumRecipients: 1
 holidaySets:
-  institution-holidays: {revision: 1, label: The operator reviews this calendar.}
+  institution-holidays:
+    revision: 1
+    label: The operator reviews this calendar.
 openings:
   reservation-hours:
     location: community-hall

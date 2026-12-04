@@ -38,10 +38,10 @@ function checkText(expectedText, actualText) {
 }
 
 export function describe(value) {
-  return JSON.stringify(value);
+  return JSON.stringify(value, (_key, member) => typeof member === 'bigint' ? JSON.rawJSON(member.toString()) : member);
 }
 
-// Return the first difference between two parsed JSON values, or null.
+// Return the first difference between two parsed values, or null.
 export function firstDifference(expected, actual, path) {
   if (typeof expected === 'string' && WHOLE_PLACEHOLDER.test(expected)) {
     return typeof actual === 'string' ? null : `at ${path}: expected a string for ${expected}, got ${describe(actual)}`;

@@ -13,7 +13,8 @@ journeys:
           scopes: [registry:licence:officer]
           actorKind: human
           requesterClient: licence-officer
-          directClaims: {jurisdiction: north}
+          directClaims:
+            jurisdiction: north
         request:
           type: invoke
           idempotencyKey: issue-med-2026-001
@@ -25,8 +26,11 @@ journeys:
             jurisdiction: north
             issuedOn: '2026-07-01'
             expiresOn: '2027-06-30'
-        expect: {outcome: success, status: 200}
-        captureResults: {licence: medical-licence}
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          licence: medical-licence
       - id: holder-reads-medical-licence
         actor: holder
         recordType: licence
@@ -36,8 +40,11 @@ journeys:
           scopes: [registry:licence:holder]
           actorKind: human
           requesterClient: licence-holder
-          directClaims: {holder_ref: synthetic-doctor-holder}
-        request: {type: get, recordCapture: medical-licence}
+          directClaims:
+            holder_ref: synthetic-doctor-holder
+        request:
+          type: get
+          recordCapture: medical-licence
         expect:
           outcome: success
           status: 200
@@ -57,11 +64,16 @@ journeys:
           scopes: [registry:licence:holder]
           actorKind: human
           requesterClient: licence-holder
-          directClaims: {holder_ref: synthetic-doctor-holder}
+          directClaims:
+            holder_ref: synthetic-doctor-holder
         request:
           type: target-conditions
-          input: {licenceId: {recordCapture: medical-licence}}
-        expect: {outcome: success, status: 200}
+          input:
+            licenceId:
+              recordCapture: medical-licence
+        expect:
+          outcome: success
+          status: 200
         capture: medical-licence-condition
       - id: holder-renews-medical-licence
         actor: holder
@@ -72,16 +84,21 @@ journeys:
           scopes: [registry:licence:holder]
           actorKind: human
           requesterClient: licence-holder
-          directClaims: {holder_ref: synthetic-doctor-holder}
+          directClaims:
+            holder_ref: synthetic-doctor-holder
         request:
           type: invoke
           idempotencyKey: renew-med-2026-001-to-2028
           input:
-            licenceId: {recordCapture: medical-licence}
+            licenceId:
+              recordCapture: medical-licence
             newExpiresOn: '2028-06-30'
           preconditions:
-            licenceId: {conditionCapture: medical-licence-condition}
-        expect: {outcome: success, status: 200}
+            licenceId:
+              conditionCapture: medical-licence-condition
+        expect:
+          outcome: success
+          status: 200
       - id: holder-reads-renewed-medical-licence
         actor: holder
         recordType: licence
@@ -91,8 +108,11 @@ journeys:
           scopes: [registry:licence:holder]
           actorKind: human
           requesterClient: licence-holder
-          directClaims: {holder_ref: synthetic-doctor-holder}
-        request: {type: get, recordCapture: medical-licence}
+          directClaims:
+            holder_ref: synthetic-doctor-holder
+        request:
+          type: get
+          recordCapture: medical-licence
         expect:
           outcome: success
           status: 200

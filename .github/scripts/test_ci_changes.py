@@ -5071,7 +5071,6 @@ on:
             "matrix.leg == 'own-provider-thunderid' && "
             "needs.changes.outputs.scheduling_managed_journey == 'true'"
         )
-        install = names.index("Install uv for the managed Scheduling journey")
         run = names.index("Run the managed Scheduling task-authority journey")
         # It reuses the leg's image pull, binary build and fixture build, and
         # follows the leg's own ThunderID journey.
@@ -5081,12 +5080,9 @@ on:
             "Build the ThunderID journey fixture",
             "Run the ThunderID own-provider journey",
         ):
-            self.assertLess(names.index(earlier), install)
-        self.assertLess(install, run)
-        for index in (install, run):
-            with self.subTest(step=names[index]):
-                self.assertEqual(selected, steps[index]["if"])
-                self.assertNotIn("continue-on-error", steps[index])
+            self.assertLess(names.index(earlier), run)
+        self.assertEqual(selected, steps[run]["if"])
+        self.assertNotIn("continue-on-error", steps[run])
         build = shlex.split(folded_command(steps[names.index("Build the journey binaries")]))
         for package in (
             "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
@@ -5134,6 +5130,17 @@ on:
             found = [index for index, step in enumerate(steps) if predicate(step)]
             self.assertEqual(1, len(found))
             return found[0]
+
+        install = index_of(lambda step: step.get("uses", "").startswith("astral-sh/setup-uv@"))
+        self.assertNotIn("if", steps[install])
+        for journey_step in (
+            "Run the own-provider journey",
+            "Run the ThunderID own-provider journey",
+            "Run the managed Scheduling task-authority journey",
+            "Run the rstack dev journey",
+        ):
+            with self.subTest(step=journey_step):
+                self.assertLess(install, index_of(lambda step: step.get("name") == journey_step))
 
         # The build covers the product column's packages and features and
         # rstack, so every binary the journeys start comes from this commit.

@@ -14,8 +14,14 @@ journeys:
           purpose: licensing
         request:
           type: create
-          data: {licenceNumber: L-REHEARSAL, holderKey: person-7, jurisdiction: zone-a}
+          data:
+            licenceNumber: L-REHEARSAL
+            holderKey: person-7
+            jurisdiction: zone-a
         expect:
           outcome: success
           status: 201
-          fields: {licenceNumber: L-REHEARSAL, holderKey: person-7, jurisdiction: zone-a}
+          fields:
+            licenceNumber: L-REHEARSAL
+            holderKey: person-7
+            jurisdiction: zone-a

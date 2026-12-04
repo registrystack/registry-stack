@@ -55,8 +55,12 @@ fn registry() -> registry_breg::CompiledRegistry {
     ))
 }
 
-const POSTAL_INPUT: &str =
-    "{id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}";
+const POSTAL_INPUT: &str = "      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
+";
 
 /// The canonical example with a native pattern on the postal-code input of its
 /// Actions.
@@ -64,7 +68,10 @@ fn patterned_registry() -> registry_breg::CompiledRegistry {
     let yaml = include_str!("../../../products/breg/examples/facility/registry.yaml");
     let (records, actions) = yaml.split_once("\nactions:\n").unwrap();
     assert_eq!(actions.matches(POSTAL_INPUT).count(), 2);
-    let patterned = POSTAL_INPUT.replace("required: true", "pattern: '^[0-9]{5}$', required: true");
+    let patterned = POSTAL_INPUT.replace(
+        "        required: true\n",
+        "        pattern: '^[0-9]{5}$'\n        required: true\n",
+    );
     registry_from(&format!(
         "{records}\nactions:\n{}",
         actions.replace(POSTAL_INPUT, &patterned)
@@ -1204,8 +1211,8 @@ async fn an_action_input_pattern_postgresql_rejects_fails_closed_without_naming_
     let yaml = include_str!("../../../products/breg/examples/facility/registry.yaml");
     let (records, actions) = yaml.split_once("\nactions:\n").unwrap();
     let broken = POSTAL_INPUT.replace(
-        "required: true",
-        "pattern: '[unclosed-canary', required: true",
+        "        required: true\n",
+        "        pattern: '[unclosed-canary'\n        required: true\n",
     );
     let (fixture, _review) = fixture_for(registry_from(&format!(
         "{records}\nactions:\n{}",

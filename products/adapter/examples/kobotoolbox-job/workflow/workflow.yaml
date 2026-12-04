@@ -15,27 +15,54 @@ types:
         additionalProperties: false
         required: [id, version]
         properties:
-          id: {type: string, minLength: 1, maxLength: 256}
-          version: {type: string, minLength: 1, maxLength: 64}
-      key: {type: string, minLength: 1, maxLength: 512}
-      sequence: {type: integer, minimum: 1}
-      digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
-      priorRunId: {type: string, format: uuid}
+          id:
+            type: string
+            minLength: 1
+            maxLength: 256
+          version:
+            type: string
+            minLength: 1
+            maxLength: 64
+      key:
+        type: string
+        minLength: 1
+        maxLength: 512
+      sequence:
+        type: integer
+        minimum: 1
+      digest:
+        type: string
+        pattern: '^sha256:[0-9a-f]{64}$'
+      priorRunId:
+        type: string
+        format: uuid
       item:
         type: object
         additionalProperties: false
         required: [_id, respondent_name, household.household_size]
         properties:
-          _id: {anyOf: [{type: string}, {type: integer}]}
-          respondent_name: {type: string, minLength: 1, maxLength: 256}
-          household.household_size: {anyOf: [{type: string}, {type: integer}]}
+          _id:
+            anyOf:
+              - type: string
+              - type: integer
+          respondent_name:
+            type: string
+            minLength: 1
+            maxLength: 256
+          household.household_size:
+            anyOf:
+              - type: string
+              - type: integer
   workflow-input:
     type: object
     additionalProperties: false
     required: [kind, event]
     properties:
-      kind: {type: string, enum: [first-seen, revised]}
-      event: {typeRef: event-data}
+      kind:
+        type: string
+        enum: [first-seen, revised]
+      event:
+        typeRef: event-data
 contracts:
   households:
     type: breg
@@ -46,42 +73,55 @@ transforms:
     source: functions.rhai
     entrypoint: proposal_request
     inputs:
-      event: {typeRef: event-data}
-    output: {operationInput: submit-household}
+      event:
+        typeRef: event-data
+    output:
+      operationInput: submit-household
   lookup-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: lookup_request
     inputs:
-      event: {typeRef: event-data}
-    output: {operationInput: lookup-household}
+      event:
+        typeRef: event-data
+    output:
+      operationInput: lookup-household
   resolved-review-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: resolved_review_request
     inputs:
-      event: {typeRef: event-data}
-      lookup: {operationOutput: lookup-household}
-    output: {operationInput: submit-review}
+      event:
+        typeRef: event-data
+      lookup:
+        operationOutput: lookup-household
+    output:
+      operationInput: submit-review
   unresolved-review-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: unresolved_review_request
     inputs:
-      event: {typeRef: event-data}
-    output: {operationInput: submit-review}
+      event:
+        typeRef: event-data
+    output:
+      operationInput: submit-review
   returned-review-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: returned_review_request
     inputs:
-      event: {typeRef: event-data}
-    output: {operationInput: submit-review}
+      event:
+        typeRef: event-data
+    output:
+      operationInput: submit-review
 operations:
   submit-household:
     uses: breg.submit-proposal/v1
     connection: households
-    action: {contract: households, id: register-household}
+    action:
+      contract: households
+      id: register-household
   lookup-household:
     uses: breg.lookup-record/v1
     connection: households
@@ -89,7 +129,8 @@ operations:
     uses: casework.submit-review-request/v1
     connection: review
 workflow:
-  input: {typeRef: workflow-input}
+  input:
+    typeRef: workflow-input
   eventTriggers:
     submission-received:
       source: adapter
@@ -99,12 +140,17 @@ workflow:
         type: object
         required: [data]
         properties:
-          data: {type: object}
+          data:
+            type: object
       input:
         type: fields
         fields:
-          kind: {type: literal, value: first-seen}
-          event: {type: input, path: /data}
+          kind:
+            type: literal
+            value: first-seen
+          event:
+            type: input
+            path: /data
     submission-revised:
       source: adapter
       eventType: org.openspp.registry.household-revised.v1
@@ -113,18 +159,25 @@ workflow:
         type: object
         required: [data]
         properties:
-          data: {type: object}
+          data:
+            type: object
       input:
         type: fields
         fields:
-          kind: {type: literal, value: revised}
-          event: {type: input, path: /data}
+          kind:
+            type: literal
+            value: revised
+          event:
+            type: input
+            path: /data
   deadlineSeconds: 2592000
   start: choose-kind
   steps:
     choose-kind:
       type: choose
-      choose: {type: input, path: /kind}
+      choose:
+        type: input
+        path: /kind
       cases:
         first-seen: submit-first
         revised: lookup-revised
@@ -135,17 +188,24 @@ workflow:
         type: transform
         transform: proposal-request
         inputs:
-          event: {type: input, path: /event}
+          event:
+            type: input
+            path: /event
       next: await-proposal
     await-proposal:
       type: wait-for
-      completion: {step: submit-first, name: proposal}
+      completion:
+        step: submit-first
+        name: proposal
       timeoutSeconds: 1209600
       next: decide-proposal
       onTimeout: proposal-timeout
     decide-proposal:
       type: choose
-      choose: {type: step, step: await-proposal, path: /outcome}
+      choose:
+        type: step
+        step: await-proposal
+        path: /outcome
       cases:
         applied: proposal-applied
         rejected: proposal-rejected
@@ -158,7 +218,9 @@ workflow:
         type: transform
         transform: lookup-request
         inputs:
-          event: {type: input, path: /event}
+          event:
+            type: input
+            path: /event
       next: review-resolved
       onDeclaredRefusal: review-unresolved
     review-resolved:
@@ -168,12 +230,18 @@ workflow:
         type: transform
         transform: resolved-review-request
         inputs:
-          event: {type: input, path: /event}
-          lookup: {type: step, step: lookup-revised}
+          event:
+            type: input
+            path: /event
+          lookup:
+            type: step
+            step: lookup-revised
       next: await-resolved-review
     await-resolved-review:
       type: wait-for
-      completion: {step: review-resolved, name: result}
+      completion:
+        step: review-resolved
+        name: result
       timeoutSeconds: 1209600
       next: revised-reviewed
       onTimeout: review-timeout
@@ -184,11 +252,15 @@ workflow:
         type: transform
         transform: unresolved-review-request
         inputs:
-          event: {type: input, path: /event}
+          event:
+            type: input
+            path: /event
       next: await-unresolved-review
     await-unresolved-review:
       type: wait-for
-      completion: {step: review-unresolved, name: result}
+      completion:
+        step: review-unresolved
+        name: result
       timeoutSeconds: 1209600
       next: unresolved-reviewed
       onTimeout: review-timeout
@@ -199,37 +271,71 @@ workflow:
         type: transform
         transform: returned-review-request
         inputs:
-          event: {type: input, path: /event}
+          event:
+            type: input
+            path: /event
       next: await-returned-review
     await-returned-review:
       type: wait-for
-      completion: {step: review-returned, name: result}
+      completion:
+        step: review-returned
+        name: result
       timeoutSeconds: 1209600
       next: returned-reviewed
       onTimeout: review-timeout
-    proposal-applied: {type: finish, outcome: proposal-applied}
-    proposal-rejected: {type: finish, outcome: proposal-rejected}
-    proposal-cancelled: {type: finish, outcome: proposal-cancelled}
-    proposal-timeout: {type: finish, outcome: proposal-timeout}
+    proposal-applied:
+      type: finish
+      outcome: proposal-applied
+    proposal-rejected:
+      type: finish
+      outcome: proposal-rejected
+    proposal-cancelled:
+      type: finish
+      outcome: proposal-cancelled
+    proposal-timeout:
+      type: finish
+      outcome: proposal-timeout
     revised-reviewed:
       type: finish
       outcome: revised-reviewed
-      output: {type: step, step: await-resolved-review}
+      output:
+        type: step
+        step: await-resolved-review
     unresolved-reviewed:
       type: finish
       outcome: unresolved-reviewed
-      output: {type: step, step: await-unresolved-review}
+      output:
+        type: step
+        step: await-unresolved-review
     returned-reviewed:
       type: finish
       outcome: returned-reviewed
-      output: {type: step, step: await-returned-review}
-    review-timeout: {type: finish, outcome: review-timeout}
+      output:
+        type: step
+        step: await-returned-review
+    review-timeout:
+      type: finish
+      outcome: review-timeout
   outcomes:
-    proposal-applied: {type: 'null'}
-    proposal-rejected: {type: 'null'}
-    proposal-cancelled: {type: 'null'}
-    proposal-timeout: {type: 'null'}
-    revised-reviewed: {completionOutput: {operation: submit-review, name: result}}
-    unresolved-reviewed: {completionOutput: {operation: submit-review, name: result}}
-    returned-reviewed: {completionOutput: {operation: submit-review, name: result}}
-    review-timeout: {type: 'null'}
+    proposal-applied:
+      type: 'null'
+    proposal-rejected:
+      type: 'null'
+    proposal-cancelled:
+      type: 'null'
+    proposal-timeout:
+      type: 'null'
+    revised-reviewed:
+      completionOutput:
+        operation: submit-review
+        name: result
+    unresolved-reviewed:
+      completionOutput:
+        operation: submit-review
+        name: result
+    returned-reviewed:
+      completionOutput:
+        operation: submit-review
+        name: result
+    review-timeout:
+      type: 'null'
