@@ -61,6 +61,8 @@ async fn reviewed_fixture_options(
         ]);
         source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableContextFields"] =
             json!(["proposedName"]);
+        source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]
+            ["readableReviewProgress"] = json!(true);
     }
     if !automatic {
         source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"]
@@ -1398,10 +1400,46 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
     assert!(status.progress_code.is_none());
     assert!(status.context.fields.is_none());
     assert!(status.context.asks.is_empty());
-    assert!(!json!(status)
-        .to_string()
-        .contains("previous-reviewer-canary"));
+    let local = json!(status);
+    assert!(!local.to_string().contains("previous-reviewer-canary"));
+    let progress = client
+        .read_proposal_review_status_with_progress(&submitted)
+        .await
+        .unwrap();
+    assert_eq!(json!(progress.value), local);
+    assert!(progress.metadata.etag().is_none());
     assert_eq!(authority.state.requests.load(Ordering::SeqCst), 0);
+
+    let current = submitted_proposal(&fixture, "current-review-progress").await;
+    send(&fixture, &authority).await;
+    let current = client.read_proposal(&current).await.unwrap().value;
+    let progress = client
+        .read_proposal_review_status_with_progress(&current)
+        .await
+        .unwrap();
+    assert_eq!(
+        progress.value.handoff.unwrap().state,
+        BRegProposalReviewHandoffState::Accepted
+    );
+    assert_eq!(
+        progress.value.progress_code.unwrap().as_str(),
+        "institution-check"
+    );
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 2);
+
+    let other = fixture.client_for(claims_for("other-author-canary")).await;
+    let denied = reqwest::Client::new()
+        .get(format!(
+            "{}/v1/proposals/{}/review-status?accessProfile=clerk&include=progress",
+            other.base_url,
+            current.id()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 2);
+    drop(other);
     fixture.finish().await;
 }
 

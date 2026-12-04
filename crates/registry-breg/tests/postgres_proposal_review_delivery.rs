@@ -183,6 +183,7 @@ impl Authority {
         });
         let app = Router::new()
             .route("/v1/review-requests", post(create_review))
+            .route("/v1/review-requests/{id}", get(lookup_progress))
             .route("/v1/review-requests/{id}/cancel", post(cancel_review))
             .route("/v1/review-requests/{id}/result", get(lookup_result))
             .route("/v1/review-results", get(empty_feed))
@@ -378,6 +379,42 @@ async fn lookup_result(
         ),
     }
 }
+async fn lookup_progress(
+    State(state): State<Arc<AuthorityState>>,
+    AxumPath(id): AxumPath<Uuid>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    state.requests.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        format!("Bearer {OUTGOING_TOKEN}").as_str()
+    );
+    assert_eq!(
+        query.as_deref(),
+        Some("include=progress&accessProfile=producer")
+    );
+    let accepted = state.accepted.lock().unwrap().clone().unwrap();
+    assert_eq!(id, accepted.request_id);
+    let now = chrono::Utc::now();
+    response(
+        StatusCode::OK,
+        json!(registry_review_client::ReviewRequestView {
+            request_id: id,
+            subject: accepted.subject,
+            policy: accepted.policy,
+            submission_digest: accepted.submission_digest,
+            requester_reference: "progress-test".into(),
+            lifecycle: registry_review_client::ReviewRequestLifecycle::Reviewing,
+            active_stage: Some("internal-stage".into()),
+            progress_code: Some(
+                registry_review_client::ReviewProgressCode::parse("institution-check").unwrap(),
+            ),
+            created_at: now,
+            updated_at: now,
+        }),
+    )
+}
 async fn empty_feed() -> Response {
     response(StatusCode::OK, json!({"items":[]}))
 }
@@ -403,9 +440,12 @@ fn result(
     }
 }
 fn claims() -> VerifiedRequestClaims {
+    claims_for("author-canary")
+}
+fn claims_for(principal: &str) -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "sub",
-        "author-canary",
+        principal,
         BTreeSet::from(["proposal:manage".into()]),
         Some("registry-administration".into()),
         BTreeMap::from([(
