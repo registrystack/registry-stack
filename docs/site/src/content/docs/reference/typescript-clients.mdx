@@ -266,6 +266,8 @@ If you declare several, use `registry.facility.proposalsAs(profile)` to select o
 Each profile keeps its own command object and write queue within that client, and TypeScript accepts only the declared profile names.
 `registry.documents` is `documentCommands` over the Document Store client when that product is installed, and it keeps the client's typed `call` and page methods.
 A service without the Document Store has no `documents` member, in the type and at run time.
+When Casework is installed, a page client adds `registry.casework.reviews`, the [review task commands](#review-tasks-in-a-staff-page).
+`registry.casework` keeps its typed `call`, and a server client has no `reviews` member.
 {/* Evidence: clients/typescript/generate-service.ts; clients/typescript/tests/service.test.ts. */}
 
 For each protected server call, the client reads the current token from the `token` function.
@@ -439,6 +441,52 @@ Operations authenticated by a signature never send cookies.
     clients/typescript/tests/page.test.ts; clients/typescript/tests/service.test.ts;
     products/platform/scripts/check-no-cross-origin.sh; products/platform/scripts/check-client-assumptions.py. */}
 
+## Review tasks in a staff page
+
+`registry.casework.reviews` gives a staff page the review queue: the reviewer's list, the next task, holdings, own decisions, the supervisor's list, one task and its context, claim, delegate, assign, decide, ask, and the private decision draft.
+The page holds no token.
+The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
+The session part adds the reviewer's tokens and source profile when it forwards the call to Casework.
+
+```ts
+const reviews = registry.casework.reviews
+
+const { items, nextCursor, status } = await reviews.inbox({ queue: 'licensing', ownership: 'unclaimed', limit: 25 })
+const task = await reviews.next({ queue: 'licensing' })
+if (task) {
+  let held = await reviews.claim(task)
+  const context = await reviews.context(held.taskId)
+  ;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note: 'Diploma checked.' }))
+  await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason: 'All documents are in order.' })
+}
+```
+
+| Command | Casework route | Returns |
+| --- | --- | --- |
+| `inbox`, `holdings` | `GET /v1/review-tasks`, `/holdings` | A page of tasks |
+| `next` | `GET /v1/review-tasks/next` | One task, or `null` |
+| `ownDecisions` | `GET /v1/review-tasks/own-decisions` | A page of the reviewer's decision receipts |
+| `supervision` | `GET /v1/review-tasks/supervision` | A page of task references in served queues |
+| `get`, `context` | `GET /v1/review-tasks/{taskId}`, `/context` | The task; its review context |
+| `claim`, `delegate`, `assign` | `POST /v1/review-tasks/{taskId}/claim`, `/delegate`, `/assign` | The task |
+| `ask` | `POST /v1/review-tasks/{taskId}/asks` | The ask and the task |
+| `decide` | `POST /v1/review-tasks/{taskId}/decisions` | Nothing |
+| `draft`, `saveDraft`, `deleteDraft` | `GET`, `PUT`, `DELETE /v1/review-tasks/{taskId}/draft` | The draft or `null`; the draft and the task; the task |
+
+- Lists return `items`, `nextCursor` and Casework's page `status`. Pass `nextCursor` back unchanged for the next page. `next` sends no sort, page size or cursor, because Casework ignores them there.
+- Each write sends the task revision as `If-Match` and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, the revision and the body. The same request on the same copy sends the same key, also after a reload, so a retry after a lost answer is the same attempt.
+- A write uses the page's copy of the task, unless an earlier write from the same commands left it at a newer revision. Writes on one task run one at a time, so a draft autosave does not fail as stale. A task someone else changed fails with `412` and `reason: 'stale'`. Read it again.
+- A command takes a task or a supervision row: it needs only `taskId` and `revision`.
+- Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key.
+- `draft` returns `null` for Casework's empty `404`. A `404` with a problem document throws.
+- `reviewTaskStatus(task)` names a task `open`, `held` or `decided`, the words of the supervisor's list.
+- Without an `accessProfile`, Casework chooses the profile. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })` from `@registrystack/client/tasks`.
+- Release, history, notes, clocks and task grants stay on `registry.casework.call`.
+
+{/* Evidence: clients/typescript/tasks/casework.ts caseworkCommands, reviewTaskStatus;
+    clients/typescript/tests/tasks-casework.test.ts; clients/typescript/generate-service.ts;
+    clients/typescript/tests/service.test.ts. */}
+
 ## Errors
 
 A call that cannot be built throws a `TypeError` before anything is sent.
@@ -465,7 +513,7 @@ The reply must carry a valid `traceparent` and omit the body and `Content-Type`.
 It chooses the sentence by `reason` and `status`.
 An error the client raised itself with a `client.` code shows that code's sentence from `clientSentences`, the one table a programme replaces through `describeError(error, { clientSentences })`.
 A code the table lacks gets a generic sentence, and the error's `detail` stays on the error for developers.
-The task helpers for Proposals and documents raise their refusals this way, with one sentence for each of their `client.` codes.
+The task helpers for Proposals, documents and review tasks raise their refusals this way, with one sentence for each of their `client.` codes.
 The `can.*` reason sentences of the Proposals helper sit in the same table, with `available`, `unavailable` and `client.fallback`.
 A page that replaces the table passes the same `clientSentences` to `proposalCommands` and to `describeError`, because each `can.*` message is chosen when the Proposal is read.
 A step refused because it is no longer offered (`client.command-unavailable`) shows the sentence for the served reason, such as `package-changed`.
