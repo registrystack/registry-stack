@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use axum::{
+    body::Bytes,
     extract::State,
-    http::{header::HeaderValue, HeaderMap, StatusCode},
+    http::{header::HeaderValue, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -15,13 +16,11 @@ use registry_mcp_edge::{
 };
 use registry_platform_httputil::client::StaticToken;
 use serde_json::{json, Map, Value};
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+const MACHINE_TOKEN: &str = "adapter-machine-token";
 
 fn document(success_status: u16) -> Value {
     let empty = json!({"type":"object","additionalProperties":false,"properties":{}});
@@ -93,25 +92,46 @@ fn document(success_status: u16) -> Value {
 #[derive(Clone)]
 struct AdapterState {
     runtime_contract: Value,
-    runtime_contract_fetches: Arc<AtomicUsize>,
+    contract_headers: Arc<Mutex<Vec<HeaderMap>>>,
     operation_status: StatusCode,
     operation_body: Value,
     request_id: Option<String>,
     response_posture: Option<&'static str>,
-    operation_headers: Arc<Mutex<Vec<HeaderMap>>>,
+    operation_requests: Arc<Mutex<Vec<OperationRequest>>>,
 }
 
-async fn runtime_contract(State(state): State<AdapterState>) -> Json<Value> {
-    state
-        .runtime_contract_fetches
-        .fetch_add(1, Ordering::SeqCst);
+#[derive(Clone)]
+struct OperationRequest {
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+async fn runtime_contract(State(state): State<AdapterState>, headers: HeaderMap) -> Json<Value> {
+    state.contract_headers.lock().unwrap().push(headers);
     let mut document = state.runtime_contract;
     document["readiness"] = json!({"ready":true,"configuration":"ready","journal":"ready"});
     Json(document)
 }
 
-async fn operation(State(state): State<AdapterState>, headers: HeaderMap) -> Response {
-    state.operation_headers.lock().unwrap().push(headers);
+async fn operation(
+    State(state): State<AdapterState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    state
+        .operation_requests
+        .lock()
+        .unwrap()
+        .push(OperationRequest {
+            method,
+            uri,
+            headers,
+            body,
+        });
     let status = state.operation_status;
     let mut response = (status, Json(state.operation_body)).into_response();
     if !status.is_success() {
@@ -139,7 +159,7 @@ async fn invoke(
     actual_status: StatusCode,
     operation_body: Value,
     request_id: Option<&str>,
-) -> (ProviderOutcome, Vec<HeaderMap>, usize, String) {
+) -> (ProviderOutcome, Vec<OperationRequest>, usize, String) {
     invoke_with_options(
         success_status,
         actual_status,
@@ -161,27 +181,43 @@ async fn invoke_with_options(
     request_id: Option<&str>,
     maximum_response_bytes: u64,
     arguments: Map<String, Value>,
-) -> (ProviderOutcome, Vec<HeaderMap>, usize, String) {
-    let document = document(success_status);
-    let contract = AdapterContract::parse(
-        &serde_json::to_vec(&document).unwrap(),
-        document["digest"].as_str().unwrap(),
+) -> (ProviderOutcome, Vec<OperationRequest>, usize, String) {
+    invoke_document(
+        document(success_status),
+        actual_status,
+        operation_body,
+        request_id,
+        maximum_response_bytes,
+        arguments,
     )
-    .unwrap();
-    let operation_headers = Arc::new(Mutex::new(Vec::new()));
-    let runtime_contract_fetches = Arc::new(AtomicUsize::new(0));
+    .await
+}
+
+async fn invoke_document(
+    document: Value,
+    actual_status: StatusCode,
+    operation_body: Value,
+    request_id: Option<&str>,
+    maximum_response_bytes: u64,
+    arguments: Map<String, Value>,
+) -> (ProviderOutcome, Vec<OperationRequest>, usize, String) {
+    let digest = document["digest"].as_str().unwrap().to_owned();
+    let contract =
+        AdapterContract::parse(&serde_json::to_vec(&document).unwrap(), &digest).unwrap();
+    let operation_requests = Arc::new(Mutex::new(Vec::new()));
+    let contract_headers = Arc::new(Mutex::new(Vec::new()));
     let state = AdapterState {
         runtime_contract: document,
-        runtime_contract_fetches: Arc::clone(&runtime_contract_fetches),
+        contract_headers: Arc::clone(&contract_headers),
         operation_status: actual_status,
         operation_body,
         request_id: request_id.map(str::to_owned),
         response_posture: None,
-        operation_headers: Arc::clone(&operation_headers),
+        operation_requests: Arc::clone(&operation_requests),
     };
     let app = Router::new()
-        .route(&format!("/{CONTRACT_PATH}"), get(runtime_contract))
-        .route("/records", get(operation))
+        .route(&format!("/adapter/{CONTRACT_PATH}"), get(runtime_contract))
+        .route("/adapter/records", get(operation).post(operation))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -196,7 +232,7 @@ async fn invoke_with_options(
         },
     );
     let provider = AdapterProvider::new(
-        Url::parse(&format!("http://{address}/")).unwrap(),
+        Url::parse(&format!("http://{address}/adapter")).unwrap(),
         contract,
         bindings,
         "https://adapter.example.invalid/",
@@ -212,9 +248,8 @@ async fn invoke_with_options(
         "principal",
         "client",
     );
-    let factory = FixedAuthorizationFactory::new(Arc::new(
-        StaticToken::new("adapter-machine-token").unwrap(),
-    ));
+    let factory =
+        FixedAuthorizationFactory::new(Arc::new(StaticToken::new(MACHINE_TOKEN).unwrap()));
     let authorization = factory.authorization(&caller).unwrap();
     let tools = provider
         .list_tools(&caller, authorization.clone())
@@ -225,7 +260,12 @@ async fn invoke_with_options(
         .as_deref()
         .expect("configured tool description")
         .to_owned();
-    let fetches_before_invocation = runtime_contract_fetches.load(Ordering::SeqCst);
+    {
+        let requests = contract_headers.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_machine_request(&requests[0], address);
+        assert!(!requests[0].contains_key("x-registry-adapter-contract"));
+    }
     let tool = provider.resolve_tool("read_records").unwrap();
     let outcome = provider
         .invoke(
@@ -239,13 +279,33 @@ async fn invoke_with_options(
         )
         .await;
     task.abort();
-    let headers = operation_headers.lock().unwrap().clone();
+    let requests = operation_requests.lock().unwrap().clone();
+    for request in &requests {
+        assert_machine_request(&request.headers, address);
+        assert_eq!(
+            request.headers["x-registry-adapter-contract"],
+            digest.as_str()
+        );
+    }
+    let contract_fetches_during_invocation = contract_headers.lock().unwrap().len() - 1;
     (
         outcome,
-        headers,
-        runtime_contract_fetches.load(Ordering::SeqCst) - fetches_before_invocation,
+        requests,
+        contract_fetches_during_invocation,
         description,
     )
+}
+
+fn assert_machine_request(headers: &HeaderMap, address: std::net::SocketAddr) {
+    assert_eq!(headers["host"].to_str().unwrap(), address.to_string());
+    assert_eq!(headers["accept"], "application/json");
+    let bearer = format!("Bearer {MACHINE_TOKEN}");
+    assert!(
+        headers
+            .get("authorization")
+            .is_some_and(|value| value == bearer.as_str()),
+        "the selected Adapter request must carry the fixture machine bearer"
+    );
 }
 
 #[tokio::test]
@@ -270,8 +330,53 @@ async fn provider_sends_only_the_contract_pin_and_accepts_the_declared_success_s
         "invocation relies on the Adapter's atomic contract pin, not a preflight fetch"
     );
     assert_eq!(description, "List configured records.");
-    assert!(requests[0].contains_key("x-registry-adapter-contract"));
-    assert!(!requests[0].contains_key("x-registry-correlation-id"));
+    assert_eq!(requests[0].method, Method::GET);
+    assert_eq!(requests[0].uri.path(), "/adapter/records");
+    assert!(requests[0].body.is_empty());
+    assert!(!requests[0]
+        .headers
+        .contains_key("x-registry-correlation-id"));
+}
+
+#[tokio::test]
+async fn provider_sends_read_post_json_and_query_under_the_contract_origin() {
+    let mut document = document(200);
+    let operation = &mut document["contract"]["operations"][0];
+    operation["method"] = json!("POST");
+    operation["input"]["query"] = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{"region":{"type":"string"}},"required":["region"]
+    });
+    operation["input"]["body"] = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{"active":{"type":"boolean"}},"required":["active"]
+    });
+    document["digest"] = json!(contract_digest(&document["contract"]).unwrap());
+    let body = json!({"active":true});
+    let (outcome, requests, contract_fetches, _) = invoke_document(
+        document,
+        StatusCode::OK,
+        json!({}),
+        Some("0123456789abcdef0123456789abcdef"),
+        4096,
+        Map::from_iter([
+            ("query".to_owned(), json!({"region":"north & south"})),
+            ("body".to_owned(), body.clone()),
+        ]),
+    )
+    .await;
+    assert!(matches!(outcome, ProviderOutcome::Success { .. }));
+    assert_eq!(contract_fetches, 0);
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, Method::POST);
+    assert_eq!(request.uri.path(), "/adapter/records");
+    assert_eq!(request.uri.query(), Some("region=north+%26+south"));
+    assert_eq!(request.headers["content-type"], "application/json");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        body
+    );
 }
 
 #[tokio::test]
@@ -498,19 +603,19 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
     let kid = key.kid.as_deref().unwrap();
     let contract = document(200);
-    let operation_headers = Arc::new(Mutex::new(Vec::new()));
+    let operation_requests = Arc::new(Mutex::new(Vec::new()));
     // Two stand-in Adapters that differ only in the development marker, so
     // the production refusal can be pinned on the marker.
     let mut adapters = Vec::new();
     for response_posture in [Some("development"), None] {
         let state = AdapterState {
             runtime_contract: contract.clone(),
-            runtime_contract_fetches: Arc::new(AtomicUsize::new(0)),
+            contract_headers: Arc::new(Mutex::new(Vec::new())),
             operation_status: StatusCode::OK,
             operation_body: json!({}),
             request_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
             response_posture,
-            operation_headers: Arc::clone(&operation_headers),
+            operation_requests: Arc::clone(&operation_requests),
         };
         let adapter = Router::new()
             .route(&format!("/{CONTRACT_PATH}"), get(runtime_contract))
@@ -675,7 +780,7 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
         let mark: Value = serde_json::from_str(text.lines().next().expect("tool audit")).unwrap();
         assert_eq!(mark["posture"], posture.as_str());
     }
-    assert_eq!(operation_headers.lock().unwrap().len(), 3);
+    assert_eq!(operation_requests.lock().unwrap().len(), 3);
     for (_, task) in adapters {
         task.abort();
     }
