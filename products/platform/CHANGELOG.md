@@ -60,7 +60,9 @@
   (504 `UT`, 408 `SI`, `DT` or `UMSDR`) with a 504
   `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
   with a 502 `session.upstream-unavailable`, each with the sender's
-  `nosniff` and content security policy. Sender routes carry an `idle_timeout` equal to
+  `nosniff` and content security policy. Other gateway answers on a sender
+  route, such as the cross-site 403 or a codec 400, stay unsealed and carry
+  no data from Casework. Sender routes carry an `idle_timeout` equal to
   their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
@@ -96,6 +98,9 @@
   connection manager and its router may set only listed members: the
   generator's own, literal security response headers, and a few protocol,
   forwarded-for, logging and timeout settings. Any other member is refused.
+  The local reply configuration may hold only the generated mappers (no
+  host mapper, no `body_format`), and no host filter there, nor its
+  per-route configuration, may run code (Lua, Wasm, Go or a dynamic module).
   A host that set one around the sender routes must move it to a separate
   virtual host.
 - BREAKING: every connection manager that routes to a Session cluster must
