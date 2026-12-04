@@ -415,12 +415,24 @@ def container_launch(receipts, name):
     return launch / "id"
 
 
+def container_name(invocation, name):
+    return f"coordinator-{invocation}-{name}"
+
+
+def container_launch_identity(launch):
+    directory = launch.lstat()
+    intent = launch.with_suffix(".intent").lstat()
+    if not stat.S_ISDIR(directory.st_mode) or not stat.S_ISREG(intent.st_mode) or intent.st_size != 0:
+        raise RuntimeError("Docker launch ownership is unconfirmed")
+    return [*inode(directory), *inode(intent), intent.st_ctime_ns]
+
+
 def run_image_tool(receipts, invocation, options):
     if not run_id(invocation) or receipts.name != "containers-" + invocation:
         raise RuntimeError("invalid Messaging tool launch journal")
     command, environment = verified_docker(docker_binding(receipts), os.environ)
     cidfile = container_launch(receipts, "messagingctl-" + uuid.uuid4().hex)
-    os.execve(command[0], [*command, "run", "--rm", "--name", f"coordinator-{invocation}-{cidfile.parent.name}",
+    os.execve(command[0], [*command, "run", "--rm", "--name", container_name(invocation, cidfile.parent.name),
                            "--cidfile", str(cidfile), *options], environment)
 
 
@@ -430,24 +442,40 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
         return ["missing or invalid Docker ownership journal"]
     failures = []
     containers = []
+    failed_creates = []
     try:
         entries = {entry for entry in receipts.iterdir() if entry.name != "engine"}
         intents = {entry for entry in entries if entry.suffix == ".intent" and owned_file(entry)}
         launches = {intent.with_suffix("") for intent in intents}
         if entries != intents | launches:
             return ["Docker launch directory or durable intent is missing"]
+        if not launches:
+            return failures
+        binding = docker_binding(receipts)
         for launch in sorted(launches):
             cidfile = launch / "id"
-            if not owned_directory(launch) or not owned_file(cidfile):
+            if not owned_directory(launch):
+                return ["Docker container creation is unconfirmed"]
+            failed = launch / "create-failed"
+            if failed.exists() or failed.is_symlink():
+                if (not run_id(invocation) or not re.fullmatch(r"[a-z0-9-]+", launch.name)
+                        or list(launch.iterdir()) != [failed]):
+                    return ["Docker container creation is unconfirmed"]
+                name = container_name(invocation, launch.name)
+                expected = {"name": name, "engine": binding, "launch": container_launch_identity(launch)}
+                if read_owned_json(failed) != expected:
+                    return ["Docker container creation is unconfirmed"]
+                failed_creates.append(name)
+                continue
+            if not owned_file(cidfile):
                 return ["Docker container creation is unconfirmed"]
             container = cidfile.read_text(encoding="ascii").strip()
             if re.fullmatch(r"[0-9a-f]{64}", container):
                 containers.append(container)
             else:
                 return ["invalid Docker container identity"]
-        if not containers:
-            return failures
-        binding = docker_binding(receipts)
+        if failed_creates:
+            settled_tool_launches(root, invocation)
     except (OSError, ValueError, RuntimeError):
         return [*failures, "Docker ownership could not be verified"]
 
@@ -459,10 +487,22 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
             raise RuntimeError("Docker cleanup command completion is unconfirmed")
         return result
 
-    def absent(container):
+    def absent(exact_filter):
         listing = docker("container", "ls", "--all", "--no-trunc", "--filter",
-                         "id=" + container, "--format", "{{.ID}}")
+                         exact_filter, "--format", "{{.ID}}")
         return listing.returncode == 0 and not listing.stdout.strip()
+
+    for name in failed_creates:
+        try:
+            # A conflict at the exact name is ambiguous without a CID,
+            # including a container with a matching invocation label.
+            confirmed_absent = absent(f"name=^/{name}$")
+            if confirmed_absent:
+                verified_docker(binding, environment)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            confirmed_absent = False
+        if not confirmed_absent:
+            return ["could not confirm absence after Docker create failed for " + name]
 
     ident = '{{.Id}} {{index .Config.Labels "' + DOCKER_INVOCATION_LABEL + '"}}'
     owned = []
@@ -470,7 +510,7 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
         try:
             inspected = docker("container", "inspect", "--format", ident, container)
             if inspected.returncode != 0:
-                if absent(container):
+                if absent("id=" + container):
                     continue
             elif inspected.stdout.strip() == f"{container} {invocation}":
                 owned.append(container)
@@ -484,7 +524,7 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
     for container in owned:
         try:
             removed = docker("rm", "--force", "--volumes", container, timeout=60)
-            settled = removed.returncode == 0 or absent(container)
+            settled = removed.returncode == 0 or absent("id=" + container)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             settled = False
         if not settled:
@@ -2267,11 +2307,13 @@ class Journey:
         print("Expired, unknown, and mismatched approvals refused without product effects.", flush=True)
         return results
 
-    def docker(self, *args, stdin=None, redact=None):
+    def docker(self, *args, stdin=None, redact=None, create_cidfile=None):
         """Run one Docker command, keeping its output with any credential redacted."""
         self.log_index += 1
         binding = docker_binding(container_receipts(self.root, self.invocation))
         command, environment = verified_docker(binding, self.env)
+        launch = create_cidfile.parent if create_cidfile is not None else None
+        launch_identity = container_launch_identity(launch) if launch is not None else None
         result = self.run_tool([*command, *map(str, args)], input=stdin, env=environment,
                                capture_output=True, timeout=120)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
@@ -2283,6 +2325,18 @@ class Journey:
         log = self.root / "logs" / f"command-{self.log_index:03d}.txt"
         private(log, output)
         if result.returncode != 0:
+            if launch is not None:
+                # Only a settled direct create can record this receipt. The
+                # engine must still prove absence before cleanup can proceed.
+                try:
+                    create_cidfile.lstat()
+                except FileNotFoundError:
+                    if container_launch_identity(launch) == launch_identity:
+                        verified_docker(binding, self.env)
+                        durable_json(launch / "create-failed", {
+                            "name": container_name(self.invocation, launch.name), "engine": binding,
+                            "launch": launch_identity,
+                        })
             raise RuntimeError(f"docker {args[0]} failed; inspect private {log}")
         return result.stdout
 
@@ -2318,8 +2372,8 @@ class Journey:
     def create_container(self, name, *options):
         labels = self.docker_launch_options()
         cidfile = container_launch(container_receipts(self.root, self.invocation), name)
-        output = self.docker("create", "--name", f"coordinator-{self.invocation}-{name}",
-                             *labels, "--cidfile", cidfile, *options)
+        output = self.docker("create", "--name", container_name(self.invocation, name),
+                             *labels, "--cidfile", cidfile, *options, create_cidfile=cidfile)
         container = cidfile.read_text(encoding="ascii").strip()
         if not re.fullmatch(r"[0-9a-f]{64}", container) or output.strip() != container.encode():
             raise RuntimeError("Docker did not record an exact container identity")

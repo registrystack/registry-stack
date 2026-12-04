@@ -1095,11 +1095,12 @@ class OwnedCleanupTests(unittest.TestCase):
             journey.invocation = invocation
             journey.env = {}
 
-            def docker(operation, *options):
+            def docker(operation, *options, create_cidfile):
                 self.assertEqual(operation, "create")
                 self.assertIn(f"org.registrystack.invocation={invocation}", options)
                 self.assertIn(f"coordinator-{invocation}-mailpit", options)
                 receipt = Path(options[options.index("--cidfile") + 1])
+                self.assertEqual(create_cidfile, receipt)
                 self.assertEqual(receipt.parent.parent, native.container_receipts(journey.root, invocation))
                 self.assertTrue(receipt.parent.with_suffix(".intent").is_file())
                 receipt.write_text(container)
@@ -1234,6 +1235,101 @@ class OwnedCleanupTests(unittest.TestCase):
             with patch.object(native.subprocess, "run") as run:
                 self.assertTrue(native.cleanup_containers(root, invocation, {}))
             run.assert_not_called()
+
+    def test_settled_create_requires_exact_absence_before_earlier_cleanup(self):
+        issues = (None, "occupied name", "listing failure", "engine mismatch", "engine changed during create",
+                  "engine changed during listing", "binding changed", "replaced intent", "replaced launch",
+                  "CID appeared", "success without CID", "signalled")
+        for issue in issues:
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                journey.log_index = 0
+                receipts = native.container_receipts(journey.root, journey.invocation)
+                receipts.mkdir()
+                native.durable_json(receipts / "engine", DOCKER_BINDING)
+                owned = "c" * 64
+                native.container_launch(receipts, "database").write_text(owned)
+                name = f"coordinator-{journey.invocation}-mailpit"
+                name_filter = f"name=^/{name}$"
+                listing_issue = issue
+                engine = "engine-a"
+                removed = False
+
+                def docker(args, **kwargs):
+                    nonlocal engine, removed
+                    self.assertEqual(args[:3], DOCKER_COMMAND)
+                    operation = args[3:]
+                    if operation[0] == "create":
+                        self.assertEqual(operation[:3], ["create", "--name", name])
+                        self.assertIn(f"{native.DOCKER_INVOCATION_LABEL}={journey.invocation}", operation)
+                        self.assertEqual(native.read_launches(journey.root, journey.invocation)["tool"], "docker")
+                        if issue == "engine changed during create":
+                            engine = "other-engine"
+                        status = {"success without CID": 0, "signalled": -15}.get(issue, 1)
+                        return subprocess.CompletedProcess(args, status, b"", b"")
+                    if operation[:2] == ["container", "ls"]:
+                        exact_filter = operation[5]
+                        self.assertEqual(operation, ["container", "ls", "--all", "--no-trunc", "--filter",
+                                                     exact_filter, "--format", "{{.ID}}"])
+                        self.assertIn(exact_filter, (name_filter, f"id={owned}"))
+                        if exact_filter == name_filter:
+                            if listing_issue == "engine changed during listing":
+                                engine = "other-engine"
+                            status = int(listing_issue == "listing failure")
+                            output = "d" * 64 if listing_issue == "occupied name" else ""
+                            return subprocess.CompletedProcess(args, status, output, "")
+                        self.assertTrue(removed)
+                        return subprocess.CompletedProcess(args, 0, "", "")
+                    if operation[:2] == ["container", "inspect"]:
+                        self.assertEqual(operation[-1], owned)
+                        return subprocess.CompletedProcess(args, int(removed),
+                                                           f"{owned} {journey.invocation}", "")
+                    self.assertEqual(operation, ["rm", "--force", "--volumes", owned])
+                    self.assertFalse(removed)
+                    removed = True
+                    return subprocess.CompletedProcess(args, 0, "", "")
+
+                with patch.object(journey, "pin_docker"), \
+                        patch.object(native, "docker_socket", return_value=(DOCKER_BINDING["host"], [1, 2])), \
+                        patch.object(native, "docker_engine", side_effect=lambda *args: engine), \
+                        patch.object(native.subprocess, "run", side_effect=docker) as run:
+                    launch_error = (OSError, RuntimeError) if issue == "success without CID" else RuntimeError
+                    with self.assertRaises(launch_error):
+                        journey.create_container("mailpit", "synthetic-image")
+                    failed_launch = receipts / "mailpit"
+                    intent = failed_launch.with_suffix(".intent")
+                    if issue == "engine mismatch":
+                        engine = "other-engine"
+                    elif issue == "engine changed during create":
+                        engine = "engine-a"
+                    elif issue == "binding changed":
+                        engine = "other-engine"
+                        native.durable_json(receipts / "engine", dict(DOCKER_BINDING, engine=engine))
+                    elif issue == "replaced intent":
+                        intent.rename(journey.root / "original-intent")
+                        native.durable_write(intent, "")
+                    elif issue == "replaced launch":
+                        replacement = failed_launch.rename(journey.root / "original-launch")
+                        shutil.copytree(replacement, failed_launch)
+                    elif issue == "CID appeared":
+                        (failed_launch / "id").write_text("d" * 64)
+                    run.reset_mock()
+                    if issue is not None:
+                        with self.assertRaisesRegex(RuntimeError, "cleanup failed|completion is unconfirmed"):
+                            journey.cleanup(False)
+                        self.assertFalse(removed)
+                    if issue in (None, "occupied name", "listing failure", "engine changed during listing"):
+                        listing_issue = None
+                        engine = "engine-a"
+                        run.reset_mock()
+                        journey.cleanup(False)
+                        self.assertTrue(removed)
+                        self.assertEqual(sum(name_filter in attempt.args[0] for attempt in run.call_args_list), 2)
+                        journey.cleanup(False)
+                    elif issue != "CID appeared":
+                        run.assert_not_called()
+                    self.assertTrue(intent.is_file())
+                    self.assertTrue((receipts / "database" / "id").is_file())
 
     def test_restart_reaps_the_exact_child_and_records_the_next_launch(self):
         with tempfile.TemporaryDirectory() as directory:
