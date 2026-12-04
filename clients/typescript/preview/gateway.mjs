@@ -488,6 +488,10 @@ export async function startPreviewGateway({
       const value = upstream.headers.get(name)
       if (value !== null) result[name] = value
     }
+    // One well-formed trace context, so the page can tell the product's own
+    // empty answers apart. Repeated values arrive joined and fail the test.
+    const trace = upstream.headers.get('traceparent')
+    if (trace !== null && answerTraceContext.test(trace)) result.traceparent = trace
     response.writeHead(upstream.status, result).end(body)
   }
 
