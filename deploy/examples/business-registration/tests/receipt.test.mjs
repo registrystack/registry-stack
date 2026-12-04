@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash, X509Certificate } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer, get as httpsGet } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -349,6 +350,98 @@ test('issuer metadata diagnostics snapshot only the signing-out frame at each ch
       + ' at signed-out document commit: response=pending request=pending'))
     return true
   })
+})
+
+test('the logout gate waits only for already observed metadata from the signing-out frame', { timeout: 1_000 }, async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const frame = {}
+  const metadata = (requestFrame, stage = browserStages.returnFromIssuer) => {
+    const request = { frame: () => requestFrame, resourceType: () => 'fetch' }
+    observed.observe(request, 'issuer', stage, '/flow/meta', 'GET')
+    return request
+  }
+  metadata({}, browserStages.signOut)
+  metadata(frame, browserStages.firstSignIn)
+  await observed.waitForLogoutMetadata(frame, 0)
+
+  const first = metadata(frame)
+  const second = metadata(frame, browserStages.signOut)
+  const waiting = observed.waitForLogoutMetadata(frame, 500)
+  metadata(frame)
+  observed.observeResponse(first, 'issuer-1')
+  const stillWaiting = Symbol('still waiting')
+  assert.equal(await Promise.race([waiting, new Promise(resolve => setImmediate(resolve, stillWaiting))]), stillWaiting)
+  observed.observeResponse(second, 'issuer-2')
+  await waiting
+})
+
+test('the logout gate refuses missing and invalid markers with a fixed diagnostic', { timeout: 1_000 }, async () => {
+  const frame = {}
+  const invalid = 'Browser issuer logout metadata has no valid edge response marker.'
+  for (const marker of [undefined, 'synthetic-private-marker', 'app-1']) {
+    const observed = new BrowserAuthorizationEvidence(2)
+    const request = { frame: () => frame, resourceType: () => 'xhr' }
+    observed.observe(request, 'issuer', browserStages.signOut, '/flow/meta', 'GET')
+    const waiting = observed.waitForLogoutMetadata(frame, 500)
+    observed.observeResponse(request, marker)
+    await assert.rejects(waiting, { message: invalid })
+    await assert.rejects(observed.waitForLogoutMetadata(frame, 0), { message: invalid })
+  }
+
+  const observed = new BrowserAuthorizationEvidence(2)
+  const failed = { frame: () => frame, resourceType: () => 'fetch' }
+  observed.observe(failed, 'issuer', browserStages.signOut, '/flow/meta', 'GET')
+  const waiting = observed.waitForLogoutMetadata(frame, 500)
+  observed.observeRequestEnd(failed, false)
+  await assert.rejects(waiting, { message: invalid })
+})
+
+test('the logout marker observer detaches when its deadline expires', { timeout: 1_000 }, async () => {
+  const frame = {}
+  const observed = new BrowserAuthorizationEvidence(1)
+  const request = { frame: () => frame, resourceType: () => 'fetch' }
+  observed.observe(request, 'issuer', browserStages.signOut, '/flow/meta', 'GET')
+  await assert.rejects(observed.waitForLogoutMetadata(frame, 0), {
+    message: 'Browser issuer logout metadata edge response marker timed out.',
+  })
+  observed.observeResponse(request, 'issuer-1')
+  await observed.waitForLogoutMetadata(frame, 0)
+})
+
+test('the one-use logout route continues unchanged and is removed even when the proof fails', async () => {
+  const observed = new BrowserAuthorizationEvidence(1)
+  const frame = {}
+  const metadata = { frame: () => frame, resourceType: () => 'fetch' }
+  observed.observe(metadata, 'issuer', browserStages.signOut, '/flow/meta', 'GET')
+  observed.observeResponse(metadata, undefined)
+
+  const callbackUrl = 'https://issuer.invalid/oauth2/logout/callback'
+  let handler
+  const calls = []
+  const page = {
+    mainFrame: () => frame,
+    route: async (url, routeHandler) => {
+      assert.equal(url, callbackUrl)
+      handler = routeHandler
+    },
+    unroute: async (url, routeHandler) => {
+      assert.equal(url, callbackUrl)
+      assert.equal(routeHandler, handler)
+      calls.push(['unroute'])
+    },
+  }
+  const route = (method, requestFrame) => ({
+    request: () => ({ method: () => method, frame: () => requestFrame }),
+    fallback: async (...args) => { calls.push(['fallback', ...args]) },
+    continue: async (...args) => { calls.push(['continue', ...args]) },
+  })
+  await assert.rejects(withIssuerLogoutCallback(page, callbackUrl, observed, async () => {
+    await handler(route('GET', frame))
+    await handler(route('POST', {}))
+    await handler(route('POST', frame))
+    await handler(route('POST', frame))
+  }), { message: 'Browser issuer logout metadata has no valid edge response marker.' })
+  assert.deepEqual(calls, [['fallback'], ['fallback'], ['continue'], ['fallback'], ['unroute']])
 })
 
 test('an unavailable request frame leaves the missing-marker refusal and successful receipt intact', () => {
@@ -751,6 +844,137 @@ test('issuer flow metadata exposes its edge marker while the upstream body is pe
           downstreamFinished: true, downstreamClosed: true }),
       ])
       assert.ok(beforeBody, 'Issuer marker did not arrive before the body was released.')
+    } finally {
+      upstream.closeAllConnections()
+      await new Promise(resolve => upstream.close(resolve))
+    }
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+const playwrightModule = process.env.REFERENCE_PLAYWRIGHT_MODULE
+test('Chromium continues the issuer logout callback after delayed metadata headers', {
+  skip: playwrightModule ? false : 'Set REFERENCE_PLAYWRIGHT_MODULE to run the Chromium ordering check.',
+  timeout: 30_000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(playwrightModule))
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-logout-order-'))
+  try {
+    const { key, certificate } = prepareEdgeTls(scratch)
+    const path = join(scratch, 'browser-authorization.jsonl')
+    writeFileSync(path, '', { flag: 'wx', mode: 0o600 })
+    const pending = new Map(['first', 'other'].map(name => [name, Promise.withResolvers()]))
+    const callbacks = []
+    let signedOutUrl
+    let firstMarkerSeen = false
+    const upstream = createHttpsServer({ key: readFileSync(key), cert: certificate }, (request, response) => {
+      const { pathname, searchParams } = new URL(request.url, 'https://fixture.invalid')
+      if (pathname === '/flow/meta') {
+        const headers = pending.get(searchParams.get('page'))
+        if (headers) {
+          headers.resolve(response)
+          return
+        }
+      }
+      if (pathname === '/oauth2/logout/callback' && request.method === 'POST') {
+        let body = ''
+        request.setEncoding('utf8')
+        request.on('data', chunk => { body += chunk })
+        request.on('end', () => {
+          callbacks.push({ body, firstMarkerSeen })
+          response.end(signedOutUrl)
+        })
+        return
+      }
+      response.setHeader('content-type', 'text/html')
+      response.end(`<!doctype html><link rel="icon" href="data:,"><title>Logout fixture</title>
+        <button id="sign-out">Sign out</button>
+        <script>
+          document.querySelector('#sign-out').onclick = async () => {
+            const response = await fetch('/oauth2/logout/callback', { method: 'POST', body: 'first' });
+            if (!response.ok) throw new Error('Fixture callback did not succeed.');
+            window.location.assign(await response.text());
+          };
+        </script>`)
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = upstream.address().port
+      const edge = await startBrowserEdge(scratch, [port, port], [0, 0], assert.fail)
+      const observed = new BrowserAuthorizationEvidence(24)
+      try {
+        const [app, issuer] = edge.servers.map(server => `https://127.0.0.1:${server.address().port}`)
+        signedOutUrl = app + '/session/signed-out'
+        const callback = issuer + '/oauth2/logout/callback'
+        const firstMetadataUrl = issuer + '/flow/meta?page=first'
+        const pin = createHash('sha256').update(new X509Certificate(certificate).publicKey
+          .export({ type: 'spki', format: 'der' })).digest('base64')
+        const browser = await chromium.launch({
+          executablePath: process.env.REFERENCE_TEST_CHROMIUM,
+          args: ['--no-proxy-server', '--ignore-certificate-errors-spki-list=' + pin],
+        })
+        try {
+          const first = await browser.newPage()
+          const other = await browser.newPage()
+          for (const [page, name] of [[first, 'first'], [other, 'other']]) {
+            page.setDefaultTimeout(8_000)
+            const context = page.context()
+            context.on('request', request => {
+              const { origin, pathname } = new URL(request.url())
+              observed.observe(request, origin === issuer ? 'issuer' : origin === app ? 'app' : undefined,
+                browserStages.returnFromIssuer, pathname, request.method())
+            })
+            context.on('response', response => {
+              const id = response.fromServiceWorker() ? undefined : response.headers()[browserEvidenceHeader]
+              observed.observeResponse(response.request(), id)
+              if (response.url() === firstMetadataUrl) firstMarkerSeen = /^issuer-[1-9][0-9]*$/u.test(id)
+            })
+            context.on('requestfinished', request => observed.observeRequestEnd(request, true))
+            context.on('requestfailed', request => observed.observeRequestEnd(request, false))
+            await page.goto(issuer + '/logout-fixture')
+            const metadataPath = '/flow/meta?page=' + name
+            await Promise.all([
+              page.waitForRequest(issuer + metadataPath),
+              page.evaluate(path => { window.metadata = fetch(path) }, metadataPath),
+            ])
+          }
+          let timer
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Fixture metadata did not reach the upstream.')), 8_000)
+          })
+          const [firstHeaders, otherHeaders] = await Promise.race([
+            Promise.all([...pending.values()].map(item => item.promise)), deadline,
+          ]).finally(() => clearTimeout(timer))
+          const callbackRequested = first.waitForRequest(request => request.url() === callback && request.method() === 'POST')
+          await Promise.all([
+            withIssuerLogoutCallback(first, callback, observed, async () => {
+              await Promise.all([first.waitForURL(signedOutUrl), first.getByRole('button', { name: 'Sign out' }).click()])
+            }),
+            (async () => {
+              await callbackRequested
+              const target = await other.evaluate(async () => {
+                const response = await fetch('/oauth2/logout/callback', { method: 'POST', body: 'other' })
+                if (!response.ok) throw new Error('Fixture callback did not succeed.')
+                return response.text()
+              })
+              assert.equal(target, signedOutUrl)
+              assert.deepEqual(callbacks, [{ body: 'other', firstMarkerSeen: false }])
+              firstHeaders.end('{}')
+            })(),
+          ])
+          assert.deepEqual(callbacks, [
+            { body: 'other', firstMarkerSeen: false }, { body: 'first', firstMarkerSeen: true },
+          ])
+          otherHeaders.end('{}')
+          assert.equal(await other.evaluate(async () => (await window.metadata).text()), '{}')
+        } finally {
+          await browser.close()
+        }
+      } finally {
+        await edge.close()
+      }
+      observed.receipt(await readBrowserAuthorizationRecords(path, 24))
     } finally {
       upstream.closeAllConnections()
       await new Promise(resolve => upstream.close(resolve))
