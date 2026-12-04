@@ -1728,24 +1728,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         {
             return fail_and_release(connection, attempt, &target, &ledger).await;
         }
-        if connection
-            .retain_target_history_descriptor(request.package.registry(), &target.activation_id)
-            .await
-            .is_err()
-        {
-            return fail_and_release(connection, attempt, &target, &ledger).await;
-        }
     }
 
     let expected_catalog = ExpectedManagedCatalog::compiled(request.package.registry());
     if role_change {
-        if connection
-            .retain_target_history_descriptor(request.package.registry(), &target.activation_id)
-            .await
-            .is_err()
-        {
-            return fail_and_release(connection, attempt, &target, &ledger).await;
-        }
         // The runtime grants, the retirement of the role the activation
         // stops serving with, and the activation commit together, so a
         // refused activation leaves the serving runtime role its grants.
@@ -1910,6 +1896,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             registry,
             request.proposal_activation_compatibility_inventory,
             current,
+            successor_history.and_then(|(_, descriptor)| descriptor),
             &target,
             transition(),
         )

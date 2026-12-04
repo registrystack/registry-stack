@@ -20,7 +20,9 @@ use crate::history_migration::{
     prepare_reviewed_page_capture,
 };
 use crate::history_schema::HistorySchemaDescriptor;
-use crate::history_store::{install_history_schema_store, retain_descriptor};
+use crate::history_store::{
+    install_history_schema_store, retain_descriptor, verify_retainable_descriptor,
+};
 use crate::migration_plan::{
     AffectedRowBounds, ReviewedFieldEncryptionHistory, ReviewedMigrationObject,
     ReviewedMigrationObjectKind, ReviewedMigrationStepDescriptor,
@@ -1972,16 +1974,26 @@ impl DedicatedApplyConnection {
         Ok(())
     }
 
-    /// Retains the target package history descriptor before the target can be
-    /// made ready, including exact-target recovery paths where DDL already ran.
-    pub(crate) async fn retain_target_history_descriptor(
+    /// Checks the retained predecessor and the ability to retain the target
+    /// descriptor without changing the history store.
+    pub(crate) async fn verify_reconciliation_history(
         &mut self,
+        current: &ExpectedRegistryIdentity,
+        predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         registry: &CompiledRegistry,
         package_revision: &str,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
-        let transaction = self.client.transaction().await?;
-        retain_descriptor(&transaction, registry, package_revision)
+        let transaction = self
+            .client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await?;
+        ensure_successor_history_ready_state(&transaction, current, predecessor_history_descriptor)
+            .await
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+        verify_retainable_descriptor(&transaction, registry, package_revision)
             .await
             .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
         transaction.commit().await?;
@@ -2043,7 +2055,8 @@ impl DedicatedApplyConnection {
             retire_runtime_role_in(&transaction, retired, transition.migration_role).await?;
         }
         let superseded =
-            activate_verified_package_in(&transaction, current, target, transition).await?;
+            activate_verified_package_in(&transaction, registry, current, None, target, transition)
+                .await?;
         super::timer::reconcile_record_timer_bindings(
             &transaction,
             registry,
@@ -2286,16 +2299,16 @@ impl DedicatedApplyConnection {
     }
 
     /// Atomically records the immutable applied-ledger outcome and makes the
-    /// exact package digest and its activation ready only after closed
-    /// catalog, RLS, ACL, ownership, and schema-fingerprint verification
-    /// succeeds. Answers the supersession record of every import authority
-    /// the activation retired, which the caller appends to the audit once
-    /// the activation has committed.
+    /// exact package digest and its activation ready after catalog verification
+    /// and retention of the exact history descriptor. Answers the record of
+    /// every import authority the activation retired, which the caller appends
+    /// to the audit once the activation has committed.
     pub(crate) async fn activate_verified_package(
         &mut self,
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         current: Option<&ExpectedRegistryIdentity>,
+        predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
     ) -> Result<Vec<Value>> {
@@ -2303,8 +2316,15 @@ impl DedicatedApplyConnection {
         target.validate()?;
         transition.ledger.validate()?;
         let transaction = self.client.transaction().await?;
-        let superseded =
-            activate_verified_package_in(&transaction, current, target, transition).await?;
+        let superseded = activate_verified_package_in(
+            &transaction,
+            registry,
+            current,
+            predecessor_history_descriptor,
+            target,
+            transition,
+        )
+        .await?;
         super::timer::reconcile_record_timer_bindings(
             &transaction,
             registry,
@@ -2847,7 +2867,9 @@ async fn finish_proposal_activation_in(
 
 async fn activate_verified_package_in(
     transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
     current: Option<&ExpectedRegistryIdentity>,
+    predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
     target: &ExpectedRegistryIdentity,
     transition: MaintenanceTransition<'_>,
 ) -> Result<Vec<Value>> {
@@ -2870,9 +2892,15 @@ async fn activate_verified_package_in(
     // releasing its first lock transaction. Refusing successor activation
     // until rebaseline completes freezes the durable flip manifest used to
     // correlate crash-resumable audit counts.
-    if current.is_some() {
+    if let Some(current) = current {
         verify_complete_history_coverage(transaction).await?;
+        ensure_successor_history_ready_state(transaction, current, predecessor_history_descriptor)
+            .await
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
     }
+    retain_descriptor(transaction, registry, &target.activation_id)
+        .await
+        .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
     super::catalog::ensure_activation_posture_columns(transaction).await?;
     record_applied(transaction, ledger).await?;
     // A registry that has never recorded a claim, as one upgraded from a

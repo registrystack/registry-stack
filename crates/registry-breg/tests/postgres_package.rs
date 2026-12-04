@@ -1450,20 +1450,35 @@ async fn reconciliation_retains_history_for_an_interrupted_metadata_only_success
 
     let current_catalog = ExpectedManagedCatalog::compiled(initial.registry());
     let audit = database.activation_audit();
-    let completed = reconcile_failed_migration(ReconcileRequest {
-        config: &database.migration_config,
-        target_package: &target,
-        current: &current,
-        current_catalog: ReconcileActiveCatalog::Compiled(&current_catalog),
-        migration_role: &database.migration_role,
-        runtime_role: &database.runtime_role,
-        timeouts: ReconcileTimeouts::new(lock_timeout, statement_timeout).unwrap(),
-        audit: ReconcileAudit::Execute(&audit),
-        operator_reference: "recover-metadata-history",
-        proposal_activation_compatibility_inventory: None,
-    })
-    .await
-    .expect("reconciliation can complete the pinned metadata-only successor");
+    let reconcile = |audit| {
+        reconcile_failed_migration(ReconcileRequest {
+            config: &database.migration_config,
+            target_package: &target,
+            current: &current,
+            current_catalog: ReconcileActiveCatalog::Compiled(&current_catalog),
+            migration_role: &database.migration_role,
+            runtime_role: &database.runtime_role,
+            timeouts: ReconcileTimeouts::new(lock_timeout, statement_timeout).unwrap(),
+            audit,
+            operator_reference: "recover-metadata-history",
+            proposal_activation_compatibility_inventory: None,
+        })
+    };
+    let assessed = reconcile(ReconcileAudit::Assess(audit.profile()))
+        .await
+        .expect("assessment can bind the pinned metadata-only successor");
+    assert_eq!(assessed.outcome, ReconcileOutcome::Completable);
+    assert!(!assessed.executed);
+    assert_eq!(read_status().await, pinned);
+    assert!(
+        retained_history_descriptor(&database, &pending.activation_id)
+            .await
+            .is_none()
+    );
+
+    let completed = reconcile(ReconcileAudit::Execute(&audit))
+        .await
+        .expect("reconciliation can complete the pinned metadata-only successor");
     assert_eq!(completed.outcome, ReconcileOutcome::Completable);
     assert!(completed.executed);
     let ready = read_status().await;
@@ -1525,6 +1540,7 @@ fn package_history_module_bytes(snapshot: bool) -> Vec<u8> {
     profiles["writer"] = json!({
         "principalClaim": "principal",
         "operations": ["create"],
+        "readableFields": ["code"],
         "writableFields": ["code"],
         "requiredScopes": ["records:write"],
         "rowBoundaries": "unrestricted"
