@@ -114,6 +114,9 @@
 //! Organization Membership Access, Facility, and Household Contact. Asset
 //! Registration exposes no PATCH operation and retains its exact revision.
 //! DDL and Action fingerprints stay fixed.
+//! The portable Action contract schema gains Proposal submit guards and
+//! declared subjects. The schema bytes move the three Action fixture artifact
+//! revisions, while their DDL and Action fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -147,7 +150,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:9f676cf2e5a97a63587659604a6a12c022b318856fa40a0ca34bdb6393387caf",
+        revision: "sha256:d860ce5f0c236897da229efdaf5f08430ba54ebf9e9cd97b1e77aee1291fb4dc",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -158,7 +161,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:7793a749c1ff75b9767cea3787adfc268bd38e9ba1ef906f0c700b2632ba9e2e",
+        revision: "sha256:8dfcf0ece36a4423dad1aad61a23b4c95cea7e3cd42392d1697c7e98f2302b6a",
     },
     Fixture {
         name: "household-contact-actions",
@@ -169,7 +172,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:bd6519bef876a12c56f66351d35f90eccff4c3b176a56fa7801ad8d1489ca06c",
+        revision: "sha256:5dd7d6b98f7dab3a75f0ff411eb0f266d3bef27c7e34ebdd9e613c3848d39918",
     },
 ];
 
