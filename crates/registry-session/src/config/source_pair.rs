@@ -260,11 +260,13 @@ pub(super) fn source_pair_findings(
     sender_listener_findings(config, first, defers, findings);
 }
 
-/// The paired module's ordinary route rewrites its prefix, if at all, to the
-/// Casework path the sender sends to: the peer's base path, without its
-/// closing `/` when the prefix has none. Any other rewrite could take a public
-/// path other than the sender's own to a Casework call only the sender sends,
-/// past the check that refuses those calls by their public path.
+/// The paired module's ordinary route, when it has one, reaches the same
+/// Casework path as the sender. Its effective rewrite (`prefixRewrite`, or the
+/// prefix itself, since a route without one forwards the path as it is) must be
+/// the peer's base path, without its closing `/` when the prefix has none.
+/// Otherwise a public path other than the sender's own could reach a Casework
+/// call only the sender sends, past the check that refuses those calls by
+/// their public path.
 fn rewrite_findings(
     index: usize,
     module: &ModuleConfig,
@@ -272,10 +274,13 @@ fn rewrite_findings(
     defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
-    let pointer = format!("/modules/{index}/upstream/prefixRewrite");
+    let Some(upstream) = &module.upstream else {
+        return;
+    };
+    let rewrite_pointer = format!("/modules/{index}/upstream/prefixRewrite");
     // A value still to come from the environment is compared once it does.
     if [
-        pointer.clone(),
+        rewrite_pointer.clone(),
         format!("/modules/{index}/prefix"),
         format!("/modules/{index}/sourcePair/peer"),
     ]
@@ -284,32 +289,30 @@ fn rewrite_findings(
     {
         return;
     }
-    let Some(rewrite) = module
-        .upstream
-        .as_ref()
-        .and_then(|upstream| upstream.prefix_rewrite.as_ref())
-    else {
-        return;
-    };
     // A peer that is no URL is refused on its own.
     let Ok(peer) = url::Url::parse(pair.peer.as_str()) else {
         return;
     };
     let base = peer.path();
-    let sender = if module.prefix.as_str().ends_with('/') {
+    let prefix = module.prefix.as_str();
+    let sender = if prefix.ends_with('/') {
         base
     } else {
         base.strip_suffix('/').unwrap_or(base)
     };
-    if rewrite.as_str() != sender {
+    let (ordinary, pointer) = match &upstream.prefix_rewrite {
+        Some(rewrite) => (rewrite.as_str(), rewrite_pointer),
+        None => (prefix, format!("/modules/{index}/upstream")),
+    };
+    if ordinary != sender {
         findings.push(Finding::new(
             "platform.session-runtime.source-pair-rewrite-differs",
             &pointer,
-            "the ordinary route of the module with sourcePair rewrites its prefix to another \
-             Casework path than the sender sends to, so another public path could reach a \
-             Casework call only the sender may send",
-            "Rewrite the prefix to the peer's base path (without its closing / when the prefix \
-             has none), or remove prefixRewrite.",
+            "the ordinary route of the module with sourcePair reaches another Casework path than \
+             the sender sends to (without prefixRewrite it forwards the public path as it is), \
+             so another public path could reach a Casework call only the sender may send",
+            "Set prefixRewrite to the peer's base path (without its closing / when the prefix \
+             has none).",
         ));
     }
 }
@@ -966,8 +969,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// The paired module's ordinary route may rewrite its prefix only to the
-    /// Casework path the sender sends to, so no other public path reaches a
+    /// The paired module's ordinary route, when it has one, reaches the same
+    /// Casework path as the sender: its rewrite, or its own prefix when it has
+    /// none, is the peer's base path. No other public path then reaches a
     /// Casework call the sender alone sends.
     #[test]
     fn the_paired_modules_ordinary_rewrite_keeps_the_senders_mapping() {
@@ -990,20 +994,17 @@ pub(crate) mod tests {
             format!("    upstream:\n      cluster: casework\n      prefixRewrite: {to}\n")
         };
         let differs = |text: &str| {
-            findings_of(text).contains(&(
-                code("source-pair-rewrite-differs"),
-                "/modules/2/upstream/prefixRewrite".to_owned(),
-            ))
+            findings_of(text).iter().any(|(found, path)| {
+                found == &code("source-pair-rewrite-differs")
+                    && path.starts_with("/modules/2/upstream")
+            })
         };
+        let bare = "    upstream:\n      cluster: casework\n";
         let root = "https://casework.internal:8543/";
         let based = "https://casework.internal:8543/casework/";
         for text in [
             routed("/api/casework/", "", root),
-            routed(
-                "/api/casework/",
-                "    upstream:\n      cluster: casework\n",
-                root,
-            ),
+            routed("/casework/", bare, based),
             routed("/api/casework/", &rewrite("/"), root),
             routed("/api/casework/", &rewrite("/casework/"), based),
             routed("/api/casework", &rewrite("/casework"), based),
@@ -1015,6 +1016,10 @@ pub(crate) mod tests {
             routed("/api/casework/", &rewrite("/api/"), root),
             routed("/api/casework/", &rewrite("/"), based),
             routed("/api/casework/", &rewrite("/casework/v1/"), based),
+            // No rewrite forwards the public path as it is.
+            routed("/api/casework/", bare, root),
+            routed("/v1/", bare, root),
+            routed("/casework/", bare, root),
         ] {
             assert!(differs(&text), "{text}");
         }
@@ -1097,7 +1102,7 @@ pub(crate) mod tests {
                 )
                 .replace(
                     "    prefix: /api/casework/\n",
-                    "    prefix: /api/casework/\n    upstream: {cluster: casework}\n",
+                    "    prefix: /api/casework/\n    upstream: {cluster: casework, prefixRewrite: /}\n",
                 )
                 .replace(
                     "    signIn: citizen\n",
