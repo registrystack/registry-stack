@@ -321,6 +321,7 @@ async fn create_review(
             json!({
                 "type":"https://review-provider.example.test/problems/refused",
                 "title":"Review refused","status":403,"code":"producer.refused",
+                "detail":"The provider refused this review submission.",
                 "traceId":"0123456789abcdef0123456789abcdef"
             })
             .to_string(),
