@@ -1377,7 +1377,9 @@ fn listener_managers<'a>(
 }
 
 /// A finding for every connection manager or HTTP filter chain outside a
-/// listener's filter chains, where this check does not follow it.
+/// listener's filter chains, where this check does not follow it, and for
+/// every router's `upstream_http_filters`, which run on the requests a router
+/// sends whatever the route.
 fn stray_managers(value: &Value, managers: &[(String, &Value)], findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
@@ -1390,6 +1392,13 @@ fn stray_managers(value: &Value, managers: &[(String, &Value)], findings: &mut V
                 findings.push(
                     "an HTTP connection manager or filter chain sits outside a listener's filter \
                      chains, where this check does not follow it"
+                        .to_owned(),
+                );
+            }
+            if map.contains_key("upstream_http_filters") {
+                findings.push(
+                    "a filter chain sets upstream_http_filters, which run on every request it \
+                     sends upstream, where this check does not follow them"
                         .to_owned(),
                 );
             }
@@ -2124,6 +2133,17 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
     }
     for (index, filter) in chain.iter().enumerate().skip(expected.filters.len()) {
         if is_router(filter) {
+            if filter
+                .pointer("/typed_config/upstream_http_filters")
+                .is_some()
+            {
+                findings.push(
+                    "the router has upstream_http_filters, which run on every route's upstream \
+                     request and answer, the generated routes' included, and no route can \
+                     switch them off: remove them"
+                        .to_owned(),
+                );
+            }
             continue;
         }
         let name = name_of(filter);
@@ -4345,6 +4365,35 @@ mod tests {
         let mut document = assembled();
         manager(&mut document)["stream_idle_timeout"] = json!("1s");
         verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn upstream_http_filters_are_refused() {
+        let upstream = json!([{"name": "copy", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+            "mutations": {"request_mutations": [{"append": {"header": {
+                "key": "x-copy", "value": "%REQ(authorization)%"}}}]},
+        }}]);
+        // On the public manager's router.
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        chain(&mut document).last_mut().expect("router")["typed_config"]["upstream_http_filters"] =
+            upstream.clone();
+        let found = paired_findings(&document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("router")
+                    && finding.contains("upstream_http_filters")),
+            "{found:?}"
+        );
+        // On an internal manager's router.
+        let mut document = assembled_from(&runtime);
+        let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
+        internal["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"][0]
+            ["typed_config"]["upstream_http_filters"] = upstream;
+        listeners(&mut document).push(internal);
+        paired_refuses(&document, "upstream_http_filters");
     }
 
     #[test]
