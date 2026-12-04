@@ -119,9 +119,12 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
  * Writes are safe to retry, and the commands keep no state between calls. Every write sends the revision of the
  * task copy the caller passes as `If-Match`, and an `Idempotency-Key`: the caller's, or one derived from the
  * command, the task, that revision and the body. Retrying a call on the same copy therefore sends the same request
- * under the same key. Casework answers it by its idempotency rules: with the first answer if the first attempt
- * landed and Casework still keeps that answer, `idempotency.expired` (410) once it no longer does, stale (412) if
- * the task moved on and the first attempt never landed, and otherwise as a first attempt.
+ * under the same key. Casework first applies its current checks: access, result retention and the command's own
+ * preconditions, any of which can refuse the retry on its own terms (for example 410 `review.result-expired` or
+ * 409 `review.task-not-held`). A retry that passes them is answered by its idempotency rules: with the first
+ * answer if the first attempt landed and Casework still keeps that answer, `idempotency.expired` (410) once it no
+ * longer does, stale (412) if the task moved on and the first attempt never landed, and otherwise as a first
+ * attempt.
  *
  * To chain writes, pass the task the last write returned. A write on an older copy is refused as stale. Writes on
  * one task run one at a time, in the order they were called.
