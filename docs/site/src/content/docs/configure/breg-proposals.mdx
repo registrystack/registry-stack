@@ -322,6 +322,7 @@ execution:
 Add an `attests` entry to each Proposal grant with `submit`. Give it a source label that describes the
 channel's identity check. A channel is a portal connector, a service desk, or a self-service sign-in.
 The examples grant access to `venue` Records in the caller's verified jurisdiction.
+All three use `registry_principal`. Set `authentication.authorityClaims.principal` to the same claim in the runtime file.
 
 A portal connector is a service that files for the applicant the portal signed in.
 Set `principalClaim` to the verified connector claim. The named client limits this profile to the portal connector.
@@ -355,7 +356,7 @@ A service desk is a person who checks the applicant's identity and files for the
 ```yaml
 accessProfiles:
   service-desk:
-    principalClaim: sub
+    principalClaim: registry_principal
     actorKind: human
     requiredScopes: [permits:desk]
     permissions:
@@ -381,7 +382,7 @@ State `actorKind: human` and require a scope that only this channel's sign-in ca
 ```yaml
 accessProfiles:
   applicant:
-    principalClaim: sub
+    principalClaim: registry_principal
     actorKind: human
     requiredScopes: [permits:apply]
     permissions:
