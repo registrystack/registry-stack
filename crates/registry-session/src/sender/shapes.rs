@@ -105,6 +105,79 @@ pub(crate) fn identifier_segment(segment: &str) -> bool {
         })
 }
 
+/// `path` as Casework reads it: each segment percent-decoded, and each segment
+/// its UUID parser accepts, in any case, as 32 hex digits, braced, or after
+/// `urn:uuid:`, written as a lower-case hyphenated UUID. `None` when a segment
+/// does not decode to UTF-8, which Casework refuses.
+pub(crate) fn as_casework_reads(path: &str) -> Option<String> {
+    let segments = path
+        .split('/')
+        .map(|segment| {
+            let decoded = percent_decoded(segment)?;
+            Some(canonical_identifier(&decoded).unwrap_or(decoded))
+        })
+        .collect::<Option<Vec<String>>>()?;
+    Some(segments.join("/"))
+}
+
+/// `segment` with each `%` and two hex digits replaced by the byte they
+/// name; any other `%` stays as written.
+fn percent_decoded(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes.get(index..index + 3).and_then(|escape| match escape {
+            [b'%', high, low] => {
+                let high = char::from(*high).to_digit(16)?;
+                let low = char::from(*low).to_digit(16)?;
+                u8::try_from(high * 16 + low).ok()
+            }
+            _ => None,
+        });
+        match byte {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// The lower-case hyphenated form of `segment` when it is a UUID in a
+/// spelling Casework's parser accepts.
+fn canonical_identifier(segment: &str) -> Option<String> {
+    if segment.len() == 32 && segment.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let lower = segment.to_ascii_lowercase();
+        return Some(format!(
+            "{}-{}-{}-{}-{}",
+            &lower[..8],
+            &lower[8..12],
+            &lower[12..16],
+            &lower[16..20],
+            &lower[20..]
+        ));
+    }
+    let hyphenated = match segment.len() {
+        36 => segment,
+        38 => segment.strip_prefix('{')?.strip_suffix('}')?,
+        45 if segment
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("urn:uuid:")) =>
+        {
+            &segment[9..]
+        }
+        _ => return None,
+    };
+    let lower = hyphenated.to_ascii_lowercase();
+    identifier_segment(&lower).then_some(lower)
+}
+
 /// The shape a call of `method` to `relative`, the path below the source-pair
 /// module's prefix with no query, is, if any. The method is compared as
 /// written, so `get` or `HEAD` matches no shape. Each fixed segment is
@@ -162,6 +235,35 @@ pub(crate) fn prefix_holds_a_shape(relative: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_reads_as_casework_decodes_it_and_spells_identifiers_canonically() {
+        let id = "00000000-0000-4000-8000-00000000000a";
+        assert_eq!(
+            as_casework_reads(
+                "/v1/review%2dtasks/%7B00000000-0000-4000-8000-00000000000A%7D/a%zz%4"
+            )
+            .as_deref(),
+            Some(format!("/v1/review-tasks/{id}/a%zz%4").as_str())
+        );
+        assert_eq!(
+            as_casework_reads("/v1/urn:Uuid:00000000-0000-4000-8000-00000000000A").as_deref(),
+            Some(format!("/v1/{id}").as_str())
+        );
+        // Spellings the parser refuses stay as written.
+        for segment in [
+            "{0000000000004000800000000000000a}",
+            "00000000_0000-4000-8000-00000000000a",
+            "urn:uuid:0000000000004000800000000000000a",
+            "0000000000004000800000000000000g",
+        ] {
+            assert_eq!(
+                as_casework_reads(&format!("/{segment}")),
+                Some(format!("/{segment}"))
+            );
+        }
+        assert_eq!(as_casework_reads("/%ff"), None);
+    }
 
     /// The built-in table equals Casework's shape file, row for row.
     #[test]
