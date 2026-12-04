@@ -196,6 +196,7 @@ try {
     report = await checkBaseline()
   }
   startStage('collect browser edge response markers')
+  // Bound the wait before closing Chromium. Keep collecting markers through its shutdown.
   await authorizationEvidence.waitForResponses()
 } catch (error) {
   reportFailure(error)

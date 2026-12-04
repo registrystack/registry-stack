@@ -150,7 +150,7 @@ test('browser authorization records match each observed request across both orig
   assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
 })
 
-test('an unresolved browser marker fails at the aggregate deadline even with an edge record', { timeout: 1_000 }, async () => {
+test('an unresolved browser marker still fails after the bounded wait even with an edge record', { timeout: 1_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
   const issuer = {}
@@ -158,9 +158,26 @@ test('an unresolved browser marker fails at the aggregate deadline even with an 
   observed.observe(issuer, 'issuer')
   observed.observeResponse(app, 'app-1')
   await observed.waitForResponses(20)
-  observed.observeResponse(issuer, 'issuer-1')
   assert.throws(() => observed.receipt(recordedRequests), {
-    message: 'request #2: no matching edge response marker within the inspection deadline',
+    message: 'request #2: no matching edge response marker before Chromium closed',
+  })
+})
+
+test('a valid response marker delivered during Chromium shutdown completes the evidence', { timeout: 1_000 }, async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const app = {}
+  const issuer = {}
+  observed.observe(app, 'app')
+  observed.observe(issuer, 'issuer')
+  observed.observeResponse(app, 'app-1')
+  await observed.waitForResponses(20)
+
+  // Model delivery while awaiting browser.close(), before constructing the receipt.
+  observed.observeResponse(issuer, 'issuer-1')
+  assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
+  const forbidden = [...recordedRequests, { id: 'issuer-2', headerNames: ['authorization'] }]
+  assert.throws(() => observed.receipt(forbidden), {
+    message: 'issuer-2: Authorization header present at the browser edge',
   })
 })
 
@@ -178,9 +195,9 @@ test('missing and wrong-origin markers are reported using only request ordinals'
   await observed.waitForResponses()
   assert.throws(() => observed.receipt(recordedRequests), {
     message: [
-      'request #1: no matching edge response marker within the inspection deadline',
-      'request #2: no matching edge response marker within the inspection deadline',
-      'request #3: no matching edge response marker within the inspection deadline',
+      'request #1: no matching edge response marker before Chromium closed',
+      'request #2: no matching edge response marker before Chromium closed',
+      'request #3: no matching edge response marker before Chromium closed',
     ].join('\n'),
   })
 })
@@ -198,7 +215,7 @@ test('the edge proof includes requests observed during the wait and finalization
   await checked
   observed.observe(late, 'issuer')
   assert.throws(() => observed.receipt(recordedRequests), {
-    message: 'request #3: no matching edge response marker within the inspection deadline',
+    message: 'request #3: no matching edge response marker before Chromium closed',
   })
 })
 
