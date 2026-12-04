@@ -67,10 +67,11 @@ callers holding bearer tokens from a configured issuer.
   The `check` label is a closed set of 45 names, every one published at zero, and no caller value
   becomes a label.
   Replaying a stored receipt leaves the counter unchanged.
-  Each recorded refusal also writes one `request refused` log line with `failed_check` and the request's
-  trace id when it has one, at most five lines per check per minute, with `suppressed` counting what
-  a window held back.
-  Neither the counter nor the line holds a token, claim, client, subject, scope or identifier.
+  The refusal log includes `failed_check` and the request’s trace ID when available.
+  It uses `request refused`, with `task grant refused` for a development task grant status peer.
+  The recorder allows five lines per check per minute. Its `suppressed` field counts what the window held back.
+  Scope refusal logs can include the configured claim name, required scope and access profile.
+  The metric label uses the fixed check vocabulary. Refusal diagnostics exclude raw tokens and caller claims.
   See [deployment posture](../../operate/deployment-posture/#the-development-mark) for the `failedCheck`
   field in development responses.
   Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name `localhost` in any letter case, which Scheduling connects to only through the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts.
