@@ -1,10 +1,146 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use registry_breg::package::CompiledRegistryMigrationBaseline;
+use registry_breg::postgres::{rehearse_successor_migration, SuccessorMigrationRehearsal};
 use std::collections::BTreeMap;
 
 const DERIVED_SQL: &[u8] =
     b"SELECT n.id AS id, n.code AS summary FROM registry_source.neutral_record n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_optional_field_insert_preserves_a_retained_source_and_derived_view() {
+    let database = TestDatabase::create(1).await;
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let (_initial_root, initial) = publish_with_exact_fingerprint(
+        &database,
+        &mut migration,
+        derived_asset_request(DERIVED_SQL),
+    )
+    .await;
+    let mut module: Value =
+        serde_json::from_slice(&derived_module_bytes()).expect("derived module fixture parses");
+    module["recordTypes"]["neutral-record"]["fields"]
+        .as_array_mut()
+        .expect("fixture has stored fields")
+        .insert(
+            0,
+            json!({"id":"color","type":"string","maximumLength":16,"classification":"internal"}),
+        );
+    let mut request = derived_asset_request_with_module(
+        serde_json::to_vec(&module).expect("candidate module serializes"),
+        DERIVED_SQL,
+    );
+    let (_fresh_root, fresh) =
+        publish_with_exact_fingerprint(&database, &mut migration, request.clone()).await;
+    let change_set = compiled_registry_change_set(
+        initial.registry(),
+        fresh.registry(),
+        initial.package_digest(),
+    );
+    assert_eq!(change_set.changes.len(), 1);
+    assert_eq!(
+        change_set.changes[0].code,
+        CompiledRegistryChangeCode::FieldAddedOptional
+    );
+    request.from_package_digest = Some(initial.package_digest().to_owned());
+    request.schema_fingerprint = fresh.manifest().schema_fingerprint.clone();
+    request.migration_plan = PackageMigrationPlanInput::SuccessorFromBaseline {
+        prior_baseline: Box::new(CompiledRegistryMigrationBaseline::from_compiled(
+            initial.package_digest(),
+            initial.registry(),
+        )),
+    };
+    let successor = prepare_package(request).expect("additive successor prepares");
+    rehearse_successor_migration(
+        &database.migration_config,
+        &database.migration_role,
+        &database.runtime_role,
+        SuccessorMigrationRehearsal {
+            predecessor: initial.registry(),
+            predecessor_schema_fingerprint: &initial.manifest().schema_fingerprint,
+            candidate: &successor,
+        },
+    )
+    .await
+    .expect("inserting an optional field rehearses against the predecessor");
+
+    let active = apply_package(
+        &database,
+        &initial,
+        ApplyPrecondition::InitialActivation,
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("initial schema activates");
+    let entity = &initial.registry().entities()["neutral-record"];
+    let record = Uuid::from_u128(1);
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, \"{}\", active_package_revision)
+                 VALUES ($1, $2, $3)",
+                entity.physical_table, entity.fields["code"].physical_name
+            ),
+            &[&record, &"retained", &active.activation_id],
+        )
+        .await
+        .expect("predecessor holds a record");
+
+    let root = TempRoot::create();
+    successor
+        .publish_to_directory(root.path())
+        .expect("additive successor publishes");
+    let verified =
+        load_package(root.path(), &local_context()).expect("additive successor rederives");
+    apply_package(
+        &database,
+        &verified,
+        ApplyPrecondition::Successor { current: &active },
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("inserting an optional field activates over retained data");
+    assert_startup(&database, &root, &verified).await;
+
+    let row = database
+        .admin
+        .query_one("SELECT * FROM registry_source.neutral_record", &[])
+        .await
+        .expect("source view returns the retained record");
+    assert_eq!(
+        row.columns()
+            .iter()
+            .map(|column| column.name())
+            .collect::<Vec<_>>(),
+        ["id", "color", "code"]
+    );
+    assert_eq!(row.get::<_, Uuid>("id"), record);
+    assert_eq!(row.get::<_, Option<String>>("color"), None);
+    assert_eq!(row.get::<_, &str>("code"), "retained");
+    let derived = verified
+        .registry()
+        .ddl()
+        .views
+        .iter()
+        .find(|view| view.schema == "registry_derived")
+        .expect("derived view exists in candidate");
+    let row = database
+        .admin
+        .query_one(
+            &format!("SELECT summary FROM registry_derived.\"{}\"", derived.name),
+            &[],
+        )
+        .await
+        .expect("dependent view remains queryable");
+    assert_eq!(row.get::<_, &str>("summary"), "retained");
+
+    migration_task.abort();
+    database.cleanup().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unchanged_successor_replaces_an_older_derived_wrapper() {
