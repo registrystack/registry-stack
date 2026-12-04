@@ -81,7 +81,8 @@ The 25 Casework calls that take a source credential go to a third listener, the 
   For these calls the source bearer leaves the service only on that connection.
   The check refuses the 25 calls, so no check response carries it for them.
 - A path that the gateway, the service and Casework read differently can only reach the ordinary Casework route, without the source bearer, or a refusal.
-  The gateway matches the method and path only, so a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
+  The gateway matches the method and path only.
+  So a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
   `--verify-assembled` requires the generated sender routes, in order, before the Casework route.
 - The sender passes on only an answer that is not a redirect, is unencoded, bounded, empty or JSON, and holds neither token.
   In production it also refuses an answer marked `Registry-Posture: development`.
