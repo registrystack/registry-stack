@@ -2,6 +2,7 @@
 """Regression tests for the reviewed-notice tutorial session owner."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shlex
@@ -32,6 +33,85 @@ def current_journal(session, root, **fields):
 
 
 class ReviewedNoticeSessionStartupTests(unittest.TestCase):
+    def test_start_reports_cleanup_after_supervisor_exit_or_at_the_deadline(self):
+        session = load_session()
+        cases = (
+            ("settled complete", [
+                ("failed", "pending", None), ("failed", "complete", None), ("failed", "complete", 1),
+            ],
+             r"session failed\. Cleanup completed"),
+            ("settled failed", [("failed", "pending", None), ("failed", "failed", 1)],
+             r"session failed\. Cleanup is incomplete"),
+            ("exited pending", [("failed", "pending", 1)],
+             r"session failed\. Cleanup is unconfirmed"),
+            ("exited with stale ready", [("ready", "pending", 1)],
+             r"session failed\. Cleanup is unconfirmed"),
+            ("cleanup settled at deadline", [("failed", "pending", None)] * 3 + [("failed", "failed", 1)],
+             r"session failed\. Cleanup is incomplete"),
+            ("cleanup pending at deadline", [("failed", "pending", None)] * 4,
+             r"did not become ready within 2 seconds\. Cleanup is unconfirmed"),
+            ("startup pending at deadline", [("starting", "pending", None)] * 4,
+             r"did not become ready within 2 seconds\. Cleanup is unconfirmed"),
+            ("ready", [("ready", "pending", None)], None),
+        )
+        for name, observations, error in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "session"
+                args = SimpleNamespace(session_dir=root, bin_dir=root, messaging_image=None,
+                                       released_clients=False, start_timeout=2)
+                states = iter(observations)
+
+                def poll():
+                    status, cleanup, returncode = next(states)
+                    session.update_state(root / session.STATE, status=status, cleanupStatus=cleanup,
+                                         error="synthetic startup failure")
+                    return returncode
+
+                child = unittest.mock.Mock()
+                child.poll.side_effect = poll
+                with unittest.mock.patch.object(session.subprocess, "Popen", return_value=child), \
+                        unittest.mock.patch.object(session.time, "monotonic", side_effect=[0, 0, 0.5, 1.5, 2]), \
+                        unittest.mock.patch.object(session.time, "sleep"), \
+                        unittest.mock.patch("builtins.print") as output:
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            session.start(args)
+                        output.assert_not_called()
+                    else:
+                        session.start(args)
+                        output.assert_called_once()
+                        self.assertEqual(json.loads(output.call_args.args[0]), session.read_state(root))
+                self.assertEqual(child.poll.call_count, len(observations))
+                self.assertEqual(session.read_state(root)["cleanupStatus"], observations[-1][1])
+                self.assertFalse((root / "control").exists())
+
+    def test_status_and_restart_preflight_refuse_an_unavailable_lock(self):
+        session = load_session()
+        commands = {
+            "status": session.status,
+            "start": session.start,
+            "restart-coordinator": lambda args: session.signal_command(args, "restart"),
+        }
+        for name, command in commands.items():
+            for lock_exists in (False, True):
+                with self.subTest(command=name, lock_exists=lock_exists), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    state = {"invocationId": INVOCATION, "status": "stopped", "cleanupStatus": "complete"}
+                    if lock_exists:
+                        with session.supervisor_lock(root, INVOCATION, create=True):
+                            pass
+                    session.write_private(root / session.STATE, state)
+                    args = SimpleNamespace(session_dir=root, messaging_image=None)
+                    with unittest.mock.patch.object(session.fcntl, "flock", side_effect=OSError), \
+                            unittest.mock.patch.object(session.subprocess, "Popen") as launch, \
+                            unittest.mock.patch("builtins.print") as output:
+                        with self.assertRaisesRegex(SystemExit, r"lock is unavailable\. Supervisor status is unconfirmed"):
+                            command(args)
+                    output.assert_not_called()
+                    launch.assert_not_called()
+                    self.assertEqual(session.read_state(root), state)
+                    self.assertFalse((root / "control").exists())
+
     def test_pinned_messaging_tool_pulls_and_mounts_issuer_files_on_the_owned_engine(self):
         session = load_session()
         fixture = session.load_fixture()

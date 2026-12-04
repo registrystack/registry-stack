@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 SCRIPTS = REPO / "products/coordinator/scripts"
 STATE = "session.json"
+LOCK_UNAVAILABLE = "the reviewed-notice supervisor lock is unavailable. Supervisor status is unconfirmed."
 
 
 def load_fixture():
@@ -76,6 +77,8 @@ def take_lock(lock):
         return True
     except BlockingIOError:
         return False
+    except OSError:
+        raise SystemExit(LOCK_UNAVAILABLE) from None
 
 
 def update_state(state_path, **updates):
@@ -104,6 +107,14 @@ def cleanup_failed(session_dir, state, failures):
     raise SystemExit("reviewed-notice cleanup is incomplete; inspect its private session state")
 
 
+def cleanup_outcome(state):
+    if state.get("cleanupStatus") == "complete":
+        return "Cleanup completed."
+    if state.get("cleanupStatus") == "failed":
+        return "Cleanup is incomplete."
+    return "Cleanup is unconfirmed."
+
+
 def start(args):
     session_dir = args.session_dir.resolve()
     state_path = session_dir / STATE
@@ -115,7 +126,7 @@ def start(args):
             raise SystemExit(f"a reviewed-notice session already runs at {session_dir}")
         if state.get("cleanupStatus") == "complete":
             raise SystemExit(f"reviewed-notice cleanup completed at {session_dir}. Use a fresh --session-dir")
-        raise SystemExit(f"reviewed-notice cleanup is incomplete at {session_dir}. Inspect its private session state")
+        raise SystemExit(f"{cleanup_outcome(state)} Inspect the private reviewed-notice session state.")
     session_dir.mkdir(parents=True, mode=0o700)
     invocation = uuid.uuid4().hex
     command = [sys.executable, str(Path(__file__).resolve()), "_serve",
@@ -134,26 +145,36 @@ def start(args):
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                  start_new_session=True, pass_fds=(lock.fileno(),))
     deadline = time.monotonic() + args.start_timeout
-    while time.monotonic() < deadline:
-        if child.poll() is not None:
+    while True:
+        remaining = deadline - time.monotonic()
+        exited = child.poll() is not None
+        if remaining <= 0 and not exited:
+            raise SystemExit(f"reviewed-notice session did not become ready within {args.start_timeout} seconds. "
+                             "Cleanup is unconfirmed. Inspect its private session state.")
+        try:
             state = read_state(session_dir)
-            raise SystemExit(f"reviewed-notice session failed: {state.get('error', 'inspect supervisor.log')}")
-        state = read_state(session_dir)
-        if state["status"] == "ready":
+        except (OSError, ValueError, SystemExit):
+            raise SystemExit("reviewed-notice startup state is unavailable. Cleanup is unconfirmed.") from None
+        if not isinstance(state, dict) or invocation_id(state) != invocation:
+            raise SystemExit("could not confirm the reviewed-notice session invocation. Cleanup is unconfirmed.")
+        # A failed startup is published before its supervisor finishes cleanup.
+        if exited:
+            raise SystemExit(f"reviewed-notice session failed. {cleanup_outcome(state)} Inspect its private session state.")
+        if state.get("status") == "ready":
             print(json.dumps(state, indent=2))
             return
-        if state["status"] == "failed":
-            raise SystemExit(f"reviewed-notice session failed: {state['error']}")
-        time.sleep(0.2)
-    raise SystemExit(f"reviewed-notice session did not become ready within {args.start_timeout} seconds")
+        time.sleep(min(0.2, remaining))
 
 
 def supervisor_running(session_dir, state):
     invocation = invocation_id(state)
     if not invocation:
-        return False
-    with supervisor_lock(session_dir, invocation) as lock:
-        return not take_lock(lock)
+        raise SystemExit("the reviewed-notice supervisor identity is unconfirmed")
+    try:
+        with supervisor_lock(session_dir, invocation) as lock:
+            return not take_lock(lock)
+    except OSError:
+        raise SystemExit(LOCK_UNAVAILABLE) from None
 
 
 def status(args):
@@ -176,7 +197,7 @@ def signal_command(args, name):
     except OSError:
         if name == "stop":
             raise SystemExit("reviewed-notice cleanup is incomplete; supervisor lock is unavailable") from None
-        raise SystemExit("the reviewed-notice supervisor lock is unavailable") from None
+        raise SystemExit(LOCK_UNAVAILABLE) from None
     with lock:
         signal_supervisor(session_dir, name, args, lock, invocation)
 
