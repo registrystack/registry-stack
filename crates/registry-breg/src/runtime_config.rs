@@ -1411,10 +1411,6 @@ fn authentication_refusal_site(error: AuthenticationConfigError) -> (&'static st
         AuthenticationConfigError::PrincipalAcrossIssuers => {
             (ISSUERS_POINTER, "breg.runtime.principal-across-issuers")
         }
-        AuthenticationConfigError::AttestingProfileUnreachable => (
-            ISSUERS_POINTER,
-            "breg.runtime.attesting-profile-unreachable",
-        ),
         _ => (
             "/authentication/authorityClaims",
             "breg.runtime.invalid-authority-claims",
@@ -2831,8 +2827,8 @@ impl AuthenticationConfig {
 
     /// Check `accessProfiles` on every issuer entry against the compiled
     /// registry: unknown references, internal hook profiles exposed to HTTP,
-    /// principal-reading or client-restricted profiles reachable from multiple
-    /// issuer entries, and attesting profiles without exactly one issuer.
+    /// and principal-reading, client-restricted or attesting profiles
+    /// reachable from two or more issuer entries.
     fn access_profile_diagnostics(
         &self,
         registry: &CompiledRegistry,
@@ -2897,25 +2893,6 @@ impl AuthenticationConfig {
                     .issuers()
                     .filter(|entry| entry.reaches_profile(profile_id))
                     .collect::<Vec<_>>();
-                if reaching.is_empty() && facts.attests_submit_guard {
-                    let code = "breg.runtime.attesting-profile-unreachable";
-                    let message =
-                        format!("No issuer entry reaches attesting access profile `{profile_id}`.");
-                    let action = "List this profile in the single issuer entry that serves its attested filing channel.";
-                    let diagnostic = if let Some(check) = check {
-                        check.error_at(RUNTIME_CONFIG_KIND, code, ISSUERS_POINTER, message, action)
-                    } else {
-                        let mut diagnostic =
-                            Diagnostic::error(code, ISSUERS_POINTER, message, action);
-                        diagnostic.source = runtime_path.map(|path| Source {
-                            file: path.display().to_string(),
-                            line: None,
-                            column: None,
-                        });
-                        diagnostic
-                    };
-                    diagnostics.push(diagnostic);
-                }
                 if reaching.len() < 2 {
                     continue;
                 }
@@ -2928,7 +2905,7 @@ impl AuthenticationConfig {
                     let first_pointer = first.pointer();
                     let code = "breg.runtime.principal-across-issuers";
                     let message = "An access profile that reads the principal, names requester clients or attests a Submit guard is reachable from more than one issuer entry.";
-                    let action = "Set accessProfiles on each issuer entry so attesting profiles reach exactly one issuer entry, and profiles that read the principal or name requester clients reach at most one.";
+                    let action = "Set accessProfiles on each issuer entry so every profile that reads the principal, names requester clients or attests a Submit guard is reached by at most one issuer entry.";
                     let related_note = "the other issuer entry that reaches this access profile";
                     let diag = if let Some(check) = check {
                         let mut diag = check.error_at_key(
