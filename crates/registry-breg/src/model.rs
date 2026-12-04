@@ -2200,25 +2200,6 @@ pub struct CompiledRegistry {
 }
 
 impl CompiledRegistry {
-    /// Access a compiled Action grant in a disposable PostgreSQL test fixture.
-    #[cfg(feature = "postgres-test")]
-    pub fn action_grant_mut_for_test(
-        &mut self,
-        action_id: &str,
-        profile_id: &str,
-    ) -> Option<&mut CompiledActionPermission> {
-        self.action_inventory
-            .actions
-            .iter_mut()
-            .find(|action| action.id == action_id)
-            .and_then(|action| {
-                action
-                    .permissions
-                    .iter_mut()
-                    .find(|grant| grant.profile_id == profile_id)
-            })
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         registry_id: String,

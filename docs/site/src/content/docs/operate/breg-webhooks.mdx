@@ -210,34 +210,39 @@ input.
 ### Authorize a proposing hook
 
 A receiver can return a canonical proposal answer only when the Record hook declares `principal`.
-That value names the project access profile whose Action grant limits the proposal. It is an
-authored authority binding, not a token subject or a claim value supplied by the receiver.
+Set `principal` to an existing project access profile. Its Action grant limits what the proposal
+can apply.
 
-Every access profile still declares `principalClaim`, because the same profile contract describes
-authenticated HTTP callers. A hook does not manufacture that claim, a token, or other caller
-context. Its profile must therefore use `requiredScopes: unrestricted` and omit
-`requiredPurposes`, `actorKind`, `requesterClients` and `taskGrant`. The Action grant must allow
-`invoke`, name the permitted results and use unrestricted target row boundaries. The compiler
-refuses an unknown or caller-dependent hook profile. The delivery worker checks the compiled grant
-again before applying an answer.
+Declare `principalClaim` as required by the access profile format. For a hook that applies changes,
+use `requiredScopes: unrestricted` and omit `requiredPurposes`, `actorKind`, `requesterClients` and
+`taskGrant`. Give the profile an Action grant for `invoke`, name the permitted results and set each
+target's `rowBoundaries` to `unrestricted`. At application, the worker checks the compiled grant
+and refuses caller-dependent grants and targets with claim or membership boundaries.
 
-A profile selected by a proposing hook is also internal-only. BReg removes it from every issuer's
-HTTP reach when `accessProfiles` is omitted, and a runtime file that lists it explicitly is refused
-with `breg.runtime.hook-profile-http-reachable`. Use a separate profile for ordinary HTTP access.
+BReg reserves the bound profile for the hook and exempts it from the principal-boundary requirement
+for open writes. When an issuer omits `accessProfiles`, BReg excludes the reserved profile from
+HTTP access. An issuer that lists the profile explicitly is refused with
+`breg.runtime.hook-profile-http-reachable`. Use a separate profile for HTTP writes, where the open
+write rule still applies.
 
 Omit `principal` for a notification-only webhook. It can still deliver and acknowledge events, but
 any proposal answer is dead-lettered rather than applied.
 
 {/* Evidence: crates/registry-breg/tests/compiler_webhook.rs,
-    proposal_hook_authority_requires_a_caller_independent_profile,
+    proposing_hook_profile_binding_preserves_authored_caller_requirements,
     proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding,
+    an_open_http_action_grant_still_requires_a_principal_boundary,
     notification_only_hook_does_not_constrain_unrelated_caller_profiles;
     crates/registry-breg/tests/http_auth.rs,
     an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes,
     an_issuer_entry_cannot_explicitly_reach_a_proposing_hook_profile;
     crates/registry-breg/tests/postgres_hook_changes.rs,
+    real_postgres_the_same_proposal_applies_identically_across_handler_kinds,
+    real_postgres_hook_proposal_refuses_a_claim_bounded_action_target,
     real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation,
-    real_postgres_a_hook_without_a_principal_compiles_and_delivers. */}
+    real_postgres_a_hook_without_a_principal_compiles_and_delivers;
+    crates/registry-breg/tests/membership_authoring.rs,
+    a_hook_cannot_use_an_action_grant_with_membership. */}
 
 ## Bind each destination
 

@@ -485,8 +485,8 @@ An active-lifecycle membership Record must match the key and the verified princi
 with `active: true`. A missing match or a null key grants no access. Set `principalClaim` to
 a stable identity claim from a trusted issuer. If the profile requires neither scopes nor
 requester clients, it must use `sub` for membership. A profile that admits tokens without
-scopes cannot write to a Record type that declares membership. An open profile's write target
-needs a membership boundary or a claim boundary on its `principalClaim`.
+scopes cannot write to a Record type that declares membership. An open profile reachable over HTTP
+needs a membership boundary or a claim boundary on its `principalClaim` for each write target.
 
 The grant's profile must satisfy the membership Record type's mandatory scopes and purposes.
 Membership inputs remain private unless a separate field grant exposes them.

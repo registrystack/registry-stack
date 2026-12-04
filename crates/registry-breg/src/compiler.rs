@@ -250,7 +250,6 @@ pub fn compile_project_with_assets(
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
 /// A v0.51.0 package can declare writable references without target grants.
-/// It can also bind a proposing hook to a caller-dependent project profile.
 #[cfg(feature = "tooling")]
 pub(crate) fn compile_verified_predecessor_for_rehearsal(
     project: &RegistryProject,
@@ -359,11 +358,10 @@ fn compile_with_source_rules(
         &mut diagnostics,
     );
     validate_project_entity_access_profiles(project, &mut diagnostics);
-    validate_hook_proposal_authorities(
+    let hook_profiles = validate_hook_proposal_authorities(
         &sources,
         &project.access_profiles,
         &origins.hook_paths,
-        source_rules,
         &mut diagnostics,
     );
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
@@ -387,7 +385,13 @@ fn compile_with_source_rules(
         source_rules == SourceRules::Current,
         &mut diagnostics,
     );
-    crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
+    crate::membership::validate(
+        project,
+        &action_sources,
+        &sources,
+        &hook_profiles,
+        &mut diagnostics,
+    );
     crate::proposal_subject::validate_field_writes(
         project,
         &action_sources,
@@ -481,6 +485,7 @@ fn compile_with_source_rules(
         &project.review_authorities,
         project,
         &timer_actions,
+        &hook_profiles,
     )
     .map_err(|errors| {
         stopped_compile_failure(
@@ -4069,33 +4074,32 @@ fn validate_project_entity_access_profiles(
     }
 }
 
-/// A Record hook is not an HTTP caller. Its authored `principal` is an
-/// explicit binding to one project access profile, but the worker has no
-/// verified token scopes, purpose, actor, OAuth client, or task grant to
-/// satisfy caller-dependent conditions on that profile. Refuse such a
-/// binding when compiling current sources. Rehearsal retains historical
-/// bindings to existing profiles for schema reconstruction and comparison.
-fn validate_hook_proposal_authorities(
+/// A proposing Record hook binds an existing project access profile. Only
+/// hooks with handlers enter the delivery inventory, whose principal bindings
+/// authentication excludes from every HTTP issuer.
+fn validate_hook_proposal_authorities<'a>(
     entities: &BTreeMap<String, EntitySource>,
-    profiles: &[ProjectAccessProfileSource],
+    profiles: &'a [ProjectAccessProfileSource],
     hook_paths: &HookPathMap,
-    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
-) {
+) -> BTreeSet<&'a str> {
     let profiles = profiles
         .iter()
-        .map(|profile| (profile.id.as_str(), profile))
-        .collect::<BTreeMap<_, _>>();
+        .map(|profile| profile.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut hook_profiles = BTreeSet::new();
     for entity in entities.values() {
         for hook in &entity.hooks {
             let Some(principal) = hook.principal.as_deref() else {
                 continue;
             };
-            let hook_path = hook_paths
-                .get(&(entity.id.clone(), hook.id.clone()))
-                .cloned()
-                .unwrap_or_else(|| format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id));
-            let Some(profile) = profiles.get(principal) else {
+            let Some(&profile_id) = profiles.get(principal) else {
+                let hook_path = hook_paths
+                    .get(&(entity.id.clone(), hook.id.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id)
+                    });
                 errors.push(Diagnostic::error(
                     "breg.event.hook-authority-unknown",
                     format!("{hook_path}.principal"),
@@ -4103,21 +4107,12 @@ fn validate_hook_proposal_authorities(
                 ));
                 continue;
             };
-            if source_rules == SourceRules::Current
-                && (!profile.required_scopes.is_empty()
-                    || !profile.required_purposes.is_empty()
-                    || profile.actor_kind.is_some()
-                    || !profile.requester_clients.is_empty()
-                    || profile.task_grant.is_some())
-            {
-                errors.push(Diagnostic::error(
-                    "breg.event.hook-authority-unsupported",
-                    format!("{hook_path}.principal"),
-                    "a proposing hook must bind a profile with unrestricted scopes and no purpose, actor, requester-client, or task-grant requirement",
-                ));
+            if hook.handler.is_some() {
+                hook_profiles.insert(profile_id);
             }
         }
     }
+    hook_profiles
 }
 
 /// A task grant is authored only in project `accessProfiles`, where

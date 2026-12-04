@@ -313,6 +313,8 @@ traceability:
   - {"id": "BREG-SEC-252", "state": "enforced", "negativeId": "BREG-NEG-252", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted"}}
   - {"id": "BREG-SEC-253", "state": "enforced", "negativeId": "BREG-NEG-253", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "evidence_admission_refuses_unsatisfiable_membership_and_replays_without_acquisition"}}
   - {"id": "BREG-SEC-254", "state": "enforced", "negativeId": "BREG-NEG-254", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_membership_refusal_leaves_s3_staging_unchanged"}}
+  # Authored membership refusal: crates/registry-breg/tests/membership_authoring.rs::a_hook_cannot_use_an_action_grant_with_membership
+  # Claim refusal and plain grant control: crates/registry-breg/tests/postgres_hook_changes.rs::real_postgres_hook_proposal_refuses_a_claim_bounded_action_target
   - {"id": "BREG-SEC-255", "state": "enforced", "negativeId": "BREG-NEG-255", "negativeTest": {"path": "crates/registry-breg/src/mutation/action.rs", "name": "hooks_refuse_claim_and_membership_boundaries_on_the_same_path"}}
   - {"id": "BREG-SEC-256", "state": "planned", "negativeId": "BREG-NEG-256"}
   - {"id": "BREG-SEC-257", "state": "enforced", "negativeId": "BREG-NEG-257", "negativeTest": {"path": "crates/registry-breg/tests/steward_authoring.rs", "name": "a_two_level_chain_through_an_action_target_is_refused"}}
@@ -350,4 +352,6 @@ traceability:
   - {"id": "BREG-SEC-288", "state": "enforced", "negativeId": "BREG-NEG-288", "negativeTest": {"path": "crates/registry-breg/tests/postgres_proposal_messages.rs", "name": "thread_activity_during_automatic_application_does_not_strand_the_request"}}
   - {"id": "BREG-SEC-289", "state": "enforced", "negativeId": "BREG-NEG-289", "negativeTest": {"path": "crates/registry-breg/tests/postgres_proposal_messages.rs", "name": "bounded_office_staff_get_the_same_answer_for_a_hidden_proposal_and_an_unknown_one"}}
   - {"id": "BREG-SEC-290", "state": "enforced", "negativeId": "BREG-NEG-290", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_direct_write_names_only_records_the_writer_can_read"}}
+  # Open HTTP write refusal: crates/registry-breg/tests/compiler_webhook.rs::an_open_http_action_grant_still_requires_a_principal_boundary
+  # Plain grant application and live grant refusal: crates/registry-breg/tests/postgres_hook_changes.rs::real_postgres_the_same_proposal_applies_identically_across_handler_kinds and real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation
   - {id: BREG-SEC-291, state: enforced, negativeId: BREG-NEG-291, negativeTest: {path: crates/registry-breg/tests/http_auth.rs, name: an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes}}

@@ -24,6 +24,7 @@ pub(crate) fn validate(
     project: &RegistryProject,
     actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
     entities: &BTreeMap<String, EntitySource>,
+    hook_profiles: &BTreeSet<&str>,
     errors: &mut Vec<Diagnostic>,
 ) {
     for entity in entities.values() {
@@ -42,6 +43,7 @@ pub(crate) fn validate(
             validate_write_admission(
                 profile.required_scopes.is_empty(),
                 profile.requester_clients.is_empty(),
+                !hook_profiles.contains(profile.id.as_str()),
                 &profile.principal_claim,
                 writes,
                 writes_membership,
@@ -126,7 +128,7 @@ pub(crate) fn validate(
             }
         }
     }
-    validate_target_entries(project, actions, entities, errors);
+    validate_target_entries(project, actions, entities, hook_profiles, errors);
     validate_source_writes(project, actions, entities, errors);
     validate_source_key_writes(project, actions, entities, errors);
 }
@@ -786,22 +788,15 @@ fn validate_target_entries(
     project: &RegistryProject,
     actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
     entities: &BTreeMap<String, EntitySource>,
+    hook_profiles: &BTreeSet<&str>,
     errors: &mut Vec<Diagnostic>,
 ) {
-    let hook_principals = entities
-        .values()
-        .flat_map(|entity| {
-            entity
-                .hooks
-                .iter()
-                .filter_map(|hook| hook.principal.as_deref())
-        })
-        .collect::<std::collections::BTreeSet<_>>();
     let timer_actions = entities
         .values()
         .flat_map(|entity| entity.timers.iter().map(|timer| timer.invoke.as_str()))
         .collect::<std::collections::BTreeSet<_>>();
     for profile in &project.access_profiles {
+        let hook_profile = hook_profiles.contains(profile.id.as_str());
         let targets = profile
             .permissions
             .actions
@@ -849,6 +844,7 @@ fn validate_target_entries(
             validate_write_admission(
                 profile.required_scopes.is_empty(),
                 profile.requester_clients.is_empty(),
+                !hook_profile,
                 &profile.principal_claim,
                 write_grant,
                 writes_membership,
@@ -867,7 +863,7 @@ fn validate_target_entries(
             {
                 refuse_recursive(&format!("recordTypes[id={id}].membership"), errors);
             }
-            if surface == "actions" && hook_principals.contains(profile.id.as_str()) {
+            if surface == "actions" && hook_profile {
                 errors.push(Diagnostic::error(
                     "breg.access.membership-hook-unsupported",
                     &location,
@@ -980,6 +976,7 @@ fn refuse_open_membership_principal(location: &str, errors: &mut Vec<Diagnostic>
 pub(crate) fn validate_write_admission(
     scopeless: bool,
     unrestricted_clients: bool,
+    http_reachable: bool,
     principal_claim: &str,
     writes: bool,
     writes_membership: bool,
@@ -992,7 +989,10 @@ pub(crate) fn validate_write_admission(
     if open && has_membership && principal_claim != "sub" {
         refuse_open_membership_principal(location, errors);
     }
+    // Only the principal-boundary requirement depends on HTTP admission.
+    // The membership source and principal rules govern these grants as well.
     if open
+        && http_reachable
         && writes
         && !has_membership
         && !row_boundaries
