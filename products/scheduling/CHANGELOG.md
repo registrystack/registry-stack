@@ -128,7 +128,7 @@
 - Scheduling counts responses carrying a fresh authority refusal, by check, in
   `scheduling_request_refusals_total{check}` on the metrics listener,
   published at zero for every check. The rate-limited log includes
-  `failed_check` and the request’s trace ID. It uses `request refused`,
+  `failed_check` and the request's trace ID. It uses `request refused`,
   with `task grant refused` for a development task grant status peer.
   These diagnostics replace the authentication refusal line that carried a `stage` field. The logging change
   leaves refusal statuses, headers and production bodies as they were. Replaying a stored receipt
