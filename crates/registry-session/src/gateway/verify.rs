@@ -1900,6 +1900,22 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             &SENDER_MANAGER_KEYS,
             findings,
         );
+        // A host mapper or body format would rewrite the sender routes'
+        // answers the generated mappers leave alone, such as the CSRF
+        // refusal, and could put request data into a page.
+        let reply = manager.get("local_reply_config").unwrap_or(&Value::Null);
+        closed_members(
+            reply,
+            "the local reply configuration",
+            &["mappers"],
+            findings,
+        );
+        for index in expected.mappers.len()..array(reply, "mappers").len() {
+            findings.push(format!(
+                "local reply mapper {index} follows the generated mappers, which around the \
+                 sender routes must be the only ones: it could rewrite a sender route's answer"
+            ));
+        }
         for router in array(manager, "http_filters")
             .iter()
             .filter(|filter| is_router(filter))
@@ -4908,6 +4924,53 @@ mod tests {
         chain(&mut document)[4]["typed_config"] =
             json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}});
         verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers() {
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
+                "body_format_override": {"text_format": "<h1>Refused</h1>", "content_type": "text/html"},
+            }));
+        let found = paired_findings(&document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("local reply mapper 8")
+                    && finding.contains("sender routes")),
+            "{found:?}"
+        );
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["body_format"] = json!({"text_format_source": {"inline_string": "%REQ(:path)%"}, "content_type": "text/html"});
+        closed_world_refuses_in(&mut document, "body_format");
+        // Without a source pair, a host mapper after the generated ones stays.
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
+                "body_format_override": {"text_format": "Refused", "content_type": "text/plain"},
+            }));
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    fn closed_world_refuses_in(document: &mut Value, key: &str) {
+        let found = paired_findings(document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains(&format!("sets {key},"))
+                    && finding.contains("sender routes")),
+            "{key}: {found:?}"
+        );
     }
 
     #[test]
