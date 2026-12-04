@@ -318,6 +318,25 @@ function sourcePairShape(method, path) {
     && shape.parts.every((part, index) => part.startsWith('{') ? lowerUuid.test(parts[index]) : part === parts[index]))
 }
 
+// The canonical spelling of a path segment Casework would read as a UUID:
+// percent-decoded, then hyphenated, 32 hex digits, braced or `urn:uuid:`, in
+// any case. Anything else is not an identifier.
+function canonicalUuid(part) {
+  let text
+  try {
+    text = decodeURIComponent(part)
+  } catch {
+    return undefined
+  }
+  if (text.length === 38 && text.startsWith('{') && text.endsWith('}')) text = text.slice(1, -1)
+  else if (text.length === 45 && text.slice(0, 9).toLowerCase() === 'urn:uuid:') text = text.slice(9)
+  const hex = text.length === 32 ? text
+    : text.length === 36 && [8, 13, 18, 23].every(index => text[index] === '-') ? text.replaceAll('-', '') : undefined
+  if (hex === undefined || !/^[0-9a-f]{32}$/iu.test(hex)) return undefined
+  const lower = hex.toLowerCase()
+  return [lower.slice(0, 8), lower.slice(8, 12), lower.slice(12, 16), lower.slice(16, 20), lower.slice(20)].join('-')
+}
+
 // Only the shape's own query names, each once and not percent-encoded, with
 // bounded values. An empty query is no query.
 function sourcePairQuery(shape, query) {
@@ -524,6 +543,18 @@ export async function startPreviewGateway({
     response.writeHead(upstream.status, result).end(answer)
   }
 
+  // A shape's operation asked for at another door: HEAD on a read shape, or a
+  // shape's path with an identifier spelled other than in lower-case
+  // hyphenated form. Each operation has one address, so these are refused.
+  function sourcePairOtherDoor(method, rawPath) {
+    const [, prefix, id, ...rest] = rawPath.split('/')
+    const product = prefix === 'registry' ? products.get(id) : undefined
+    if (!product?.sourcePair || !rest.length) return false
+    const parts = rest.map(part => canonicalUuid(part) ?? part)
+    if (method !== 'HEAD' && parts.every((part, index) => part === rest[index])) return false
+    return sourcePairShape(method === 'HEAD' ? 'GET' : method, '/' + parts.join('/')) !== undefined
+  }
+
   // The declared source-pair call `method` and `rawPath` name, if any.
   function sourcePairCall(method, rawPath) {
     const [, prefix, id, ...rest] = rawPath.split('/')
@@ -555,6 +586,7 @@ export async function startPreviewGateway({
         .end(JSON.stringify({ actor }))
       return
     }
+    if (sourcePairOtherDoor(method, rawPath)) throw new SourcePairError(403, 'Use the address the page client sends')
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
       (rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
       throw new RequestError(404, 'Unknown preview route')

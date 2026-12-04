@@ -238,8 +238,8 @@ test('a Casework route outside the shapes keeps the pinned profile and gets no s
   assert.equal(sent.url, '/v1/review-tasks/' + task + '/release?accessProfile=permit-officer')
   assert.equal(sent.headers['registry-source-authorization'], undefined)
   assert.equal(sent.headers['registry-source-profile'], undefined)
-  // An upper-case task ID is not a shape either.
-  assert.equal((await call('GET', '/v1/review-tasks/' + task.toUpperCase())).status, 200)
+  // An upper-case task ID on a route outside the shapes takes the same way.
+  assert.equal((await call('POST', '/v1/review-tasks/' + task.toUpperCase() + '/release', { body: '{}' })).status, 200)
   assert.equal(seen.pop().headers['registry-source-authorization'], undefined)
 })
 
@@ -440,4 +440,36 @@ test('the draft helper reads Casework\'s empty no-draft answer through the previ
   const { origin } = await pairedGateway(t, () => ({ status: 404, headers: { traceparent }, body: '' }))
   const reviews = caseworkCommands(new Casework(new Transport({ baseUrl: origin + '/registry/review' })))
   assert.equal(await reviews.draft(task), null)
+})
+
+test('a shape has one address: HEAD on a read shape and other identifier spellings are refused, and nothing is sent', async t => {
+  const { call, seen } = await pairedGateway(t)
+  const refused = async (method, path, options, label) => {
+    const answer = await call(method, path, options)
+    assert.equal(answer.status, 403, label)
+    assert.equal(answer.headers.get('registry-session-answer'), '1', label)
+    if (method !== 'HEAD') assert.equal((await answer.json()).code, 'session.refused', label)
+  }
+  for (const path of ['/v1/review-tasks', '/v1/review-tasks/supervision', '/v1/review-tasks/' + task, '/v1/review-requests/' + task + '/history']) {
+    await refused('HEAD', path, {}, 'HEAD ' + path)
+  }
+  const hex = task.replaceAll('-', '')
+  for (const [label, id] of [
+    ['upper case', task.toUpperCase()], ['one upper-case digit', task.slice(0, -1) + 'A'], ['unhyphenated', hex],
+    ['unhyphenated upper case', hex.toUpperCase()], ['braced', '{' + task + '}'], ['urn', 'urn:uuid:' + task],
+    ['upper-case urn', 'URN:UUID:' + task], ['percent-encoded hyphen', task.replace('-', '%2D')],
+    ['percent-encoded digit', '%30' + task.slice(1)],
+  ]) {
+    await refused('GET', '/v1/review-tasks/' + id, {}, 'GET ' + label)
+    await refused('HEAD', '/v1/review-tasks/' + id + '/context', {}, 'HEAD ' + label)
+    await refused('PUT', '/v1/review-tasks/' + id + '/draft', { body: '{}' }, 'PUT ' + label)
+    await refused('GET', '/v1/review-requests/' + id + '/clocks', {}, 'request ' + label)
+  }
+  assert.equal(seen.length, 0)
+  // A near miss that names no operation takes the ordinary route.
+  for (const [method, path] of [['GET', '/v1/review-tasks/' + task.toUpperCase() + '/elsewhere'], ['HEAD', '/v1/review-tasks/' + task + '/release'],
+    ['GET', '/v1/review-tasks/' + task.slice(1)], ['DELETE', '/v1/review-tasks/' + task.toUpperCase()]]) {
+    const answer = await call(method, path)
+    assert.equal(answer.headers.get('registry-session-answer'), null, method + ' ' + path)
+  }
 })
