@@ -436,11 +436,13 @@ Reconciled the migration. Outcome revertible, 0 steps.
   durable step progress    false
 ```
 
-The outcome is one of five. `ready` means nothing is pinned. `in_progress` means another apply or
-reconcile holds the lock; wait and assess again. `completable` means every step of the target
-committed and only the activation is missing. `revertible` means the target committed no step and
-the database still matches the active package. `unresolvable` means the database matches neither
-package; restore the backup, as the next section describes.
+The outcome is one of five. `ready` means nothing is pinned. If you see `in_progress`, wait for the
+other apply or reconciliation to release the lock and assess again. `completable` means the target
+catalog and required checkpoints are ready for activation. `revertible` means the catalog still
+matches the active package, with no committed migration step or first field-encryption key binding
+from the failed attempt. For `unresolvable`, read the reason in the report. If the target committed
+steps or bound the first field-encryption key, fix the cause and retry that exact `apply`. Restore
+the backup if you cannot safely resume the migration.
 
 :::caution
 `--execute` commits the transition the assessment named, finishing or abandoning the activation, and you cannot take it back.
@@ -464,6 +466,7 @@ can apply the same package again once its cause is fixed. Completing one writes 
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs;
     crates/registry-breg/src/migration_reconcile.rs, classify();
+    crates/registry-breg/src/migration_reconcile.rs, reconcile_under_lock();
     crates/registry-breg/src/postgres/migration_ledger.rs, record_reverted;
     crates/registry-bregctl/src/reconcile_lifecycle.rs.
     Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17, by applying a successor
