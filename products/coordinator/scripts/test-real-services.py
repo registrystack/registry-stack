@@ -1083,7 +1083,8 @@ class Journey:
 
     def start_dev_issuer(self, breg_project, coordinator_project, completion_url):
         """Start rstack dev issuer over a dev.yaml covering BReg, Casework, Messaging, and Coordinator."""
-        assert self.use_dev_issuer, "start_dev_issuer requires use_dev_issuer=True"
+        if not self.use_dev_issuer:
+            raise RuntimeError("start_dev_issuer requires use_dev_issuer=True")
         issuer_dir = self.root / "dev-issuer"
         issuer_dir.mkdir(mode=0o700)
         breg_dir = issuer_dir / "breg"
@@ -1096,7 +1097,8 @@ class Journey:
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
         # Compile the original project so the compiler can resolve its referenced assets.
         workflow_id = self.ctl("coordinatorctl", "explain", "--project", coordinator_project).get("workflow")
-        assert isinstance(workflow_id, str) and workflow_id, "coordinatorctl explain did not report a workflow ID"
+        if not isinstance(workflow_id, str) or not workflow_id:
+            raise RuntimeError("coordinatorctl explain did not report a workflow ID")
         issuer = "https://dev-issuer.local.test"
         private(coord_dir / "runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",

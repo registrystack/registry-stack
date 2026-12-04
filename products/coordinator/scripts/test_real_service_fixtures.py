@@ -156,6 +156,37 @@ class NativeFixtureContracts(unittest.TestCase):
                     call("rstack", "dev", "issuer", issuer_dir, track_run=True),
                 ])
 
+    def test_dev_issuer_refuses_invalid_workflow_ids_before_launch(self):
+        project = native.REPO / "products/coordinator/examples/reviewed-notice"
+        issuer_report = {"run_id": "issuer-run", "issuer": "https://issuer.example.invalid", "clients": {}}
+        completion_url = "http://127.0.0.1:8126/v1/review-completions"
+        for report in ({}, {"workflow": ""}, {"workflow": 1}):
+            with self.subTest(report=report), tempfile.TemporaryDirectory() as directory:
+                journey = native.Journey.__new__(native.Journey)
+                journey.root = Path(directory)
+                journey.bin = journey.root / "bin"
+                journey.env = {}
+                journey.urls = {"breg": "http://127.0.0.1:8123", "issuer": "http://127.0.0.1:8124"}
+                journey.issuer_resource = native.BREG_RESOURCE
+                journey.casework_resource = native.CASEWORK_RESOURCE
+                journey.use_dev_issuer = True
+                owner = journey.root / "owner"
+                owner.mkdir()
+                (owner / "registry.yaml").write_text("{}\n")
+
+                with patch.object(journey, "ctl", side_effect=[report, issuer_report]) as ctl:
+                    with self.assertRaisesRegex(RuntimeError, "coordinatorctl explain did not report a workflow ID"):
+                        journey.start_dev_issuer(owner, project, completion_url)
+                ctl.assert_called_once_with("coordinatorctl", "explain", "--project", project)
+
+    def test_dev_issuer_requires_explicit_opt_in(self):
+        journey = native.Journey.__new__(native.Journey)
+        journey.use_dev_issuer = False
+        with patch.object(journey, "ctl") as ctl:
+            with self.assertRaisesRegex(RuntimeError, "start_dev_issuer requires use_dev_issuer=True"):
+                journey.start_dev_issuer(None, None, None)
+        ctl.assert_not_called()
+
     def test_dev_issuer_token_file_selects_the_requested_resource(self):
         journey = native.Journey.__new__(native.Journey)
         journey.use_dev_issuer = True
