@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use registry_breg::migration::read_activation_status;
+use registry_breg::migration::{read_activation_status, successor_plan_is_empty_with_predecessor};
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, v051_predecessor_catalog_for_test, ReconcileActiveCatalog,
     ReconcileAudit, ReconcileOutcome, ReconcileRequest, ReconcileTimeouts,
@@ -14,6 +14,251 @@ use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
 use tokio_postgres::Client;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v051_proposal_store_only_successor_plans_and_applies() {
+    let database = TestDatabase::create(1).await;
+    let (mut migration, task) = database.connect_migration().await;
+    let registry = compile_fixture_registry(PlanChoice::Schema);
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .unwrap();
+    let catalog = ExpectedManagedCatalog::compiled(&registry);
+    let target_fingerprint =
+        managed_schema_fingerprint(&migration, &database.runtime_role, &catalog)
+            .await
+            .unwrap();
+    let (predecessor, current) =
+        install_v051_predecessor(&mut migration, &database, &registry).await;
+    assert_ne!(target_fingerprint, current.schema_fingerprint);
+
+    let (archive, target) = proposal_store_only_successor(&predecessor, target_fingerprint.clone());
+    let (_no_op_archive, no_op) =
+        proposal_store_only_successor(&predecessor, current.schema_fingerprint.clone());
+    let (_wrong_target_archive, wrong_target) =
+        proposal_store_only_successor(&predecessor, fingerprint(8));
+    assert!(!successor_plan_is_empty_with_predecessor(
+        &target,
+        &predecessor
+    ));
+    assert!(successor_plan_is_empty_with_predecessor(
+        &no_op,
+        &predecessor
+    ));
+
+    let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
+    let deployment = ActivationDeployment::new("local", INSTANCE, DATABASE);
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    let history = predecessor.history_schema_descriptor();
+    let plan = async |package: &VerifiedPackage, archive: &VerifiedPredecessorPackage| {
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                package,
+                deployment,
+                ApplyPrecondition::Successor { current: &current },
+                roles,
+                timeouts,
+            )
+            .with_verified_predecessor(archive)
+            .with_predecessor_history_descriptor(&history),
+        )
+        .await
+    };
+    let apply = async |package: &VerifiedPackage| {
+        apply_verified_package(
+            ApplyVerifiedPackageRequest::new(
+                &database.migration_config,
+                package,
+                deployment,
+                ApplyPrecondition::Successor { current: &current },
+                roles,
+                timeouts,
+                database.activation_audit(),
+            )
+            .with_verified_predecessor(&predecessor)
+            .with_predecessor_history_descriptor(&history),
+        )
+        .await
+    };
+    let status = || {
+        read_activation_status(
+            &database.migration_config,
+            &database.migration_role,
+            timeouts,
+        )
+    };
+    let before = status().await.unwrap().unwrap();
+    let other_archive = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
+    assert!(matches!(
+        plan(&target, &other_archive).await,
+        Err(MigrationError::PackageBinding)
+    ));
+    assert!(matches!(
+        plan(&no_op, &predecessor).await,
+        Err(MigrationError::EmptyPlan)
+    ));
+    assert!(matches!(
+        apply(&no_op).await,
+        Err(MigrationError::EmptyPlan)
+    ));
+    for result in [
+        plan(&wrong_target, &predecessor).await.err(),
+        apply(&wrong_target).await.err(),
+    ] {
+        assert!(matches!(
+            result,
+            Some(MigrationError::SchemaFingerprintMismatch { declared, measured })
+                if declared == fingerprint(8) && measured == target_fingerprint
+        ));
+    }
+
+    migration
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_proposal_state ADD COLUMN fixture_drift text",
+        )
+        .await
+        .unwrap();
+    for result in [
+        plan(&target, &predecessor).await.err(),
+        apply(&target).await.err(),
+    ] {
+        assert!(matches!(
+            result,
+            Some(MigrationError::SchemaFingerprintMismatch { declared, .. })
+                if declared == current.schema_fingerprint
+        ));
+    }
+    migration
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_proposal_state DROP COLUMN fixture_drift;
+         WITH proposal AS (
+             INSERT INTO registry_internal.registry_proposal_state
+                 (action_id, proposal_id, owner_reference, state, submission_version,
+                  workflow_revision, input)
+             VALUES ('correction', gen_random_uuid(), 'fixture-owner', 'applied', 1, 3,
+                     '{\"field\":\"retained\"}')
+             RETURNING action_id, proposal_id
+         ), submission AS (
+             INSERT INTO registry_internal.registry_proposal_submissions
+                 (action_id, proposal_id, submission_version, input_revision,
+                  contract_fingerprint, effect_digest, snapshot)
+             SELECT action_id, proposal_id, 1, 1, 'sha256:' || repeat('1',64),
+                    'sha256:' || repeat('2',64), '{}'
+             FROM proposal RETURNING action_id, proposal_id, submission_version, effect_digest
+         ), application AS (
+             INSERT INTO registry_internal.registry_proposal_applications
+                 (action_id, proposal_id, submission_version, application_id, effect_digest,
+                  applied_by, applied_at)
+             SELECT action_id, proposal_id, submission_version, gen_random_uuid(), effect_digest,
+                    'fixture-operator', transaction_timestamp()
+             FROM submission RETURNING application_id
+         )
+         INSERT INTO registry_internal.registry_proposal_evidence_uses
+             (application_id, ordinal, retained, expires_at)
+         SELECT application_id, 0, '{\"fixture\":\"evidence\"}',
+                transaction_timestamp() + interval '1 day' FROM application",
+        )
+        .await
+        .unwrap();
+    let stored_rows = || async {
+        migration
+            .query_one(
+                "SELECT p.input::text, p.workflow_revision, e.retained::text
+             FROM registry_internal.registry_proposal_state p
+             JOIN registry_internal.registry_proposal_applications a USING (action_id, proposal_id)
+             JOIN registry_internal.registry_proposal_evidence_uses e USING (application_id)",
+                &[],
+            )
+            .await
+            .map(|row| {
+                (
+                    row.get::<_, String>(0),
+                    row.get::<_, i64>(1),
+                    row.get::<_, String>(2),
+                )
+            })
+            .unwrap()
+    };
+    let entity = &registry.entities()["neutral-record"];
+    let table = quote_identifier(&entity.physical_table);
+    let code = quote_identifier(&entity.fields["code"].physical_name);
+    let record_id = Uuid::new_v4();
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.{table} (record_id, {code}, active_package_revision)
+                  VALUES ($1, 'keep', $2)"
+            ),
+            &[&record_id, &current.activation_id],
+        )
+        .await
+        .unwrap();
+    let stored_record = || async {
+        database
+            .admin
+            .query_one(
+                &format!("SELECT to_jsonb(r) FROM registry_data.{table} r WHERE record_id = $1"),
+                &[&record_id],
+            )
+            .await
+            .unwrap()
+            .get::<_, Value>(0)
+    };
+    let retained = stored_rows().await;
+    let retained_record = stored_record().await;
+    let refusals = database.activation_audit_entries();
+    assert_eq!(
+        plan(&target, &predecessor).await.unwrap().activation,
+        PlannedActivation::Successor
+    );
+    assert_eq!(status().await.unwrap().unwrap(), before);
+    assert_eq!(database.activation_audit_entries(), refusals);
+    assert_eq!(
+        managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &v051_predecessor_catalog_for_test(&registry)
+        )
+        .await
+        .unwrap(),
+        current.schema_fingerprint,
+    );
+
+    let activated = apply(&target).await.unwrap();
+    assert_eq!(activated.package_digest, target.package_digest());
+    assert_eq!(activated.schema_fingerprint, target_fingerprint);
+    assert_eq!(
+        managed_schema_fingerprint(&migration, &database.runtime_role, &catalog)
+            .await
+            .unwrap(),
+        target_fingerprint,
+    );
+    let after = status().await.unwrap().unwrap();
+    assert_eq!(after.identity, activated);
+    assert_eq!(after.maintenance_status, "ready");
+    assert_eq!(after.ledger.len(), 2);
+    assert_eq!(stored_rows().await, retained);
+    assert_eq!(stored_record().await, retained_record);
+    let pool = database.runtime_config.build_pool().unwrap();
+    let mut runtime = pool.get_for_test().await.unwrap();
+    let startup = prepare_startup(
+        archive.root.path(),
+        &archive.context(),
+        DATABASE,
+        &mut runtime,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .unwrap();
+    assert_eq!(startup.expected_identity(), &activated);
+    drop(runtime);
+    drop(pool);
+    task.abort();
+    database.cleanup().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
@@ -211,7 +456,7 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     let (predecessor, current) =
         install_v051_predecessor(&mut migration, &database, &registry).await;
     let (_archive, target) =
-        metadata_only_successor(&predecessor, target_fingerprint.clone(), registry);
+        proposal_store_only_successor(&predecessor, target_fingerprint.clone());
     let activation_id = pin_failed_successor(&migration, &database, &predecessor, &target).await;
 
     // Model an interrupted activation after the supported storage upgrade
@@ -281,6 +526,24 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     assert!(completable.target_catalog_finding.is_none());
     assert!(completable.active_catalog_finding.is_some());
     assert!(!completable.executed);
+    let resume = plan_verified_package(
+        ApplyVerifiedPackageRequest::plan(
+            &database.migration_config,
+            &target,
+            ActivationDeployment::new("local", INSTANCE, DATABASE),
+            ApplyPrecondition::Successor { current: &current },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap(),
+        )
+        .with_verified_predecessor(&predecessor),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resume.activation, PlannedActivation::Successor);
+    assert_eq!(
+        resume.resumes_activation_id,
+        Some(activation_id.to_string())
+    );
     assert_eq!(status().await.unwrap().unwrap(), pinned);
     assert!(database.activation_audit_entries().is_empty());
 
@@ -397,6 +660,42 @@ async fn restore_v051_proposal_storage(migration: &impl GenericClient) {
         )
         .await
         .unwrap();
+}
+
+fn proposal_store_only_successor(
+    predecessor: &VerifiedPredecessorPackage,
+    schema_fingerprint: String,
+) -> (PackageFixture, VerifiedPackage) {
+    let archive = PackageFixture {
+        root: TempRoot::create(),
+    };
+    let module_bytes = module_bytes(PlanChoice::Schema);
+    let module = parse_module_yaml(&module_bytes).unwrap();
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: Some(predecessor.package_digest()),
+        schema_fingerprint,
+        project_bytes: project_bytes(&module_digest(&module)),
+        module_bytes,
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+        },
+    }))
+    .unwrap()
+    .publish_to_directory(archive.root.path())
+    .unwrap();
+    let target = load_package(archive.root.path(), &archive.context()).unwrap();
+    assert!(target.manifest().migration_plan.statements.is_empty());
+    assert!(target.manifest().migration_plan.changes.is_empty());
+    assert!(target
+        .manifest()
+        .migration_plan
+        .prior_schema_fingerprint
+        .is_none());
+    assert_eq!(
+        &target.manifest().engine_features,
+        &predecessor.migration_baseline().engine_features,
+    );
+    (archive, target)
 }
 
 fn metadata_only_successor(

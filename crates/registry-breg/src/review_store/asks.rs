@@ -66,43 +66,6 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
         CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_answer_jobs
             ON registry_internal.registry_proposal_review_ask_answers(next_attempt_at,answered_at)
             WHERE delivery_state='pending';
-        CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_form_entries (
-            action_id text NOT NULL,
-            proposal_id uuid NOT NULL,
-            submission_version bigint NOT NULL,
-            form_id text NOT NULL,
-            entry_id uuid NOT NULL,
-            input jsonb CHECK (jsonb_typeof(input)='object'),
-            contract_digest text NOT NULL,
-            added_by text,
-            added_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
-            detail_erased_at timestamptz,
-            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
-            FOREIGN KEY (action_id,proposal_id,submission_version)
-                REFERENCES registry_internal.registry_proposal_review_submissions,
-            CHECK ((detail_erased_at IS NULL) = (input IS NOT NULL))
-        );
-        CREATE INDEX IF NOT EXISTS registry_proposal_form_entries_form
-            ON registry_internal.registry_proposal_form_entries
-                (action_id,proposal_id,submission_version,form_id);
-        -- Keep the ask-files automatic constraint names stable on fresh installs.
-        CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_form_entries (
-            authority text NOT NULL,
-            review_request_id uuid NOT NULL,
-            ask_id uuid NOT NULL,
-            action_id text NOT NULL,
-            proposal_id uuid NOT NULL,
-            submission_version bigint NOT NULL,
-            entry_id uuid NOT NULL,
-            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
-            CONSTRAINT breg_ask_form_answer_fkey
-                FOREIGN KEY (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
-                REFERENCES registry_internal.registry_proposal_review_ask_answers
-                    (authority,review_request_id,ask_id,action_id,proposal_id,submission_version),
-            CONSTRAINT breg_ask_form_entry_fkey
-                FOREIGN KEY (action_id,proposal_id,submission_version,entry_id)
-                REFERENCES registry_internal.registry_proposal_form_entries
-        );
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_files (
             authority text NOT NULL,
             review_request_id uuid NOT NULL,
@@ -157,7 +120,53 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
             CHECK (recovery_days BETWEEN 1 AND 3650);
         CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_feed_events_observed
             ON registry_internal.registry_proposal_review_ask_feed_events(observed_at);"
-    ).await.map_err(|_| MutationError::Unavailable)
+    ).await.map_err(|_| MutationError::Unavailable)?;
+    install_form_entries(client).await
+}
+
+pub(crate) async fn install_form_entries(client: &impl GenericClient) -> Result<(), MutationError> {
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_form_entries (
+            action_id text NOT NULL,
+            proposal_id uuid NOT NULL,
+            submission_version bigint NOT NULL,
+            form_id text NOT NULL,
+            entry_id uuid NOT NULL,
+            input jsonb CHECK (jsonb_typeof(input)='object'),
+            contract_digest text NOT NULL,
+            added_by text,
+            added_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+            detail_erased_at timestamptz,
+            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
+            FOREIGN KEY (action_id,proposal_id,submission_version)
+                REFERENCES registry_internal.registry_proposal_review_submissions,
+            CHECK ((detail_erased_at IS NULL) = (input IS NOT NULL))
+        );
+        CREATE INDEX IF NOT EXISTS registry_proposal_form_entries_form
+            ON registry_internal.registry_proposal_form_entries
+                (action_id,proposal_id,submission_version,form_id);
+        -- Keep the ask-files automatic constraint names stable on fresh installs.
+        CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_form_entries (
+            authority text NOT NULL,
+            review_request_id uuid NOT NULL,
+            ask_id uuid NOT NULL,
+            action_id text NOT NULL,
+            proposal_id uuid NOT NULL,
+            submission_version bigint NOT NULL,
+            entry_id uuid NOT NULL,
+            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
+            CONSTRAINT breg_ask_form_answer_fkey
+                FOREIGN KEY (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
+                REFERENCES registry_internal.registry_proposal_review_ask_answers
+                    (authority,review_request_id,ask_id,action_id,proposal_id,submission_version),
+            CONSTRAINT breg_ask_form_entry_fkey
+                FOREIGN KEY (action_id,proposal_id,submission_version,entry_id)
+                REFERENCES registry_internal.registry_proposal_form_entries
+        );",
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

@@ -334,11 +334,17 @@ pub async fn reconcile_failed_migration(
     verify_successor_package_binding(request.target_package, database_id, request.current)?;
     let checksums =
         compiler_statement_checksums(&request.target_package.manifest().migration_plan.statements);
+    let predecessor = match request.current_catalog {
+        ReconcileActiveCatalog::Compiled(_) => None,
+        #[cfg(feature = "tooling")]
+        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => Some(predecessor),
+    };
     let ledger = package_ledger_entry(
         request.target_package,
         Some(request.current),
         ApplyRoles::new(request.migration_role, request.runtime_role),
         &checksums,
+        predecessor,
     )?;
 
     let lock_key = RegistryLockKey::derive(&request.target_package.manifest().package_id)?;
