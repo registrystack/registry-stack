@@ -87,7 +87,7 @@ spec:
             - name: PGSSLROOTCERT
               value: /opt/thunderid/config/resources/postgres-ca.pem
             - name: APP_KIT_CLIENT_SECRET
-              valueFrom: &appKitSecret
+              valueFrom:
                 secretKeyRef:
                   name: registry-identity-fixture-credentials
                   key: app-kit-client-secret
