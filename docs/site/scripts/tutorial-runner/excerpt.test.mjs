@@ -30,6 +30,56 @@ test('a text excerpt whose lines are not together, or not at one indentation, is
   assert.match(checkExcerpt('text', 'maxLength: 1000', file), /excerpt:\n {2}maxLength: 1000/u);
 });
 
+test('a YAML excerpt matches the same typed values with readable block collections', () => {
+  const source = `actions:
+  update-contact:
+    display: {label: Update contact, description: Replace one address.}
+    inputs:
+      - {id: contact, type: reference, required: true}
+    plan:
+      target: {fromInput: contact}
+`;
+  const excerpt = `update-contact:
+  display:
+    label: Update contact
+    description: Replace one address.
+  inputs:
+    - id: contact
+      type: reference
+      required: true
+  plan:
+    target:
+      fromInput: contact`;
+  assert.equal(checkExcerpt('yaml', excerpt, source), null);
+});
+
+test('a YAML excerpt remains a subset and reports a typed mismatch', () => {
+  const source = 'recordTypes:\n  contact:\n    display: {label: Contact, hidden: false}\n';
+  assert.equal(checkExcerpt('yaml', 'label: Contact', source), null);
+  assert.match(
+    checkExcerpt('yaml', 'hidden: true', source),
+    /closest: at \$\.hidden: expected true, got false/u,
+  );
+});
+
+test('an intentional YAML fragment falls back to literal line matching when it cannot parse', () => {
+  const source = 'before: true\nfragment: [\nafter: true\n';
+  assert.equal(checkExcerpt('yaml', 'fragment: [', source), null);
+  assert.match(checkExcerpt('yaml', 'missing: [', source), /no run of lines matches/u);
+});
+
+test('a literal YAML fragment may show one item of a longer sequence', () => {
+  const source = 'routes:\n  - id: read\n    method: GET\n  - id: write\n    method: POST\n';
+  assert.equal(checkExcerpt('yaml', '- id: read\n  method: GET', source), null);
+});
+
+test('a YAML excerpt preserves full integer precision', () => {
+  assert.match(
+    checkExcerpt('yaml', 'maximum: 9223372036854775807', 'maximum: 9223372036854775806\n'),
+    /expected 9223372036854775807, got 9223372036854775806/u,
+  );
+});
+
 test('a JSON excerpt is an object whose keys and values some object in the source carries', () => {
   const excerpt = '{"digest": "sha256:<digest>", "id": "record-notes", "status": "updated", "version": "0.2.0"}';
   assert.equal(checkExcerpt('json', excerpt, REPORT), null);

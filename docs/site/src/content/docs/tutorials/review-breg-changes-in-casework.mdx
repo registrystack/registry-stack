@@ -28,7 +28,7 @@ records the decision and writes nothing to your registry.
   outcome="A checked Casework package paired with a registry Action, and Casework bound as that registry's review authority."
   time="About 20 minutes after both projects are ready"
   level="Authoring and package verification"
-  prerequisites={['Matching bregctl and caseworkctl binaries', 'A BReg project whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'For a local run, rstack, both runtimes and disposable PostgreSQL']}
+  prerequisites={['Matching bregctl and caseworkctl binaries', 'A BReg project whose Action requires review', 'A Casework project with a matching ReviewPolicy and context provider', 'For a local run, rstack, both runtimes, disposable PostgreSQL, jq, and Mike Farah yq version 4']}
 />
 
 ## Start from two projects built to pair
@@ -65,15 +65,15 @@ Choose how to set `breg_package`:
   `build-1/package` directory for pairing and activation.
 - **Local development.** Use the generated `facility/dev.yaml` with the matching BReg runtime and
   CLI. Follow [Run one product on its own](../../configure/run-a-project-with-rstack-dev/#run-one-product-on-its-own)
-  to prepare the run. From the directory containing both projects, use `jq` to read
-  `package.root` from the serving file at `runtimeConfigs.breg`. The runner writes this file
-  as JSON under the name `breg-runtime.yaml`.
+  to prepare the run. From the directory containing both projects, use `jq` to read the runtime
+  path from the JSON run report. Then use Mike Farah `yq` version 4 to read `package.root` from
+  the generated block-YAML `breg-runtime.yaml`.
 
 ```sh test-skip="needs a managed development run for the facility project"
 rstack dev check ./facility &&
   breg_run=$(rstack --format json dev start ./facility) &&
   breg_runtime=$(printf '%s\n' "$breg_run" | jq -er '.runtimeConfigs.breg') &&
-  breg_package=$(jq -er '.package.root' "$breg_runtime")
+  breg_package=$(yq -er '.package.root' "$breg_runtime")
 ```
 
 Pair while the development run is active. The serving file identifies the active package on a
@@ -278,7 +278,8 @@ trustedProducers:
     trustedInitiatorIssuer: https://identity.example.test
     sourceNamespaces: [facility-registry]
     reviewPolicies: [facility-address-review]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30
 ```
 
 Three values in the registry's binding must agree with that entry:

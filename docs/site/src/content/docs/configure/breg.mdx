@@ -106,7 +106,10 @@ every key with its type and bounds.
     primaryDataset: facility-registry
     mutationMode: mutable
     readPaths:
-      - {id: operators, through: facility-assignment, to: operator, route: operators}
+      - id: operators
+        through: facility-assignment
+        to: operator
+        route: operators
     mutationPolicy:
       patch: proposal-required
 ```
@@ -188,11 +191,15 @@ An immediate Action's effect names the slot and the request file that fills it:
       type: fixed
       effects:
         - id: application
-          target: {recordType: application}
+          target:
+            recordType: application
           operation: create
-          set: {name: {fromInput: name}}
+          set:
+            name:
+              fromInput: name
           attachments:
-            evidence: {fromAttachment: evidence}
+            evidence:
+              fromAttachment: evidence
 ```
 
 `bregctl check` refuses a request file on a patch effect, an Action with Evidence and a timer Action.
@@ -509,12 +516,16 @@ accessProfiles:
           operations: [get, list]
           readableFields: [household-code, member-count]
           rowBoundaries:
-            - {field: district, claim: district, operator: equals}
+            - field: district
+              claim: district
+              operator: equals
         - recordType: member
           operations: [get]
           readableFields: [household]
           rowBoundaries:
-            - {field: district, claim: district, operator: equals}
+            - field: district
+              claim: district
+              operator: equals
 ```
 
 A row boundary names a field by its `id`, so the Record type the SQL reads needs a field with the same `id`, here `district`.

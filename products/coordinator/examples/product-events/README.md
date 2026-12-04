@@ -70,8 +70,10 @@ workflow:
       source: licensing
       eventType: licence-created-v1
       dataSchema: urn:example:licence-created:v1
-      event: {type: object}
-      input: {type: input}
+      event:
+        type: object
+      input:
+        type: input
 ```
 
 Intake accepts at most 1 MiB of signed JSON, and the admitted

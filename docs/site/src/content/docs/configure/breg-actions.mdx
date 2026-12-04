@@ -44,23 +44,36 @@ of effects, and optional `commitGuards`. `deactivate-facility` holds all four:
     execution:
       mode: proposal
       proposal:
-        review: {type: none}
-        application: {mode: manual}
-        retention: {mode: retain}
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: retain
     commitGuards:
       targets:
-        - {input: facility, revision: unchanged}
-        - {input: facility, field: status, equals: active}
+        - input: facility
+          revision: unchanged
+        - input: facility
+          field: status
+          equals: active
     inputs:
-      - {id: facility, apiName: facilityId, type: reference, target: facility, required: true, classification: internal}
+      - id: facility
+        apiName: facilityId
+        type: reference
+        target: facility
+        required: true
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: facility-status
-          target: {fromInput: facility}
+          target:
+            fromInput: facility
           operation: patch
           set:
-            status: {value: inactive}
+            status:
+              value: inactive
 ```
 
 Commit guards are checked when the change commits: here, the facility must be unchanged since
@@ -117,20 +130,32 @@ row, so a concurrent update is never overwritten.
 
 ```yaml
 approve-application:
-  execution: {mode: immediate, concurrency: current-revision}
+  execution:
+    mode: immediate
+    concurrency: current-revision
   inputs:
-    - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: internal}
+    - id: application
+      apiName: applicationId
+      type: reference
+      target: application
+      required: true
+      classification: internal
   commitGuards:
     targets:
-      - {input: application, field: status, equals: submitted, reason: not-submitted}
+      - input: application
+        field: status
+        equals: submitted
+        reason: not-submitted
   plan:
     type: fixed
     effects:
       - id: approve
-        target: {fromInput: application}
+        target:
+          fromInput: application
         operation: patch
         set:
-          status: {value: approved}
+          status:
+            value: approved
 ```
 
 The guard is the only protection against a stale write, so `bregctl check` holds the Action to
@@ -256,11 +281,13 @@ by a Rhai script. `correct-address` names its Action Plan and bounds what it may
       inputs: [facility, address-line, city, postal-code]
       writes:
         - id: facility-address
-          target: {fromInput: facility}
+          target:
+            fromInput: facility
           operation: patch
           fields: [address-line, city, postal-code]
       refusals:
-        - {code: invalid-postal-code, label: Postal code is invalid}
+        - code: invalid-postal-code
+          label: Postal code is invalid
 ```
 
 The project's `actionPlans` entry names its script:

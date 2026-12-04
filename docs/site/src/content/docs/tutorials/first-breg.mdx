@@ -87,11 +87,28 @@ recordTypes:
     route: contacts
     primaryDataset: directory
     mutationMode: mutable
-    display: {label: Contact, description: A named institutional contact.}
+    display:
+      label: Contact
+      description: A named institutional contact.
     fields:
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: email, type: string, required: true, minimumLength: 1, maximumLength: 254, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 ```
 
 Further down, an [access profile](../../reference/glossary/#access-profile) says who may read and
@@ -113,7 +130,9 @@ accessProfiles:
           readableFields: [name, email, jurisdiction]
           writableFields: [name, email, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
 ```
 
 ## Describe the test callers
@@ -139,15 +158,19 @@ people:
     client: directory-editor
     roles: [directory-editor]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: directory-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: directory-administration
   foreign-editor:
     subject: synthetic-foreign-editor
     client: directory-editor
     roles: [directory-editor]
     claims:
-      breg: {jurisdiction: zone-b}
-    purposes: {breg: directory-administration}
+      breg:
+        jurisdiction: zone-b
+    purposes:
+      breg: directory-administration
 # Both people match the editor profile, so each schema-test step names its person.
 journeyFile: dev-journeys.yaml
 ```
@@ -171,10 +194,19 @@ journeys:
         as: editor
         method: POST
         path: /v1/records/contacts
-        headers: {Idempotency-Key: create-contact}
-        body: {data: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}}
-        expect: {status: 201}
-        capture: {contact: {type: pointer, pointer: /data/recordId}}
+        headers:
+          Idempotency-Key: create-contact
+        body:
+          data:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
+        expect:
+          status: 201
+        capture:
+          contact:
+            type: pointer
+            pointer: /data/recordId
       - id: read-contact
         product: breg
         as: editor
@@ -182,7 +214,8 @@ journeys:
         path: "/v1/records/contacts/{{contact}}"
         expect:
           status: 200
-          json: {/data/domainData/name: Example contact}
+          json:
+            /data/domainData/name: Example contact
 ```
 
 Check the plan:

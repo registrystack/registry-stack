@@ -181,41 +181,30 @@ coverage-record:
 
 The selected pack route owns the inputs and Facts schemas for acquisition:
 
-```json test-excerpt="adapter-packs/fhir-read-through/pack.yaml"
-{
-  "id": "coverage-record",
-  "evidence": {
-    "inputsSchema": {
-      "path": "schemas/inputs-coverage.json",
-      "digest": "sha256:a70e6414a6baedd4404c53015ce035caa3e3a2528700a259727be4632296f03d"
-    },
-    "factsSchema": {
-      "path": "schemas/facts-coverage.json",
-      "digest": "sha256:7c93c17ec873a96e80a31fb096260add3abbb64e0b2a3ad9352cde10b4c9775a"
-    },
-    "acquisitionPosture": "record-transformed"
-  }
-}
+```yaml test-excerpt="adapter-packs/fhir-read-through/pack.yaml"
+id: coverage-record
+evidence:
+  inputsSchema:
+    path: schemas/inputs-coverage.json
+    digest: sha256:a70e6414a6baedd4404c53015ce035caa3e3a2528700a259727be4632296f03d
+  factsSchema:
+    path: schemas/facts-coverage.json
+    digest: sha256:7c93c17ec873a96e80a31fb096260add3abbb64e0b2a3ad9352cde10b4c9775a
+  acquisitionPosture: record-transformed
 ```
 
 The route fixes the request method, path, and path-parameter source:
 
-```json test-excerpt="adapter-packs/fhir-read-through/pack.yaml"
-{
-  "to": {
-    "uri": "http:fhir",
-    "parameters": {
-      "httpMethod": "GET",
-      "path": "/Coverage/{{coverage-id}}",
-      "pathParameters": {
-        "coverage-id": {
-          "exchangeProperty": "coverage-id"
-        }
-      },
-      "operation": "coverage-read"
-    }
-  }
-}
+```yaml test-excerpt="adapter-packs/fhir-read-through/pack.yaml"
+to:
+  uri: http:fhir
+  parameters:
+    httpMethod: GET
+    path: "/Coverage/{{coverage-id}}"
+    pathParameters:
+      coverage-id:
+        exchangeProperty: coverage-id
+    operation: coverage-read
 ```
 
 Its reviewed script projects `resourceType`, `id`, `status`, and `beneficiary.reference`. A separate

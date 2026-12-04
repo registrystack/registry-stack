@@ -119,11 +119,13 @@ Add the two application roles at the end of `service.yaml`, under `roles`:
   age-checker-service:
     actorKind: service
     claims: [evidence_audience]
-    accessProfiles: {evidence: [age-checker-service]}
+    accessProfiles:
+      evidence: [age-checker-service]
   region-router-service:
     actorKind: service
     claims: [evidence_audience]
-    accessProfiles: {evidence: [region-router-service]}
+    accessProfiles:
+      evidence: [region-router-service]
 ```
 
 Add one synthetic person per application to `dev.yaml`. The issuer derives each person's
