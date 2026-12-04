@@ -179,6 +179,40 @@ async fn subject_access_log_storage_survives_disabled_collection() {
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metadata_only_successor_reports_its_catalog_fingerprint_mismatch() {
+    let database = TestDatabase::create(1).await;
+    let (prior, measured, active, _) = activate_without_access_log_collection(&database).await;
+    let declared = digest(b"different metadata-only target fingerprint");
+    assert_ne!(declared, measured);
+    let successor = publish_and_load(
+        prepare_package(build_request(
+            Variant::SubjectWithLog,
+            Some(&active.package_digest),
+            &declared,
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(prior),
+            },
+        ))
+        .expect("metadata-only successor prepares"),
+        local_context(),
+    );
+    assert!(successor.manifest().migration_plan.statements.is_empty());
+
+    assert_value_free(
+        apply(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await
+        .err(),
+        MigrationError::SchemaFingerprintMismatchAfterMaintenance { declared, measured },
+    );
+    assert_non_ready_target(&database, &active, &successor, "failed").await;
+    database.cleanup().await;
+}
+
 /// A database a release before the Proposal subject wrote has no
 /// `subject_reference` column. Applying a successor package installs it in
 /// place and keeps every existing Proposal, with no subject bound.
@@ -2216,6 +2250,114 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
     assert_eq!(applied_response.1["operatorReference"], resumed_hash);
     assert_eq!(row.get::<_, String>(1), "split");
     assert_eq!(row.get::<_, String>(2), database.runtime_role.as_str());
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
+    use registry_breg::proposal_retention::prepare_proposal_activation_compatibility;
+    use registry_breg::review_store::{ReviewAuthorityClient, ReviewAuthorityRegistry};
+    use registry_platform_httputil::StaticToken;
+    use registry_review_client::{ReviewClient, ReviewClientConfig};
+    use std::sync::Arc;
+
+    let (database, initial) = initial_package_database().await;
+    let candidate = compile_variant(Variant::MembershipFields);
+    let target_fingerprint = initial_fingerprint(&database, &candidate).await;
+    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates");
+    let successor = publish_and_load(
+        prepare_package(build_request(
+            Variant::MembershipFields,
+            Some(&active.package_digest),
+            &target_fingerprint,
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(compile_variant(Variant::Base)),
+            },
+        ))
+        .expect("the additive successor prepares"),
+        local_context(),
+    );
+    assert!(!successor.manifest().migration_plan.statements.is_empty());
+
+    // Prepare an inventory for the currently active package. Submitting it
+    // with the successor is refused at final activation, after the compiled
+    // catalog has committed. The empty fixture needs no remote Review calls.
+    let review = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
+        "http://127.0.0.1:1/".parse().unwrap(),
+    ))
+    .unwrap();
+    let authority = ReviewAuthorityClient::new(
+        "fixture-review".into(),
+        review,
+        Arc::new(StaticToken::new("synthetic-review").unwrap()),
+        "producer".into(),
+        "fixture-producer".into(),
+        1,
+        None,
+        None,
+    )
+    .unwrap();
+    let authorities =
+        ReviewAuthorityRegistry::new([("fixture-review".into(), Arc::new(authority))].into())
+            .unwrap();
+    let pool = database.runtime_config.build_pool().unwrap();
+    let inventory = prepare_proposal_activation_compatibility(
+        &pool,
+        &active,
+        &initial,
+        &authorities,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the active package's compatibility inventory prepares");
+    assert!(inventory.is_empty());
+    drop(pool);
+
+    let apply_with_wrong_inventory = || {
+        apply_verified_package(
+            request(
+                &database,
+                &successor,
+                ApplyPrecondition::Successor { current: &active },
+            )
+            .with_proposal_activation_compatibility(&inventory),
+        )
+    };
+    assert_value_free(
+        apply_with_wrong_inventory().await.err(),
+        MigrationError::ApplyFailed,
+    );
+    let activation = activation_at(&database, 2).await;
+    let (migration, task) = database.connect_migration().await;
+    assert_eq!(
+        managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(&candidate),
+        )
+        .await
+        .expect("compiler DDL and runtime ACL have reached the exact target"),
+        target_fingerprint
+    );
+    task.abort();
+
+    assert_value_free(
+        apply_with_wrong_inventory().await.err(),
+        MigrationError::ApplyFailed,
+    );
+    assert_non_ready_target(&database, &active, &successor, "failed").await;
+
+    let resumed = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the exact target resumes without replaying its compiler DDL");
+    assert_eq!(resumed.activation_id, activation);
+    assert_ready_target(&database, &resumed).await;
     database.cleanup().await;
 }
 
