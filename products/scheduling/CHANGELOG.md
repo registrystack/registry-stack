@@ -125,15 +125,14 @@
   `database.transport: loopback-plaintext` uses the runtime's loopback host
   rule in either posture. Execution refuses `private-network-plaintext`
   with `platform.provision.transport-unsupported`.
-- Scheduling counts every refused request by the check that refused it, in
+- Scheduling counts responses carrying a fresh authority refusal, by check, in
   `scheduling_request_refusals_total{check}` on the metrics listener,
-  published at zero for every check. Each refusal writes one
+  published at zero for every check. Each recorded refusal writes one
   `request refused` line with `failed_check` and the request's trace id, at
   most five lines per check per minute. That line replaces the
   authentication refusal line that carried a `stage` field. The logging change
-  leaves refusal statuses, headers and production bodies as they were. An answer replayed from a stored receipt
-  under the same idempotency key is not counted again, because the decision
-  was counted when it was made. A grant or access token that lapses while a
+  leaves refusal statuses, headers and production bodies as they were. Replaying a stored receipt
+  under the same idempotency key leaves refusal telemetry unchanged. A grant or access token that lapses while a
   commitment waits inside the capacity transaction counts under
   `task-grant-expired`, a hold or appointment that another caller or
   source manager holds counts under `ownership`, and an appointment that takes

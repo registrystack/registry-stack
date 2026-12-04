@@ -158,8 +158,9 @@ distinguish them from production:
 - **Readiness responses.** A successful `GET /ready`
   returns `posture` and `developmentSettings`, listing the code and configuration pointer of each
   active development-only setting.
-- **Refusal bodies.** In `development`, JSON refusal bodies include a `failedCheck` member naming
-  the check that failed.
+- **Refusal bodies.** In `development`, a JSON refusal body includes `failedCheck` when the runtime
+  identifies a failed authority check.
+  Scheduling restores this field on replay from receipts that record the check.
   Production refusal bodies omit `failedCheck`.
 - **Audit journal lines.** Every audit entry records `"posture": "production"` or
   `"posture": "development"`.
@@ -175,6 +176,7 @@ delivery keys to development producers.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs, security_headers, posture_mark;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
+    crates/registry-scheduling/src/http.rs, a_replayed_authority_refusal_projects_only_a_stored_check;
     crates/registry-platform-config/src/posture.rs, ready_member, log_startup;
     crates/registry-platform-audit/src/writer.rs, AuditWriter;
     crates/registry-casework/src/task_grants.rs, POSTURE_CLAIM;
