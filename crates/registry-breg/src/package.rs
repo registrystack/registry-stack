@@ -1223,16 +1223,18 @@ fn compare_statistical_datasets(
                     Some(id),
                 ),
             ),
-            Some(after) if !statistical_dataset_behavior_eq(before, after) => push_change(
-                changes,
-                CompiledRegistryChangeClass::AccessOrDisclosureChange,
-                CompiledRegistryChangeCode::StatisticalDatasetChanged,
-                target(
-                    CompiledRegistryChangeTargetKind::StatisticalDataset,
-                    None,
-                    Some(id),
-                ),
-            ),
+            Some(after) if !statistical_dataset_behavior_eq(before.clone(), after.clone()) => {
+                push_change(
+                    changes,
+                    CompiledRegistryChangeClass::AccessOrDisclosureChange,
+                    CompiledRegistryChangeCode::StatisticalDatasetChanged,
+                    target(
+                        CompiledRegistryChangeTargetKind::StatisticalDataset,
+                        None,
+                        Some(id),
+                    ),
+                );
+            }
             Some(_) => {}
         }
     }
@@ -1253,22 +1255,16 @@ fn compare_statistical_datasets(
 }
 
 pub(crate) fn statistical_dataset_behavior_eq(
-    before: &CompiledStatisticalDataset,
-    after: &CompiledStatisticalDataset,
+    mut before: CompiledStatisticalDataset,
+    mut after: CompiledStatisticalDataset,
 ) -> bool {
-    let mut before = before.clone();
-    before.display = Default::default();
-    before.measure_display.clear();
-    before.historical_statistics = false;
-    for profile in before.access_profiles.values_mut() {
-        profile.display = Default::default();
-    }
-    let mut after = after.clone();
-    after.display = Default::default();
-    after.measure_display.clear();
-    after.historical_statistics = false;
-    for profile in after.access_profiles.values_mut() {
-        profile.display = Default::default();
+    for dataset in [&mut before, &mut after] {
+        dataset.display = Default::default();
+        dataset.measure_display.clear();
+        dataset.historical_statistics = false;
+        for profile in dataset.access_profiles.values_mut() {
+            profile.display = Default::default();
+        }
     }
     before == after
 }
@@ -4936,19 +4932,27 @@ fn load_closure(
 /// The refusal for stored sources that do not parse. A package closure holds
 /// sources an earlier release may have written, so the refusal carries the
 /// reader's diagnostics for the operator to act on. No release seals a file
-/// that mixes Action Plan or membership spellings on a grant or doubles an
-/// Action Plan, Proposal grant or membership key.
+/// that mixes Action Plan, membership or statistical dataset spellings or
+/// doubles an Action Plan, Proposal grant, membership or statistical unit key.
 fn source_refusal(failure: &CompileFailure) -> PackageError {
     const SHOWN: usize = 3;
     let diagnostics = failure.diagnostics();
     if diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "breg.action-plan.mixed-spelling"
             || diagnostic.code == "breg.membership.mixed-spelling"
+            || diagnostic.code == "breg.statistical-dataset.mixed-spelling"
             || (diagnostic.code == "yaml.duplicate-key"
                 && (diagnostic.path.ends_with(".functions")
                     || diagnostic.path.ends_with(".function")
                     || diagnostic.path.ends_with(".ownership")
-                    || diagnostic.path.ends_with(".membershipBoundaries")))
+                    || diagnostic.path.ends_with(".membershipBoundaries")
+                    || matches!(
+                        diagnostic
+                            .path
+                            .strip_prefix("project.statisticalDatasets.")
+                            .and_then(|path| path.split_once('.')),
+                        Some((_, "unit"))
+                    )))
     }) {
         return PackageError::Integrity;
     }

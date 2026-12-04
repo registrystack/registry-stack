@@ -2914,8 +2914,12 @@ fn parse_statistical_datasets(
             validate_statistical_display(display)?;
         }
         if let Some(measures) = dataset.remove("measures") {
+            let measures = array(measures)?;
+            if measures.is_empty() {
+                return Err(metadata_error(BRegMetadataErrorKind::Shape));
+            }
             let mut measures_seen = BTreeSet::new();
-            for measure in array(measures)? {
+            for measure in measures {
                 let mut measure = object(measure)?;
                 let id = identifier(required(&mut measure, "id")?)?;
                 if !measures_seen.insert(id) {

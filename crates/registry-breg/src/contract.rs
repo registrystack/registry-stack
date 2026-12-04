@@ -7091,6 +7091,44 @@ fn normalize_sealed_proposal_parties(
     Ok(translated)
 }
 
+// Statistical datasets live in the project document. Check for one spelling
+// there before decoding either the historical list or the current map.
+fn normalize_sealed_statistics(value: &mut Value, document: &Document) -> Result<bool, Report> {
+    let mut historical_spelling = None;
+    for (pointer, dataset) in entries_mut(value, "statisticalDatasets", "") {
+        let Some(members) = dataset.as_object_mut() else {
+            continue;
+        };
+        let historical = rename_sealed_key(members, "unit", "recordType", &pointer, document)?;
+        if !members.contains_key("recordType") {
+            continue;
+        }
+        let measures = members.get("measures");
+        let conflict = if (historical && measures.is_some_and(Value::is_object))
+            || (!historical && measures.is_some_and(Value::is_array))
+        {
+            "measures"
+        } else if historical_spelling.is_some_and(|first| first != historical) {
+            if historical {
+                "unit"
+            } else {
+                "recordType"
+            }
+        } else {
+            historical_spelling = Some(historical);
+            continue;
+        };
+        return Err(document.report_with([document.diagnostic_at_value(
+            Severity::Error,
+            "breg.statistical-dataset.mixed-spelling",
+            &format!("{pointer}/{conflict}"),
+            "The sealed source mixes historical and current statistical dataset spellings.",
+            "Use the original sources sealed by one release.",
+        )]));
+    }
+    Ok(historical_spelling == Some(true))
+}
+
 fn rename_sealed_key(
     members: &mut serde_json::Map<String, Value>,
     old: &str,
@@ -7362,54 +7400,43 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         Err(report) => return Err(report),
     };
-    let mut normalized_statistics = false;
-    let mut statistical_errors = Vec::new();
-    for (pointer, dataset) in entries_mut(&mut value, "statisticalDatasets", "") {
-        let Some(members) = dataset.as_object_mut() else {
-            continue;
-        };
-        let old_unit = members.contains_key("unit");
-        if sealed && old_unit {
-            if members.get("measures").is_some_and(Value::is_object) {
-                return Err(document.report_with([document.diagnostic_at_value(
-                    Severity::Error,
-                    "breg.statistical-dataset.mixed-spelling",
-                    &format!("{pointer}/measures"),
-                    "The sealed source mixes historical and current statistical dataset spellings.",
-                    "Use the original sources sealed by one release.",
-                )]));
-            }
-            normalized_statistics |=
-                rename_sealed_key(members, "unit", "recordType", &pointer, &document)?;
-            continue;
-        }
-        for (invalid, member, next) in [
-            (
-                old_unit,
-                "unit",
-                "Rename `unit` to `recordType`, keeping the Record type ID.",
-            ),
-            (
-                members.get("measures").is_some_and(Value::is_array),
-                "measures",
-                "Write a map keyed by each measure ID and remove the inline `id` members.",
-            ),
-        ] {
-            if invalid {
-                statistical_errors.push(document.diagnostic_at_value(
-                    Severity::Error,
-                    "config.removed-key",
-                    &format!("{pointer}/{member}"),
-                    "This statistical dataset member uses a retired authoring spelling.",
-                    next,
-                ));
+    let normalized_statistics = if sealed {
+        format.kind == PROJECT_FORMAT.kind && normalize_sealed_statistics(&mut value, &document)?
+    } else {
+        let mut statistical_errors = Vec::new();
+        for (pointer, dataset) in entries_mut(&mut value, "statisticalDatasets", "") {
+            let Some(members) = dataset.as_object() else {
+                continue;
+            };
+            for (invalid, member, next) in [
+                (
+                    members.contains_key("unit"),
+                    "unit",
+                    "Rename `unit` to `recordType`, keeping the Record type ID.",
+                ),
+                (
+                    members.get("measures").is_some_and(Value::is_array),
+                    "measures",
+                    "Write a map keyed by each measure ID and remove the inline `id` members.",
+                ),
+            ] {
+                if invalid {
+                    statistical_errors.push(document.diagnostic_at_value(
+                        Severity::Error,
+                        "config.removed-key",
+                        &format!("{pointer}/{member}"),
+                        "This statistical dataset member uses a retired authoring spelling.",
+                        next,
+                    ));
+                }
             }
         }
-    }
-    if !statistical_errors.is_empty() {
-        let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
-        return Err(document.report_with(removed.chain(statistical_errors)));
-    }
+        if !statistical_errors.is_empty() {
+            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
+            return Err(document.report_with(removed.chain(statistical_errors)));
+        }
+        false
+    };
     let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
