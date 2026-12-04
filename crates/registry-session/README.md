@@ -656,9 +656,10 @@ it does not try to model the rest of Envoy.
   timeout settings that cannot change the sender's paths, headers or routing
   (`SENDER_MANAGER_KEYS` and `SENDER_ROUTER_KEYS` in `gateway/verify.rs`). Any
   other member there is refused, even a harmless one. Move a refused virtual
-  host or route configuration member to a separate virtual host, and a
-  refused connection manager or router member to a separate connection
-  manager on its own listener, or ask for it to be added to the list. The local reply
+  host member to a separate virtual host. Sibling virtual hosts share the
+  route configuration, so a refused route configuration, connection manager
+  or router member needs a separate connection manager on its own listener.
+  Or ask for it to be added to the list. The local reply
   configuration holds only the generated mappers, with no host mapper and no
   `body_format`. Those also belong in a separate connection manager.
 - **No host code.** With a `sourcePair`, no typed configuration anywhere in

@@ -107,9 +107,9 @@
   category (HTTP, network and listener filters, access logs, bootstrap
   extensions, stat sinks, cluster specifiers), wrapped or not. The generated
   filters and a per-route `disabled: true` are exempt.
-  A host that set a refused member on that virtual host or route
-  configuration must move it to a separate virtual host. A refused manager
-  or router member, a host local reply mapper or a `body_format` must move to
+  A host that set a refused member on that virtual host must move it to a
+  separate virtual host. A refused route configuration, manager or router
+  member, a host local reply mapper or a `body_format` must move to
   a separate connection manager on its own listener. Host code must move to
   a separate Envoy process.
 - BREAKING: every connection manager that routes to a Session cluster must
