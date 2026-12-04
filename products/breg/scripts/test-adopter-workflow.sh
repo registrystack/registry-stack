@@ -531,6 +531,12 @@ for binary in "$bregctl" "$breg"; do
     exit 2
   fi
 done
+# Package resolution uses the caller's TLS trust settings.
+fixture_tls=(env -u SSL_CERT_FILE)
+if [[ -n "${SSL_CERT_FILE+x}" ]]; then
+  fixture_tls=(env "SSL_CERT_FILE=$SSL_CERT_FILE")
+fi
+yaml_python=("${fixture_tls[@]}" uv run --no-project --with PyYAML==6.0.2 python3)
 export SSL_CERT_FILE="$adopter_tls_ca_pem_path"
 
 server_hash_before=$(sha256_file "$breg")
@@ -722,7 +728,7 @@ if not any(item.get("domainData", {}).get("assetCode") == "ASSET-PUBLIC-001" for
 PY
 
 cp -R "$fixture" "$temporary_root/project-v2"
-uv run --no-project --with PyYAML==6.0.2 python3 - "$temporary_root/project-v2/registry.yaml" <<'PY'
+"${yaml_python[@]}" - "$temporary_root/project-v2/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
 
@@ -1000,7 +1006,7 @@ PY
 # Add an optional field AND disclose it to one profile on the existing database.
 # This is a reviewed successor, not an automatic additive upgrade.
 cp -R "$temporary_root/project-v2" "$temporary_root/project-v3"
-uv run --no-project --with PyYAML==6.0.2 python3 - "$temporary_root/project-v3/registry.yaml" <<'PY'
+"${yaml_python[@]}" - "$temporary_root/project-v3/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
 
