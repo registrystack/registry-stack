@@ -4612,7 +4612,9 @@ jobs:
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           client="$GITHUB_WORKSPACE/clients/typescript"
           REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
-            node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" "$recipe/tests/relays.test.mjs"
+            node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" \
+            "$recipe/tests/relays.test.mjs" "$recipe/tests/prepare-inputs.test.mjs" \
+            "$recipe/tests/operator-steps.test.mjs"
           REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
             node --test "$recipe/tests/build-host-client.test.mjs"
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \

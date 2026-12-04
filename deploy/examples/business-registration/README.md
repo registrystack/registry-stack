@@ -266,7 +266,7 @@ package receipt.
 | `postgres/server.crt`, `postgres/server.key`, `postgres/bootstrap-password`, `postgres/thunderid-password` | TLS pair for DNS name `postgres`, database admin password and ThunderID database password |
 | `postgres/schema/` | Four schema files from the pinned ThunderID image, staged below |
 | `session/secrets/` | Owner-only `registrar-client` and `audit-key` |
-| `breg/runtime/` | [Runtime configuration](breg-runtime.yaml) as `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with the serving database URL, database CA, cursor key and audit key |
+| `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
 | `thunderid/bootstrap.yaml` | A copy of [thunderid.yaml](thunderid.yaml), used once with writable backing stores |
 | `thunderid/deployment.yaml` | The same ThunderID base plus the generated store settings, used by the issuer after setup |
@@ -306,26 +306,42 @@ The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
 `DB_CONFIG_PASSWORD` files carry the value in `postgres/thunderid-password`.
 Use distinct random values for admin, both registrar passwords, database and
 audit credentials.
+
+To fill the rest of the layout, use the runner's generator. It writes a fresh
+random value for every password, client secret, key and database credential,
+the BReg runtime files in `breg/admin/` and a schema-test copy in
+`breg/rehearsal/`, `breg/identity-runtime.yaml` for identity generation,
+`thunderid/bootstrap.yaml`, `session.yaml`, `identity-deployment.yaml`, and a
+`service.yaml` holding the preview's own roles. It also copies the two
+registrar passwords into `browser-passwords/` for the browser check. It needs
+`trust/postgres-ca.pem` from the step above and the `yaml` package the
+preview's `npm ci` installed. It prints nothing.
+
+```bash
+YAML_MODULE="$PREVIEW/node_modules/yaml/dist/index.js"
+mkdir -p "$REFERENCE_CONFIG"/{postgres/schema,session/secrets,session/audit,breg/audit,breg/runtime} \
+  "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,browser-passwords,gateway,gateway-checked,relay}
+node "$RECIPE/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$YAML_MODULE" "$PREVIEW/project"
+```
 BReg URLs target `postgres:5432`; runtime and migration use different roles and
 passwords and point at the same registry database. BReg's CA file carries
 `postgres-ca.pem`. Configure the local browser to resolve
 `identity.reference.test` to `127.0.0.1` and trust the HTTPS CA.
 
 Generate the issuer inputs with the matching `rstack identity generate thunderid`
-command, [identity-deployment.yaml](identity-deployment.yaml) and the registrar
-role in [service.yaml](service.yaml). Use the preview's BReg project and a
-host-side copy of the BReg runtime file whose package and secret-provider roots
-point at the staged admin inputs. Check the runtime as a production runtime and
-pin the expected issuer. The private resource files carry references to the
-secret names above.
+command and the staged `identity-deployment.yaml`. Identity generation reads
+the roles from the `service.yaml` beside the deployment file. The generator
+writes that file from the preview's own `service.yaml`, so the issuer's roles
+cannot drift from the service's. The recipe keeps no copy. Use the preview's
+BReg project and `breg/identity-runtime.yaml`, the host-side copy of the BReg
+runtime file whose package and secret-provider roots point at the staged admin
+inputs. Check the runtime as a production runtime and pin the expected issuer.
+The private resource files carry references to the secret names above.
 
 ```bash
 identity_work=$(mktemp -d)
-sed -e "s|/run/breg/secrets|$REFERENCE_CONFIG/breg/admin/secrets|" \
-  -e "s|/run/breg/package|$REFERENCE_CONFIG/breg/admin/package|" \
-  "$REFERENCE_CONFIG/breg/admin/runtime.yaml" >"$identity_work/breg-runtime.yaml"
-rstack identity generate thunderid --deployment "$RECIPE/identity-deployment.yaml" \
-  --breg-project "$PREVIEW/project" --breg-runtime-config "$identity_work/breg-runtime.yaml" \
+rstack identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" \
+  --breg-project "$PREVIEW/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
   --breg-production --expected-issuer https://identity.reference.test:9443 \
   --output "$identity_work/generated"
 install -d -m 0700 "$REFERENCE_CONFIG/thunderid/resources" "$REFERENCE_CONFIG/thunderid/front-gateway"
@@ -335,9 +351,15 @@ install -m 0600 "$identity_work/generated/identity-receipt.json" "$REFERENCE_CON
 ```
 
 Merge the generated ThunderID store settings into the serving deployment
-file, retaining the supplied `server`, `jwt`, `crypto` and `database` blocks.
+file. The script keeps the supplied `server`, `jwt`, `crypto` and `database`
+blocks, adds the generated ones, and refuses to overwrite an existing file.
 The generated issuer, application registration, subject claims and registrar
 scope must agree with the BReg and Session files.
+
+```bash
+node "$RECIPE/merge-thunderid-deployment.mjs" "$YAML_MODULE" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$identity_work/generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
+```
 
 Use a matching Session CLI that supports standalone TLS assembly and checked
 route export. Generate the complete Envoy file from [session.yaml](session.yaml).
@@ -434,10 +456,15 @@ sudo chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 "${compose[@]}" run -T --rm breg-admin apply --posture production --initial \
   --runtime-config /run/breg/runtime.yaml --package /run/breg/package \
   --expected-digest "$BREG_PACKAGE_DIGEST"
+bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
 
 "${compose[@]}" up --wait --wait-timeout 60 --build
 "${compose[@]}" ps
 ```
+
+`stage-runtime.sh` copies the activated runtime file and package from
+`breg/admin/` into `breg/runtime/`, with only the secrets BReg reads while
+serving. The administrator and migration URLs stay in `breg/admin/`.
 
 The ThunderID setup job creates the built-in password flow first. The serving
 issuer then loads the registrar app and two synthetic users from the generated
@@ -464,13 +491,33 @@ Verify the Record through the same BReg route and registrar session.
 For the two-person browser check, use a Playwright installation with Chromium
 and set `PLAYWRIGHT_MODULE` to the absolute path of its module entry point. Set
 `REFERENCE_TEST_CHROMIUM` if you use a separately installed Chromium executable.
-Set `REFERENCE_TEST_PASSWORD_DIR` to a private directory containing owner-only
-copies of the two synthetic registrar password files. The check pins the
-fixture certificates and resolves the issuer to loopback inside Chromium.
+The generator's `browser-passwords/` directory holds owner-only copies of the
+two synthetic registrar passwords. The check pins the fixture certificates and
+resolves the issuer to loopback inside Chromium.
+
+The check also proves that no browser request carries an Authorization header.
+It takes that evidence from a test-only HTTPS edge, `tests/browser-edge.mjs`,
+which takes the published ports 8443 and 9443, records each request's headers
+in `browser-authorization.jsonl`, and forwards to the recipe's edge. Run it only
+on a disposable instance: the test overlay moves the recipe's edge to random
+loopback ports, so restore them afterwards. The receipt check reads the records
+after the browser edge stops.
 
 ```bash
-node "$RECIPE/tests/browser.mjs" \
-  "$PLAYWRIGHT_MODULE" "$REFERENCE_CONFIG" "$REFERENCE_TEST_PASSWORD_DIR" "$BUSINESS_BUNDLE"
+browser=("${compose[@]}" --file "$RECIPE/tests/browser-edge.compose.yaml")
+"${browser[@]}" up --detach --wait --no-build
+ready=$(mktemp -u)
+node "$RECIPE/tests/browser-edge.mjs" "$REFERENCE_CONFIG" \
+  "$("${browser[@]}" port edge 8080)" "$("${browser[@]}" port edge 9443)" "$ready" &
+browser_edge=$!
+until [[ -f "$ready" ]]; do sleep 0.1; done
+install -m 0600 /dev/null "$REFERENCE_CONFIG/browser-authorization.jsonl"
+node "$RECIPE/tests/browser.mjs" "$PLAYWRIGHT_MODULE" "$REFERENCE_CONFIG" \
+  "$REFERENCE_CONFIG/browser-passwords" "$BUSINESS_BUNDLE" >browser-receipt.json
+kill -TERM "$browser_edge"
+wait "$browser_edge"
+node "$RECIPE/tests/receipt.mjs" breg browser-receipt.json "$REFERENCE_CONFIG/browser-authorization.jsonl"
+"${compose[@]}" up --detach --wait --no-build
 ```
 
 The test signs in two distinct registrars for the central office in separate
@@ -480,6 +527,88 @@ registrar through a top-level form and verifies that the old session cookie
 is refused, the protected page asks for sign-in again, and the second registrar
 can still read its Record. It checks application requests for browser-sent
 Authorization headers throughout.
+
+## Back up and restore the instance
+
+The instance keeps its state in three project volumes and in
+`REFERENCE_CONFIG`. Back them up together, from one stopped instance, so the
+databases, the issuer's keys and the audit files describe the same moment.
+
+| State | Where | In the backup |
+| --- | --- | --- |
+| Every product database and ThunderID's four databases | `postgres-data` volume | Yes |
+| ThunderID's signing and encryption material | `issuer-certs` and `issuer-secrets` volumes | Yes |
+| Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
+| Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
+| Session sign-ins | Session's memory | No. Every restart signs people out |
+| Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
+
+The volume copies restore only into the same PostgreSQL major version as the
+pinned `postgres` image. Keep the backup directory private: it holds every
+credential of the instance. Set `PROJECT` to the Compose project name, which
+prefixes the volume names.
+
+```bash
+PROJECT=business-reference
+backup=/srv/backups/reference-$(date -u +%Y%m%dT%H%M%SZ)
+sudo install -d -m 0700 "$backup"
+"${compose[@]}" stop
+for volume in postgres-data issuer-certs issuer-secrets; do
+  docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
+    ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
+    tar -C /from -cpzf "/to/$volume.tgz" .
+done
+sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-config.tgz" .
+"${compose[@]}" up --detach --wait --no-build
+```
+
+To restore, start from no instance and an empty `REFERENCE_CONFIG` at the
+same path, with the same `REFERENCE_UID`, Compose environment file and recipe
+release. Stop any other copy of the instance first, so two copies never serve
+the same databases. Keep the audit files of an instance you replace: they can
+hold entries newer than the backup. `docker compose create` makes the empty
+project volumes without starting a service. Do not run the setup jobs: the
+restored databases are already provisioned and activated, and PostgreSQL skips
+its initialization scripts on a restored data directory.
+
+```bash
+sudo tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+"${compose[@]}" create --no-build
+for volume in postgres-data issuer-certs issuer-secrets; do
+  docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
+    ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
+    tar -C /to -xpzf "/from/$volume.tgz"
+done
+"${compose[@]}" up --detach --wait --no-build
+```
+
+After a restore, sign in again, read a Record written before the backup, and
+check that the issuer still serves the same signing keys.
+
+## Upgrade the release
+
+Read the target release notes and rehearse the upgrade on a restored copy
+first. Prepare the successor as the [Helm upgrade](../../OPERATIONS.md#upgrade-a-release)
+describes: rebuild the BReg package with `--baseline-package` set to the
+active package, keep `project.version`, and follow the
+[BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/)
+for anything other than a compatible addition.
+
+1. Verify and stage the target release's executables in a new
+   `REFERENCE_ARTIFACTS` directory, set `REFERENCE_SESSION_DIGEST` from its
+   manifest, and use this recipe from the same release. Regenerate the host
+   client and export the preview again when the release changes them. Keep the
+   previous directory, digest and recipe for a rollback.
+2. Take a backup as above.
+3. Stop serving with `"${compose[@]}" stop`. Put the successor package in
+   `breg/admin/package` and activate it, without `--initial`:
+   `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$NEW_DIGEST"`.
+4. Move the old serving copy aside, stage the new one with
+   `bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key`, and
+   start with `"${compose[@]}" up --detach --wait --build`.
+5. Sign in, read a Record written before the upgrade, and register one. If the
+   upgrade fails, restore the backup with the previous executables, digest and
+   recipe.
 
 ## Remove the instance
 

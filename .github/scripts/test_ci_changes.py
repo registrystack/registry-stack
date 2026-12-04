@@ -4355,6 +4355,8 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
+                "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs",
             ],
             [
                 "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
