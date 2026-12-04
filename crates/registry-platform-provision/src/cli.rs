@@ -63,7 +63,9 @@ pub struct ProvisionArgs {
         required_unless_present_any = ["admin_url_file", "print_sql"]
     )]
     pub admin_url_env: Option<String>,
-    /// Print the SQL script and connect to nothing
+    /// Print the SQL script and connect to nothing.
+    ///
+    /// Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.
     #[arg(long)]
     pub print_sql: bool,
     /// Declared posture: development or production. Unset means production.

@@ -8,6 +8,7 @@ const generatedIndex = new URL('../content/docs/reference/cli/index.mdx', import
 // docset built from an older catalog contains no pages for a binary that
 // catalog predates, and pages that do not exist receive no seat.
 const binaries = [
+  'rstack',
   'breg',
   'bregctl',
   'breg-mcp',

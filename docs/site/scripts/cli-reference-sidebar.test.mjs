@@ -66,6 +66,32 @@ test('seats every published command page in command order', async (t) => {
   ]);
 });
 
+test('seats the launcher and its nested commands only when published', async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), 'registry-docs-cli-sidebar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = resolve(root, 'index.mdx');
+
+  await writeFile(index, page('CLI reference'));
+  await mkdir(resolve(root, 'rstack/dev'), { recursive: true });
+  await writeFile(resolve(root, 'rstack/dev.mdx'), page('rstack dev'));
+  await writeFile(resolve(root, 'rstack/dev/check.mdx'), page('rstack dev check'));
+  await writeFile(resolve(root, 'rstack/dev/run.mdx'), draftPage('rstack dev run'));
+
+  const launcher = resolve(root, 'rstack.mdx');
+  await writeFile(launcher, draftPage('rstack'));
+  assert.deepEqual(cliReferenceSidebar(index)[0].items, [
+    { label: 'Overview', slug: 'reference/cli' },
+  ]);
+
+  await writeFile(launcher, page('rstack'));
+  assert.deepEqual(cliReferenceSidebar(index)[0].items, [
+    { label: 'Overview', slug: 'reference/cli' },
+    { label: 'rstack', slug: 'reference/cli/rstack' },
+    { label: 'rstack dev', slug: 'reference/cli/rstack/dev' },
+    { label: 'rstack dev check', slug: 'reference/cli/rstack/dev/check' },
+  ]);
+});
+
 test('omits every seat of a binary whose product the docset does not publish', async (t) => {
   const root = await mkdtemp(resolve(tmpdir(), 'registry-docs-cli-sidebar-'));
   t.after(() => rm(root, { recursive: true, force: true }));
