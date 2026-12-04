@@ -62,7 +62,8 @@ const task = responseValidator(casework, '/v1/review-tasks/{taskId}')
 const taskPage = responseValidator(casework, '/v1/review-tasks')
 // Each Casework fixture is checked against every route whose answer the helper tests serve from it.
 const caseworkResponses: Record<string, ReturnType<typeof responseValidator>[]> = {
-  'casework-task-open.json': [task, responseValidator(casework, '/v1/review-tasks/next')],
+  'casework-task-open.json': [task, responseValidator(casework, '/v1/review-tasks/next'),
+    responseValidator(casework, '/v1/review-tasks/{taskId}/release', 'post')],
   'casework-task-held.json': [task,
     ...['claim', 'delegate', 'assign'].map(command => responseValidator(casework, `/v1/review-tasks/{taskId}/${command}`, 'post'))],
   'casework-task-decided.json': [task],
