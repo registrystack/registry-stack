@@ -396,11 +396,14 @@ The security headers must leave the sender's own in place.
 The route configuration around it may set only its name, its virtual hosts and those security headers.
 The connection manager and its router may set only what the generator writes, plus settings that cannot change the sender's paths, headers or routing.
 The local reply configuration may hold only the generated mappers, with no host mapper and no `body_format`.
-No host filter in that manager may run code: Lua, Wasm, Go or a dynamic module, wrapped or not.
-The same holds for a host filter's per-route configuration at any level.
-The service's own filters are not host filters.
-`ext_authz` and `ext_proc` host filters stay allowed, under the cluster checks.
-Keep any other member on a separate virtual host, or ask for it to be added to the list.
+No typed configuration anywhere in the gateway file may run code: a Lua, Wasm, Go or dynamic-module extension, wrapped or not.
+That covers every category: HTTP, network and listener filters, access logs, bootstrap extensions, stat sinks and cluster specifiers.
+The generated filters as generated are exempt, and so is a per-route entry that only switches its filter off (`disabled: true`).
+`ext_authz` and `ext_proc` host filters stay allowed under the cluster checks, and so do CEL access-log filters.
+Move a refused virtual host or route configuration member to a separate virtual host.
+Move a refused connection manager or router member, a host local reply mapper or a `body_format` to a separate connection manager, on its own listener.
+Put host code in a separate Envoy process.
+Or ask for the member to be added to the list.
 
 | Place | Members allowed |
 | --- | --- |
@@ -416,8 +419,8 @@ Keep any other member on a separate virtual host, or ask for it to be added to t
     the_router_of_the_sender_routes_takes_only_listed_keys,
     around_the_sender_routes_the_route_configuration_takes_only_listed_keys,
     the_virtual_host_of_the_sender_routes_takes_only_listed_keys,
-    CODE_FILTER_TYPES, runs_code,
-    around_the_sender_routes_a_host_filter_that_runs_code_is_refused,
+    CODE_PACKAGES, runs_code, code_extensions,
+    with_a_source_pair_no_extension_anywhere_in_the_file_runs_code,
     around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers. */}
 
 The specific checks below still apply. The verifier also refuses each of these:
@@ -437,8 +440,7 @@ The specific checks below still apply. The verifier also refuses each of these:
 - a host filter's per-route configuration, at any level, that names the answer marker or `registry-source-authorization`, or copies a credential
 - a host filter's per-route configuration that names `authorization` or `registry-source-profile` above the generated routes, or on a filter a generated route keeps
 - `upstream_http_filters` on any router
-- with a source pair, a host filter in the public connection manager that runs code (Lua, Wasm, Go or a dynamic module)
-- with a source pair, a per-route configuration at any level that runs such code
+- with a source pair, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
 - with a source pair, a local reply mapper after the generated ones, or a local reply `body_format`
 - a `listener.bind`, `checkListener` or `senderListener` still written as an environment expression.
   The check compares cluster endpoints with those addresses.
@@ -734,7 +736,8 @@ A sender call that Envoy ends for time gets a marked 504 `session.upstream-timeo
 That covers a route timeout (504, `UT`) and a stream Envoy ends for time (`SI`, `DT` or `UMSDR`, answered 408 or 504).
 A 408 from the manager's `request_timeout` carries none of those flags and stays unmarked: nothing was sent then.
 An upstream protocol error on a sender call (502, `UPE`) gets a marked 502 `session.upstream-unavailable`, as a failure after dispatch does.
-Other answers on a sender route stay unsealed, with no marker and no sealing headers from the gateway.
+The generated routes and mappers add no marker and no sealing headers to other answers on a sender route.
+A literal security header your host adds where absent may still apply to them, when Envoy has matched the route.
 These include the cross-site defence's 403 `Invalid origin`.
 They include Envoy's 408 from `request_timeout` or `request_headers_timeout`, sent before dispatch.
 They also include a codec refusal such as 400 or 431, and an overload manager's 503.

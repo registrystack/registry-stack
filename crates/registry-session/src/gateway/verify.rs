@@ -1002,6 +1002,9 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         regex_program_size(document, &mut findings);
     }
     credential_logs(document, &mut findings);
+    if expected.sender_timeout_seconds.is_some() {
+        code_extensions(expected, document, "", &mut findings);
+    }
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
     let mut served = false;
@@ -1887,11 +1890,7 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             quoted(&expected.authority)
         ));
     }
-    host_filter_overrides(
-        configuration,
-        expected.sender_timeout_seconds.is_some(),
-        findings,
-    );
+    host_filter_overrides(configuration, findings);
     if let Some(timeout) = expected.sender_timeout_seconds {
         sender_call_timeouts(manager, timeout, findings);
         closed_members(
@@ -2071,27 +2070,72 @@ fn closed_members(value: &Value, place: &str, allowed: &[&str], findings: &mut V
 /// routes in front of them.
 const PRIVATE_CLUSTERS: [&str; 2] = [CHECK_CLUSTER, SENDER_CLUSTER];
 
-/// The type names of the HTTP filters that run code this check cannot read,
-/// inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules. Such
-/// a filter can call any cluster and read any header, so the literal checks
-/// on host filters cannot hold for it.
-const CODE_FILTER_TYPES: [&str; 4] = [
-    "envoy.extensions.filters.http.lua.",
-    "envoy.extensions.filters.http.wasm.",
-    "envoy.extensions.filters.http.golang.",
-    "envoy.extensions.filters.http.dynamic_modules.",
-];
+/// The packages of the Envoy extensions that run code this check cannot
+/// read, inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules,
+/// in any category (HTTP, network and listener filters, access loggers,
+/// bootstrap extensions, stat sinks, cluster specifiers).
+const CODE_PACKAGES: [&str; 4] = ["lua", "wasm", "golang", "dynamic_modules"];
 
-/// Whether a host filter's configuration, or anything it wraps, runs code.
-fn runs_code(config: &Value) -> bool {
-    CODE_FILTER_TYPES.iter().any(|kind| mentions(config, kind))
+/// Whether a type URL names an extension that runs code.
+fn runs_code(kind: &str) -> bool {
+    let name = kind.rsplit('/').next().unwrap_or(kind);
+    name.split('.').any(|part| {
+        CODE_PACKAGES
+            .iter()
+            .any(|package| part.eq_ignore_ascii_case(package))
+    })
+}
+
+/// With a source pair, a finding for every typed configuration anywhere in
+/// the file, wrapped or not, whose type runs code. Envoy shares its clusters
+/// across listeners, loggers and extensions, so such code could call the check
+/// or sender cluster, or read a credential, without naming either where this
+/// check reads. The generated filters, as generated, are exempt, and so is a
+/// per-route configuration that only switches its filter off, as the
+/// generated routes write for the cookie strip.
+fn code_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if expected.filters.contains(value) || only_disables(map) {
+                return;
+            }
+            if let Some(kind) = text(value, "@type").filter(|kind| runs_code(kind)) {
+                findings.push(format!(
+                    "{place} is {kind}, which runs code (Lua, Wasm, Go or a dynamic module) \
+                     this check cannot read: with a source pair nothing in the file may, as it \
+                     could call the check or sender cluster or read a credential unseen"
+                ));
+                return;
+            }
+            for (key, child) in map {
+                let inner = if place.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{place}.{key}")
+                };
+                code_extensions(expected, child, &inner, findings);
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let label = text(item, "name").map_or_else(|| index.to_string(), str::to_owned);
+                code_extensions(expected, item, &format!("{place}[{label}]"), findings);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a configuration holds only its type and `disabled: true`, which
+/// switches its filter off for a route and runs nothing.
+fn only_disables(map: &serde_json::Map<String, Value>) -> bool {
+    map.len() == 2 && map.contains_key("@type") && map.get("disabled") == Some(&Value::Bool(true))
 }
 
 /// Refuses a per-route configuration of a host filter, at any level of the
 /// route configuration, that names the check or sender cluster: the host
-/// filter would call that listener outside the generated flow. Around the
-/// sender routes (`sender`), one that runs code is refused too.
-fn host_filter_overrides(value: &Value, sender: bool, findings: &mut Vec<String>) {
+/// filter would call that listener outside the generated flow.
+fn host_filter_overrides(value: &Value, findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -2109,22 +2153,15 @@ fn host_filter_overrides(value: &Value, sender: bool, findings: &mut Vec<String>
                                 ));
                             }
                         }
-                        if sender && runs_code(config) {
-                            findings.push(format!(
-                                "a per-route configuration of the host filter {name} runs code \
-                                 (Lua, Wasm, Go or a dynamic module), which this check cannot \
-                                 read: around the sender routes a host filter may not"
-                            ));
-                        }
                     }
                 } else {
-                    host_filter_overrides(child, sender, findings);
+                    host_filter_overrides(child, findings);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                host_filter_overrides(item, sender, findings);
+                host_filter_overrides(item, findings);
             }
         }
         _ => {}
@@ -2332,13 +2369,6 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                      generated routes and filters may reach"
                 ));
             }
-        }
-        if expected.sender_timeout_seconds.is_some() && runs_code(typed) {
-            findings.push(format!(
-                "the host filter {name} runs code (Lua, Wasm, Go or a dynamic module), which \
-                 this check cannot read: around the sender routes a host filter may not, as it \
-                 could call a private cluster or copy a credential unseen"
-            ));
         }
         if expected.kept.iter().any(|kept| kept == name)
             && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
@@ -4926,6 +4956,197 @@ mod tests {
         let mut document = assembled();
         chain(&mut document)[4]["typed_config"] =
             json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}});
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn beside_the_sender_routes_no_connection_manager_runs_a_host_filter_that_runs_code() {
+        let runtime = paired_text();
+        let lua = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua";
+        let internal_with = |filter: Option<Value>, per_route: Option<(&str, Value)>| {
+            let mut internal = listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "documents"}}]),
+            );
+            let manager = &mut internal["filter_chains"][0]["filters"][0]["typed_config"];
+            if let Some(filter) = filter {
+                manager["http_filters"]
+                    .as_array_mut()
+                    .expect("chain")
+                    .insert(0, filter);
+            }
+            if let Some((pointer, config)) = per_route {
+                manager.pointer_mut(pointer).expect("level")["typed_per_filter_config"] = config;
+            }
+            internal
+        };
+        let refused = |internal: Value, what: &str| {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(internal);
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("listeners[internal]")
+                        && finding.contains("runs code")),
+                "{what}: {found:?}"
+            );
+        };
+        // A file-backed script names no cluster, yet can call any of them.
+        for typed in [
+            json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/side.lua"}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm", "config": {}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                   "extension_config": {"name": "inner", "typed_config": {"@type": lua}}}),
+        ] {
+            let filter = json!({"name": "side", "typed_config": typed.clone()});
+            refused(internal_with(Some(filter), None), &typed.to_string());
+        }
+        // Its per-route source, at any level, whichever filter it names.
+        let per_route = |name: &str| {
+            json!({name: {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute",
+                "source_code": {"filename": "/etc/envoy/route.lua"}}})
+        };
+        for pointer in [
+            "/route_config",
+            "/route_config/virtual_hosts/0",
+            "/route_config/virtual_hosts/0/routes/0",
+        ] {
+            for name in ["side", "registry-session.strip-cookies"] {
+                refused(
+                    internal_with(None, Some((pointer, per_route(name)))),
+                    &format!("{pointer} {name}"),
+                );
+            }
+        }
+        // A copy of a generated filter runs the generated code only.
+        let mut document = assembled_from(&runtime);
+        let generated = chain(&mut document)
+            .iter()
+            .find(|filter| filter["name"] == "registry-session.strip-cookies")
+            .expect("the generated cookie strip")
+            .clone();
+        assert!(
+            text(&generated["typed_config"], "@type").is_some_and(runs_code),
+            "the generated cookie strip is Lua"
+        );
+        listeners(&mut document).push(internal_with(Some(generated), None));
+        verified_against(&runtime, &document).expect("a generated filter copy passes");
+        // Without a source pair another manager may run the host's code.
+        let mut document = assembled();
+        listeners(&mut document).push(internal_with(
+            Some(json!({"name": "side", "typed_config":
+                {"@type": lua, "default_source_code": {"filename": "/etc/envoy/side.lua"}}})),
+            None,
+        ));
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn with_a_source_pair_no_extension_anywhere_in_the_file_runs_code() {
+        fn wasm_log() -> Value {
+            json!([{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.access_loggers.wasm.v3.WasmAccessLog",
+                "config": {}}}])
+        }
+        let runtime = paired_text();
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change); 8] = [
+            (
+                "access_log",
+                (|document: &mut Value| {
+                    manager(document)["access_log"] = wasm_log();
+                }),
+            ),
+            (
+                "access_log",
+                (|document: &mut Value| {
+                    manager(document)["access_log"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.access_loggers.dynamic_modules.v3.DynamicModuleAccessLog"}}]);
+                }),
+            ),
+            (
+                "upstream_log",
+                (|document: &mut Value| {
+                    let router = chain(document)
+                        .iter_mut()
+                        .find(|filter| is_router(filter))
+                        .expect("the router");
+                    router["typed_config"]["upstream_log"] = wasm_log();
+                }),
+            ),
+            (
+                "bootstrap_extensions",
+                (|document: &mut Value| {
+                    document["bootstrap_extensions"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.wasm.v3.WasmService",
+                    "singleton": true, "config": {}}}]);
+                }),
+            ),
+            (
+                "stats_sinks",
+                (|document: &mut Value| {
+                    document["stats_sinks"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.stat_sinks.wasm.v3.Wasm",
+                    "config": {}}}]);
+                }),
+            ),
+            (
+                "listener_filters",
+                (|document: &mut Value| {
+                    listeners(document)[0]["listener_filters"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.listener.dynamic_modules.v3.DynamicModuleListenerFilter"}}]);
+                }),
+            ),
+            (
+                "clusters[",
+                (|document: &mut Value| {
+                    document["static_resources"]["clusters"][0]["filters"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.network.golang.v3alpha.Config",
+                    "library_path": "/lib/side.so"}}]);
+                }),
+            ),
+            // Wrapped, the access logger still runs.
+            (
+                "access_log",
+                (|document: &mut Value| {
+                    manager(document)["access_log"] = json!([{"name": "side", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                    "extension_config": {"name": "inner", "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.access_loggers.wasm.v3.WasmAccessLog"}}}}]);
+                }),
+            ),
+        ];
+        for (place, change) in cases {
+            let mut document = assembled_from(&runtime);
+            change(&mut document);
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains(place) && finding.contains("runs code")),
+                "{place}: {found:?}"
+            );
+        }
+        // A CEL access log filter only decides whether a line is written.
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["access_log"] = json!([{
+            "name": "envoy.access_loggers.file",
+            "filter": {"extension_filter": {"name": "cel", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter",
+                "expression": "response.code >= 500"}}},
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog",
+                "path": "/dev/stdout"},
+        }]);
+        verified_against(&runtime, &document).expect("a CEL access log filter passes");
+        // Without a source pair the host's extensions are its own.
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = wasm_log();
+        document["bootstrap_extensions"] = json!([{"name": "side", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.wasm.v3.WasmService", "config": {}}}]);
         verified_against(FIXTURE, &document).expect("no sender route");
     }
 
