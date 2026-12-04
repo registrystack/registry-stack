@@ -16,6 +16,7 @@ CHART = Path(__file__).resolve().parent.parent
 FIXTURE = CHART / "tests" / "fixtures" / "complete.yaml"
 EXTENSIONS = CHART / "tests" / "fixtures" / "extensions.yaml"
 ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
+CASEWORK_EDGE = CHART / "tests" / "fixtures" / "casework-edge.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -1298,6 +1299,130 @@ class OneHostTest(ChartTest):
         ):
             with self.subTest(args=args):
                 self.assert_refused(args, fragment, values=(ONE_HOST,))
+
+
+class CaseworkSessionEdgeTest(ChartTest):
+    """A TLS edge in Casework's Pod that only the Session Pod reaches."""
+
+    CASEWORK = "pilot-registry-stack-casework"
+    SESSION = "pilot-registry-stack-session"
+    VALUES = (ONE_HOST, CASEWORK_EDGE)
+    ENVOY = "docker.io/envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(values=cls.VALUES)
+
+    def session_peer(self):
+        return {"podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "registry-stack",
+            "app.kubernetes.io/instance": RELEASE,
+            "app.kubernetes.io/component": "session",
+        }}}
+
+    def test_lint_and_invariants(self):
+        command = [HELM, "lint", str(CHART)]
+        for path in self.VALUES:
+            command += ["--values", str(path)]
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invariants(self.docs, "casework session edge")
+
+    def test_edge_is_off_by_default(self):
+        docs = render(["--set", "casework.sessionEdge.enabled=false",
+                       "--set", "session.caseworkSender.enabled=false"], values=self.VALUES)
+        casework = named(docs, "Deployment", self.CASEWORK)
+        self.assertEqual([c["name"] for c in containers(casework)], ["casework"])
+        self.assertEqual([p["port"] for p in named(docs, "Service", self.CASEWORK)["spec"]["ports"]], [8100])
+        self.assertNotIn("tls-private", volumes(casework))
+        session = named(docs, "Deployment", self.SESSION)
+        self.assertNotIn("registrystack.org/casework-edge-url", session["metadata"].get("annotations", {}))
+
+    def test_edge_terminates_tls_and_forwards_to_casework_on_loopback(self):
+        casework = named(self.docs, "Deployment", self.CASEWORK)
+        self.assertEqual(
+            {c["name"]: c["image"] for c in containers(casework)},
+            {"casework": "ghcr.io/registrystack/casework@sha256:" + "e" * 64, "session-edge": self.ENVOY},
+        )
+        edge = container(casework, "session-edge")
+        self.assertEqual(edge["ports"], [{"name": "session-tls", "containerPort": 8443, "protocol": "TCP"}])
+        self.assertEqual(edge["readinessProbe"]["tcpSocket"], {"port": 8443})
+        self.assertEqual(
+            {k: v["mountPath"] for k, v in mounts(edge).items()}, {"tls-private": "/run/casework-edge-tls"},
+        )
+        self.assertTrue(all(m.get("readOnly") for m in edge["volumeMounts"]))
+        config = relay_config(edge)
+        [listener] = config["static_resources"]["listeners"]
+        self.assertEqual(listener["address"]["socket_address"], {"address": "0.0.0.0", "port_value": 8443})
+        [chain] = listener["filter_chains"]
+        tls = chain["transport_socket"]["typed_config"]
+        self.assertEqual(
+            tls["common_tls_context"]["tls_certificates"],
+            [{"certificate_chain": {"filename": "/run/casework-edge-tls/tls.crt"},
+              "private_key": {"filename": "/run/casework-edge-tls/tls.key"}}],
+        )
+        self.assertEqual(tls["common_tls_context"]["tls_params"]["tls_minimum_protocol_version"], "TLSv1_2")
+        self.assertEqual(relay_routes(config), {("0.0.0.0", 8443): ("127.0.0.1", 8100)})
+
+    def test_edge_tls_is_staged_owner_only(self):
+        casework = named(self.docs, "Deployment", self.CASEWORK)
+        self.assertIn("casework-session-edge-tls", secret_names(casework))
+        stage = [c for c in init_containers(casework) if c["name"] == "stage-session-edge-tls"]
+        self.assertEqual(len(stage), 1)
+        script = stage[0]["args"][0]
+        self.assertIn("chmod 0400", script)
+        self.assertIn("tls.crt", script)
+        self.assertIn("tls.key", script)
+        self.assertEqual(volumes(casework)["tls-private"]["emptyDir"], {"medium": "Memory"})
+
+    def test_service_exposes_the_edge_port(self):
+        ports = named(self.docs, "Service", self.CASEWORK)["spec"]["ports"]
+        self.assertEqual(
+            [(p["name"], p["port"], p["targetPort"]) for p in ports],
+            [("http", 8100, "http"), ("session-tls", 8443, "session-tls")],
+        )
+
+    def test_only_session_reaches_the_edge(self):
+        policy = named(self.docs, "NetworkPolicy", self.CASEWORK)
+        rules = policy["spec"]["ingress"]
+        edge_rules = [r for r in rules if r["ports"] == [{"protocol": "TCP", "port": 8443}]]
+        self.assertEqual(edge_rules, [{"from": [self.session_peer()], "ports": [{"protocol": "TCP", "port": 8443}]}])
+        for rule in rules:
+            if rule not in edge_rules:
+                self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 8100}])
+        session = named(self.docs, "NetworkPolicy", self.SESSION)
+        casework_egress = [
+            rule for rule in session["spec"]["egress"]
+            if any(peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/component") == "casework"
+                   for peer in rule["to"])
+        ]
+        self.assertEqual([rule["ports"] for rule in casework_egress], [[{"protocol": "TCP", "port": 8443}]])
+
+    def test_session_names_the_edge_url_and_ca(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        annotations = session["metadata"]["annotations"]
+        self.assertEqual(annotations["registrystack.org/casework-edge-url"],
+                         "https://pilot-registry-stack-casework.registry-pilot.svc:8443")
+        self.assertEqual(annotations["registrystack.org/casework-edge-ca"],
+                         "/run/session-secrets/casework-edge-ca.pem")
+
+    def test_session_memory_holds_the_sender_headroom(self):
+        session = named(render(values=(ONE_HOST,)), "Deployment", self.SESSION)
+        resources = container(session, "session")["resources"]
+        self.assertEqual(resources["requests"]["memory"], "256Mi")
+        self.assertEqual(resources["limits"]["memory"], "512Mi")
+
+    def test_refusals(self):
+        cases = [
+            (["--set-string", "casework.sessionEdge.tls.secretName="], "casework/sessionEdge"),
+            (["--set", "session.serve=false", "--set", "session.caseworkSender.enabled=false"],
+             "casework.sessionEdge needs Session"),
+            (["--set", "casework.sessionEdge.enabled=false"], "session.caseworkSender needs casework.sessionEdge"),
+            (["--set-string", "session.caseworkSender.caBundleKey="], "caseworkSender"),
+        ]
+        for args, fragment in cases:
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=self.VALUES)
 
 
 if __name__ == "__main__":

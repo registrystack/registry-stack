@@ -20,4 +20,10 @@ spec:
       port: {{ .Values.casework.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if .Values.casework.sessionEdge.enabled }}
+    - name: session-tls
+      port: {{ .Values.casework.sessionEdge.port }}
+      targetPort: session-tls
+      protocol: TCP
+    {{- end }}
 {{- end }}

@@ -219,6 +219,24 @@ casework:
     dependencyEgress: []
     # Optional current-source paths to BReg and its token endpoint.
     bregContextEgress: []
+  # A TLS edge in Casework's own Pod for Session's direct calls. An Envoy
+  # container terminates TLS with the operator's certificate and forwards to
+  # Casework on loopback. Only the Session Pod is admitted to its port. It
+  # needs session served. The certificate names the Casework Service DNS name,
+  # <release>-registry-stack-casework.<namespace>.svc; tls.secretName holds
+  # tls.crt and tls.key.
+  sessionEdge:
+    enabled: false
+    port: 8443
+    tls:
+      secretName: ""
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -360,6 +378,14 @@ session:
     mountPath: /var/lib/session
   # The loopback port of the runtime file's checkListener.
   checkPort: 8121
+  # Direct, verified-TLS calls from Session to Casework's sessionEdge, which the
+  # Session sender will make. Enabling it admits Session's egress to the edge
+  # and records the edge URL and CA path on the Deployment. The chart writes
+  # nothing into the runtime file. caBundleKey names the key in runtimeSecrets
+  # holding the PEM roots that verify the edge certificate.
+  caseworkSender:
+    enabled: false
+    caBundleKey: ""
   gateway:
     # The standalone Envoy file the matching Session CLI generated and verified.
     config:
@@ -404,13 +430,15 @@ session:
     pathType: Prefix
     tls:
       secretName: ""
+  # The Session sender can hold about 160 MiB in flight at its maxima, on top
+  # of the session store.
   resources:
     requests:
       cpu: 50m
-      memory: 64Mi
+      memory: 256Mi
     limits:
       cpu: 500m
-      memory: 256Mi
+      memory: 512Mi
   networkPolicy:
     enabled: true
     # Admit the ingress controller explicitly. An empty list admits no Pod.
