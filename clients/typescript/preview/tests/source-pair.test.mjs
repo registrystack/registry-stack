@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { sourcePairShapes } from '../source-pair.mjs'
 import { RegistryError, Transport } from '../../core.ts'
+import { Client as Casework } from '../../generated/casework.ts'
+import { caseworkCommands } from '../../tasks/casework.ts'
 
 // For a Casework product, the preview sends the review calls that need the
 // reviewer's source credential the way the session service does in a deployment.
@@ -382,4 +384,60 @@ test('a token written with JSON escapes in a peer answer is still an echo', asyn
   // An escaped backslash before a u is not an escape.
   next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"a":"\\\\u006f"}' }
   assert.equal((await call('GET', '/v1/review-tasks')).status, 200)
+})
+
+test('an empty Casework answer passes at its own status, with one well-formed traceparent', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  for (const [label, status, headers] of [
+    ['empty 404 without a content type', 404, { traceparent }],
+    ['empty 409 with JSON', 409, { 'content-type': 'application/json', traceparent }],
+    ['empty 200 with problem JSON', 200, { 'content-type': 'Application/Problem+JSON; charset=utf-8', traceparent }],
+    ['empty 204', 204, { traceparent }],
+  ]) {
+    next = { status, headers, body: '' }
+    const answer = await call('GET', draft)
+    assert.equal(answer.status, status, label)
+    assert.equal(await answer.text(), '', label)
+    assert.equal(answer.headers.get('traceparent'), traceparent, label)
+    assert.equal(answer.headers.get('registry-session-answer'), null, label)
+    assert.equal(answer.headers.get('content-security-policy'), security['content-security-policy'], label)
+  }
+  // A repeated or malformed trace context is dropped, and the answer still passes.
+  const other = '00-1af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+  for (const [label, value] of [['repeated', [traceparent, other]], ['zero trace id', '00-' + '0'.repeat(32) + '-b7ad6b7169203331-01'],
+    ['zero parent id', '00-0af7651916cd43dd8448eb211c80319c-' + '0'.repeat(16) + '-01'], ['other version', '01' + traceparent.slice(2)],
+    ['upper case', traceparent.toUpperCase()]]) {
+    next = { status: 404, headers: { traceparent: value }, body: '' }
+    const answer = await call('GET', draft)
+    assert.equal(answer.status, 404, label)
+    assert.equal(answer.headers.get('traceparent'), null, label)
+  }
+  // Each passed header passes with every value it has.
+  next = { status: 200, headers: { 'content-type': 'application/json', 'content-language': ['en', 'fr'] }, body: '{}' }
+  assert.equal((await call('GET', draft)).headers.get('content-language'), 'en, fr')
+})
+
+test('an answer with another or a repeated content type, or any encoding, is not passed on', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, headers, body] of [
+    ['empty with text', { 'content-type': 'text/plain' }, ''],
+    ['empty with two types', { 'content-type': ['application/json', 'application/json'] }, ''],
+    ['body without a type', {}, '{}'],
+    ['identity encoding', { 'content-type': 'application/json', 'content-encoding': 'identity' }, '{}'],
+    ['empty with an encoding', { 'content-encoding': 'gzip' }, ''],
+  ]) {
+    next = { status: 404, headers, body }
+    const answer = await call('GET', '/v1/review-tasks')
+    assert.equal(answer.status, 502, label)
+    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+  }
+})
+
+test('the draft helper reads Casework\'s empty no-draft answer through the preview as no draft', async t => {
+  const { origin } = await pairedGateway(t, () => ({ status: 404, headers: { traceparent }, body: '' }))
+  const reviews = caseworkCommands(new Casework(new Transport({ baseUrl: origin + '/registry/review' })))
+  assert.equal(await reviews.draft(task), null)
 })

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { extname, join } from 'node:path'
 import { healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
 import { maxRequestBodySize } from './host.mjs'
@@ -334,6 +334,47 @@ function sourcePairQuery(shape, query) {
   return '?' + query
 }
 
+// A W3C trace context the browser may receive from the peer: version 00 and
+// neither the trace id nor the parent id all zeros.
+const answerTraceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
+const answerMediaTypes = ['application/json', 'application/problem+json']
+
+// One request to the peer over plain HTTP, so every header value it answers
+// with stays visible (fetch would join repeats and decode an encoding). No
+// redirect is followed. The answer is read up to the response bound.
+function sendToPeer(target, method, headers, body, signal) {
+  return new Promise((resolve, reject) => {
+    const outgoing = httpRequest(target, { method, headers, signal }, peer => {
+      const chunks = []
+      let length = 0
+      peer.on('data', chunk => {
+        length += chunk.length
+        if (length > maxResponseSize) {
+          peer.destroy()
+          reject(new Error('Preview upstream response exceeds its limit.'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      peer.on('end', () => resolve({
+        status: peer.statusCode, headers: peer.headersDistinct, values: peer.rawHeaders.filter((_, index) => index % 2),
+        body: Buffer.concat(chunks, length),
+      }))
+      peer.on('error', reject)
+    })
+    outgoing.on('error', reject)
+    outgoing.end(body)
+  })
+}
+
+// Production's rule for a peer answer: one JSON or problem JSON content
+// type, or none at all for an empty body.
+function jsonOrEmpty(headers, body) {
+  const types = headers['content-type'] ?? []
+  if (types.length === 0) return body.length === 0
+  return types.length === 1 && answerMediaTypes.includes(types[0].split(';')[0].trim().toLowerCase())
+}
+
 const echoes = (text, secrets) => secrets.some(secret => secret.length > 0 && text.includes(secret))
 
 const jsonEscapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }
@@ -450,33 +491,36 @@ export async function startPreviewGateway({
     })
     if (shape.jsonBody) outgoing.set('content-type', headers['content-type'])
     for (const [name, value] of copied) outgoing.set(name, value)
+    const signal = AbortSignal.timeout(timeout)
     let upstream
-    let answer
     try {
-      upstream = await fetch(product.origin + path + query, {
-        method: shape.method, body, headers: outgoing, redirect: 'error', signal: AbortSignal.timeout(timeout),
-      })
-      answer = await readResponseBody(upstream)
-    } catch (error) {
-      // Too slow: 504, as the session service answers. Unreachable,
-      // redirected or too large: 502.
-      if (error?.name === 'TimeoutError') throw new SourcePairError(504, 'Preview upstream timeout')
+      upstream = await sendToPeer(product.origin + path + query, shape.method, Object.fromEntries(outgoing), body, signal)
+    } catch {
+      // Too slow: 504, as the session service answers. Unreachable or too
+      // large: 502.
+      if (signal.aborted) throw new SourcePairError(504, 'Preview upstream timeout')
       throw new SourcePairError(502, 'Preview service unavailable')
     }
-    const type = upstream.headers.get('content-type')
-    const json = type !== null && /^application\/(?:problem\+)?json(?:;|$)/iu.test(type)
+    const answer = upstream.body
     const secrets = [authorization, sourceAuthorization].map(value => value.replace(/^Bearer /u, ''))
-    if ((answer.length > 0 || upstream.status !== 204) && !json
+    // A redirect, any encoding, a body that is not JSON (an empty body may
+    // name no type) or a token anywhere: 502, as the session service answers.
+    if ((upstream.status >= 300 && upstream.status < 400)
+      || upstream.headers['content-encoding'] !== undefined
+      || !jsonOrEmpty(upstream.headers, answer)
       || echoes(answer.toString('latin1'), secrets)
       || echoes(decodedJsonEscapes(answer.toString('latin1')), secrets)
-      || [...upstream.headers].some(([, value]) => echoes(value, secrets))) {
+      || upstream.values.some(value => echoes(value, secrets))) {
       throw new SourcePairError(502, 'Preview service unavailable')
     }
     const result = { ...sourcePairSecurity }
     for (const name of sourcePairResponseHeaders) {
-      const value = upstream.headers.get(name)
-      if (value !== null) result[name] = value
+      if (upstream.headers[name] !== undefined) result[name] = upstream.headers[name]
     }
+    // The peer's trace context, when it sent exactly one well-formed value,
+    // so the page can tell Casework's own empty answers apart.
+    const traceparents = upstream.headers.traceparent ?? []
+    if (traceparents.length === 1 && answerTraceContext.test(traceparents[0])) result.traceparent = traceparents[0]
     response.writeHead(upstream.status, result).end(answer)
   }
 
