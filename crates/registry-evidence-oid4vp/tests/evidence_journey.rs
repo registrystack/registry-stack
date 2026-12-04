@@ -114,8 +114,11 @@ fn the_example_deployment_is_well_formed() {
     // Every artifact the pack pins matches its declared digest, and the issuer
     // key the protocol configurations pin is the test issuer's.
     let pack_root = example_dir().join("adapter-packs/wallet-session");
-    let pack: Value = serde_json::from_str(&read_example("adapter-packs/wallet-session/pack.yaml"))
-        .expect("the pack is JSON");
+    let pack = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(read_example("adapter-packs/wallet-session/pack.yaml").as_bytes())
+        .expect("the pack is YAML")
+        .expect("the pack has a document")
+        .to_json_value();
     let mut pinned = Vec::new();
     collect_digests(&pack, &mut pinned);
     assert_eq!(pinned.len(), 7, "{pinned:?}");
