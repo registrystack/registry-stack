@@ -125,6 +125,9 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Production,
     };
+    let verified = load_predecessor_package(&root, &context)
+        .expect("the archive is eligible for ordinary predecessor planning");
+    assert_eq!(verified.package_digest(), envelope.digest());
     assert_eq!(
         load_package(&root, &context).err(),
         Some(PackageError::Derivation)
@@ -138,7 +141,11 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     );
     assert_eq!(
         reconstructed.entities(),
-        &predecessor.migration_baseline().entities
+        &verified.migration_baseline().entities
+    );
+    assert_eq!(
+        reconstructed.actions(),
+        &verified.migration_baseline().actions
     );
     assert_eq!(reconstructed.ddl(), prepared.registry.ddl());
     assert_eq!(

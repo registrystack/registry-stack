@@ -250,6 +250,7 @@ pub fn compile_project_with_assets(
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
 /// A v0.51.0 package can declare writable references without target grants.
+/// It can also bind a proposing hook to a caller-dependent project profile.
 #[cfg(feature = "tooling")]
 pub(crate) fn compile_verified_predecessor_for_rehearsal(
     project: &RegistryProject,
@@ -362,6 +363,7 @@ fn compile_with_source_rules(
         &sources,
         &project.access_profiles,
         &origins.hook_paths,
+        source_rules,
         &mut diagnostics,
     );
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
@@ -4071,11 +4073,13 @@ fn validate_project_entity_access_profiles(
 /// explicit binding to one project access profile, but the worker has no
 /// verified token scopes, purpose, actor, OAuth client, or task grant to
 /// satisfy caller-dependent conditions on that profile. Refuse such a
-/// binding during authoring instead of manufacturing claims at delivery.
+/// binding when compiling current sources. Rehearsal retains historical
+/// bindings to existing profiles for schema reconstruction and comparison.
 fn validate_hook_proposal_authorities(
     entities: &BTreeMap<String, EntitySource>,
     profiles: &[ProjectAccessProfileSource],
     hook_paths: &HookPathMap,
+    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
 ) {
     let profiles = profiles
@@ -4099,11 +4103,12 @@ fn validate_hook_proposal_authorities(
                 ));
                 continue;
             };
-            if !profile.required_scopes.is_empty()
-                || !profile.required_purposes.is_empty()
-                || profile.actor_kind.is_some()
-                || !profile.requester_clients.is_empty()
-                || profile.task_grant.is_some()
+            if source_rules == SourceRules::Current
+                && (!profile.required_scopes.is_empty()
+                    || !profile.required_purposes.is_empty()
+                    || profile.actor_kind.is_some()
+                    || !profile.requester_clients.is_empty()
+                    || profile.task_grant.is_some())
             {
                 errors.push(Diagnostic::error(
                     "breg.event.hook-authority-unsupported",
