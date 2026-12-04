@@ -103,6 +103,39 @@ function isLogoutMetadata(request, entry) {
 
 export class BrowserAuthorizationError extends Error {}
 
+export async function withIssuerLogoutCallback(page, callbackUrl, evidence, signOut) {
+  const frame = page.mainFrame()
+  let continuation
+  let failure
+  const recordRoutingFailure = () => {
+    failure ??= new BrowserAuthorizationError('Browser issuer logout callback routing failed.')
+  }
+  const onRoute = async route => {
+    const request = route.request()
+    if (continuation || request.method() !== 'POST' || requestFrameForDiagnostics(request) !== frame) {
+      await route.fallback().catch(recordRoutingFailure)
+      return
+    }
+    // Let the real issuer finish the logout even when marker collection fails the test.
+    continuation = evidence.waitForLogoutMetadata(frame).catch(error => { failure ??= error })
+      .then(() => route.continue()).catch(recordRoutingFailure)
+    await continuation
+  }
+
+  await page.route(callbackUrl, onRoute)
+  try {
+    await signOut()
+  } finally {
+    try {
+      await page.unroute(callbackUrl, onRoute)
+    } finally {
+      await continuation
+      if (failure) throw failure
+    }
+  }
+  if (!continuation) throw new BrowserAuthorizationError('Browser issuer logout callback was not observed.')
+}
+
 export async function readBrowserAuthorizationRecords(path, maxRows) {
   try {
     const data = await readFile(path, 'utf8')
@@ -227,6 +260,7 @@ export function assertBrowserAuthorizationEvidence(evidence) {
 export class BrowserAuthorizationEvidence {
   #requests = new Map()
   #logoutCheckpoints = new Map()
+  #logoutMetadataChanged
   #limit
   #invalid = false
 
@@ -257,11 +291,52 @@ export class BrowserAuthorizationEvidence {
     entry.id = id
     entry.responded = true
     entry.receipt.resolve()
+    this.#logoutMetadataChanged?.(entry)
   }
 
   observeRequestEnd(request, finished) {
     const entry = this.#requests.get(request)
-    if (entry) entry.outcome = finished ? 'finished' : 'failed'
+    if (!entry) return
+    entry.outcome = finished ? 'finished' : 'failed'
+    if (!entry.responded) this.#logoutMetadataChanged?.(entry)
+  }
+
+  *#logoutMetadata(frame) {
+    for (const [request, entry] of this.#requests) {
+      if (isLogoutMetadata(request, entry) && requestFrameForDiagnostics(request) === frame) yield [request, entry]
+    }
+  }
+
+  async waitForLogoutMetadata(frame, timeoutMs = 5_000) {
+    if (this.#logoutMetadataChanged) {
+      throw new BrowserAuthorizationError('Browser issuer logout metadata observer is already active.')
+    }
+    const noMarker = () => new BrowserAuthorizationError('Browser issuer logout metadata has no valid edge response marker.')
+    const pending = new Set()
+    // Only the requests already observed at this callback can delay it.
+    for (const [, entry] of this.#logoutMetadata(frame)) {
+      const marker = responseMarkerState(entry)
+      if (marker === 'same-scope-marker') continue
+      if (marker !== 'pending' || entry.outcome !== 'pending') throw noMarker()
+      pending.add(entry)
+    }
+    if (!pending.size) return
+
+    const { promise, resolve, reject } = Promise.withResolvers()
+    const timer = setTimeout(() => {
+      reject(new BrowserAuthorizationError('Browser issuer logout metadata edge response marker timed out.'))
+    }, timeoutMs)
+    this.#logoutMetadataChanged = entry => {
+      if (!pending.delete(entry)) return
+      if (responseMarkerState(entry) !== 'same-scope-marker') reject(noMarker())
+      else if (!pending.size) resolve()
+    }
+    try {
+      await promise
+    } finally {
+      clearTimeout(timer)
+      this.#logoutMetadataChanged = undefined
+    }
   }
 
   observeLogoutCheckpoint(frame, checkpoint) {
@@ -270,10 +345,8 @@ export class BrowserAuthorizationEvidence {
     }
     if (!frame || this.#logoutCheckpoints.has(checkpoint)) return
     const observed = new Map()
-    for (const [request, entry] of this.#requests) {
-      if (isLogoutMetadata(request, entry) && requestFrameForDiagnostics(request) === frame) {
-        observed.set(request, formatRequestState(responseMarkerState(entry), entry.outcome))
-      }
+    for (const [request, entry] of this.#logoutMetadata(frame)) {
+      observed.set(request, formatRequestState(responseMarkerState(entry), entry.outcome))
     }
     this.#logoutCheckpoints.set(checkpoint, { frame, observed })
   }

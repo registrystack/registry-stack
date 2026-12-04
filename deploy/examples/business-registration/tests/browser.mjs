@@ -5,7 +5,7 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics } from './browser-authorization.mjs'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -142,8 +142,6 @@ async function assertOwnRecord(page, expected) {
 
 async function signOut(page) {
   startStage(browserStages.signOut)
-  const response = page.waitForResponse(item =>
-    item.url() === origin + '/session/sign-out' && item.request().method() === 'POST')
   // The frozen page is unchanged. Submit a top-level form as a service's own page would.
   await page.evaluate(() => {
     const form = document.createElement('form')
@@ -154,11 +152,12 @@ async function signOut(page) {
     form.append(button)
     document.body.append(form)
   })
+  const callbackUrl = issuer + '/oauth2/logout/callback'
   const signedOutUrl = origin + '/session/signed-out'
   const mainFrame = page.mainFrame()
   // Capture what the Playwright observer had seen when the real logout progressed.
   const onRequest = request => {
-    if (request.method() === 'POST' && request.url() === issuer + '/oauth2/logout/callback'
+    if (request.method() === 'POST' && request.url() === callbackUrl
       && requestFrameForDiagnostics(request) === mainFrame) {
       authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.callbackRequest)
     }
@@ -175,10 +174,16 @@ async function signOut(page) {
   page.on('request', onRequest)
   page.on('framenavigated', onFrameNavigated)
   try {
-    await page.getByRole('button', { name: 'Sign out for acceptance test' }).click()
-    assert.equal((await response).status(), 303)
-    startStage(browserStages.returnFromIssuer)
-    await page.waitForURL(signedOutUrl)
+    await withIssuerLogoutCallback(page, callbackUrl, authorizationEvidence, async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(item =>
+          item.url() === origin + '/session/sign-out' && item.request().method() === 'POST'),
+        page.getByRole('button', { name: 'Sign out for acceptance test' }).click(),
+      ])
+      assert.equal(response.status(), 303)
+      startStage(browserStages.returnFromIssuer)
+      await page.waitForURL(signedOutUrl)
+    })
   } finally {
     page.off('request', onRequest)
     page.off('framenavigated', onFrameNavigated)
