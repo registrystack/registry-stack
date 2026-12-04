@@ -3,12 +3,13 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 
 import yaml
-from unittest.mock import patch
+from unittest.mock import call, patch
 from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -22,6 +23,42 @@ finally:
 
 
 class NativeFixtureContracts(unittest.TestCase):
+
+    def test_dev_issuer_uses_the_compiled_workflow_id_for_yaml_and_json(self):
+        source = native.REPO / "products/coordinator/examples/reviewed-notice"
+        issuer_report = {"run_id": "issuer-run", "issuer": "https://issuer.example.invalid", "clients": {}}
+        reports = {"coordinatorctl": {"workflow": "reviewed-notice"}, "rstack": issuer_report}
+        for encoding in ("yaml", "json"):
+            with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = shutil.copytree(source, root / "project")
+                workflow = project / "workflow.yaml"
+                if encoding == "json":
+                    workflow.write_text(json.dumps(yaml.safe_load(workflow.read_text())))
+                owner = root / "owner"
+                owner.mkdir()
+                (owner / "registry.yaml").write_text("{}\n")
+                journey = native.Journey.__new__(native.Journey)
+                journey.root = root / "journey"
+                journey.root.mkdir()
+                journey.use_dev_issuer = True
+                journey.urls = {"issuer": "https://original-issuer.example.invalid"}
+                journey.issuer_resource = native.BREG_RESOURCE
+                journey.casework_resource = native.CASEWORK_RESOURCE
+
+                with patch.object(journey, "ctl", side_effect=lambda binary, *args, **kwargs: reports[binary]) as ctl:
+                    self.assertEqual(journey.start_dev_issuer(owner, project), issuer_report)
+
+                issuer_dir = journey.root / "dev-issuer"
+                coordinator = issuer_dir / "coordinator"
+                self.assertEqual((coordinator / "workflow.yaml").read_bytes(), workflow.read_bytes())
+                runtime = json.loads((coordinator / "runtime.yaml").read_text())
+                profile = runtime["deployment"]["authentication"]["accessProfiles"]["coordinator-producer"]
+                self.assertEqual(profile["workflows"], ["reviewed-notice"])
+                self.assertEqual(ctl.call_args_list, [
+                    call("coordinatorctl", "explain", "--project", project),
+                    call("rstack", "dev", "issuer", issuer_dir, track_run=True),
+                ])
 
     def test_dev_issuer_token_file_selects_the_requested_resource(self):
         journey = native.Journey.__new__(native.Journey)
