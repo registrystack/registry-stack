@@ -103,7 +103,9 @@ impl ManagedInstall {
             .env_remove("RSTACK_BREGCTL_BIN")
             .env_remove("RSTACK_BREG_BIN")
             .env_remove("RSTACK_CASEWORKCTL_BIN")
-            .env_remove("RSTACK_CASEWORK_BIN");
+            .env_remove("RSTACK_CASEWORK_BIN")
+            .env_remove("RSTACK_DISCOVERYCTL_BIN")
+            .env_remove("RSTACK_DISCOVERY_BIN");
         command
     }
 
@@ -141,6 +143,10 @@ impl ManagedInstall {
 }
 
 fn managed_install() -> ManagedInstall {
+    managed_install_with(&["breg", "casework"])
+}
+
+fn managed_install_with(components: &[&str]) -> ManagedInstall {
     let scratch = scratch();
     let assets = scratch.path().join("assets");
     fs::create_dir(&assets).unwrap();
@@ -169,6 +175,18 @@ fn managed_install() -> ManagedInstall {
         &versioned_tool("casework", "exit 0\n"),
         true,
     );
+    let (discoveryctl_name, discoveryctl_bytes) = release_asset(
+        &assets,
+        "discoveryctl",
+        &versioned_tool("discoveryctl", &host_body("discoveryctl")),
+        true,
+    );
+    let (discovery_name, discovery_bytes) = release_asset(
+        &assets,
+        "discovery",
+        &versioned_tool("discovery", "exit 0\n"),
+        false,
+    );
     let release = format!("v{CURRENT_VERSION}");
     let platform = platform();
     let payload = |name: &str, bytes: &[u8]| {
@@ -191,7 +209,9 @@ fn managed_install() -> ManagedInstall {
             payload(&bregctl_name, &bregctl_bytes),
             payload(&breg_name, &breg_bytes),
             payload(&caseworkctl_name, &caseworkctl_bytes),
-            payload(&casework_name, &casework_bytes)
+            payload(&casework_name, &casework_bytes),
+            payload(&discoveryctl_name, &discoveryctl_bytes),
+            payload(&discovery_name, &discovery_bytes)
         ],
         "components":{
             "schema_version":"registry-stack.components.v1",
@@ -219,6 +239,17 @@ fn managed_install() -> ManagedInstall {
                         ],
                         "capabilities":{"tooling":true,"runtime":true}
                     }}
+                },
+                "discovery":{
+                    "entrypoint":"discoveryctl",
+                    "dependencies":[],
+                    "platforms":{(platform):{
+                        "assets":[
+                            component_asset(&discoveryctl_name, &discoveryctl_bytes),
+                            component_asset(&discovery_name, &discovery_bytes)
+                        ],
+                        "capabilities":{"tooling":true,"runtime":true}
+                    }}
                 }
             }
         }
@@ -233,6 +264,8 @@ fn managed_install() -> ManagedInstall {
         (&breg_name, &breg_bytes),
         (&caseworkctl_name, &caseworkctl_bytes),
         (&casework_name, &casework_bytes),
+        (&discoveryctl_name, &discoveryctl_bytes),
+        (&discovery_name, &discovery_bytes),
     ] {
         checksum_text.push_str(&format!("{}  {name}\n", digest(bytes)));
     }
@@ -254,7 +287,7 @@ fn managed_install() -> ManagedInstall {
         .arg(&root)
         .arg("--bin-dir")
         .arg(&bin)
-        .args(["breg", "casework"])
+        .args(components)
         .output()
         .unwrap();
     assert!(installed.status.success(), "{installed:?}");
@@ -576,6 +609,164 @@ fn managed_project_actions_accept_matching_and_ignore_unrelated_overrides() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output_field(&stdout, "bregctl"), managed_tool);
+}
+
+#[test]
+fn managed_check_and_issuer_ignore_non_host_discovery_override() {
+    let install = managed_install_with(&["breg", "discovery"]);
+    write_plan(&install.project, &["breg", "discovery"]);
+    let discovery = install.project.join("source-discoveryctl");
+    executable(&discovery, &versioned_tool("discoveryctl", "exit 97\n"));
+
+    for action in ["check", "issuer"] {
+        let output = install
+            .command()
+            .args(["dev", action])
+            .arg(&install.project)
+            .env("RSTACK_DISCOVERYCTL_BIN", &discovery)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{action}: {output:?}");
+        assert!(output.stderr.is_empty(), "{action}: {output:?}");
+        assert_eq!(
+            hosted(&output),
+            (
+                "bregctl".to_owned(),
+                runner_arguments(action, &[], &install.project)
+            )
+        );
+    }
+
+    write_plan(&install.project, &["discovery"]);
+    for action in ["check", "issuer"] {
+        let mut command = install.command();
+        command.args(["dev", action]).arg(&install.project);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{action}: {output:?}");
+        assert!(output.stderr.is_empty(), "{action}: {output:?}");
+        assert_eq!(
+            hosted(&output),
+            (
+                "discoveryctl".to_owned(),
+                runner_arguments(action, &[], &install.project)
+            )
+        );
+
+        let output = command
+            .env("RSTACK_DISCOVERYCTL_BIN", &discovery)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{action}: {output:?}");
+        assert!(output.stdout.is_empty(), "{action}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("unset RSTACK_DISCOVERYCTL_BIN"), "{stderr}");
+    }
+}
+
+#[test]
+fn managed_project_actions_check_only_the_fallback_host_tool_without_inventory() {
+    let install = managed_install_with(&["discovery"]);
+    let source = SourceTools::new();
+    let discovery = source.project.join("source-discoveryctl");
+    executable(&discovery, &versioned_tool("discoveryctl", "exit 97\n"));
+    let preview = install.project.join("preview-bundle");
+    let preview_option = format!("--output={}", preview.display());
+
+    for plan in [None, Some("products: [\n")] {
+        if let Some(plan) = plan {
+            fs::write(install.project.join("dev.yaml"), plan).unwrap();
+        }
+        for (action, options) in [
+            ("check", &[][..]),
+            ("start", &[]),
+            ("issuer", &[]),
+            ("export-preview", &[preview_option.as_str()]),
+        ] {
+            let mut command = install.command();
+            command
+                .args(["--format", "json", "dev", action])
+                .arg(&install.project)
+                .args(options)
+                .env("RSTACK_BREGCTL_BIN", &source.bregctl)
+                .env("RSTACK_DISCOVERY_BIN", &discovery);
+
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{plan:?} {action}: {output:?}");
+            assert!(output.stderr.is_empty(), "{plan:?} {action}: {output:?}");
+            let mut hosted_options = options.to_vec();
+            hosted_options.push("--json");
+            assert_eq!(
+                hosted(&output),
+                (
+                    "discoveryctl".to_owned(),
+                    runner_arguments(action, &hosted_options, &install.project)
+                )
+            );
+
+            let output = command
+                .env("RSTACK_DISCOVERYCTL_BIN", &discovery)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{plan:?} {action}: {output:?}"
+            );
+            assert!(output.stderr.is_empty(), "{plan:?} {action}: {output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_matches_error_schema(&report);
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("selected release v{CURRENT_VERSION}")),
+                "{message}"
+            );
+            assert!(
+                message.contains("unset RSTACK_DISCOVERYCTL_BIN."),
+                "{message}"
+            );
+            assert!(!message.contains(discovery.to_str().unwrap()), "{message}");
+            assert!(
+                !message.contains(install.root.to_str().unwrap()),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn managed_actions_without_a_project_keep_their_host_despite_source_overrides() {
+    let install = managed_install();
+    let source = SourceTools::new();
+    for arguments in [
+        &[
+            "check",
+            "--owner-report",
+            "report.json",
+            "--owner-report-format",
+            "casework-report",
+        ][..],
+        &["status", "run-1"],
+        &["token", "run-1", "--as", "reviewer"],
+        &["stop", "run-1", "--recover"],
+    ] {
+        let output = install
+            .command()
+            .arg("dev")
+            .args(arguments)
+            .env("RSTACK_BREGCTL_BIN", &source.bregctl)
+            .env("RSTACK_BREG_BIN", &source.breg)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output_field(&stdout, "host"), "bregctl");
+        let generation = Path::new(output_field(&stdout, "generation"));
+        assert_eq!(
+            Path::new(output_field(&stdout, "bregctl")),
+            generation.join("components/breg/bregctl/bregctl")
+        );
+    }
 }
 
 #[test]
