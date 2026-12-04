@@ -731,7 +731,7 @@ A call that cannot reach the sender gets a marked 503 `session.unavailable`.
 A call that fails after the gateway sent it on, by a reset or a lost connection, gets a marked 502 `session.upstream-unavailable`.
 The call may have reached Casework then, so a write may have taken effect, and the TypeScript client reports a write's outcome as unknown.
 A sender call that Envoy ends for time gets a marked 504 `session.upstream-timeout`, with the same caution about writes.
-That covers a route timeout (504, `UT`) and a stream ended for time (408, `SI`, `DT` or `UMSDR`).
+That covers a route timeout (504, `UT`) and a stream Envoy ends for time (`SI`, `DT` or `UMSDR`, answered 408 or 504).
 A 408 from the manager's `request_timeout` carries none of those flags and stays unmarked: nothing was sent then.
 An upstream protocol error on a sender call (502, `UPE`) gets a marked 502 `session.upstream-unavailable`, as a failure after dispatch does.
 Other answers on a sender route stay unsealed, with no marker and no sealing headers from the gateway.

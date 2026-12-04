@@ -569,7 +569,8 @@ not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
 `session.upstream-unavailable`: the call may have reached Casework, so a write
 may have taken effect, and the TypeScript client reports a write's outcome
 as unknown. When Envoy ends a sender call for time, by the route timeout (504,
-`UT`) or a stream ended for time (408, `SI`, `DT`, `UMSDR`), the browser gets
+`UT`) or a stream Envoy ends for time (`SI`, `DT` or `UMSDR`, answered 408
+or 504), the browser gets
 a marked 504 `session.upstream-timeout`, with the same caution about writes.
 A 408 from the manager's `request_timeout` carries none of those flags and
 stays unmarked: nothing was sent then. An upstream protocol error (502,
@@ -700,8 +701,9 @@ it does not try to model the rest of Envoy.
   path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
   sender call answered as `session.busy`, then a 503 with a flag for a sender
   not reached, then a 503 with a flag for a failure after dispatch, answered as
-  a 502 `session.upstream-unavailable`, then a 504 `UT` and a 408 `SI`, `DT` or
-  `UMSDR` on a sender call, each answered as a 504 `session.upstream-timeout`,
+  a 502 `session.upstream-unavailable`, then a 504 with `UT`, `SI`, `DT` or
+  `UMSDR` and a 408 with `SI`, `DT` or `UMSDR` on a sender call, each answered
+  as a 504 `session.upstream-timeout`,
   then a 502 `UPE` on a sender call answered as a 502
   `session.upstream-unavailable`. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
