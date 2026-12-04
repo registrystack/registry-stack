@@ -64,6 +64,8 @@ pub const UNRESOLVABLE_STEPS_COMMITTED: &str =
     "a reviewed migration committed steps that only the same target can finish";
 pub const UNRESOLVABLE_TARGET_FIELD_KEY_BOUND: &str =
     "the first field-encryption key is bound to the stopped activation";
+pub const UNRESOLVABLE_HISTORY_UNAVAILABLE: &str =
+    "the retained history descriptors cannot support completion of the pinned target";
 pub const UNRESOLVABLE_CATALOG_UNMATCHED: &str =
     "the managed catalog matches neither the pinned target nor the active package";
 
@@ -460,17 +462,26 @@ async fn reconcile_under_lock(
     let target = &target_package_identity(request.target_package, database_id, activation_id);
 
     let target_catalog = ExpectedManagedCatalog::compiled(request.target_package.registry());
-    let (mut active_catalog, verify_v051) = match request.current_catalog {
-        ReconcileActiveCatalog::Compiled(catalog) => (catalog.clone(), false),
-        #[cfg(feature = "tooling")]
-        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
-            let registry = request
-                .target_package
-                .registry()
-                .with_migration_baseline_schema(predecessor.migration_baseline());
-            (ExpectedManagedCatalog::compiled(&registry), true)
-        }
-    };
+    let (mut active_catalog, verify_v051, predecessor_history_descriptor) =
+        match request.current_catalog {
+            ReconcileActiveCatalog::Compiled(catalog) => (catalog.clone(), false, None),
+            #[cfg(feature = "tooling")]
+            ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
+                let registry = request
+                    .target_package
+                    .registry()
+                    .with_migration_baseline_schema(predecessor.migration_baseline());
+                let mut history_descriptor = predecessor.history_schema_descriptor();
+                history_descriptor
+                    .package_revision
+                    .clone_from(&request.current.activation_id);
+                (
+                    ExpectedManagedCatalog::compiled(&registry),
+                    true,
+                    Some(history_descriptor),
+                )
+            }
+        };
     report.target_catalog_finding = connection
         .managed_catalog_finding(
             target,
@@ -511,6 +522,24 @@ async fn reconcile_under_lock(
         None
     };
     report.outcome = classify(&report, progress, &snapshot);
+    if report.outcome == ReconcileOutcome::Completable {
+        match connection
+            .verify_reconciliation_history(
+                request.current,
+                predecessor_history_descriptor.as_ref(),
+                request.target_package.registry(),
+                &target.activation_id,
+            )
+            .await
+        {
+            Ok(()) => {}
+            Err(PostgresKernelError::RegistryUnavailable) => {
+                report.outcome = ReconcileOutcome::Unresolvable;
+                report.unresolvable_reason = Some(UNRESOLVABLE_HISTORY_UNAVAILABLE);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     if report.outcome == ReconcileOutcome::Revertible
         && connection.has_target_field_encryption_key(ledger).await?
     {
@@ -533,6 +562,7 @@ async fn reconcile_under_lock(
                     request.target_package.registry(),
                     request.proposal_activation_compatibility_inventory,
                     Some(request.current),
+                    predecessor_history_descriptor.as_ref(),
                     target,
                     MaintenanceTransition {
                         ledger,

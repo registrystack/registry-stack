@@ -115,11 +115,41 @@ pub(crate) async fn load_descriptor(
     Ok(parse_descriptor(&bytes)?)
 }
 
+/// Confirms a verified package can retain this descriptor without replacing
+/// any bytes already stored for the activation.
+#[cfg(feature = "runtime")]
+pub(crate) async fn verify_retainable_descriptor(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    package_revision: &str,
+) -> Result<(), HistoryStoreError> {
+    validate_package_revision(package_revision)?;
+    let expected = HistorySchemaDescriptor::from_compiled_registry(registry, package_revision);
+    let canonical = serialize_descriptor(&expected)?;
+    if load_optional_descriptor_bytes(client, package_revision)
+        .await?
+        .is_some_and(|stored| stored != canonical)
+    {
+        return Err(HistoryStoreError::DescriptorConflict);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "runtime")]
 async fn load_descriptor_bytes(
     client: &impl GenericClient,
     package_revision: &str,
 ) -> Result<Vec<u8>, HistoryStoreError> {
+    load_optional_descriptor_bytes(client, package_revision)
+        .await?
+        .ok_or(HistoryStoreError::Unavailable)
+}
+
+#[cfg(feature = "runtime")]
+async fn load_optional_descriptor_bytes(
+    client: &impl GenericClient,
+    package_revision: &str,
+) -> Result<Option<Vec<u8>>, HistoryStoreError> {
     let row = client
         .query_opt(
             "SELECT descriptor
@@ -128,9 +158,8 @@ async fn load_descriptor_bytes(
             &[&package_revision],
         )
         .await
-        .map_err(|_| HistoryStoreError::Unavailable)?
-        .ok_or(HistoryStoreError::Unavailable)?;
-    Ok(row.get(0))
+        .map_err(|_| HistoryStoreError::Unavailable)?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 fn validate_package_revision(package_revision: &str) -> Result<(), HistoryStoreError> {
