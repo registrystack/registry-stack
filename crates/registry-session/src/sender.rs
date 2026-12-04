@@ -17,9 +17,10 @@
 //! 4. the query holds only the shape's names;
 //! 5. a live session of an admitted kind holds both audiences, renewed when
 //!    due through the check's own renewal;
-//! 6. a slot for the session, waiting briefly, and a global slot, at once;
+//! 6. a slot for the session and a global slot, each at once or busy;
 //! 7. the body, read whole within its bound;
-//! 8. the request, built from scratch and sent to the one peer;
+//! 8. the session read again, as in step 5, and the request built from
+//!    scratch with the pair it holds now and sent to the one peer;
 //! 9. the answer, passed on only when it meets the answer rules.
 //!
 //! One deadline, from the moment the request arrives, bounds every step.
@@ -43,7 +44,7 @@ use axum::Router;
 use registry_platform_httputil::PeerPolicy;
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::{timeout_at, Instant};
+use tokio::time::Instant;
 
 use self::peer::{Outgoing, Pair, Peer};
 use self::shapes::Shape;
@@ -52,9 +53,6 @@ use crate::config::{ModuleConfig, Route, RuntimeConfig, SourcePairConfig, SESSIO
 use crate::grants::Grants;
 use crate::store::{Access, CheckedAccess, Live};
 use crate::wire::{problem, ProblemKind};
-
-/// How long a send waits for a slot of its own session before it is busy.
-const SESSION_WAIT: Duration = Duration::from_secs(2);
 
 /// The policy every sender answer carries: nothing in it runs or loads.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
@@ -203,6 +201,18 @@ pub(crate) fn sender_call<'a>(
     })
 }
 
+/// Whether a request of `method` to `path` (no query) reaches, on a module
+/// with a source pair, an operation the sender sends: a sender call itself, a
+/// HEAD to a path the sender reads with GET, or either with the path in a
+/// spelling Casework reads as the same operation. Each such operation has one
+/// door, the sender's, so the check refuses every other way to it.
+pub(crate) fn reaches_a_sender_operation(config: &RuntimeConfig, method: &str, path: &str) -> bool {
+    let read = if method == "HEAD" { "GET" } else { method };
+    sender_call(config, read, path).is_some()
+        || shapes::as_casework_reads(path)
+            .is_some_and(|read_path| sender_call(config, read, &read_path).is_some())
+}
+
 /// A session that may send, with its pair of tokens.
 struct Granted {
     kind: String,
@@ -227,8 +237,10 @@ struct SessionSlot {
 }
 
 impl SessionSlots {
-    /// A slot of session `key`, waiting no later than `until`.
-    async fn take(self: &Arc<Self>, key: [u8; 32], until: Instant) -> Result<SessionSlot, Failure> {
+    /// A slot of session `key`, refused at once when none is free: a send
+    /// that waited would stay an active request at the gateway, where it
+    /// counts against the sender cluster every session shares.
+    fn take(self: &Arc<Self>, key: [u8; 32]) -> Result<SessionSlot, Failure> {
         let semaphore = self
             .sessions
             .lock()
@@ -242,13 +254,9 @@ impl SessionSlots {
             semaphore: Some(semaphore.clone()),
             permit: None,
         };
-        match timeout_at(until, semaphore.acquire_owned()).await {
-            Ok(Ok(permit)) => {
-                slot.permit = Some(permit);
-                Ok(slot)
-            }
-            Ok(Err(_)) | Err(_) => Err(Failure::Busy),
-        }
+        let permit = semaphore.try_acquire_owned().map_err(|_| Failure::Busy)?;
+        slot.permit = Some(permit);
+        Ok(slot)
     }
 }
 
@@ -262,7 +270,7 @@ impl Drop for SessionSlot {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Only the map holds the semaphore when no send of this session is in
-        // flight or waiting.
+        // flight.
         if sessions
             .get(&self.key)
             .is_some_and(|semaphore| Arc::strong_count(semaphore) == 1)
@@ -277,7 +285,6 @@ struct Inner<G: Grants> {
     checker: Checker<G>,
     peer: Peer,
     deadline: Duration,
-    session_wait: Duration,
     request_bytes: usize,
     global: Arc<Semaphore>,
     sessions: Arc<SessionSlots>,
@@ -329,7 +336,6 @@ impl<G: Grants> Sender<G> {
                 checker,
                 peer,
                 deadline,
-                session_wait: SESSION_WAIT,
                 request_bytes,
                 global,
                 sessions,
@@ -346,17 +352,6 @@ impl<G: Grants> Sender<G> {
         Arc::get_mut(&mut self.inner)
             .expect("a sender is configured before it is cloned")
             .deadline = deadline;
-        self
-    }
-
-    /// Wait at most `wait` for a slot of the session. Only call this before
-    /// the sender is cloned.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_session_wait(mut self, wait: Duration) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("a sender is configured before it is cloned")
-            .session_wait = wait;
         self
     }
 
@@ -437,7 +432,7 @@ impl<G: Grants> Sender<G> {
         browser::page_rules(headers, shape.method, &inner.config.origin())?;
         let query = browser::query(shape, parts.uri.query())?;
         let granted = self.session(call, headers, deadline).await?;
-        let _slots = self.slots(&granted, deadline).await?;
+        let _slots = self.slots(&granted)?;
         let body = if shape.json_body {
             let content_type = headers
                 .get(header::CONTENT_TYPE)
@@ -448,6 +443,9 @@ impl<G: Grants> Sender<G> {
         } else {
             None
         };
+        // The wait for the body may outlast the session or its tokens: read the session again, renewing a token now due, and
+        // send the pair it holds at this moment.
+        let granted = self.session(call, headers, deadline).await?;
         let profile = call
             .pair
             .source_profile(&granted.kind)
@@ -531,16 +529,11 @@ impl<G: Grants> Sender<G> {
             .await
     }
 
-    /// A slot of the session, waiting up to the session wait inside the
-    /// deadline, then a global slot, refused at once when none is free.
-    async fn slots(
-        &self,
-        granted: &Granted,
-        deadline: Instant,
-    ) -> Result<(SessionSlot, OwnedSemaphorePermit), Failure> {
+    /// A slot of the session, then a global slot, each refused at once when
+    /// none is free.
+    fn slots(&self, granted: &Granted) -> Result<(SessionSlot, OwnedSemaphorePermit), Failure> {
         let inner = &self.inner;
-        let until = deadline.min(Instant::now() + inner.session_wait);
-        let session = inner.sessions.take(granted.key, until).await?;
+        let session = inner.sessions.take(granted.key)?;
         let global = inner
             .global
             .clone()

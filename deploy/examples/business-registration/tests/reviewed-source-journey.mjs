@@ -13,9 +13,15 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { json, referenceHost } from './reference-browser.mjs'
+import { pairViolations } from './source-pairs.mjs'
+import { holdsToken } from './tokens.mjs'
 
 const [config, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
 const { Browser, compose } = referenceHost({ config, appPort, issuerPort, composeArgs })
+// The sender's route shapes. REFERENCE_SOURCE_SHAPES names another copy of
+// the file when the recipe runs outside this repository.
+const shapes = JSON.parse(readFileSync(process.env.REFERENCE_SOURCE_SHAPES
+  || new URL('../../../../products/casework/contracts/source-pair-routes.json', import.meta.url), 'utf8')).shapes
 const receipt = JSON.parse(readFileSync(join(config, 'thunderid/identity-receipt.json'), 'utf8'))
 const password = name => readFileSync(join(config, 'people', name), 'utf8')
 const marked = response => response.headers['registry-session-answer'] === '1'
@@ -103,11 +109,21 @@ assert.equal(display.proposedStatus, 'active')
 assert.ok(!context.body.toString('utf8').includes(canary), 'The reviewer saw a field outside the reviewer profile.')
 check('reviewer-reads-live-source-context', { currentStatus: display.currentStatus })
 
-// A near miss of a sender call takes the ordinary Casework route: only the
-// Casework token goes, so Casework has no source to read.
-const nearMissPath = `/casework/v1/review-tasks/${task.taskId.toUpperCase()}/context?accessProfile=staff`
+// A sender operation with another spelling of its identifier stops at the
+// session service's check: a marked refusal, and nothing reaches Casework.
+const respelledPath = `/casework/v1/review-tasks/${task.taskId.toUpperCase()}/context?accessProfile=staff`
+const respelled = await reviewer.app(respelledPath)
+assert.equal(respelled.status, 403, 'A respelled sender operation answered HTTP ' + respelled.status)
+assert.ok(marked(respelled), 'The respelled sender operation was not refused by the session service.')
+assert.equal(json(respelled).code, 'session.refused')
+check('respelled-operation-refused-at-check', { status: respelled.status })
+
+// A path that names no sender operation takes the ordinary Casework route:
+// only the Casework token goes, so Casework has no source to read.
+const nearMissPath = `/casework/v1/review-tasks/${task.taskId}/context/?accessProfile=staff`
 const nearMiss = await reviewer.app(nearMissPath)
 assert.notEqual(nearMiss.status, 200, 'A call outside the sender shapes read the source.')
+assert.ok(!marked(nearMiss), 'The near miss was answered by the session service, not Casework.')
 assert.ok(!nearMiss.body.toString('utf8').includes('currentStatus'), 'The near miss returned source data.')
 check('near-miss-reads-no-source', { status: nearMiss.status })
 
@@ -158,12 +174,19 @@ for (const deadline = Date.now() + 30_000; !reached('POST', decisionPath).length
 const [sent] = reached('GET', contextPath)
 assert.deepEqual(sent && [sent.sourceProfile, sent.sourceAuthorization], ['reviewer', 'B'],
   'The sender did not bring the source pair to Casework.')
-const missed = reached('GET', nearMissPath)
-assert.equal(missed.length, 1, 'The near miss did not reach Casework once.')
-assert.deepEqual([missed[0].sourceProfile, missed[0].sourceAuthorization], [null, null],
-  'The ordinary route carried a source header to Casework.')
+assert.equal(reached('GET', nearMissPath).length, 1, 'The near miss did not reach Casework once.')
+assert.equal(reached('GET', respelledPath).length, 0, 'A respelled sender operation reached Casework.')
 assert.equal(reached('POST', decisionPath).length, 1, 'A refused write reached Casework.')
-assert.ok(calls.filter(call => call.sourceProfile !== null).every(call => call.sourceProfile === 'reviewer'))
+// Every call: the whole pair exactly when it matches a sender shape.
+const violations = pairViolations(calls, shapes, 'reviewer')
+assert.deepEqual(violations, [], 'A Casework call broke the source pair rule.')
 check('casework-saw-the-pair-only-on-sender-calls', { calls: calls.length })
+
+// No answer any browser received holds a token value, in a header or the
+// body. Only the count of answers is reported.
+const received = [operator, reviewer, administrator].flatMap(browser => browser.received)
+const leaking = received.filter(response => holdsToken(JSON.stringify(response.headers)) || holdsToken(response.body.toString('latin1')))
+assert.equal(leaking.length, 0, leaking.length + ' browser answer(s) held a token value.')
+check('browser-answers-hold-no-token', { answers: received.length })
 
 console.log(JSON.stringify(proof, null, 2))

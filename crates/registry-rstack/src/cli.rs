@@ -1960,31 +1960,41 @@ const DEV_HOSTS: [DevHost; 10] = [
     },
 ];
 
-/// The binaries a development action needs before the launcher runs its host.
+/// The project binaries a development action uses.
 struct DevNeeds {
-    /// The products whose binaries the action needs, the host first. Empty
-    /// when the first available host serves the action.
-    products: Vec<&'static DevHost>,
+    /// Products whose binaries the project action needs, the host first.
+    /// An empty inventory uses a fallback host. `None` serves an action
+    /// without a project, such as stopping a run or checking an owner report.
+    products: Option<Vec<&'static DevHost>>,
+    /// Only the host's tool must be present for check and issuer. The runner
+    /// diagnoses unavailable tools for other listed products.
+    host_only: bool,
     /// `start` runs services, so it needs each product's runtime as well.
     services: bool,
 }
 
 impl DevNeeds {
-    /// The run-ID actions need any host and no other binary.
+    /// Run-ID and owner-report actions need any host and no other binary.
     fn any_host() -> Self {
         Self {
-            products: Vec::new(),
+            products: None,
+            host_only: false,
             services: false,
         }
     }
 
-    /// `check` needs only its host; the runner reports another listed
-    /// product whose tool is unavailable at that product's plan entry.
+    /// `check` and `issuer` require only their host. The runner reports an
+    /// unavailable tool for another token-verifying product at its plan entry.
     fn check(project: &std::path::Path) -> Self {
         let mut products = plan_dev_products(project);
-        products.truncate(1);
+        let host = products.first().map(|product| product.component);
+        // The runner inspects identity facts only for token-verifying products
+        // (Product::verifies_tokens). Discovery serves anonymously.
+        products
+            .retain(|product| product.component != "discovery" || Some(product.component) == host);
         Self {
-            products,
+            products: Some(products),
+            host_only: true,
             services: false,
         }
     }
@@ -1992,7 +2002,8 @@ impl DevNeeds {
     /// `start` needs the tool and runtime of every product the plan lists.
     fn start(project: &std::path::Path) -> Self {
         Self {
-            products: plan_dev_products(project),
+            products: Some(plan_dev_products(project)),
+            host_only: false,
             services: true,
         }
     }
@@ -2001,14 +2012,32 @@ impl DevNeeds {
     /// starts no service.
     fn export_preview(project: &std::path::Path) -> Self {
         Self {
-            products: plan_dev_products(project),
+            products: Some(plan_dev_products(project)),
+            host_only: false,
             services: false,
         }
     }
 
-    /// The source binary overrides the action needs, the host's tool first.
-    fn variables(&self) -> Vec<&'static str> {
-        self.products
+    fn required_products(&self) -> &[&'static DevHost] {
+        let products = self.products.as_deref().unwrap_or_default();
+        if self.host_only {
+            &products[..products.len().min(1)]
+        } else {
+            products
+        }
+    }
+
+    fn override_variables(&self, host: &DevHost) -> Vec<&'static str> {
+        match self.products.as_deref() {
+            Some([]) => vec![host.tool_variable],
+            Some(products) => self.variables(products),
+            None => Vec::new(),
+        }
+    }
+
+    /// The binary override variables for these products, the host's tool first.
+    fn variables(&self, products: &[&'static DevHost]) -> Vec<&'static str> {
+        products
             .iter()
             .flat_map(|product| {
                 std::iter::once(product.tool_variable).chain(
@@ -2174,11 +2203,37 @@ fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure
     Err(CliFailure::reported(2))
 }
 
-fn source_dev_binary(variable: &str) -> Option<PathBuf> {
+fn source_dev_override(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .filter(|path| path.is_file())
+}
+
+fn source_dev_binary(variable: &str) -> Option<PathBuf> {
+    source_dev_override(variable).filter(|path| path.is_file())
+}
+
+/// Compare only the overrides this action could use against the environment
+/// already projected from the selected generation.
+fn conflicting_dev_overrides(
+    command: &ProcessCommand,
+    variables: Vec<&'static str>,
+) -> Vec<&'static str> {
+    variables
+        .into_iter()
+        .filter_map(|variable| {
+            let supplied = source_dev_override(variable)?;
+            let selected = command
+                .get_envs()
+                .find(|(name, _)| *name == std::ffi::OsStr::new(variable))
+                .and_then(|(_, path)| path)
+                .and_then(|path| fs::canonicalize(path).ok());
+            match (supplied.canonicalize(), selected) {
+                (Ok(supplied), Some(selected)) if supplied == selected => None,
+                _ => Some(variable),
+            }
+        })
+        .collect()
 }
 
 fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure> {
@@ -2289,6 +2344,8 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
     }
 
     let selected = selected_state(cli)?;
+    let required_products = needs.required_products();
+    let required_variables = needs.variables(required_products);
     let (mut command, lease) = if let Some((lease, selection, manifest)) = selected {
         let installed = |component: &str| selection.components.iter().any(|name| name == component);
         let host_path = |host: &DevHost| {
@@ -2299,8 +2356,8 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                 .join(host.tool)
                 .join(host.tool)
         };
-        let host = if let Some(first) = needs.products.first() {
-            for product in &needs.products {
+        let (host, executable) = if let Some(&first) = required_products.first() {
+            for product in required_products {
                 if !installed(product.component) {
                     return Err(CliFailure::domain(format!(
                         "component {component} is missing; run rstack install {component}",
@@ -2308,26 +2365,27 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                     )));
                 }
             }
-            let host = host_path(first);
-            if !host.is_file() {
+            let executable = host_path(first);
+            if !executable.is_file() {
                 return Err(CliFailure::operational(format!(
                     "selected {} component lacks its {} binary",
                     first.component, first.tool
                 )));
             }
-            host
+            (first, executable)
         } else {
             DEV_HOSTS
                 .iter()
                 .filter(|host| installed(host.component))
-                .map(host_path)
-                .find(|path| path.is_file())
+                .find_map(|host| {
+                    let executable = host_path(host);
+                    executable.is_file().then_some((host, executable))
+                })
                 .ok_or_else(|| no_dev_host(true))?
         };
-        let mut command = ProcessCommand::new(host);
+        let mut command = ProcessCommand::new(executable);
         set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
-        let missing: Vec<_> = needs
-            .variables()
+        let missing: Vec<_> = required_variables
             .into_iter()
             .filter(|variable| {
                 !command
@@ -2341,18 +2399,24 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                 missing.join(", ")
             )));
         }
+        let conflicts = conflicting_dev_overrides(&command, needs.override_variables(host));
+        if !conflicts.is_empty() {
+            return Err(CliFailure::domain(format!(
+                "binary overrides conflict with selected release {}. To use the managed release, unset {}. For a source-only run, select an empty --install-root.",
+                manifest.release.tag,
+                conflicts.join(" ")
+            )));
+        }
         (command, Some(lease))
     } else {
-        let missing: Vec<_> = needs
-            .variables()
+        let missing: Vec<_> = required_variables
             .into_iter()
             .filter(|variable| source_dev_binary(variable).is_none())
             .collect();
         if !missing.is_empty() {
             return Err(CliFailure::domain(format!(
                 "without a managed installation, run rstack install {}, or set existing source binary overrides: {}",
-                needs
-                    .products
+                required_products
                     .iter()
                     .filter(|product| missing.iter().any(|variable| {
                         *variable == product.tool_variable || *variable == product.runtime_variable
@@ -2363,7 +2427,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                 missing.join(", ")
             )));
         }
-        let host = match needs.products.first() {
+        let host = match required_products.first() {
             Some(first) => source_dev_binary(first.tool_variable),
             None => DEV_HOSTS
                 .iter()

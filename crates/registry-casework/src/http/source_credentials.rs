@@ -216,6 +216,17 @@ fn role_matches(target: Target, role: CaseworkActsAs) -> bool {
     }
 }
 
+/// The target a request without a source credential is held to: a HEAD runs
+/// the GET handler, so it is held as its GET is. A source credential is
+/// admitted by [`target`], on the GET alone.
+fn guarded_target(method: &Method, path: &str) -> Option<Target> {
+    if method == Method::HEAD {
+        target(&Method::GET, path)
+    } else {
+        target(method, path)
+    }
+}
+
 /// Refuses a human collection request when `Registry-Source-Authorization` is
 /// omitted and every policy in the project is current-source (or a source
 /// profile was explicitly selected), before any store or source I/O.
@@ -228,7 +239,7 @@ async fn require_source_authorization(
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<(), HttpError> {
-    let Some(target @ Target::Collection(_)) = target(method, path) else {
+    let Some(target @ Target::Collection(_)) = guarded_target(method, path) else {
         return Ok(());
     };
     let Ok(super::SplitQuery { access_profile, .. }) = split_access_profile_query(query) else {
@@ -429,6 +440,35 @@ impl ReviewContextProvider for VerifiedSourceProvider {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// A HEAD runs the GET handler, so an omitted source credential is
+    /// refused on it exactly as on the GET; a source credential is still
+    /// admitted on the GET alone.
+    #[test]
+    fn a_head_is_held_to_source_authorization_as_its_get_is() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        for path in [
+            "/v1/review-tasks".to_owned(),
+            "/v1/review-tasks/next".to_owned(),
+            "/v1/review-tasks/holdings".to_owned(),
+            "/v1/review-tasks/own-decisions".to_owned(),
+            "/v1/review-tasks/supervision".to_owned(),
+            format!("/v1/review-tasks/{id}"),
+            format!("/v1/review-requests/{id}/history"),
+        ] {
+            let read = target(&Method::GET, &path);
+            assert!(read.is_some(), "{path}");
+            assert_eq!(guarded_target(&Method::HEAD, &path), read, "{path}");
+            assert_eq!(guarded_target(&Method::GET, &path), read, "{path}");
+            assert!(target(&Method::HEAD, &path).is_none(), "{path}");
+        }
+        for path in [
+            "/v1/directory/caseload/preview".to_owned(),
+            format!("/v1/review-tasks/{id}/claim"),
+        ] {
+            assert!(guarded_target(&Method::HEAD, &path).is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn source_header_is_admitted_only_on_exact_ordinary_source_operations() {

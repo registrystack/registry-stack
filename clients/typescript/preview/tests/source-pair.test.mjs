@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { sourcePairShapes } from '../source-pair.mjs'
+import { RegistryError, Transport } from '../../core.ts'
+import { Client as Casework } from '../../generated/casework.ts'
+import { caseworkCommands } from '../../tasks/casework.ts'
 
 // For a Casework product, the preview sends the review calls that need the
 // reviewer's source credential the way the session service does in a deployment.
@@ -17,6 +21,7 @@ const bregToken = 'Bearer officer.breg'
 const security = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
 
+const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
 const expand = path => path.replace(/\{[^{}]+\}/gu, task)
 const routesOf = shapes => {
   const routes = {}
@@ -26,7 +31,8 @@ const routesOf = shapes => {
 
 test('the preview sends exactly the Casework shapes that take a source credential', async () => {
   const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
-  const key = ({ method, path, query, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',') + ' ' + jsonBody
+  const key = ({ method, path, query, headers, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',')
+    + ' ' + [...headers].sort().join(',') + ' ' + jsonBody
   assert.equal(shapes.length, 25)
   assert.deepEqual(sourcePairShapes.map(key).sort(), shapes.map(key).sort())
 })
@@ -143,10 +149,12 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
 
 test('each shape is sent with both credentials and the page\'s own access profile', async t => {
   const { call, seen } = await pairedGateway(t)
-  for (const shape of sourcePairShapes) {
+  // The shape file says which shapes take Idempotency-Key and If-Match. Others do not pass them on.
+  const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
+  for (const shape of shapes) {
     const write = shape.jsonBody
     const answer = await call(shape.method, expand(shape.path) + '?accessProfile=permit-supervisor',
-      { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent: 't', 'accept-language': 'en' } })
+      { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent, 'accept-language': 'en' } })
     const label = shape.method + ' ' + shape.path
     assert.equal(answer.status, 200, label)
     await answer.text()
@@ -157,13 +165,70 @@ test('each shape is sent with both credentials and the page\'s own access profil
     assert.equal(sent.headers.authorization, caseworkToken, label)
     assert.equal(sent.headers['registry-source-authorization'], bregToken, label)
     assert.equal(sent.headers['registry-source-profile'], 'permit-reviewer', label)
+    const named = name => shape.headers.includes(name)
     assert.deepEqual([sent.headers['idempotency-key'], sent.headers['if-match'], sent.headers.traceparent, sent.headers['accept-language']],
-      ['k1', '"3"', 't', 'en'], label)
+      [named('idempotency-key') ? 'k1' : undefined, named('if-match') ? '"3"' : undefined, traceparent, 'en'], label)
     assert.equal(sent.body, write ? '{"a":1}' : '', label)
   }
   // Without a query, none is added.
   await (await call('GET', '/v1/review-tasks')).text()
   assert.equal(seen.pop().url, '/v1/review-tasks')
+})
+
+test('a shape checks the headers it passes on, as the session service does', async t => {
+  const { call, seen } = await pairedGateway(t)
+  for (const headers of [{ traceparent: 't' }, { traceparent: traceparent.toUpperCase() }, { 'accept-language': 'a'.repeat(257) },
+    { 'content-encoding': 'gzip' }]) {
+    assert.equal((await call('GET', '/v1/review-tasks', { headers })).status, 400, JSON.stringify(headers).slice(0, 60))
+  }
+  // A declared encoding is refused before any body is read.
+  assert.equal((await call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}', headers: { 'content-encoding': 'gzip' } })).status, 400)
+  assert.equal(seen.length, 0)
+  // An Accept the page sends is passed on.
+  assert.equal((await call('GET', '/v1/review-tasks', { headers: { accept: 'application/problem+json' } })).status, 200)
+  assert.equal(seen.pop().headers.accept, 'application/problem+json')
+})
+
+// The status a request written as raw header lines gets, so a header can repeat.
+function rawStatus(origin, lines) {
+  const { host, port } = new URL(origin)
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), '127.0.0.1', () => {
+      // Write without ending: the server answers, then closes as Connection: close asks.
+      socket.write(['GET /registry/review/v1/review-tasks HTTP/1.1', 'Host: ' + host, 'Connection: close', ...lines, '', ''].join('\r\n'))
+    })
+    let text = ''
+    socket.on('data', chunk => { text += chunk })
+    socket.on('end', () => resolve(Number(text.split(' ')[1])))
+    socket.on('error', reject)
+  })
+}
+
+test('a repeated header the session service reads once is refused before the page rules', async t => {
+  const { origin, seen } = await pairedGateway(t)
+  assert.equal(await rawStatus(origin, ['Registry-Client: page']), 200)
+  // Without an Accept of its own, the call asks for JSON.
+  assert.equal(seen.pop().headers.accept, 'application/json')
+  for (const [name, value] of [['traceparent', traceparent], ['accept-language', 'en'], ['registry-client', 'page'],
+    ['cookie', 'a=1'], ['origin', origin], ['sec-fetch-site', 'same-origin'], ['accept', 'application/json']]) {
+    const lines = ['Registry-Client: page', name + ': ' + value, name + ': ' + value]
+    assert.equal(await rawStatus(origin, lines), 400, name)
+  }
+  assert.equal(seen.length, 0)
+})
+
+test('a JSON body takes the same content types as the session service', async t => {
+  const { call, seen } = await pairedGateway(t)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  for (const type of ['application/json', 'Application/JSON', 'application/json; charset=utf-8', 'application/json;charset=UTF-8',
+    'application/json ; charset=utf-8']) {
+    assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': type } })).status, 200, type)
+    seen.pop()
+  }
+  for (const type of ['application/json; charset=latin1', 'application/json; charset=utf-8; x=1', 'application/problem+json', 'text/json']) {
+    assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': type } })).status, 415, type)
+  }
+  assert.equal(seen.length, 0)
 })
 
 test('a Casework route outside the shapes keeps the pinned profile and gets no source credential', async t => {
@@ -173,8 +238,8 @@ test('a Casework route outside the shapes keeps the pinned profile and gets no s
   assert.equal(sent.url, '/v1/review-tasks/' + task + '/release?accessProfile=permit-officer')
   assert.equal(sent.headers['registry-source-authorization'], undefined)
   assert.equal(sent.headers['registry-source-profile'], undefined)
-  // An upper-case task ID is not a shape either.
-  assert.equal((await call('GET', '/v1/review-tasks/' + task.toUpperCase())).status, 200)
+  // An upper-case task ID on a route outside the shapes takes the same way.
+  assert.equal((await call('POST', '/v1/review-tasks/' + task.toUpperCase() + '/release', { body: '{}' })).status, 200)
   assert.equal(seen.pop().headers['registry-source-authorization'], undefined)
 })
 
@@ -193,7 +258,7 @@ test('the page cannot send a source credential, a source profile or an authoriza
 test('every write needs the page origin, and reads keep the page rules', async t => {
   const { call, seen, origin } = await pairedGateway(t)
   const draft = '/v1/review-tasks/' + task + '/draft'
-  for (const [method, body] of [['PUT', '{}'], ['DELETE', undefined], ['POST', '{}']]) {
+  for (const [method, body] of [['PUT', '{}'], ['DELETE', undefined], ['POST', undefined]]) {
     const path = method === 'POST' ? '/v1/review-tasks/' + task + '/claim' : draft
     assert.equal((await call(method, path, { body, headers: { origin: 'http://127.0.0.1:1' } })).status, 403, method)
   }
@@ -263,5 +328,158 @@ test('a shape\'s answer passes only JSON and its allowed headers, with the sende
     assert.equal(failed.headers.get('content-security-policy'), security['content-security-policy'], label)
     assert.equal(failed.headers.get('set-cookie'), null, label)
     await failed.text()
+  }
+})
+
+const sessionType = 'https://id.registrystack.org/problems/registry-platform/session/'
+
+test('the preview answers its own source-pair failures with the session service\'s marked problems', async t => {
+  let next = { status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, answer, status, kind] of [
+    ['malformed', () => call('GET', '/v1/review-tasks', { headers: { traceparent: 't' } }), 400, 'refused'],
+    ['credential', () => call('GET', '/v1/review-tasks', { headers: { authorization: 'Bearer page' } }), 403, 'refused'],
+    ['not JSON', () => call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}', headers: { 'content-type': 'text/plain' } }), 415, 'refused'],
+    ['peer answer', () => call('GET', '/v1/review-tasks'), 502, 'upstream-unavailable'],
+  ]) {
+    const response = await answer()
+    assert.equal(response.status, status, label)
+    assert.equal(response.headers.get('content-type'), 'application/problem+json', label)
+    assert.equal(response.headers.get('registry-session-answer'), '1', label)
+    assert.deepEqual([response.headers.get('cache-control'), response.headers.get('x-content-type-options'),
+      response.headers.get('content-security-policy')], [security['cache-control'], security['x-content-type-options'],
+      security['content-security-policy']], label)
+    const problem = await response.json()
+    assert.deepEqual([problem.type, problem.status, problem.code], [sessionType + kind, status, 'session.' + kind], label)
+  }
+  next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }
+})
+
+test('a page client reads the preview\'s unusable peer answer as a busy or unavailable service', async t => {
+  const { origin } = await pairedGateway(t, () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }))
+  const transport = new Transport({ baseUrl: origin + '/registry/review' })
+  const error = await transport.call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
+    .then(() => assert.fail('expected a failure'), caught => caught)
+  assert.ok(error instanceof RegistryError, String(error))
+  assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'busy', 502, 'session.upstream-unavailable'])
+})
+
+// The token's characters written as JSON escapes, so the raw bytes do not contain it.
+const escaped = (text, hex = digits => digits) => [...text]
+  .map((character, index) => index % 2 ? '\\u' + hex(character.charCodeAt(0).toString(16).padStart(4, '0')) : character).join('')
+
+test('a token written with JSON escapes in a peer answer is still an echo', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, body] of [
+    ['escaped value', '{"a":"' + escaped(caseworkToken.slice(7)) + '"}'],
+    ['escaped property name', '{"' + escaped(bregToken.slice(7)) + '":1}'],
+    ['escaped upper-case hex', '{"a":"' + escaped(bregToken.slice(7), digits => digits.toUpperCase()) + '"}'],
+  ]) {
+    next = { status: 200, headers: { 'content-type': 'application/json' }, body }
+    const answer = await call('GET', '/v1/review-tasks')
+    assert.equal(answer.status, 502, label)
+    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+  }
+  // An escaped backslash before a u is not an escape.
+  next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"a":"\\\\u006f"}' }
+  assert.equal((await call('GET', '/v1/review-tasks')).status, 200)
+})
+
+test('an empty Casework answer passes at its own status, with one well-formed traceparent', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  for (const [label, status, headers] of [
+    ['empty 404 without a content type', 404, { traceparent }],
+    ['empty 409 with JSON', 409, { 'content-type': 'application/json', traceparent }],
+    ['empty 200 with problem JSON', 200, { 'content-type': 'Application/Problem+JSON; charset=utf-8', traceparent }],
+    ['empty 204', 204, { traceparent }],
+  ]) {
+    next = { status, headers, body: '' }
+    const answer = await call('GET', draft)
+    assert.equal(answer.status, status, label)
+    assert.equal(await answer.text(), '', label)
+    assert.equal(answer.headers.get('traceparent'), traceparent, label)
+    assert.equal(answer.headers.get('registry-session-answer'), null, label)
+    assert.equal(answer.headers.get('content-security-policy'), security['content-security-policy'], label)
+  }
+  // A repeated or malformed trace context is dropped, and the answer still passes.
+  const other = '00-1af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+  for (const [label, value] of [['repeated', [traceparent, other]], ['zero trace id', '00-' + '0'.repeat(32) + '-b7ad6b7169203331-01'],
+    ['zero parent id', '00-0af7651916cd43dd8448eb211c80319c-' + '0'.repeat(16) + '-01'], ['other version', '01' + traceparent.slice(2)],
+    ['upper case', traceparent.toUpperCase()]]) {
+    next = { status: 404, headers: { traceparent: value }, body: '' }
+    const answer = await call('GET', draft)
+    assert.equal(answer.status, 404, label)
+    assert.equal(answer.headers.get('traceparent'), null, label)
+  }
+  // Each passed header passes with every value it has.
+  next = { status: 200, headers: { 'content-type': 'application/json', 'content-language': ['en', 'fr'] }, body: '{}' }
+  assert.equal((await call('GET', draft)).headers.get('content-language'), 'en, fr')
+})
+
+test('an answer with another or a repeated content type, or any encoding, is not passed on', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, headers, body] of [
+    ['empty with text', { 'content-type': 'text/plain' }, ''],
+    ['empty with two types', { 'content-type': ['application/json', 'application/json'] }, ''],
+    ['body without a type', {}, '{}'],
+    ['identity encoding', { 'content-type': 'application/json', 'content-encoding': 'identity' }, '{}'],
+    ['empty with an encoding', { 'content-encoding': 'gzip' }, ''],
+  ]) {
+    next = { status: 404, headers, body }
+    const answer = await call('GET', '/v1/review-tasks')
+    assert.equal(answer.status, 502, label)
+    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+  }
+})
+
+test('the draft helper reads Casework\'s empty no-draft answer through the preview as no draft', async t => {
+  const { origin } = await pairedGateway(t, () => ({ status: 404, headers: { traceparent }, body: '' }))
+  const reviews = caseworkCommands(new Casework(new Transport({ baseUrl: origin + '/registry/review' })))
+  assert.equal(await reviews.draft(task), null)
+})
+
+test('a shape has one address: HEAD on a read shape and other identifier spellings are refused, and nothing is sent', async t => {
+  const { call, seen } = await pairedGateway(t)
+  const refused = async (method, path, options, label) => {
+    const answer = await call(method, path, options)
+    assert.equal(answer.status, 403, label)
+    assert.equal(answer.headers.get('registry-session-answer'), '1', label)
+    if (method !== 'HEAD') assert.equal((await answer.json()).code, 'session.refused', label)
+  }
+  for (const path of ['/v1/review-tasks', '/v1/review-tasks/supervision', '/v1/review-tasks/' + task, '/v1/review-requests/' + task + '/history']) {
+    await refused('HEAD', path, {}, 'HEAD ' + path)
+  }
+  const hex = task.replaceAll('-', '')
+  for (const [label, id] of [
+    ['upper case', task.toUpperCase()], ['one upper-case digit', task.slice(0, -1) + 'A'], ['unhyphenated', hex],
+    ['unhyphenated upper case', hex.toUpperCase()], ['braced', '{' + task + '}'], ['urn', 'urn:uuid:' + task],
+    ['upper-case urn', 'URN:UUID:' + task], ['percent-encoded hyphen', task.replace('-', '%2D')],
+    ['percent-encoded digit', '%30' + task.slice(1)],
+  ]) {
+    await refused('GET', '/v1/review-tasks/' + id, {}, 'GET ' + label)
+    await refused('HEAD', '/v1/review-tasks/' + id + '/context', {}, 'HEAD ' + label)
+    await refused('PUT', '/v1/review-tasks/' + id + '/draft', { body: '{}' }, 'PUT ' + label)
+    await refused('GET', '/v1/review-requests/' + id + '/clocks', {}, 'request ' + label)
+  }
+  // Every segment is percent-decoded, literal ones too, in either hex case,
+  // and a brace may be encoded.
+  for (const path of ['/v1/review%2Dtasks/' + task, '/v1/review%2dtasks/' + task, '/v1/%72eview-tasks/supervision',
+    '/v1/review-tasks/%7B' + task + '%7D', '/v1/review-tasks/%7b' + task.toUpperCase() + '%7d/context',
+    '/v1/review-tasks/%30%30' + task.slice(2, -1) + '%61']) {
+    await refused('GET', path, {}, 'GET ' + path)
+  }
+  assert.equal(seen.length, 0)
+  // A near miss that names no operation takes the ordinary route.
+  for (const [method, path] of [['GET', '/v1/review-tasks/' + task.toUpperCase() + '/elsewhere'], ['HEAD', '/v1/review-tasks/' + task + '/release'],
+    ['GET', '/v1/review-tasks/' + task.slice(1)], ['DELETE', '/v1/review-tasks/' + task.toUpperCase()],
+    ['GET', '/v1/review-tasks/' + task + '/'], ['GET', '/v1/review-tasks/' + task + '/draft/extra'], ['GET', '/v1/review-tasks/not-a-task'],
+    ['GET', '/v1/review-tasks/{' + hex + '}'], ['GET', '/v1/review-tasks/urn:uuid:' + hex], ['GET', '/v1/review-tasks/%zz' + task.slice(1)],
+    ['GET', '/v1/review-tasks/%FF' + task.slice(1)]]) {
+    const answer = await call(method, path)
+    assert.equal(answer.headers.get('registry-session-answer'), null, method + ' ' + path)
   }
 })

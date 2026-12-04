@@ -461,6 +461,21 @@ class RustGateInventoryTest(unittest.TestCase):
             package_tests[1],
             "Build the rstack dev hosts before affected package tests",
         )
+        evidence_runtime = self.require_step(
+            workflow,
+            "rust-tests",
+            "Build the Evidence runtime for evidencectl tests",
+            ["cargo", "build", "--locked", "-p", "registry-evidence", "--bin", "evidence"],
+            condition=(
+                "matrix.name == 'evidence' "
+                "&& contains(matrix.packages, 'registry-evidencectl')"
+            ),
+        )
+        self.assertLess(
+            evidence_runtime[1],
+            package_tests[1],
+            "Build the Evidence runtime before affected package tests",
+        )
         manifest = self.require_step(
             workflow,
             "rust-tests",
@@ -1523,6 +1538,22 @@ class CiChangesTest(unittest.TestCase):
                 self.assertGreater(len(matrix), 1)
                 self.assertEqual("developer-tools", matrix[0]["name"])
                 self.assertEqual(expected_shards, {row["name"] for row in matrix})
+
+    def test_evidence_shard_can_select_the_cli_without_the_runtime(self) -> None:
+        for path, package in (
+            ("crates/registry-evidencectl/tests/fixtures.rs", "registry-evidencectl"),
+            ("crates/registry-evidence-oid4vci/src/main.rs", "registry-evidence-oid4vci"),
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                evidence = [
+                    row for row in outputs["rust_matrix"]["include"]
+                    if row["name"] == "evidence"
+                ]
+                self.assertEqual(
+                    [{"name": "evidence", "packages": [package], "all_features": False}],
+                    evidence,
+                )
 
     def test_bregctl_wasm_coverage_tracks_the_selected_normal_rust_suite(
         self,
@@ -4314,6 +4345,7 @@ on:
             "products/coordinator/examples/reviewed-notice/workflow.yaml",
             "products/coordinator/examples/reviewed-notice-service/service.yaml",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
+            "products/casework/contracts/source-pair-routes.json",
             "crates/registry-coordinator/src/lib.rs",
             "crates/registry-messaging/src/lib.rs",
         ):
@@ -4409,6 +4441,7 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
                 "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
+                "$recipe/tests/source-pairs.test.mjs",
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",

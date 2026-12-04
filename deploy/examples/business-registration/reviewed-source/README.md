@@ -80,15 +80,23 @@ The journey runs these steps:
 
 It also checks:
 
-- A near miss of a sender call (an upper-case task identifier) takes the
-  ordinary route, reads no source data, and reaches Casework without either
-  source header.
+- A sender call with its task identifier spelled another way (upper case)
+  gets the session service's own 403, marked with
+  `registry-session-answer: 1`, and never reaches Casework.
+- A near miss that names no sender call (the context path with a trailing
+  slash) takes the ordinary route, reads no source data, and reaches Casework
+  without either source header.
 - A write from another site on a sender route stops at the gateway's CSRF
   filter, unmarked.
 - A body over `maximumRequestBytes` gets the sender's own 413, marked with
   `registry-session-answer: 1`.
-- Casework received the pair only on sender calls.
+- Every call Casework received carries both source headers with the
+  `reviewer` profile when its method and path match a shape in
+  `products/casework/contracts/source-pair-routes.json`, and neither header
+  otherwise.
+- No answer a browser received holds a token value in a header or the body.
 
 Finally the runner scans the service logs and the BReg, Casework and Session
-audit files for token values. It writes the receipt only after teardown
+audit files for token values, and refuses a run where any of those products
+wrote no audit file. It writes the receipt only after teardown
 succeeds.

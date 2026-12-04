@@ -11,12 +11,15 @@ import { fileURLToPath } from 'node:url'
 const scan = fileURLToPath(new URL('token-scan.mjs', import.meta.url))
 const jwt = ['eyJhbGciOiJFUzI1NiJ9', 'eyJzdWIiOiJzeW50aGV0aWMifQ', 'c2lnbmF0dXJlLXN5bnRoZXRpYw'].join('.')
 
-function host(t, { log = 'started\n', audit = '{"event":"read"}\n' } = {}) {
+function host(t, { log = 'started\n', audit = '{"event":"read"}\n', extra = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'token-scan-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const product of ['breg', 'session']) {
     mkdirSync(join(root, product, 'audit'), { recursive: true })
     if (audit !== null) writeFileSync(join(root, product, 'audit/audit.jsonl'), audit)
+  }
+  for (let index = 0; index < extra; index++) {
+    writeFileSync(join(root, 'breg', `audit/rotated-${index}.jsonl`), '{"event":"read"}\n')
   }
   writeFileSync(join(root, 'services.log'), log)
   return spawnSync('node', [scan, join(root, 'services.log'), root, 'breg', 'session'], { encoding: 'utf8' })
@@ -43,5 +46,11 @@ test('a bearer credential in the service log is refused', t => {
 test('a run without audit files to scan is refused', t => {
   const result = host(t, { audit: null })
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /Expected service logs and audit files from every product/)
+  assert.match(result.stderr, /No audit file in \/breg\/audit/)
+})
+
+test('each named product needs its own audit file', t => {
+  const result = host(t, { audit: null, extra: 3 })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /No audit file in \/session\/audit/)
 })

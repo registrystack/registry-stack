@@ -4,6 +4,7 @@
 //! and answers what the test scripts.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -208,6 +209,36 @@ fn stalled() -> Body {
     Body::new(Trickle(None))
 }
 
+/// A body that sends what its sender gives it, then ends.
+struct Gated(Option<tokio::sync::oneshot::Receiver<Bytes>>);
+
+impl http_body::Body for Gated {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let Some(receiver) = self.0.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Pin::new(receiver).poll(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(bytes) => {
+                self.0 = None;
+                Poll::Ready(bytes.ok().map(|bytes| Ok(Frame::data(bytes))))
+            }
+        }
+    }
+}
+
+/// A request body that arrives when the test sends it.
+fn gated() -> (tokio::sync::oneshot::Sender<Bytes>, Body) {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    (sender, Body::new(Gated(Some(receiver))))
+}
+
 // ---------------------------------------------------------------------------
 // The harness.
 
@@ -314,7 +345,6 @@ struct Options {
     peer_policy: PeerPolicy,
     ca_bundle: Option<Vec<u8>>,
     deadline: Duration,
-    session_wait: Duration,
     refresh_limit: Option<usize>,
 }
 
@@ -326,7 +356,6 @@ impl Default for Options {
             peer_policy: PeerPolicy::RefuseDevelopmentPeer,
             ca_bundle: None,
             deadline: Duration::from_secs(5),
-            session_wait: Duration::from_secs(2),
             refresh_limit: None,
         }
     }
@@ -392,8 +421,7 @@ impl Harness {
         )
         .expect("the sender builds")
         .expect("the file has a source pair")
-        .with_deadline(options.deadline)
-        .with_session_wait(options.session_wait);
+        .with_deadline(options.deadline);
         Self {
             clock,
             issuer,
@@ -957,7 +985,7 @@ async fn over_the_global_cap_is_busy_at_once_with_no_body_read() {
 }
 
 #[tokio::test]
-async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
+async fn over_the_per_session_cap_is_busy_at_once_with_no_body_read() {
     let harness = Harness::with(Options {
         edit: Box::new(|text| {
             text.replace(
@@ -965,7 +993,6 @@ async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
                 "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
             )
         }),
-        session_wait: Duration::from_millis(300),
         ..Options::default()
     })
     .await;
@@ -974,49 +1001,120 @@ async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
     harness.casework.hold();
     let held = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
     harness.casework.until_arrived(1).await;
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
     let started = tokio::time::Instant::now();
-    let busy = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
-    let waited = started.elapsed();
+    let busy = harness
+        .run(harness.call(Some(&cookie), "POST", &decide).body(stalled()))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the per-session cap does not wait"
+    );
     assert_problem(&busy, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
     assert_eq!(busy.header("retry-after"), Some("1"));
-    assert!(waited >= Duration::from_millis(250), "{waited:?}");
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert_eq!(harness.casework.arrived(), 1);
+    assert_eq!(harness.sender.counts().busy, 1);
     // Another session is not held up by this one's cap.
     let elsewhere = harness.spawn(harness.get(&other, "/v1/review-tasks"));
     harness.casework.until_arrived(2).await;
     harness.casework.release();
     assert_sent(&held.await.expect("task"));
     assert_sent(&elsewhere.await.expect("task"));
+    // The freed slot takes the next send.
+    assert_sent(
+        &harness
+            .run(harness.get(&cookie, "/v1/review-tasks/next"))
+            .await,
+    );
+}
+
+/// The session re-read and the body may use up the deadline. A send whose
+/// deadline has passed is refused before the request goes out, so the peer
+/// never gets a request the sender has already given up on.
+#[tokio::test]
+async fn a_send_past_its_deadline_is_a_request_timeout_and_never_dispatched() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let config = crate::config::tests::load(&document_with_peer(&format!(
+        "http://{address}{PEER_BASE}/"
+    )))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let (_, pair) = config.source_pair().expect("the file has a source pair");
+    let peer = Peer::new(
+        pair,
+        PeerPolicy::RefuseDevelopmentPeer,
+        None,
+        Duration::from_secs(5),
+    )
+    .expect("the peer builds");
+    let tokens = Pair::new(
+        registry_platform_httputil::BearerToken::new("casework-token".to_owned()).expect("a token"),
+        registry_platform_httputil::BearerToken::new("source-token".to_owned()).expect("a token"),
+    );
+    let outgoing = Outgoing {
+        method: "GET",
+        relative: "/v1/review-tasks",
+        query: None,
+        profile: "proposal-reviewer",
+        copied: Vec::new(),
+        body: None,
+    };
+    let sent = peer.send(outgoing, &tokens, Instant::now()).await;
+    assert!(matches!(sent, Err(Failure::RequestTimeout)), "{sent:?}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), listener.accept())
+            .await
+            .is_err(),
+        "no connection to the peer"
+    );
 }
 
 #[tokio::test]
-async fn a_send_waiting_on_the_per_session_cap_goes_when_a_slot_frees() {
-    let harness = Harness::with(Options {
-        edit: Box::new(|text| {
-            text.replace(
-                "      peerTransport: controlled-loopback\n",
-                "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
-            )
-        }),
-        session_wait: Duration::from_secs(3),
-        ..Options::default()
-    })
-    .await;
+async fn a_session_ended_while_its_body_arrives_sends_nothing() {
+    let harness = Harness::new().await;
     let cookie = harness.sign_in("staff");
-    harness.casework.hold();
-    let first = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
-    harness.casework.until_arrived(1).await;
-    let second = harness.spawn(harness.get(&cookie, "/v1/review-tasks/next"));
+    let (body, gate) = gated();
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
+    let pending = harness.spawn(harness.call(Some(&cookie), "POST", &decide).body(gate));
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(harness.store.remove(&cookie).is_some());
+    body.send(Bytes::from_static(br#"{"note":"x"}"#))
+        .expect("the sender reads the body");
+    let reply = pending.await.expect("task");
+    assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+    assert_eq!(harness.casework.arrived(), 0);
+}
+
+#[tokio::test]
+async fn a_token_that_falls_due_while_the_body_arrives_is_renewed_before_the_send() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let casework = harness.bearer(&cookie, CASEWORK);
+    let source = harness.bearer(&cookie, PERSON);
+    harness.clock.advance(Duration::from_secs(230));
+    let (body, gate) = gated();
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
+    let pending = harness.spawn(harness.call(Some(&cookie), "POST", &decide).body(gate));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.issuer.refresh_calls(), 0, "not due when read first");
+    harness.clock.advance(Duration::from_secs(20));
+    body.send(Bytes::from_static(br#"{"note":"x"}"#))
+        .expect("the sender reads the body");
+    assert_sent(&pending.await.expect("task"));
+    assert_eq!(harness.issuer.refresh_calls(), 2);
+    let seen = harness.casework.seen().pop().expect("sent");
+    assert_ne!(seen.values("authorization"), [casework]);
+    assert_ne!(seen.values(SOURCE_AUTHORIZATION_HEADER), [source]);
     assert_eq!(
-        harness.casework.arrived(),
-        1,
-        "the second send waits for a slot"
+        seen.values("authorization"),
+        [harness.bearer(&cookie, CASEWORK)]
     );
-    harness.casework.release();
-    assert_sent(&first.await.expect("task"));
-    assert_sent(&second.await.expect("task"));
-    assert_eq!(harness.casework.arrived(), 2);
+    assert_eq!(
+        seen.values(SOURCE_AUTHORIZATION_HEADER),
+        [harness.bearer(&cookie, PERSON)]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1704,6 +1802,111 @@ async fn a_peer_answer_outside_the_rules_is_refused_as_upstream_unavailable() {
     assert_eq!(reply.body.len(), 4 * 1024 * 1024);
 }
 
+const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+#[tokio::test]
+async fn a_well_formed_answer_traceparent_passes_and_any_other_is_dropped() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let answer = |traceparents: &[&str]| {
+        let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        headers.extend(
+            traceparents
+                .iter()
+                .map(|value| ("traceparent".to_owned(), (*value).to_owned())),
+        );
+        Answer {
+            headers,
+            ..Answer::default()
+        }
+    };
+    harness.casework.answer(answer(&[TRACEPARENT]));
+    let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+    assert_sent(&reply);
+    assert_eq!(reply.header("traceparent"), Some(TRACEPARENT));
+
+    for refused in [
+        vec!["00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01"],
+        vec!["01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"],
+        vec!["00-00000000000000000000000000000000-00f067aa0ba902b7-01"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"],
+        vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1"],
+        vec![TRACEPARENT, TRACEPARENT],
+    ] {
+        harness.casework.answer(answer(&refused));
+        let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+        assert_sent(&reply);
+        assert!(reply.headers.get("traceparent").is_none(), "{refused:?}");
+    }
+}
+
+/// Casework answers a draft read with no draft with an empty 404 that carries
+/// its trace context: the browser receives both.
+#[tokio::test]
+async fn an_empty_casework_not_found_passes_with_its_traceparent() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    harness.casework.answer(Answer {
+        status: StatusCode::NOT_FOUND,
+        headers: vec![("traceparent".to_owned(), TRACEPARENT.to_owned())],
+        body: Vec::new(),
+        ..Answer::default()
+    });
+    let draft = format!("/v1/review-tasks/{TASK}/draft");
+    let reply = harness.run(harness.get(&cookie, &draft)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.is_empty());
+    assert!(reply.headers.get(ANSWER_MARKER_HEADER).is_none());
+    assert!(reply.headers.get(header::CONTENT_TYPE).is_none());
+    assert_eq!(reply.header("traceparent"), Some(TRACEPARENT));
+    assert_sender_headers(&reply);
+}
+
+/// `text` with every character written as a JSON `\uXXXX` escape.
+fn unicode_escaped(text: &str) -> String {
+    text.chars()
+        .map(|character| format!("\\u{:04x}", u32::from(character)))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_answer_that_echoes_a_token_in_json_escapes_is_refused() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let mut echoes = 0;
+    for audience in [CASEWORK, PERSON] {
+        let token = harness.token(&cookie, audience);
+        let (head, tail) = token.split_at(token.len() / 2);
+        for written in [
+            unicode_escaped(&token),
+            format!("{head}{}", unicode_escaped(tail)),
+            token.replace('.', "\\u002E"),
+            format!("\\u{:04X}{}", u32::from(token.as_bytes()[0]), &token[1..]),
+        ] {
+            assert!(!written.contains(&token));
+            harness.casework.answer(Answer {
+                body: format!(r#"{{"seen":"{written}"}}"#).into_bytes(),
+                ..Answer::default()
+            });
+            let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+            assert_problem(
+                &reply,
+                StatusCode::BAD_GATEWAY,
+                "session.upstream-unavailable",
+            );
+            echoes += 1;
+        }
+    }
+    assert_eq!(harness.sender.counts().token_echoes, echoes);
+    // Escapes that spell no token, and a solidus escape, still pass.
+    harness.casework.answer(Answer {
+        body: br#"{"note":"line\nbreak \u00e9 \/ \"quoted\""}"#.to_vec(),
+        ..Answer::default()
+    });
+    assert_sent(&harness.run(harness.get(&cookie, "/v1/review-tasks")).await);
+}
+
 #[tokio::test]
 async fn an_answer_that_echoes_a_token_is_refused() {
     let harness = Harness::new().await;
@@ -1966,12 +2169,9 @@ async fn no_check_response_on_a_casework_route_carries_the_source_bearer() {
     targets.extend(
         [
             ("GET", "/v1/review-policies".to_owned()),
-            ("HEAD", "/v1/review-tasks".to_owned()),
+            ("HEAD", "/v1/review-policies".to_owned()),
             ("POST", format!("/v1/review-tasks/{TASK}/release")),
-            (
-                "GET",
-                "/v1/review-tasks/00000000-0000-4000-8000-00000000000A".to_owned(),
-            ),
+            ("GET", format!("/v1/review-tasks/{TASK}/")),
         ]
         .map(|(method, path)| (method.to_owned(), path)),
     );

@@ -47,8 +47,11 @@ export function referenceHost({ config, appPort, issuerPort, composeArgs }) {
 
   class Browser {
     cookies = new Map()
+    // Every answer this browser received, for a scan of what reached it.
+    received = []
 
     remember(response) {
+      this.received.push(response)
       for (const line of response.headers['set-cookie'] ?? []) {
         const [pair] = line.split(';')
         const at = pair.indexOf('=')

@@ -1696,9 +1696,13 @@ async fn the_check_preflight_allows_the_client_header_and_no_other() {
 async fn a_credentialed_cross_origin_request_is_answered_without_credentials_allowed() {
     let fixture = public_check_runtime(Authority::RelyingAndCheck).await;
     fixture.mount_record(NUMBER, record("valid")).await;
-    let server = fixture.http();
+    let server = fixture.http_at(Utc::now());
+    let validator = answer_validator();
 
-    for code in [CODE, "AAAAAAAAAAAAAAAAAAAAAAAA"] {
+    for (code, expected_status) in [
+        (CODE, StatusCode::OK),
+        ("AAAAAAAAAAAAAAAAAAAAAAAA", StatusCode::NOT_FOUND),
+    ] {
         let plain = check(&server, NUMBER, code).await;
         let credentialed = server
             .post(PUBLIC_CHECK_ROUTE)
@@ -1707,7 +1711,15 @@ async fn a_credentialed_cross_origin_request_is_answered_without_credentials_all
             .add_header("authorization", "Bearer canary-authorization-value")
             .json(&check_body(NUMBER, code))
             .await;
+        assert_eq!(plain.status_code(), expected_status, "{code}");
         assert_eq!(credentialed.status_code(), plain.status_code(), "{code}");
+        if expected_status == StatusCode::OK {
+            for response in [&plain, &credentialed] {
+                let answer: Value =
+                    serde_json::from_slice(response.as_bytes()).expect("answer is JSON");
+                assert!(validator.is_valid(&answer), "{answer} meets its contract");
+            }
+        }
         let (_, _, plain_body) = comparable(&plain);
         let (_, _, credentialed_body) = comparable(&credentialed);
         assert_eq!(credentialed_body, plain_body, "{code}");

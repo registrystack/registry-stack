@@ -401,6 +401,9 @@ fn standalone_document(
                     "typed_config": {
                         "@type": MANAGER_TYPE,
                         "stat_prefix": "registry_session",
+                        "normalize_path": false,
+                        "merge_slashes": false,
+                        "path_with_escaped_slashes_action": "KEEP_UNCHANGED",
                         "strip_trailing_host_dot": true,
                         "strip_matching_host_port": strip_port,
                         "route_config": {
@@ -919,6 +922,9 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     }
     verify_clusters(expected, document, &mut findings);
     runtime_layers(document, &mut findings);
+    if expected.runtime_layer.is_some() {
+        regex_program_size(document, &mut findings);
+    }
     credential_logs(document, &mut findings);
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
@@ -927,7 +933,24 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         if let Some(configuration) = manager.get("route_config") {
             verify_route_shapes(configuration, place, &mut findings);
         }
-        if !can_serve(manager, &expected.authority) {
+        let serves = can_serve(manager, &expected.authority);
+        if serves || reaches_session(expected, manager) {
+            let mut found = Vec::new();
+            verify_path_processing(manager, &mut found);
+            findings.extend(
+                found
+                    .into_iter()
+                    .map(|finding| format!("{place}: {finding}")),
+            );
+        }
+        if !serves {
+            let mut found = Vec::new();
+            verify_private_manager(manager, &mut found);
+            findings.extend(
+                found
+                    .into_iter()
+                    .map(|finding| format!("{place}: {finding}")),
+            );
             continue;
         }
         served = true;
@@ -1153,6 +1176,59 @@ fn runtime_layers(document: &Value, findings: &mut Vec<String>) {
                  this check cannot see whether it sets the service's runtime keys"
             ));
         }
+    }
+}
+
+/// The values a static runtime layer gives `key`, in any of the forms Envoy
+/// joins with `.`: written whole or nested.
+fn runtime_values<'a>(prefix: &str, value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    if let Value::Object(map) = value {
+        for (name, child) in map {
+            let joined = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if joined == key {
+                out.push(child);
+            } else {
+                runtime_values(&joined, child, key, out);
+            }
+        }
+    }
+}
+
+/// With a source pair, the bound on a compiled regular expression that the
+/// sender routes' patterns need, as the generated runtime layer sets it.
+/// Envoy takes a runtime key from the last layer that sets it, so the last
+/// static layer that sets the bound must set it at least as high; an admin
+/// layer starts empty. Without it Envoy refuses the configuration at start.
+fn regex_program_size(document: &Value, findings: &mut Vec<String>) {
+    let layers = document
+        .get("layered_runtime")
+        .map_or(&[][..], |runtime| array(runtime, "layers"));
+    let last = layers.iter().rev().find_map(|layer| {
+        let mut values = Vec::new();
+        runtime_values("", layer.get("static_layer")?, REGEX_SIZE_KEY, &mut values);
+        // A layer that writes the key in two forms counts at its lower value.
+        let lowest = values
+            .iter()
+            .map(|value| status_value(value).unwrap_or(0))
+            .min()?;
+        Some((name_of(layer), lowest))
+    });
+    match last {
+        None => findings.push(format!(
+            "no static runtime layer sets {REGEX_SIZE_KEY}, which the sender routes' path \
+             patterns need at {REGEX_PROGRAM_SIZE} or more: add the generated \
+             runtime-layer.yaml after the host's other layers"
+        )),
+        Some((name, size)) if size < u64::from(REGEX_PROGRAM_SIZE) => findings.push(format!(
+            "runtime layer {name}, the last to set {REGEX_SIZE_KEY}, sets it below \
+             {REGEX_PROGRAM_SIZE}, which the sender routes' path patterns need: put the \
+             generated runtime-layer.yaml after it"
+        )),
+        Some(_) => {}
     }
 }
 
@@ -1528,19 +1604,43 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
 fn log_can_read_credentials(value: &Value) -> bool {
     match value {
         Value::String(format) => {
-            let format = format.to_ascii_lowercase();
-            CREDENTIAL_HEADERS.contains(&format.as_str())
-                || format.split('%').skip(1).any(|command| {
-                    command.split_once('(').is_some_and(|(_, args)| {
-                        args.split(['?', ')', ','])
-                            .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
-                    })
-                })
+            CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
+                || formats_credential(format)
         }
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || log_can_read_credentials(value)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a format string reads a credential header through a command
+/// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
+/// case. A name the text only mentions, outside a command's arguments, is
+/// not read.
+fn formats_credential(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.split('%').skip(1).any(|command| {
+        command.split_once('(').is_some_and(|(_, args)| {
+            args.split(['?', ')', ','])
+                .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
+        })
+    })
+}
+
+/// Whether any text in `value` formats a credential header, or is text this
+/// check cannot read: a `raw_value`, which Envoy formats as it does a
+/// `value`, or a format read from a file.
+fn copies_credential(value: &Value) -> bool {
+    match value {
+        Value::String(text) => formats_credential(text),
+        Value::Array(items) => items.iter().any(copies_credential),
+        Value::Object(map) => map.iter().any(|(key, child)| {
+            key == "raw_value"
+                || (key == "text_format_source" && text(child, "inline_string").is_none())
+                || copies_credential(child)
         }),
         _ => false,
     }
@@ -1619,6 +1719,13 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
                 "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
             ));
         }
+        if copies_credential(mapper) {
+            findings.push(format!(
+                "local reply mapper {index} copies a credential header into the answer, or \
+                 holds text this check cannot read (raw_value, a format file): a local reply \
+                 on a guarded route would hand the browser its bearer"
+            ));
+        }
         if mapper
             .get("status_code")
             .and_then(status_value)
@@ -1639,6 +1746,16 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             ));
         }
     }
+    if manager
+        .pointer("/local_reply_config/body_format")
+        .is_some_and(copies_credential)
+    {
+        findings.push(
+            "the local reply body format copies a credential header into the answer, or holds \
+             text this check cannot read (raw_value, a format file)"
+                .to_owned(),
+        );
+    }
     let Some(configuration) = manager.get("route_config") else {
         findings.push("the connection manager has no inline route configuration".to_owned());
         return;
@@ -1656,6 +1773,110 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         ));
     }
     verify_routes(expected, configuration, findings);
+}
+
+/// Whether a connection manager's routes name a Session cluster.
+fn reaches_session(expected: &Expected, manager: &Value) -> bool {
+    let configuration = manager.get("route_config").unwrap_or(&Value::Null);
+    expected
+        .session_clusters
+        .iter()
+        .any(|cluster| mentions(configuration, name_of(cluster)))
+}
+
+/// The path processing the generated routes rely on: none. A route matches
+/// the path as the browser sent it, the sender matches that same spelling
+/// again, and a near miss (an empty segment, a dot segment, an escaped slash)
+/// reaches the ordinary module route. A manager that merged slashes,
+/// normalised the path or unescaped slashes first would hand a near miss to a
+/// sender route in its canonical form. Each option is written out: left out,
+/// `normalize_path` and the escaped-slash action follow runtime keys. Refusing
+/// a path with an escaped slash rewrites nothing, so it passes too.
+fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
+    let keeps_escapes = match manager.get("path_with_escaped_slashes_action") {
+        Some(Value::String(action)) => ["KEEP_UNCHANGED", "REJECT_REQUEST"]
+            .iter()
+            .any(|kept| action.eq_ignore_ascii_case(kept)),
+        Some(Value::Number(action)) => matches!(action.as_u64(), Some(1 | 2)),
+        _ => false,
+    };
+    for (member, want, holds) in [
+        (
+            "normalize_path",
+            "false",
+            manager.get("normalize_path") == Some(&Value::Bool(false)),
+        ),
+        (
+            "merge_slashes",
+            "false",
+            manager.get("merge_slashes") == Some(&Value::Bool(false)),
+        ),
+        (
+            "path_with_escaped_slashes_action",
+            "KEEP_UNCHANGED or REJECT_REQUEST",
+            keeps_escapes,
+        ),
+    ] {
+        if !holds {
+            findings.push(format!(
+                "the connection manager must set {member} to {want}: the generated routes and \
+                 the sender read the path as the browser sent it, and a manager that rewrites \
+                 it first can turn a near miss into a sender path"
+            ));
+        }
+    }
+    if manager.get("path_normalization_options").is_some() {
+        findings.push(
+            "the connection manager sets path_normalization_options, which rewrite the path \
+             before the generated routes match it: remove them"
+                .to_owned(),
+        );
+    }
+}
+
+/// The rules for a connection manager that cannot serve the public authority.
+/// Its routes may reach the module and page clusters, as an internal hop
+/// does, but nothing in it may name the check or the sender cluster: those
+/// listeners answer a session cookie with credentials and trust the gateway
+/// in front of them to hold the generated routes. A route that picks its
+/// cluster at request time could reach either, so it is refused too.
+fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
+    for cluster in [CHECK_CLUSTER, SENDER_CLUSTER] {
+        if mentions(manager, cluster) {
+            findings.push(format!(
+                "the connection manager names the cluster {cluster}, which only the generated \
+                 routes and filters of a manager that serves the public authority may reach"
+            ));
+        }
+    }
+    let configuration = manager.get("route_config").unwrap_or(&Value::Null);
+    for host in array(configuration, "virtual_hosts") {
+        for route in array(host, "routes") {
+            let Some(action) = route.get("route") else {
+                continue;
+            };
+            let weighted = action
+                .get("weighted_clusters")
+                .map_or(&[][..], |weighted| array(weighted, "clusters"));
+            for member in [
+                "cluster_header",
+                "cluster_specifier_plugin",
+                "inline_cluster_specifier_plugin",
+            ] {
+                if action.get(member).is_some()
+                    || weighted.iter().any(|cluster| cluster.get(member).is_some())
+                {
+                    findings.push(format!(
+                        "route {} of virtual host {} picks its cluster at request time \
+                         ({member}), so this check cannot see whether it reaches the check or \
+                         sender listener",
+                        name_of(route),
+                        name_of(host)
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// The service's filters first, as generated; every other filter but the
@@ -1817,12 +2038,80 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
     }
 }
 
+/// The response headers added above the sender routes that may change their
+/// answers: each only tightens what a browser does with the answer, so none
+/// can carry a credential, make the answer cacheable, change its type, or
+/// open it to another origin.
+const SENDER_ANSWER_HEADERS: [&str; 5] = [
+    "strict-transport-security",
+    "x-content-type-options",
+    "x-frame-options",
+    "referrer-policy",
+    "content-security-policy",
+];
+
+/// The rules for the response headers a member above the generated routes
+/// changes, which every generated route inherits. No addition copies a
+/// credential header: the check puts the bearer in the request's
+/// `authorization` header, so a value formatted from it would hand the bearer
+/// to the browser. With a source pair, the sender's answer is as the sender
+/// filtered it, apart from the literal headers in [`SENDER_ANSWER_HEADERS`].
+fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<String>) {
+    for entry in array(value, "response_headers_to_add") {
+        let header = entry.get("header").unwrap_or(&Value::Null);
+        let key = text(header, "key")
+            .unwrap_or("(unnamed)")
+            .to_ascii_lowercase();
+        let value = text(header, "value");
+        if header.get("raw_value").is_some() {
+            findings.push(format!(
+                "{place} adds the response header {key} from raw_value, which this check does \
+                 not read: write it as value"
+            ));
+        } else if value.is_some_and(formats_credential) {
+            findings.push(format!(
+                "{place} adds the response header {key} with a value that copies a credential \
+                 header, which would hand it to the browser on the generated routes"
+            ));
+        }
+        let literal =
+            header.get("raw_value").is_none() && value.is_some_and(|value| !value.contains('%'));
+        if sender && !(literal && SENDER_ANSWER_HEADERS.contains(&key.as_str())) {
+            findings.push(format!(
+                "{place} adds the response header {key} to the sender routes' answers: above \
+                 them only a literal {} may be added",
+                SENDER_ANSWER_HEADERS.join(", ")
+            ));
+        }
+    }
+    if sender {
+        for name in array(value, "response_headers_to_remove")
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| !name.eq_ignore_ascii_case(ANSWER_MARKER_HEADER))
+        {
+            findings.push(format!(
+                "{place} removes the response header {} from the sender routes' answers, which \
+                 reach the browser as the sender filtered them",
+                name.to_ascii_lowercase()
+            ));
+        }
+    }
+}
+
 fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<String>) {
     let configuration_name = name_of(configuration);
+    let sender = expected.is_session_cluster(SENDER_CLUSTER);
     level_rules(
         configuration,
         &format!("route configuration {configuration_name}"),
         true,
+        findings,
+    );
+    answer_rules(
+        configuration,
+        &format!("route configuration {configuration_name}"),
+        sender,
         findings,
     );
     let configuration_removes = names_marker(configuration.get("response_headers_to_remove"));
@@ -1878,6 +2167,9 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
             generated,
             findings,
         );
+        if generated {
+            answer_rules(host, &format!("virtual host {host_name}"), sender, findings);
+        }
         let above_removes =
             configuration_removes || names_marker(host.get("response_headers_to_remove"));
         let routes = array(host, "routes");
@@ -2151,17 +2443,28 @@ mod tests {
                 .into_iter()
                 .map(|name| json!({"name": name, "type": "STATIC"})),
         );
-        json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
+        let mut document = json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
             "name": "envoy.filters.network.http_connection_manager",
             "typed_config": {
                 "@type": MANAGER_TYPE,
+                "normalize_path": false,
+                "merge_slashes": false,
+                "path_with_escaped_slashes_action": "KEEP_UNCHANGED",
                 "http_filters": chain,
                 "local_reply_config": reply["local_reply_config"],
                 "route_config": {"name": "local", "virtual_hosts": [
                     {"name": "app", "domains": [authority], "routes": routes}
                 ]},
             },
-        }]}]}]}})
+        }]}]}]}});
+        if generated
+            .iter()
+            .any(|file| file.name == "runtime-layer.yaml")
+        {
+            document["layered_runtime"] =
+                json!({"layers": [fragment_of(&generated, "runtime-layer.yaml")]});
+        }
+        document
     }
 
     fn assembled() -> Value {
@@ -2578,6 +2881,50 @@ mod tests {
         assert!(clusters
             .iter()
             .any(|cluster| cluster["name"] == "registry-session-sender"));
+    }
+
+    #[test]
+    fn a_paired_assembly_needs_the_regex_program_size_of_its_runtime_layer() {
+        let runtime = paired_text();
+        let generated = json!({"name": "registry-session",
+            "static_layer": {"re2.max_program_size.error_level": 1024}});
+        let key = "re2.max_program_size.error_level";
+        let document = assembled_from(&runtime);
+        assert_eq!(document["layered_runtime"], json!({"layers": [generated]}));
+        for layers in [
+            json!([{"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 4096}}}}]),
+            json!([{"name": "host", "static_layer": {key: 100}}, generated]),
+            json!([generated, {"name": "host", "static_layer": {key: 2048}}, {"name": "admin", "admin_layer": {}}]),
+        ] {
+            let mut document = assembled_from(&runtime);
+            document["layered_runtime"] = json!({ "layers": layers });
+            verified_against(&runtime, &document)
+                .unwrap_or_else(|error| panic!("{layers}: {error}"));
+        }
+        let mut document = assembled_from(&runtime);
+        document
+            .as_object_mut()
+            .expect("document")
+            .remove("layered_runtime");
+        paired_refuses(&document, key);
+        for layers in [
+            json!([]),
+            json!([{"name": "host", "static_layer": {"overload.global_downstream_max_connections": 10}}]),
+            json!([generated, {"name": "host", "static_layer": {key: 100}}]),
+            json!([generated, {"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 100}}}}]),
+            json!([generated, {"name": "host", "static_layer": {key: "many"}}]),
+            json!([{"name": "registry-session", "static_layer": {key: 1023}}]),
+        ] {
+            let mut document = assembled_from(&runtime);
+            document["layered_runtime"] = json!({ "layers": layers });
+            let found = paired_findings(&document);
+            assert!(
+                found.iter().any(|finding| finding.contains(key)),
+                "{layers}: {found:?}"
+            );
+        }
+        // Without a source pair no pattern needs the larger bound.
+        verified_against(FIXTURE, &assembled()).expect("no runtime layer needed");
     }
 
     #[test]
@@ -3399,6 +3746,180 @@ mod tests {
     }
 
     #[test]
+    fn an_internal_manager_may_not_reach_the_check_or_sender_listener() {
+        let runtime = paired_text();
+        for (cluster, action) in [
+            (
+                "registry-session-check",
+                json!({"cluster": "registry-session-check"}),
+            ),
+            (
+                "registry-session-sender",
+                json!({"cluster": "registry-session-sender"}),
+            ),
+            (
+                "registry-session-sender",
+                json!({"weighted_clusters": {"clusters": [
+                    {"name": "documents", "weight": 1},
+                    {"name": "registry-session-sender", "weight": 1},
+                ]}}),
+            ),
+        ] {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
+            ));
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.starts_with("listener internal")
+                        && finding.contains(cluster)),
+                "{cluster}: {found:?}"
+            );
+        }
+        for action in [
+            json!({"cluster_header": "x-cluster"}),
+            json!({"weighted_clusters": {"clusters": [{"cluster_header": "x-cluster", "weight": 1}]}}),
+        ] {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
+            ));
+            paired_refuses(&document, "cluster_header");
+        }
+        // A host filter of its own that calls the check listener.
+        let mut document = assembled_from(&runtime);
+        let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
+        let check = chain(&mut document)[2].clone();
+        internal["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"]
+            .as_array_mut()
+            .expect("chain")
+            .insert(
+                0,
+                json!({"name": "internal.check", "typed_config": check["typed_config"]}),
+            );
+        listeners(&mut document).push(internal);
+        paired_refuses(&document, "registry-session-check");
+        // Internal routes to product clusters stay the host's.
+        let mut document = assembled_from(&runtime);
+        listeners(&mut document).push(listener(
+            "internal",
+            json!(["documents.internal"]),
+            json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "casework"}}]),
+        ));
+        verified_against(&runtime, &document).expect("an internal route to a product passes");
+    }
+
+    #[test]
+    fn a_manager_that_routes_to_session_keeps_the_path_as_sent() {
+        for member in [
+            "normalize_path",
+            "merge_slashes",
+            "path_with_escaped_slashes_action",
+        ] {
+            let mut document = assembled();
+            manager(&mut document)
+                .as_object_mut()
+                .expect("manager")
+                .remove(member);
+            refuses(&document, member);
+        }
+        for (member, value) in [
+            ("normalize_path", json!(true)),
+            ("merge_slashes", json!(true)),
+            (
+                "path_with_escaped_slashes_action",
+                json!("UNESCAPE_AND_FORWARD"),
+            ),
+            (
+                "path_with_escaped_slashes_action",
+                json!("unescape_and_redirect"),
+            ),
+            ("path_with_escaped_slashes_action", json!(4)),
+            (
+                "path_with_escaped_slashes_action",
+                json!("IMPLEMENTATION_SPECIFIC_DEFAULT"),
+            ),
+            (
+                "path_normalization_options",
+                json!({"forwarding_transformation": {"operations": [{"merge_slashes": {}}]}}),
+            ),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)[member] = value.clone();
+            refuses(&document, member);
+        }
+        // Neither keeping nor refusing an escaped slash rewrites the path.
+        for value in [
+            json!("keep_unchanged"),
+            json!(1),
+            json!("REJECT_REQUEST"),
+            json!(2),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["path_with_escaped_slashes_action"] = value.clone();
+            verified_against(FIXTURE, &document).unwrap_or_else(|error| panic!("{value}: {error}"));
+        }
+        // An internal manager that reaches a Session listener is held to the
+        // same processing; one that reaches only products is not.
+        let mut document = assembled();
+        listeners(&mut document).push(listener(
+            "internal",
+            json!(["documents.internal"]),
+            json!([{"name": "session", "match": {"prefix": "/"},
+                    "route": {"cluster": "registry-session-public"}}]),
+        ));
+        refuses(
+            &document,
+            "listener internal: the connection manager must set merge_slashes",
+        );
+    }
+
+    #[test]
+    fn a_near_miss_becomes_a_sender_path_only_when_the_manager_rewrites_it() {
+        use crate::gateway::tests::{matching_sender_routes, paired_fixture, sender_routes_of};
+        let routes = sender_routes_of(&paired_fixture());
+        let canonical = "/api/casework/v1/review-tasks";
+        assert_eq!(
+            matching_sender_routes(&routes, "GET", canonical),
+            [LIST.to_owned()]
+        );
+        // Each near miss is the path a browser sends; each option, set, hands
+        // the routes and the sender the canonical path instead.
+        for (member, value, near_miss) in [
+            (
+                "merge_slashes",
+                json!(true),
+                "/api/casework//v1/review-tasks",
+            ),
+            (
+                "normalize_path",
+                json!(true),
+                "/api/casework/v1/./review-tasks",
+            ),
+            (
+                "path_with_escaped_slashes_action",
+                json!("UNESCAPE_AND_FORWARD"),
+                "/api/casework/v1%2Freview-tasks",
+            ),
+        ] {
+            assert_eq!(
+                matching_sender_routes(&routes, "GET", near_miss),
+                Vec::<String>::new(),
+                "{near_miss} as sent reaches the ordinary route"
+            );
+            let mut document = assembled_from(&paired_text());
+            manager(&mut document)[member] = value;
+            paired_refuses(&document, member);
+        }
+    }
+
+    #[test]
     fn a_manager_that_can_serve_the_authority_gets_the_full_check() {
         for domains in [
             json!(["*"]),
@@ -3562,6 +4083,155 @@ mod tests {
         let mut document = assembled();
         manager(&mut document)["route_config"]["request_headers_to_add"] = add("cookie");
         refuses(&document, "cookie");
+    }
+
+    fn response_header(key: &str, value: &str) -> Value {
+        json!([{"header": {"key": key, "value": value}, "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+    }
+
+    #[test]
+    fn a_response_header_above_the_routes_that_copies_a_credential_is_refused() {
+        for runtime in [FIXTURE.to_owned(), paired_text()] {
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for (key, value) in [
+                    ("x-echo", "%REQ(Authorization)%"),
+                    ("x-echo", "Bearer %REQ(x-other?authorization):64%"),
+                    ("x-echo", "%REQUEST_HEADER(cookie)%"),
+                    ("x-echo", "%RESP(Set-Cookie)%"),
+                    ("x-content-type-options", "%REQ( authorization )%"),
+                ] {
+                    let mut document = assembled_from(&runtime);
+                    manager(&mut document).pointer_mut(pointer).expect("level")
+                        ["response_headers_to_add"] = response_header(key, value);
+                    let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                    else {
+                        panic!("{pointer} {value} passed");
+                    };
+                    assert!(
+                        found
+                            .iter()
+                            .any(|finding| finding.contains("copies a credential header")),
+                        "{pointer} {value}: {found:?}"
+                    );
+                }
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = json!([{"header": {"key": "x-echo", "raw_value": "JVJFUShhdXRob3JpemF0aW9uKSU="}}]);
+                let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                else {
+                    panic!("{pointer} raw_value passed");
+                };
+                assert!(
+                    found.iter().any(|finding| finding.contains("raw_value")),
+                    "{pointer}: {found:?}"
+                );
+            }
+        }
+        // A literal that names a credential header copies nothing.
+        for (key, value) in [
+            ("vary", "Authorization, Cookie"),
+            ("x-request", "%REQ(x-request-id)%"),
+        ] {
+            let mut document = assembled();
+            virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+                response_header(key, value);
+            verified_against(FIXTURE, &document).expect(value);
+        }
+    }
+
+    #[test]
+    fn a_later_local_reply_mapper_that_copies_a_credential_is_refused() {
+        for mapper in [
+            json!({"filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 504, "runtime_key": "x"}}}},
+                "headers_to_add": [{"header": {"key": "x-echo", "value": "%REQ(authorization)%"}}]}),
+            json!({"filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 504, "runtime_key": "x"}}}},
+                "body_format_override": {"text_format": "%REQ(Authorization)%"}}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["local_reply_config"]["mappers"]
+                .as_array_mut()
+                .expect("mappers")
+                .push(mapper);
+            refuses(&document, "copies a credential header");
+        }
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"json_format": {"seen": "%REQ(cookie)%"}});
+        refuses(&document, "copies a credential header");
+        // A mapper may select on the header without copying it.
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({"filter": {"header_filter": {"header": {
+                "name": "authorization", "present_match": true}}},
+                "status_code": 401}));
+        verified_against(FIXTURE, &document).expect("a header filter copies nothing");
+    }
+
+    #[test]
+    fn above_the_sender_routes_only_listed_literal_answer_headers_are_added() {
+        let runtime = paired_text();
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (member, value) in [
+                (
+                    "response_headers_to_add",
+                    response_header("set-cookie", "registry-session=x"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("Content-Type", "text/html"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("cache-control", "max-age=600"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("access-control-allow-origin", "*"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("x-frame-options", "%REQ(x-frame)%"),
+                ),
+                (
+                    "response_headers_to_add",
+                    json!([{"header": {"key": "x-frame-options", "raw_value": "REVOWQ=="}}]),
+                ),
+                ("response_headers_to_remove", json!(["content-type"])),
+                ("response_headers_to_remove", json!(["cache-control"])),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")[member] = value.clone();
+                let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                else {
+                    panic!("{pointer} {member} {value} passed");
+                };
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains("the sender routes' answers")),
+                    "{pointer} {member} {value}: {found:?}"
+                );
+            }
+            let mut document = assembled_from(&runtime);
+            manager(&mut document).pointer_mut(pointer).expect("level")
+                ["response_headers_to_add"] = json!([
+                {"header": {"key": "Strict-Transport-Security", "value": "max-age=63072000"}},
+                {"header": {"key": "x-content-type-options", "value": "nosniff"}},
+                {"header": {"key": "x-frame-options", "value": "DENY"}},
+                {"header": {"key": "referrer-policy", "value": "no-referrer"}},
+                {"header": {"key": "content-security-policy", "value": "default-src 'none'"}},
+            ]);
+            verified_against(&runtime, &document).expect("listed literal headers pass");
+        }
+        // Without a source pair the same additions are the host's to make.
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+            response_header("cache-control", "max-age=600");
+        verified_against(FIXTURE, &document).expect("no sender route");
     }
 
     #[test]
