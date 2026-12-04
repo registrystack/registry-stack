@@ -16,6 +16,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use registry_breg::migration::successor_plan_is_empty_with_predecessor;
+use registry_breg::package::{
+    load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
+    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+};
+use registry_platform_config::Posture;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
 use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
@@ -425,6 +431,121 @@ impl Drop for Deployment {
 fn free_address() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_roles_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision(&rehearsal, None);
+    assert_eq!(code, 0, "{provisioned:#}");
+
+    let measured = ctl_ok(&[
+        "test".as_ref(),
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
+    let prepare = |from_package_digest, schema_fingerprint: &str, migration_plan| {
+        prepare_package(PackageBuildRequest {
+            from_package_digest,
+            compiler_source_revision: "provision-proof".into(),
+            schema_fingerprint: schema_fingerprint.into(),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".into(),
+                bytes: std::fs::read(project_root.join("registry.yaml")).unwrap(),
+            },
+            modules: vec![],
+            fixture_journeys: PackageSourceFile {
+                path: "tests/journeys.yaml".into(),
+                bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+            },
+            migration_plan,
+        })
+        .unwrap()
+    };
+    let archive = deployment.path("archive");
+    let archive_fingerprint = format!("sha256:{}", "8".repeat(64));
+    assert_ne!(archive_fingerprint, fingerprint);
+    prepare(
+        None,
+        &archive_fingerprint,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    )
+    .publish_to_directory(&archive)
+    .unwrap();
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let predecessor = load_predecessor_package(&archive, &context).unwrap();
+    let package = deployment.path("package");
+    prepare(
+        Some(predecessor.package_digest().into()),
+        fingerprint,
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+        },
+    )
+    .publish_to_directory(&package)
+    .unwrap();
+    let target = load_package(&package, &context).unwrap();
+    assert!(registry_breg::migration::successor_plan_is_empty(&target));
+    assert!(!successor_plan_is_empty_with_predecessor(
+        &target,
+        &predecessor
+    ));
+
+    let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
+    let activation_args = |command: &'static str| -> [&std::ffi::OsStr; 5] {
+        [
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ]
+    };
+    // Install the full current catalog on a fresh database. The target carries
+    // only the engine-upgrade successor plan, so its early classification is
+    // the same as if the historical upgrade had put it into service.
+    let mut initial_args = activation_args("apply").to_vec();
+    initial_args.push("--initial".as_ref());
+    let initial = ctl_ok(&initial_args);
+    assert_eq!(initial["activation"], "initial");
+
+    let unchanged = ctl_ok(&activation_args("plan"));
+    assert_eq!(unchanged["activation"], "none");
+    assert_eq!(unchanged["pending"], false);
+    let (code, unchanged) = ctl(&activation_args("apply"));
+    assert_eq!(code, 1, "{unchanged:#}");
+    assert_eq!(
+        unchanged["diagnostics"][0]["code"],
+        "apply.package.already-active"
+    );
+
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    config["database"]["roles"]["runtime"] = json!(deployment.migration);
+    config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
+    std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+
+    let planned = ctl_ok(&activation_args("plan"));
+    assert_eq!(planned["activation"], "role-change");
+    assert_eq!(planned["pending"], true);
+    assert_eq!(planned["roleMode"], "single");
+    let applied = ctl_ok(&activation_args("apply"));
+    assert_eq!(applied["activation"], "role-change");
+    assert_eq!(applied["packageDigest"], initial["packageDigest"]);
+    assert_eq!(applied["schemaFingerprint"], initial["schemaFingerprint"]);
+    assert_ne!(applied["activationId"], initial["activationId"]);
 }
 
 /// `provision` over the rehearsal and the serving database, `test` and

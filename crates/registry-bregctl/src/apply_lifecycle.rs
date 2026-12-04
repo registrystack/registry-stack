@@ -284,7 +284,10 @@ fn execute(
         let predecessor = config
             .load_active_predecessor_package()
             .map_err(ApplyLifecycleError::CurrentPackage)?;
-        if successor_plan_is_empty_with_predecessor(&target, &predecessor) {
+        // The active package's successor plan does not govern a role change.
+        if target.package_digest() != predecessor.package_digest()
+            && successor_plan_is_empty_with_predecessor(&target, &predecessor)
+        {
             return Err(ApplyLifecycleError::Apply(MigrationError::EmptyPlan));
         }
         Some(predecessor)
