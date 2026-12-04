@@ -101,7 +101,10 @@ await yaml('breg/rehearsal/credentials.yaml', {
 })
 
 const identity = await read(new URL('identity-deployment.yaml', recipe))
-const service = await read(new URL('service.yaml', recipe))
+// Identity generation reads the roles beside identity-deployment.yaml. They
+// come from the preview's own service.yaml, so the issuer cannot drift from it.
+const { apiVersion, kind, roles } = await read(join(previewProject, '..', 'service.yaml'))
+const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
 const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'dev.yaml')))
 if (routeDifferences.length) {
