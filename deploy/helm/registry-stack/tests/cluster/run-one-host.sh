@@ -208,18 +208,8 @@ install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
-node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" <<'JS'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [yaml, config, generated] = process.argv.slice(2)
-const { parse, stringify } = await import(pathToFileURL(yaml))
-const read = async path => parse(await readFile(path, 'utf8'))
-const base = await read(join(config, 'thunderid/bootstrap.yaml'))
-const deployment = await read(join(generated, 'deployment.yaml'))
-await writeFile(join(config, 'thunderid/deployment.yaml'),
-  stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }))
-JS
+node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 # The same runtime file passes the identity receipt check too.
 "$artifacts/registry-session" --runtime-config "$one_host/session.yaml" check --posture production \
   --deny-warnings --identity-receipt "$REFERENCE_CONFIG/thunderid/identity-receipt.json"
