@@ -560,3 +560,29 @@ test('a credential the preview cannot read is a marked unavailable answer the pa
   assert.deepEqual([error.kind, error.status, error.outcomeUnknown], ['unreachable', 503, false])
   assert.equal(seen.length, 0)
 })
+
+test('both credentials are read before any upload byte, and read again just before the call is sent', async t => {
+  const missing = join(tmpdir(), 'registry-preview-missing-' + process.pid, 'source.authorization')
+  const unreadable = await pairedGateway(t, undefined, { deadline: 3000, sourceAuthorization: () => readAuthorization(missing) })
+  const started = Date.now()
+  const text = await stalledUpload(unreadable.origin)
+  assert.match(text, /^HTTP\/1\.1 503 /u)
+  assert.match(text, /"code":"session\.unavailable"/u)
+  assert.ok(Date.now() - started < 1500, 'answered before the deadline')
+  assert.equal(unreadable.seen.length, 0)
+  // A credential replaced during the upload: the call carries the one read last.
+  let reads = 0
+  const { call, seen } = await pairedGateway(t, undefined, { sourceAuthorization: () => (reads += 1) === 1 ? bregToken : bregToken + '-renewed' })
+  assert.equal((await call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}' })).status, 200)
+  assert.equal(reads, 2)
+  assert.equal(seen.pop().headers['registry-source-authorization'], bregToken + '-renewed')
+})
+
+test('a credential read that resumes after the deadline sends nothing, even before the timer has fired', async t => {
+  const hold = ms => { const until = Date.now() + ms; while (Date.now() < until) { /* the process is descheduled */ } }
+  const { call, seen } = await pairedGateway(t, undefined, { deadline: 200, sourceAuthorization: () => { hold(300); return bregToken } })
+  const answer = await call('GET', '/v1/review-tasks')
+  assert.equal(answer.status, 408)
+  assert.equal((await answer.json()).code, 'session.request-timeout')
+  assert.equal(seen.length, 0)
+})

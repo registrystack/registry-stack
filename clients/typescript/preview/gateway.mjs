@@ -505,18 +505,31 @@ export async function startPreviewGateway({
   // a JSON answer back.
   async function sendSourcePair(request, response, product, shape, path, rawQuery) {
     // One deadline from the call's arrival: before dispatch it answers 408
-    // and sends nothing, after it 504, as the session service does.
+    // and sends nothing, after it 504, as the session service does. The
+    // clock decides; the signal only cancels pending reads and the peer call.
+    const deadline = performance.now() + sourcePairDeadlineMs
     const signal = AbortSignal.timeout(sourcePairDeadlineMs)
-    const beforeDispatch = work => {
+    const inTime = () => {
+      if (performance.now() >= deadline) throw new SourcePairError(408, 'The request did not arrive in time')
+    }
+    const beforeDispatch = async work => {
       const pending = Promise.resolve().then(work)
       pending.catch(() => {})
-      return new Promise((resolve, reject) => {
+      const result = await new Promise((resolve, reject) => {
         const expired = () => reject(new SourcePairError(408, 'The request did not arrive in time'))
         if (signal.aborted) return expired()
         signal.addEventListener('abort', expired, { once: true })
         pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', expired))
       })
+      inTime()
+      return result
     }
+    // Both credentials, read and checked. One the preview cannot read: 503,
+    // as the session service answers when it holds no usable token.
+    const credentials = () => beforeDispatch(() =>
+      Promise.all([product.authorization(), product.sourcePair.authorization()]).catch(() => {
+        throw new SourcePairError(503, 'The preview could not read a credential')
+      }))
     const { headers } = request
     if (['authorization', ...sourceHeaders].some(name => headers[name] !== undefined)) {
       throw new SourcePairError(403, 'A page cannot send a credential')
@@ -528,6 +541,8 @@ export async function startPreviewGateway({
     sourcePairBodyHeaders(shape, headers)
     sourcePairPageRules(headers, shape.method, origin)
     const query = sourcePairQuery(shape, rawQuery)
+    // The pair must be usable before any upload byte is read.
+    await credentials()
     let body
     if (shape.jsonBody) {
       body = await beforeDispatch(async () => {
@@ -541,12 +556,8 @@ export async function startPreviewGateway({
         return Buffer.concat(chunks)
       })
     }
-    // A credential the preview cannot read: 503, as the session service
-    // answers when it holds no usable token.
-    const credentials = () => Promise.all([product.authorization(), product.sourcePair.authorization()]).catch(() => {
-      throw new SourcePairError(503, 'The preview could not read a credential')
-    })
-    const [authorization, sourceAuthorization] = await beforeDispatch(credentials)
+    // Read again just before sending, as a file may have changed during the upload.
+    const [authorization, sourceAuthorization] = await credentials()
     const outgoing = new Headers({
       authorization,
       'registry-source-authorization': sourceAuthorization,
@@ -554,7 +565,7 @@ export async function startPreviewGateway({
     })
     if (shape.jsonBody) outgoing.set('content-type', headers['content-type'])
     for (const [name, value] of copied) outgoing.set(name, value)
-    if (signal.aborted) throw new SourcePairError(408, 'The request did not arrive in time')
+    inTime()
     let upstream
     try {
       upstream = await sendToPeer(product.origin + path + query, shape.method, Object.fromEntries(outgoing), body, signal)
