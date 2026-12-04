@@ -57,7 +57,8 @@
   sender cluster with the sender's own `session.busy`, a sender not reached
   with `session.unavailable`, a failure after dispatch with a 502
   `session.upstream-unavailable`, and Envoy's own timeouts on a sender call
-  (504 `UT`, 408 `SI`, `DT` or `UMSDR`) with a 504
+  (a route timeout, 504 `UT`, or a stream ended for time, `SI`, `DT` or
+  `UMSDR`, answered 408 or 504) with a 504
   `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
   with a 502 `session.upstream-unavailable`, each with the sender's
   `nosniff` and content security policy. Other gateway answers on a sender
