@@ -53,11 +53,24 @@ pub(super) struct Routes {
     get: UniqueList<String>,
     #[serde(default)]
     post: UniqueList<String>,
+    #[serde(default)]
+    put: UniqueList<String>,
+    #[serde(default)]
+    delete: UniqueList<String>,
 }
 
 impl Routes {
     fn is_empty(&self) -> bool {
-        self.get.is_empty() && self.post.is_empty()
+        self.by_method().iter().all(|(_, routes)| routes.is_empty())
+    }
+
+    fn by_method(&self) -> [(&'static str, &UniqueList<String>); 4] {
+        [
+            ("get", &self.get),
+            ("post", &self.post),
+            ("put", &self.put),
+            ("delete", &self.delete),
+        ]
     }
 }
 
@@ -389,7 +402,7 @@ impl Preview {
 
 /// Bounded literal /v1/ paths with at most one product ID placeholder.
 fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
-    for (method, routes) in [("get", &routes.get), ("post", &routes.post)] {
+    for (method, routes) in routes.by_method() {
         if routes.len() > 64
             || routes
                 .iter()
@@ -398,7 +411,7 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
             return plan::refuse(
                 &format!("{field}/{method}"),
                 "Preview routes need bounded literal product paths.",
-                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId} or {runId} segment and at most one {revision} segment, without query strings.",
+                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} segment and at most one {revision} segment, without query strings.",
             );
         }
     }
@@ -474,8 +487,12 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
-    let placeholder =
-        |part: &str| matches!(part, "{recordId}" | "{record_id}" | "{taskId}" | "{runId}");
+    let placeholder = |part: &str| {
+        matches!(
+            part,
+            "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}"
+        )
+    };
     let mut identifier = false;
     let mut revision = false;
     path.len() <= 256
@@ -970,6 +987,37 @@ functions: [assess-permit]
         let mut two = actors();
         two["actors"]["officer"]["casework"]["get"] = json!(["/v1/review-tasks/{taskId}/{runId}"]);
         assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
+    }
+
+    #[test]
+    fn an_actors_preview_takes_put_delete_and_request_routes_and_checks_each_method() {
+        let casework = json!({
+            "get": ["/v1/review-tasks", "/v1/review-requests/{requestId}/history"],
+            "post": ["/v1/review-requests/{requestId}/notes"],
+            "put": ["/v1/review-tasks/{taskId}/draft"],
+            "delete": ["/v1/review-tasks/{taskId}/draft"]
+        });
+        let mut routes = actors();
+        routes["actors"]["officer"]["casework"] = casework.clone();
+        build(routes.clone()).unwrap();
+        // The gateway's build input carries every method as written.
+        let input = serde_json::to_value(&native(routes).preview).unwrap();
+        assert_eq!(input["actors"]["officer"]["casework"], casework);
+
+        for method in ["get", "post", "put", "delete"] {
+            let mut route = actors();
+            route["actors"]["officer"]["casework"][method] = json!(["/v1/review-tasks/../admin"]);
+            assert!(
+                pointer(route).starts_with(&format!(
+                    "dev.yaml /preview/actors/officer/casework/{method}: "
+                )),
+                "{method}"
+            );
+        }
+        let mut two = actors();
+        two["actors"]["officer"]["casework"]["put"] =
+            json!(["/v1/review-requests/{requestId}/{taskId}"]);
+        assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/put: "));
     }
 
     #[test]
