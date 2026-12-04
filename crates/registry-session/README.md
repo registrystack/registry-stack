@@ -636,6 +636,17 @@ it does not try to model the rest of Envoy.
   manager that rewrote the path first could hand a near miss to a sender route.
   `--standalone-out` writes these values; regenerate a standalone file written by
   an earlier binary.
+- **Closed around the sender routes.** With a `sourcePair`, the virtual host
+  that holds the generated routes may set only its name, its single domain,
+  its routes (the generated ones, then the host's own) and literal security
+  response headers that leave the sender's own in place. The route
+  configuration around it may set only its name, its virtual hosts and those
+  headers. The connection manager and its router may set only the members the
+  generator writes, plus a short list of protocol, forwarded-for, logging and
+  timeout settings that cannot change the sender's paths, headers or routing
+  (`SENDER_MANAGER_KEYS` and `SENDER_ROUTER_KEYS` in `gateway/verify.rs`). Any
+  other member there is refused, even a harmless one. Keep it on a separate
+  virtual host, or ask for it to be added to the list.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or

@@ -91,6 +91,13 @@
   `x-content-type-options` must be `nosniff`. The checked route inventory
   lists the sender's calls under
   `senderRoutes`.
+- Tightened: with a `sourcePair`, `--verify-assembled` is closed around the
+  sender routes. Their virtual host, the route configuration, the public
+  connection manager and its router may set only listed members: the
+  generator's own, literal security response headers, and a few protocol,
+  forwarded-for, logging and timeout settings. Any other member is refused.
+  A host that set one around the sender routes must move it to a separate
+  virtual host.
 - BREAKING: every connection manager that routes to a Session cluster must
   set `normalize_path: false`, `merge_slashes: false` and
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`),
