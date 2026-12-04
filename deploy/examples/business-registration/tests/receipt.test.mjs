@@ -12,8 +12,7 @@ import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } 
 import { assertReceipt } from './receipt.mjs'
 
 const edgeRow = (id, fields = {}) => ({
-  id, headerNames: [], route: 'other', method: 'other',
-  upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false, ...fields,
+  id, headerNames: [], route: 'other', method: 'other', events: [], ...fields,
 })
 const recordedRequests = [edgeRow('app-1'), edgeRow('issuer-1')]
 const ledgerLine = (id, fields = {}) => JSON.stringify({
@@ -103,6 +102,11 @@ test('a positive browser receipt requires complete edge evidence without Authori
     { ...browserAuthorization, recordedRequests: [edgeRow('app-1', { headerNames: ['authorization'] }), recordedRequests[1]] },
     { ...browserAuthorization, recordedRequests: [...recordedRequests, edgeRow('app-2', { headerNames: ['authorization'] })] },
     { ...browserAuthorization, recordedRequests: [...recordedRequests, edgeRow('app-2', { private: 'redaction canary' })] },
+    ...[
+      ['upstreamHeaders', 'upstreamHeaders'],
+      ['downstreamFinished', 'upstreamHeaders'],
+      ['synthetic-event-canary'],
+    ].map(events => ({ ...browserAuthorization, recordedRequests: [edgeRow('app-1', { events }), recordedRequests[1]] })),
   ]) assert.throws(() => withEvidence(evidence))
 })
 
@@ -163,8 +167,8 @@ test('the stopped edge ledger preserves observed lifecycle events and accepts la
     const evidence = {
       ...browserAuthorization,
       recordedRequests: [
-        edgeRow('app-1', { upstreamHeaders: true, downstreamFinished: true, downstreamClosed: true }),
-        edgeRow('issuer-1', { upstreamHeaders: true }),
+        edgeRow('app-1', { events: ['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'] }),
+        edgeRow('issuer-1', { events: ['upstreamHeaders'] }),
       ],
     }
 
@@ -181,6 +185,8 @@ test('the stopped edge ledger preserves observed lifecycle events and accepts la
         ['issuer headers', requestRows + appHeaders + appFinished + appClosed],
         ['app finish', requestRows + appHeaders + appClosed + issuerHeaders],
         ['app close', requestRows + appHeaders + appFinished + issuerHeaders],
+        ['issuer close inserted before previously observed headers',
+          observed.slice(0, -issuerHeaders.length) + eventLine('issuer-1', 'downstreamClosed') + issuerHeaders],
       ]) {
         writeFileSync(edgeLog, ledger)
         const result = spawnSync(process.execPath, command, { encoding: 'utf8' })
@@ -222,7 +228,7 @@ test('an unresolved issuer logout document reports its redirect parent and unmat
   observed.observe(issuer, 'issuer', browserStages.returnFromIssuer, logout.pathname, 'GET')
   observed.observeResponse(app, 'app-1')
   const rows = [...recordedRequests, edgeRow('issuer-2', {
-    route: 'logout', method: 'GET', downstreamClosed: true,
+    route: 'logout', method: 'GET', events: ['downstreamClosed'],
   }), edgeRow('app-2')]
   await observed.waitForResponses(20)
   observed.observeRequestEnd(issuer, false)
@@ -232,9 +238,9 @@ test('an unresolved issuer logout document reports its redirect parent and unmat
       + ' route-class=logout, method=GET, resource-type=document, redirect-parent-ordinal=1,'
       + ' before close: response=pending request=pending, after close: response=pending request=failed)'
       + '\nUnmatched recorded edge rows: app=1 issuer=2.'
-      + '\nedge issuer-1: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no'
-      + '\nedge issuer-2: route-class=logout method=GET upstream-headers=no downstream-finished=no downstream-closed=yes'
-      + '\nedge app-2: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no',
+      + '\nedge issuer-1: route-class=other method=other event-order=none'
+      + '\nedge issuer-2: route-class=logout method=GET event-order=downstreamClosed'
+      + '\nedge app-2: route-class=other method=other event-order=none',
   })
 })
 
@@ -254,6 +260,61 @@ test('an unresolved request leaves a row with duplicated markers unmatched', asy
       return true
     })
   }
+})
+
+test('unmatched issuer metadata diagnostics distinguish close before and after upstream headers', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-unmatched-order-'))
+  try {
+    const path = join(scratch, 'record.jsonl')
+    const observed = new BrowserAuthorizationEvidence(2)
+    observed.observe({}, 'issuer', browserStages.returnFromIssuer, '/flow/meta', 'GET')
+    for (const events of [
+      ['downstreamClosed', 'upstreamHeaders'],
+      ['upstreamHeaders', 'downstreamClosed'],
+    ]) {
+      writeFileSync(path, ledgerLine('issuer-1', { route: 'flow-meta', method: 'GET' })
+        + events.map(event => JSON.stringify({ id: 'issuer-1', event }) + '\n').join(''))
+      const rows = await readBrowserAuthorizationRecords(path, 2)
+      assert.throws(() => observed.receipt(rows), error => {
+        assert.ok(error.message.includes('event-order=' + events.join(',')))
+        return true
+      })
+    }
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('issuer metadata diagnostics snapshot only the signing-out frame at each checkpoint', () => {
+  const observed = new BrowserAuthorizationEvidence(4)
+  const frame = {}
+  const secondFrame = {}
+  const request = { frame: () => frame, resourceType: () => 'fetch' }
+  const otherFrame = { frame: () => secondFrame, resourceType: () => 'fetch' }
+  const earlierRequest = { frame: () => frame, resourceType: () => 'fetch' }
+  const lateRequest = { frame: () => frame, resourceType: () => 'fetch' }
+  observed.observe(earlierRequest, 'issuer', browserStages.firstSignIn, '/flow/meta', 'GET')
+  observed.observe(request, 'issuer', browserStages.returnFromIssuer, '/flow/meta', 'GET')
+  observed.observe(otherFrame, 'issuer', browserStages.returnFromIssuer, '/flow/meta', 'GET')
+  observed.observeLogoutCheckpoint(frame, 'issuer logout callback request')
+  observed.observeLogoutCheckpoint(frame, 'signed-out document request')
+  observed.observe(lateRequest, 'issuer', browserStages.returnFromIssuer, '/flow/meta', 'GET')
+  observed.observeRequestEnd(request, false)
+  observed.observeLogoutCheckpoint(frame, 'signed-out document commit')
+
+  assert.throws(() => observed.receipt(recordedRequests), error => {
+    const lines = error.message.split('\n')
+    assert.match(lines[1], /^request #2:/u)
+    assert.ok(lines[1].includes('at issuer logout callback request: response=pending request=pending,'
+      + ' at signed-out document request: response=pending request=pending,'
+      + ' at signed-out document commit: response=pending request=failed'))
+    assert.doesNotMatch(lines[0], /at .* request:|at .* commit:/u)
+    assert.doesNotMatch(lines[2], /at .* request:|at .* commit:/u)
+    assert.ok(lines[3].includes('at issuer logout callback request: not yet observed,'
+      + ' at signed-out document request: not yet observed,'
+      + ' at signed-out document commit: response=pending request=pending'))
+    return true
+  })
 })
 
 test('a valid response marker delivered during Chromium shutdown completes the evidence', { timeout: 1_000 }, async () => {
@@ -312,8 +373,8 @@ test('unresolved markers report only fixed request state', async () => {
         + ' before close: response=pending request=pending,'
         + ' after close: response=unmarked request=finished)',
       'Unmatched recorded edge rows: app=1 issuer=1.',
-      'edge app-1: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no',
-      'edge issuer-1: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no',
+      'edge app-1: route-class=other method=other event-order=none',
+      'edge issuer-1: route-class=other method=other event-order=none',
     ].join('\n'),
   })
   const invalidRows = [...recordedRequests, { id: 'synthetic-row-canary', headerNames: [] }]
@@ -380,7 +441,7 @@ test('unresolved marker diagnostics cap the ordinals and count the remaining req
     ).concat(
       '2 more unresolved browser requests', 'Unmatched recorded edge rows: app=1 issuer=5.',
       ...rows.slice(0, 4).map(({ id }) =>
-        `edge ${id}: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no`),
+        `edge ${id}: route-class=other method=other event-order=none`),
       '2 more unmatched recorded edge rows.',
     ).join('\n'),
   })
@@ -438,9 +499,9 @@ test('the edge ledger retains interleaved request lifecycle events and refuses i
     app.note('downstreamClosed')
     issuer.note('upstreamHeaders')
     assert.deepEqual(await readBrowserAuthorizationRecords(path, 2), [
-      edgeRow('app-1', { route: 'signed-out', method: 'GET', upstreamHeaders: true,
-        downstreamFinished: true, downstreamClosed: true }),
-      edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', upstreamHeaders: true, downstreamClosed: true }),
+      edgeRow('app-1', { route: 'signed-out', method: 'GET',
+        events: ['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'] }),
+      edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', events: ['downstreamClosed', 'upstreamHeaders'] }),
     ])
     const event = (id, name, extra = {}) => JSON.stringify({ id, event: name, ...extra }) + '\n'
     for (const data of [
@@ -575,8 +636,8 @@ test('HTTPS ingress records upstream headers and downstream finish and close for
       }
       assert.equal(id, 'issuer-1')
       assert.deepEqual(await readBrowserAuthorizationRecords(path, 1), [
-        edgeRow(id, { route: 'flow-meta', method: 'GET', upstreamHeaders: true,
-          downstreamFinished: true, downstreamClosed: true }),
+        edgeRow(id, { route: 'flow-meta', method: 'GET',
+          events: ['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'] }),
       ])
     } finally {
       upstream.closeAllConnections()
@@ -613,7 +674,7 @@ test('issuer flow metadata exposes its edge marker while the upstream body is pe
         const deadline = new Promise(resolve => { timer = setTimeout(resolve, 1_000) })
         beforeBody = await Promise.race([headers, deadline]).finally(() => clearTimeout(timer))
         assert.deepEqual(await readBrowserAuthorizationRecords(path, 1), [
-          edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', upstreamHeaders: true }),
+          edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', events: ['upstreamHeaders'] }),
         ])
         releaseBody.resolve()
         const response = await headers
@@ -627,8 +688,8 @@ test('issuer flow metadata exposes its edge marker while the upstream body is pe
         await edge.close()
       }
       assert.deepEqual(await readBrowserAuthorizationRecords(path, 1), [
-        edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', upstreamHeaders: true,
-          downstreamFinished: true, downstreamClosed: true }),
+        edgeRow('issuer-1', { route: 'flow-meta', method: 'GET',
+          events: ['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'] }),
       ])
       assert.ok(beforeBody, 'Issuer marker did not arrive before the body was released.')
     } finally {

@@ -30,6 +30,12 @@ const issuerTextPath = /^\/i18n\/languages(?:\/[^/]+\/translations(?:\/ns\/[^/]+
 const methods = new Set(['GET', 'POST', 'HEAD', 'OPTIONS', 'other'])
 const routes = new Set(['other', 'issuer-text', ...appRoutes.values(), ...issuerRoutes.values()])
 const edgeEvents = new Set(['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'])
+export const logoutCheckpoints = Object.freeze({
+  callbackRequest: 'issuer logout callback request',
+  signedOutRequest: 'signed-out document request',
+  signedOutCommit: 'signed-out document commit',
+})
+const knownLogoutCheckpoints = Object.values(logoutCheckpoints)
 
 export function classifyBrowserRequest(scope, target, method) {
   const pathname = target?.split('?', 1)[0]
@@ -42,6 +48,17 @@ export function classifyBrowserRequest(scope, target, method) {
 
 export function isBrowserEdgeEvent(event) {
   return edgeEvents.has(event)
+}
+
+function validEdgeEvents(events) {
+  if (!Array.isArray(events) || events.length > edgeEvents.size) return false
+  const seen = new Set()
+  for (const event of events) {
+    if (!isBrowserEdgeEvent(event) || seen.has(event)
+      || (event === 'downstreamFinished' && !seen.has('upstreamHeaders'))) return false
+    seen.add(event)
+  }
+  return true
 }
 
 export const browserStages = Object.freeze({
@@ -78,6 +95,12 @@ function formatRequestState(marker, outcome) {
   return `response=${marker} request=${outcome}`
 }
 
+function isLogoutMetadata(request, entry) {
+  return entry.scope === 'issuer' && entry.route === 'flow-meta' && entry.method === 'GET'
+    && (entry.stage === browserStages.signOut || entry.stage === browserStages.returnFromIssuer)
+    && ['fetch', 'xhr'].includes(request.resourceType?.()) && !request.serviceWorker?.()
+}
+
 export class BrowserAuthorizationError extends Error {}
 
 export async function readBrowserAuthorizationRecords(path, maxRows) {
@@ -94,12 +117,12 @@ export async function readBrowserAuthorizationRecords(path, maxRows) {
       const row = recorded.get(id)
       if (event === undefined) {
         if (row || recorded.size >= maxRows || !validRequestFields(request)) throw new Error()
-        recorded.set(id, { id, ...request, upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false })
+        recorded.set(id, { id, ...request, events: [] })
         continue
       }
-      if (!row || line.length >= maxEventLine || Object.keys(request).length !== 0 || !isBrowserEdgeEvent(event)
-        || row[event] || (event === 'downstreamFinished' && !row.upstreamHeaders)) throw new Error()
-      row[event] = true
+      if (!row || line.length >= maxEventLine || Object.keys(request).length !== 0) throw new Error()
+      row.events.push(event)
+      if (!validEdgeEvents(row.events)) throw new Error()
     }
     return [...recorded.values()]
   } catch {
@@ -122,11 +145,9 @@ function checkedRecordedRequests(recordedRequests) {
   const counts = { app: 0, issuer: 0 }
   const present = []
   for (const row of recordedRequests) {
-    const { id, upstreamHeaders, downstreamFinished, downstreamClosed, ...request } = row ?? {}
+    const { id, events, ...request } = row ?? {}
     if (typeof id !== 'string' || !requestId.test(id) || recorded.has(id)
-      || !validRequestFields(request) || typeof upstreamHeaders !== 'boolean'
-      || typeof downstreamFinished !== 'boolean' || typeof downstreamClosed !== 'boolean'
-      || (downstreamFinished && !upstreamHeaders)) {
+      || !validRequestFields(request) || !validEdgeEvents(events)) {
       throw new BrowserAuthorizationError('Browser edge record is invalid or duplicated.')
     }
     const scope = id.slice(0, id.indexOf('-'))
@@ -163,12 +184,10 @@ function unmatchedRecordedRows(recordedRequests, observations) {
   const counts = { app: 0, issuer: 0 }
   for (const id of recorded.keys()) counts[id.slice(0, id.indexOf('-'))] += 1
   const lines = [`Unmatched recorded edge rows: app=${counts.app} issuer=${counts.issuer}.`]
-  const yesNo = value => value ? 'yes' : 'no'
   for (const row of recorded.values()) {
     if (lines.length > maxReportedRequests) break
     lines.push(`edge ${row.id}: route-class=${row.route} method=${row.method}`
-      + ` upstream-headers=${yesNo(row.upstreamHeaders)} downstream-finished=${yesNo(row.downstreamFinished)}`
-      + ` downstream-closed=${yesNo(row.downstreamClosed)}`)
+      + ` event-order=${row.events.join(',') || 'none'}`)
   }
   const remaining = recorded.size - (lines.length - 1)
   if (remaining > 0) lines.push(`${remaining} more unmatched recorded edge rows.`)
@@ -198,6 +217,7 @@ export function assertBrowserAuthorizationEvidence(evidence) {
 
 export class BrowserAuthorizationEvidence {
   #requests = new Map()
+  #logoutCheckpoints = new Map()
   #limit
   #invalid = false
 
@@ -233,6 +253,29 @@ export class BrowserAuthorizationEvidence {
   observeRequestEnd(request, finished) {
     const entry = this.#requests.get(request)
     if (entry) entry.outcome = finished ? 'finished' : 'failed'
+  }
+
+  observeLogoutCheckpoint(frame, checkpoint) {
+    if (!knownLogoutCheckpoints.includes(checkpoint)) {
+      throw new BrowserAuthorizationError('Browser logout checkpoint is invalid.')
+    }
+    if (this.#logoutCheckpoints.has(checkpoint)) return
+    const observed = new Map()
+    for (const [request, entry] of this.#requests) {
+      if (isLogoutMetadata(request, entry) && request.frame() === frame) {
+        observed.set(request, formatRequestState(responseMarkerState(entry), entry.outcome))
+      }
+    }
+    this.#logoutCheckpoints.set(checkpoint, { frame, observed })
+  }
+
+  #describeLogoutCheckpoints(request, entry) {
+    if (!this.#logoutCheckpoints.size || !isLogoutMetadata(request, entry)) return ''
+    const details = []
+    for (const [name, { frame, observed }] of this.#logoutCheckpoints) {
+      if (request.frame() === frame) details.push(` at ${name}: ${observed.get(request) ?? 'not yet observed'},`)
+    }
+    return details.join('')
   }
 
   async waitForResponses(timeoutMs = 10_000) {
@@ -277,6 +320,7 @@ export class BrowserAuthorizationEvidence {
         missing.push(`request #${entry.ordinal}: no matching edge response marker before Chromium closed`
           + ` (scope=${entry.scope}, stage="${entry.stage}", route-class=${entry.route}, method=${entry.method},`
           + ` resource-type=${resource}, redirect-parent-ordinal=${parentOrdinal},`
+          + this.#describeLogoutCheckpoints(request, entry)
           + ` before close: ${entry.beforeClose ?? 'not observed'},`
           + ` after close: ${formatRequestState(marker, entry.outcome)})`)
       }

@@ -5,7 +5,7 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -154,10 +154,35 @@ async function signOut(page) {
     form.append(button)
     document.body.append(form)
   })
-  await page.getByRole('button', { name: 'Sign out for acceptance test' }).click()
-  assert.equal((await response).status(), 303)
-  startStage(browserStages.returnFromIssuer)
-  await page.waitForURL(origin + '/session/signed-out')
+  const signedOutUrl = origin + '/session/signed-out'
+  const mainFrame = page.mainFrame()
+  // Capture what the Playwright observer had seen when the real logout progressed.
+  const onRequest = request => {
+    if (request.method() === 'POST' && request.url() === issuer + '/oauth2/logout/callback'
+      && request.frame() === mainFrame) {
+      authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.callbackRequest)
+    }
+    if (request.method() === 'GET' && request.url() === signedOutUrl
+      && request.isNavigationRequest() && request.frame() === mainFrame) {
+      authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.signedOutRequest)
+    }
+  }
+  const onFrameNavigated = frame => {
+    if (frame === mainFrame && frame.url() === signedOutUrl) {
+      authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.signedOutCommit)
+    }
+  }
+  page.on('request', onRequest)
+  page.on('framenavigated', onFrameNavigated)
+  try {
+    await page.getByRole('button', { name: 'Sign out for acceptance test' }).click()
+    assert.equal((await response).status(), 303)
+    startStage(browserStages.returnFromIssuer)
+    await page.waitForURL(signedOutUrl)
+  } finally {
+    page.off('request', onRequest)
+    page.off('framenavigated', onFrameNavigated)
+  }
 }
 
 let stage
