@@ -4,6 +4,7 @@
 //! and answers what the test scripts.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -206,6 +207,36 @@ impl http_body::Body for Trickle {
 /// A request body that never sends a byte.
 fn stalled() -> Body {
     Body::new(Trickle(None))
+}
+
+/// A body that sends what its sender gives it, then ends.
+struct Gated(Option<tokio::sync::oneshot::Receiver<Bytes>>);
+
+impl http_body::Body for Gated {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let Some(receiver) = self.0.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Pin::new(receiver).poll(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(bytes) => {
+                self.0 = None;
+                Poll::Ready(bytes.ok().map(|bytes| Ok(Frame::data(bytes))))
+            }
+        }
+    }
+}
+
+/// A request body that arrives when the test sends it.
+fn gated() -> (tokio::sync::oneshot::Sender<Bytes>, Body) {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    (sender, Body::new(Gated(Some(receiver))))
 }
 
 // ---------------------------------------------------------------------------
@@ -1017,6 +1048,79 @@ async fn a_send_waiting_on_the_per_session_cap_goes_when_a_slot_frees() {
     assert_sent(&first.await.expect("task"));
     assert_sent(&second.await.expect("task"));
     assert_eq!(harness.casework.arrived(), 2);
+}
+
+#[tokio::test]
+async fn a_session_ended_while_its_body_arrives_sends_nothing() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let (body, gate) = gated();
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
+    let pending = harness.spawn(harness.call(Some(&cookie), "POST", &decide).body(gate));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(harness.store.remove(&cookie).is_some());
+    body.send(Bytes::from_static(br#"{"note":"x"}"#))
+        .expect("the sender reads the body");
+    let reply = pending.await.expect("task");
+    assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+    assert_eq!(harness.casework.arrived(), 0);
+}
+
+#[tokio::test]
+async fn a_session_ended_while_waiting_for_its_slot_sends_nothing() {
+    let harness = Harness::with(Options {
+        edit: Box::new(|text| {
+            text.replace(
+                "      peerTransport: controlled-loopback\n",
+                "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
+            )
+        }),
+        session_wait: Duration::from_secs(3),
+        ..Options::default()
+    })
+    .await;
+    let cookie = harness.sign_in("staff");
+    harness.casework.hold();
+    let first = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
+    harness.casework.until_arrived(1).await;
+    let second = harness.spawn(harness.get(&cookie, "/v1/review-tasks/next"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(harness.store.remove(&cookie).is_some());
+    harness.casework.release();
+    assert_sent(&first.await.expect("task"));
+    let reply = second.await.expect("task");
+    assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+    assert_eq!(harness.casework.arrived(), 1);
+}
+
+#[tokio::test]
+async fn a_token_that_falls_due_while_the_body_arrives_is_renewed_before_the_send() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let casework = harness.bearer(&cookie, CASEWORK);
+    let source = harness.bearer(&cookie, PERSON);
+    harness.clock.advance(Duration::from_secs(230));
+    let (body, gate) = gated();
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
+    let pending = harness.spawn(harness.call(Some(&cookie), "POST", &decide).body(gate));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.issuer.refresh_calls(), 0, "not due when read first");
+    harness.clock.advance(Duration::from_secs(20));
+    body.send(Bytes::from_static(br#"{"note":"x"}"#))
+        .expect("the sender reads the body");
+    assert_sent(&pending.await.expect("task"));
+    assert_eq!(harness.issuer.refresh_calls(), 2);
+    let seen = harness.casework.seen().pop().expect("sent");
+    assert_ne!(seen.values("authorization"), [casework]);
+    assert_ne!(seen.values(SOURCE_AUTHORIZATION_HEADER), [source]);
+    assert_eq!(
+        seen.values("authorization"),
+        [harness.bearer(&cookie, CASEWORK)]
+    );
+    assert_eq!(
+        seen.values(SOURCE_AUTHORIZATION_HEADER),
+        [harness.bearer(&cookie, PERSON)]
+    );
 }
 
 // ---------------------------------------------------------------------------

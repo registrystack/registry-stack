@@ -19,7 +19,8 @@
 //!    due through the check's own renewal;
 //! 6. a slot for the session, waiting briefly, and a global slot, at once;
 //! 7. the body, read whole within its bound;
-//! 8. the request, built from scratch and sent to the one peer;
+//! 8. the session read again, as in step 5, and the request built from
+//!    scratch with the pair it holds now and sent to the one peer;
 //! 9. the answer, passed on only when it meets the answer rules.
 //!
 //! One deadline, from the moment the request arrives, bounds every step.
@@ -448,6 +449,10 @@ impl<G: Grants> Sender<G> {
         } else {
             None
         };
+        // The waits for a slot and for the body may outlast the session or
+        // its tokens: read the session again, renewing a token now due, and
+        // send the pair it holds at this moment.
+        let granted = self.session(call, headers, deadline).await?;
         let profile = call
             .pair
             .source_profile(&granted.kind)
