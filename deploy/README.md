@@ -24,10 +24,11 @@ The single-server preparation stores retained application volumes below `/var/li
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
 | Session and gateway | Same-release Session image from v0.52.0, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
+| Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Coordinator, Messaging, Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter ships native binaries in v0.52.0, with no image. Check the release manifest before selecting an additional service.
+Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter ships native binaries in v0.52.0, with no image. Check the release manifest before selecting an additional service.
 
 ## Install one Ubuntu server
 
@@ -196,7 +197,7 @@ Prepare their database, immutable configuration, Secrets and retained claims usi
 
 For App Kit, apply the state schema as its database owner and use the chart's documented host config paths. A runtime client gets only its own narrow role, audience and scope. Treat a generated App Kit UI model as an input to the image build and host configuration.
 
-PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
 ## Use a Restricted namespace
 

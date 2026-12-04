@@ -30,6 +30,22 @@
 {{- printf "%s-casework-%s" (include "registry-stack.fullname" .) .Values.casework.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{- define "registry-stack.coordinatorName" -}}
+{{- printf "%s-coordinator" (include "registry-stack.fullname" . | trunc 51 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.coordinatorOperationName" -}}
+{{- printf "%s-coordinator-%s" (include "registry-stack.fullname" .) .Values.coordinator.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "registry-stack.messagingName" -}}
+{{- printf "%s-messaging" (include "registry-stack.fullname" . | trunc 53 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.messagingOperationName" -}}
+{{- printf "%s-messaging-%s" (include "registry-stack.fullname" .) .Values.messaging.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
 {{- define "registry-stack.evidenceName" -}}
 {{- printf "%s-evidence" (include "registry-stack.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
