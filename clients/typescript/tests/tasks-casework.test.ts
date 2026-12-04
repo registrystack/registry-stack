@@ -164,7 +164,9 @@ test('claim sends the task revision as the precondition and a key derived from t
   const [claim] = seen
   assert.equal(claim!.headers.get('if-match'), `"${open.revision}"`)
   assert.match(keyOf(claim!) ?? '', /^rc1-[0-9a-f]{64}$/u)
+  // Casework's claim takes no body, so none is sent and no content type is named.
   assert.equal(claim!.body, '')
+  assert.equal(claim!.headers.get('content-type'), null)
 })
 
 test('delegate and assign name the person and an optional reason', async () => {
@@ -260,6 +262,9 @@ test('saves on one task run one at a time, each under the revision the last one 
   assert.deepEqual(writes(seen).map(r => [r.method, r.headers.get('if-match')]), [
     ['PUT', `"${held.revision}"`], ['PUT', `"${held.revision + 1}"`], ['DELETE', `"${held.revision + 2}"`],
   ])
+  // Deleting the draft takes no body.
+  const deleted = writes(seen).find(r => r.method === 'DELETE')!
+  assert.deepEqual([deleted.body, deleted.headers.get('content-type')], ['', null])
 })
 
 test('a page copy newer than the helper\'s own is used as given', async () => {

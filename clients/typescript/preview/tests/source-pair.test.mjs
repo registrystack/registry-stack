@@ -26,7 +26,7 @@ const routesOf = shapes => {
 
 test('the preview sends exactly the Casework shapes that take a source credential', async () => {
   const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
-  const key = ({ method, path, query }) => method + ' ' + path + ' ' + [...query].sort().join(',')
+  const key = ({ method, path, query, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',') + ' ' + jsonBody
   assert.equal(shapes.length, 25)
   assert.deepEqual(sourcePairShapes.map(key).sort(), shapes.map(key).sort())
 })
@@ -144,7 +144,7 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
 test('each shape is sent with both credentials and the page\'s own access profile', async t => {
   const { call, seen } = await pairedGateway(t)
   for (const shape of sourcePairShapes) {
-    const write = shape.method === 'POST' || shape.method === 'PUT'
+    const write = shape.jsonBody
     const answer = await call(shape.method, expand(shape.path) + '?accessProfile=permit-supervisor',
       { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent: 't', 'accept-language': 'en' } })
     const label = shape.method + ' ' + shape.path
@@ -217,9 +217,17 @@ test('a shape takes only its own query names within the size bounds', async t =>
   assert.equal(seen.pop().url, '/v1/review-tasks?limit=5&cursor=a%2Bb')
 })
 
-test('a shape\'s body is JSON for POST and PUT, absent for GET and DELETE, and bounded', async t => {
+test('a shape\'s body follows its jsonBody: JSON and bounded, or none at all', async t => {
   const { call, seen } = await pairedGateway(t)
   const draft = '/v1/review-tasks/' + task + '/draft'
+  const claim = '/v1/review-tasks/' + task + '/claim'
+  // A claim takes no body and names no content type, as the claim helper sends it.
+  assert.equal((await call('POST', claim)).status, 200)
+  assert.equal(seen.pop().body, '')
+  assert.equal((await call('DELETE', draft)).status, 200)
+  assert.equal(seen.pop().body, '')
+  assert.equal((await call('POST', claim, { body: '{}' })).status, 400)
+  assert.equal((await call('POST', '/v1/review-tasks/' + task + '/decisions')).status, 415)
   assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': 'text/plain' } })).status, 415)
   assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': 'application/json; charset=utf-8' } })).status, 200)
   seen.pop()
