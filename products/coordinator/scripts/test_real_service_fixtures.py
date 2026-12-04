@@ -2,7 +2,9 @@
 """Focused contract boundaries for the maintained native service journey."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import sys
 import tempfile
@@ -38,15 +40,33 @@ class NativeFixtureContracts(unittest.TestCase):
                 owner = root / "owner"
                 owner.mkdir()
                 (owner / "registry.yaml").write_text("{}\n")
-                journey = native.Journey.__new__(native.Journey)
-                journey.root = root / "journey"
-                journey.root.mkdir()
-                journey.use_dev_issuer = True
-                journey.urls = {"issuer": "https://original-issuer.example.invalid"}
-                journey.issuer_resource = native.BREG_RESOURCE
-                journey.casework_resource = native.CASEWORK_RESOURCE
+                binaries = root / "released"
+                binaries.mkdir()
+                cli_names = ("coordinatorctl", "messagingctl")
+                for tool in cli_names:
+                    (binaries / tool).write_text(f"released {tool}\n")
+                owned = root / "journey"
+                owned.mkdir()
+                with patch.object(native, "source_digest", return_value="synthetic"), \
+                        patch.dict(os.environ, {"RSTACK_COORDINATORCTL_BIN": "/synthetic/other-coordinatorctl",
+                                                "RSTACK_MESSAGINGCTL_BIN": "/synthetic/other-messagingctl"}), \
+                        patch.object(native.socket, "socket") as socket:
+                    socket.return_value.getsockname.return_value = ("127.0.0.1", 1)
+                    journey = native.Journey(owned, binaries, 2, required_binaries=cli_names,
+                                             require_reviewed_notice_starter=False, use_dev_issuer=True)
 
-                with patch.object(journey, "ctl", side_effect=lambda binary, *args, **kwargs: reports[binary]) as ctl:
+                def ctl_reply(binary, *args, **kwargs):
+                    if binary == "rstack":
+                        for tool in cli_names:
+                            wrapper = Path(journey.env[f"RSTACK_{tool.upper()}_BIN"])
+                            frozen = owned / "native-binaries" / tool
+                            self.assertEqual(wrapper, journey.bin / tool)
+                            self.assertEqual(shlex.split(wrapper.read_text().splitlines()[-1]),
+                                             ["exec", str(frozen), "$@"])
+                            self.assertEqual(frozen.read_bytes(), (binaries / tool).read_bytes())
+                    return reports[binary]
+
+                with patch.object(journey, "ctl", side_effect=ctl_reply) as ctl:
                     self.assertEqual(journey.start_dev_issuer(owner, project), issuer_report)
 
                 issuer_dir = journey.root / "dev-issuer"

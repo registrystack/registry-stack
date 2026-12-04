@@ -4,6 +4,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import shlex
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -22,6 +24,25 @@ def load_session():
 
 
 class ReviewedNoticeSessionStartupTests(unittest.TestCase):
+    def test_pinned_messaging_tool_can_exchange_issuer_files_inside_the_owned_mount(self):
+        session = load_session()
+        image = "ghcr.io/registrystack/messaging@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "owned"
+            journey = SimpleNamespace(root=root, bin=root / "bin", env={}, containers=[])
+            journey.bin.mkdir(parents=True)
+
+            session.messaging_image_tools(journey, image)
+
+            wrapper = journey.bin / "messagingctl"
+            command = shlex.split(wrapper.read_text().splitlines()[-1])
+            self.assertEqual(command[-4:], ["--entrypoint", "/usr/local/bin/messagingctl", image, "$@"])
+            mount = command[command.index("--mount") + 1]
+            self.assertEqual(mount, f"type=bind,source={root},target={root}")
+            scratch = Path(journey.env["TMPDIR"])
+            self.assertEqual(scratch.parent, root)
+            self.assertEqual(stat.S_IMODE(scratch.stat().st_mode), 0o700)
+
     def test_startup_passes_the_breg_owner_project_to_coordinator(self):
         session = load_session()
         fixture = unittest.mock.Mock()
