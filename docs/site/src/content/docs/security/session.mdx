@@ -158,7 +158,8 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    With a source pair, it is closed around the sender routes: their virtual host, route configuration, connection manager and router may set only listed members.
    Any other member is refused, even a harmless one.
    A refused virtual host member belongs on a separate virtual host, and a refused manager member, local reply mapper or `body_format` on a separate listener.
-   There, it also refuses a host filter that runs code (Lua, Wasm, Go or a dynamic module).
+   Anywhere in the file, it refuses a Lua, Wasm, Go or dynamic-module extension, in any category, wrapped or not.
+   Host code belongs in a separate Envoy process.
    It refuses a host local reply mapper and a local reply `body_format` there too.
    The gateway seals the sender's answers and its six generated sender mappers with `nosniff` and the sender's content security policy.
    The generated routes and mappers do not seal other answers on a sender route, none of which carries data from Casework.

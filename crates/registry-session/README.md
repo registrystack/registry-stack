@@ -660,10 +660,18 @@ it does not try to model the rest of Envoy.
   refused connection manager or router member to a separate connection
   manager on its own listener, or ask for it to be added to the list. The local reply
   configuration holds only the generated mappers, with no host mapper and no
-  `body_format`. Those also belong in a separate connection manager. No host filter in that manager, nor its per-route
-  configuration at any level, may run code (Lua, Wasm, Go or a dynamic
-  module, wrapped or not). The service's own filters are not host filters,
-  and `ext_authz` or `ext_proc` host filters stay under the cluster checks.
+  `body_format`. Those also belong in a separate connection manager.
+- **No host code.** With a `sourcePair`, no typed configuration anywhere in
+  the gateway file may be a Lua, Wasm, Go or dynamic-module extension, in any
+  category (HTTP, network or listener filters, access logs including
+  `access_log` and `upstream_log`, bootstrap extensions, stat sinks, cluster
+  specifiers), wrapped or not. Envoy shares its clusters across the file, so
+  such code could call the check or sender cluster or read a credential where
+  this check cannot see. The generated filters as generated are exempt, and so
+  is a per-route entry that only switches its filter off (`disabled: true`).
+  `ext_authz` and `ext_proc` host filters stay under the cluster checks, and a
+  CEL access-log filter only decides whether a line is written. Put host code
+  in a separate Envoy process.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or

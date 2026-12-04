@@ -102,12 +102,16 @@
   generator's own, literal security response headers, and a few protocol,
   forwarded-for, logging and timeout settings. Any other member is refused.
   The local reply configuration may hold only the generated mappers (no
-  host mapper, no `body_format`), and no host filter there, nor its
-  per-route configuration, may run code (Lua, Wasm, Go or a dynamic module).
+  host mapper, no `body_format`). Anywhere in the file, no typed
+  configuration may be a Lua, Wasm, Go or dynamic-module extension, in any
+  category (HTTP, network and listener filters, access logs, bootstrap
+  extensions, stat sinks, cluster specifiers), wrapped or not. The generated
+  filters and a per-route `disabled: true` are exempt.
   A host that set a refused member on that virtual host or route
   configuration must move it to a separate virtual host. A refused manager
   or router member, a host local reply mapper or a `body_format` must move to
-  a separate connection manager on its own listener.
+  a separate connection manager on its own listener. Host code must move to
+  a separate Envoy process.
 - BREAKING: every connection manager that routes to a Session cluster must
   set `normalize_path: false`, `merge_slashes: false` and
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`),
