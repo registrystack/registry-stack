@@ -261,7 +261,7 @@ native_image breg
 native_image registry-session
 docker build --quiet --tag "one-host-host-$suffix" --build-context host-client="$REFERENCE_HOST_CLIENT" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
-host_digest=$(docker run --rm --network none --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
 [[ "$host_digest" == "$BUSINESS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
 breg_digest=$(push breg "one-host-breg-$suffix")
