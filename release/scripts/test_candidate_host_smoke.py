@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +138,42 @@ class CandidateHostSmokeTest(TestCase):
             inputs.host_inputs({**manifest, "images": [
                 image for image in manifest["images"] if image["name"] != "casework"
             ]}, "source")
+
+    def test_staged_source_holds_every_repository_file_the_host_journeys_read(self):
+        # The candidate stages only SOURCE_PATHS, so a runner, journey or
+        # helper in the recipe that reads a repository file outside the recipe
+        # would fail there and not in CI's full checkout. The scan reads the
+        # recipe's executable sources (unit tests run from the full checkout)
+        # and expands "dir/"{a,b} into each named file.
+        reference = re.compile(
+            r'(?<![A-Za-z0-9_.-])((?:products|release|clients|crates|docs|tools)/[A-Za-z0-9_./-]*[A-Za-z0-9_-])'
+            r'(/"?\{([A-Za-z0-9_.,-]+)\})?'
+        )
+        found = set()
+        for path in RECIPE.rglob("*"):
+            if (not path.is_file() or path.suffix not in (".sh", ".mjs")
+                    or path.name.endswith(".test.mjs") or "node_modules" in path.parts):
+                continue
+            for match in reference.finditer(path.read_text()):
+                if match.group(3):
+                    found.update(f"{match.group(1)}/{name}" for name in match.group(3).split(","))
+                elif (ROOT / match.group(1)).exists():
+                    found.add(match.group(1))
+        for path in ("products/casework/contracts/source-pair-routes.json",
+                     "products/breg/acceptance/reviewed-evidence-journey",
+                     "clients/typescript/package-lock.json"):
+            self.assertIn(path, found)
+
+        def staged(path):
+            return any(path == root or path.startswith(root + "/") for root in inputs.SOURCE_PATHS)
+
+        for path in sorted(found):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).exists())
+                # A directory the runners read only named files from, such as
+                # the TypeScript client's package files, is staged in part.
+                self.assertTrue(staged(path) or (ROOT / path).is_dir() and any(
+                    root.startswith(path + "/") for root in inputs.SOURCE_PATHS))
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
         for name in ("breg", "registry-session", "casework", "coordinator"):
