@@ -613,6 +613,7 @@ pub(crate) fn exact_entity_event_deliveries(
                     record_type: entity.id.clone(),
                     trigger: event.trigger,
                 })
+            || delivery.principal != event.principal
             || delivery.destination_id.as_deref() != expected_destination_id
             || delivery.handler_kind() != expected_handler_kind
             || delivery.projection_fields != expected_projection

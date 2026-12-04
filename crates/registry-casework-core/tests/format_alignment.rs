@@ -200,7 +200,7 @@ fn two_of_each(order: [usize; 2]) -> String {
          contextProviders:\n{}\
          reviewPolicies:\n{}\
          taskTemplates:\n{}\
-         trustedProducers:\n  notice-service: {{profile: producer, issuer: \"https://issuer.example\", subject: notice-service, trustedInitiatorIssuer: \"https://people.example\", sourceNamespaces: [notice-source], reviewPolicies: [alpha, beta], retention: {{receiptRetentionDays: 7}}}}\n",
+         trustedProducers:\n  notice-service: {{profile: producer, issuer: \"https://issuer.example\", subject: notice-service, trustedInitiatorIssuer: \"https://people.example\", trustedInitiatorPrincipalClaim: principal, sourceNamespaces: [notice-source], reviewPolicies: [alpha, beta], retention: {{receiptRetentionDays: 7}}}}\n",
         ordered([provider("alpha"), provider("beta")]),
         ordered([policy("alpha"), policy("beta")]),
         ordered([template("alpha"), template("beta")]),

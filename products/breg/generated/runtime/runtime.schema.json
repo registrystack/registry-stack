@@ -1603,7 +1603,7 @@
       "description": "One issuer a token may come from: the members every caller issuer entry\nshares, and the verification rules this registry adds.",
       "properties": {
         "accessProfiles": {
-          "description": "The compiled access profiles this issuer entry may reach. Omitted, it\nreaches every profile in the package; written, it lists at least one\nprofile identifier.",
+          "description": "The compiled access profiles this issuer entry may reach. Omit the list\nto reach all HTTP-reachable profiles. An explicit list needs at least\none profile identifier. Record hook profiles are reserved for delivery.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },

@@ -142,10 +142,12 @@ struct AuthorityState {
     gates: [Gate; 2],
     gated: bool,
     first_succeeds: bool,
+    refuse_create: AtomicBool,
     cancel_already_terminal: AtomicBool,
     result_replies: [ResultReply; 2],
     requests: AtomicUsize,
     creates: Mutex<Vec<(String, ReviewCreateRequest)>>,
+    cancellations: Mutex<Vec<(Uuid, String, ReviewCancelRequest)>>,
     accepted: Mutex<Option<ReviewRequestAccepted>>,
     result_id: Uuid,
 }
@@ -174,15 +176,18 @@ impl Authority {
             gates: [Gate::default(), Gate::default()],
             gated,
             first_succeeds,
+            refuse_create: false.into(),
             cancel_already_terminal: false.into(),
             result_replies,
             requests: 0.into(),
             creates: Mutex::new(Vec::new()),
+            cancellations: Mutex::new(Vec::new()),
             accepted: Mutex::new(None),
             result_id: Uuid::new_v4(),
         });
         let app = Router::new()
             .route("/v1/review-requests", post(create_review))
+            .route("/v1/review-requests/{id}", get(lookup_progress))
             .route("/v1/review-requests/{id}/cancel", post(cancel_review))
             .route("/v1/review-requests/{id}/result", get(lookup_result))
             .route("/v1/review-results", get(empty_feed))
@@ -306,10 +311,28 @@ async fn create_review(
     if call == 0 && !state.first_succeeds {
         return response(StatusCode::SERVICE_UNAVAILABLE, json!({}));
     }
+    if state.refuse_create.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            [
+                ("content-type", "application/problem+json"),
+                ("traceparent", TRACE),
+            ],
+            json!({
+                "type":"https://review-provider.example.test/problems/refused",
+                "title":"Review refused","status":403,"code":"producer.refused",
+                "detail":"The provider refused this review submission.",
+                "traceId":"0123456789abcdef0123456789abcdef"
+            })
+            .to_string(),
+        )
+            .into_response();
+    }
     response(StatusCode::CREATED, json!(accepted))
 }
 async fn cancel_review(
     State(state): State<Arc<AuthorityState>>,
+    AxumPath(id): AxumPath<Uuid>,
     axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(request): Json<ReviewCancelRequest>,
@@ -318,6 +341,11 @@ async fn cancel_review(
     request.check().unwrap();
     let accepted = state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(request.subject, accepted.subject);
+    state.cancellations.lock().unwrap().push((
+        id,
+        headers["idempotency-key"].to_str().unwrap().into(),
+        request,
+    ));
     let call = state.requests.fetch_add(1, Ordering::SeqCst);
     if state.gated {
         if let Some(gate) = state.gates.get(call) {
@@ -378,6 +406,42 @@ async fn lookup_result(
         ),
     }
 }
+async fn lookup_progress(
+    State(state): State<Arc<AuthorityState>>,
+    AxumPath(id): AxumPath<Uuid>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    state.requests.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        format!("Bearer {OUTGOING_TOKEN}").as_str()
+    );
+    assert_eq!(
+        query.as_deref(),
+        Some("include=progress&accessProfile=producer")
+    );
+    let accepted = state.accepted.lock().unwrap().clone().unwrap();
+    assert_eq!(id, accepted.request_id);
+    let now = chrono::Utc::now();
+    response(
+        StatusCode::OK,
+        json!(registry_review_client::ReviewRequestView {
+            request_id: id,
+            subject: accepted.subject,
+            policy: accepted.policy,
+            submission_digest: accepted.submission_digest,
+            requester_reference: "progress-test".into(),
+            lifecycle: registry_review_client::ReviewRequestLifecycle::Reviewing,
+            active_stage: Some("internal-stage".into()),
+            progress_code: Some(
+                registry_review_client::ReviewProgressCode::parse("institution-check").unwrap(),
+            ),
+            created_at: now,
+            updated_at: now,
+        }),
+    )
+}
 async fn empty_feed() -> Response {
     response(StatusCode::OK, json!({"items":[]}))
 }
@@ -403,9 +467,12 @@ fn result(
     }
 }
 fn claims() -> VerifiedRequestClaims {
+    claims_for("author-canary")
+}
+fn claims_for(principal: &str) -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "sub",
-        "author-canary",
+        principal,
         BTreeSet::from(["proposal:manage".into()]),
         Some("registry-administration".into()),
         BTreeMap::from([(

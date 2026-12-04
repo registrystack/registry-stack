@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-28"
+last_reviewed: "2026-12-02"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -40,6 +40,7 @@ product can take back.
 | Host users who can write audit files | Nothing. | Rewriting or removing lines of a local audit file. Ship the stream to append-only storage (obligation 2). |
 | Package authors | Authoring the project under review. | A reviewed package that is wrong. Deployment-only values (environment, instance, database) are refused in a package, so the same bytes are promoted unchanged (`BREG-SEC-01`). |
 | BReg's in-process refresh worker | Running each configured refresh plan as that plan's service principal, inside the worker profile's root List boundary, its pinned row claims, and its `refreshExternalProjections` grant (`BREG-SEC-204`). | A plan that names a wider identity than intended. The worker presents no token from the issuer, so revoking that identity at the identity provider does not stop it. Removing the plan from the runtime file and restarting does. |
+| BReg's Record hook worker | Applying a canonical proposal answer only under the hook's authored project profile and its compiled Action grant (`BREG-SEC-291`). | A reviewed package grants the hook an Action with wider effects than intended. |
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, invariants;
     crates/registry-breg/tests/compiler_contract.rs,
@@ -124,6 +125,28 @@ entry carries the same pseudonymous principal and record references as its attem
 {/* Evidence: crates/registry-breg/src/external_refresh_config.rs, ExternalRefreshWorker,
     breg.external-refresh.worker-not-admitted;
     crates/registry-breg/src/postgres/external_runtime/managed.rs, external-refresh-plan-step. */}
+
+### Record hook proposal authority
+
+When a Record hook's receiver returns a canonical proposal answer, BReg uses the Action grant on
+the project access profile named by the hook's authored `principal`. The required `principalClaim`
+remains profile metadata. The hook worker carries no caller claims.
+
+The compiler requires the profile to exist and the hook to declare a handler. The compiler exempts
+the bound profile from the open-write principal-boundary check. Every HTTP-reachable open profile
+still requires a principal boundary for writes. Authentication excludes the reserved profile when
+an issuer omits `accessProfiles` and refuses any issuer that lists it explicitly.
+
+The loaded delivery inventory must retain the exact authored principal. Before applying an answer,
+the worker checks the compiled Action grant and refuses any caller-dependent grant or target grant
+with claim or membership boundaries. A refusal leaves Records unchanged. A hook without
+`principal` can only deliver notifications.
+
+{/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-291;
+    crates/registry-breg/tests/compiler_webhook.rs;
+    crates/registry-breg/tests/http_auth.rs;
+    crates/registry-breg/tests/postgres_webhook_outbox.rs;
+    crates/registry-breg/tests/postgres_hook_changes.rs. */}
 
 ### Supply chain
 

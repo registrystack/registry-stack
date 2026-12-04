@@ -7,6 +7,18 @@
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
   the URL to keep the configured plaintext transport.
 
+- BREAKING: a trusted producer that names human initiators now sets
+  `trustedInitiatorPrincipalClaim` beside `trustedInitiatorIssuer`. The claim
+  must match every human Casework access profile. Review requests carry that
+  claim name in `initiator.principalClaim`; Casework refuses a missing or
+  different binding before it creates initiator-excluding work. Package
+  activation also refuses to change the human principal claim while an
+  initiator-bearing review is retained. A retained review admitted before the
+  claim pin was recorded blocks activation until Casework's configured
+  retention removes it. For a pre-1.0 deployment with such retained reviews,
+  keep the prior package until retention completes, or start 1.0 with a fresh
+  Casework database.
+
 - BREAKING: Generated Casework clients use lower-camel-case `path` keys.
   Replace `policy_id`, `request_id`, `ask_id`, `task_id`, `grant_id`, `event_id`,
   `team_id`, and `absence_id` with `policyId`, `requestId`, `askId`, `taskId`,

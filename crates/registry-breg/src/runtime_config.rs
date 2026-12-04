@@ -2826,8 +2826,9 @@ impl AuthenticationConfig {
     }
 
     /// Check `accessProfiles` on every issuer entry against the compiled
-    /// registry: unknown profile references and principal-reading or
-    /// client-restricted profiles reachable from two or more issuer entries.
+    /// registry: unknown references, internal hook profiles exposed to HTTP,
+    /// and principal-reading or client-restricted profiles reachable from two
+    /// or more issuer entries.
     fn access_profile_diagnostics(
         &self,
         registry: &CompiledRegistry,
@@ -2835,6 +2836,7 @@ impl AuthenticationConfig {
         check: Option<&registry_platform_config::RuntimeFileCheck<RawRuntimeConfig>>,
     ) -> Vec<Diagnostic> {
         let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let hook_profiles = crate::auth::proposing_hook_profiles(registry);
         let mut diagnostics = Vec::new();
         for entry in self.oidc.issuers() {
             if let Some(listed) = entry.access_profiles() {
@@ -2843,7 +2845,24 @@ impl AuthenticationConfig {
                         let pointer = format!("{}/accessProfiles/{index}", entry.pointer());
                         let code = "breg.runtime.unknown-access-profile";
                         let message = "This issuer entry names an access profile that the compiled registry does not declare.";
-                        let action = "List only access profiles declared in the registry project, or omit accessProfiles to reach every profile.";
+                        let action = "List only declared profiles available to HTTP, or omit accessProfiles to use the default HTTP profiles, which exclude profiles reserved for proposing Record hooks.";
+                        let diag = if let Some(check) = check {
+                            check.error_at(RUNTIME_CONFIG_KIND, code, &pointer, message, action)
+                        } else {
+                            let mut diag = Diagnostic::error(code, &pointer, message, action);
+                            diag.source = runtime_path.map(|path| Source {
+                                file: path.display().to_string(),
+                                line: None,
+                                column: None,
+                            });
+                            diag
+                        };
+                        diagnostics.push(diag);
+                    } else if hook_profiles.contains(profile_id) {
+                        let pointer = format!("{}/accessProfiles/{index}", entry.pointer());
+                        let code = "breg.runtime.hook-profile-http-reachable";
+                        let message = "This issuer entry explicitly reaches an internal access profile selected by a proposing Record hook.";
+                        let action = "Remove this profile from the issuer entry. Omit accessProfiles to let BReg exclude proposing-hook profiles from HTTP automatically.";
                         let diag = if let Some(check) = check {
                             check.error_at(RUNTIME_CONFIG_KIND, code, &pointer, message, action)
                         } else {
@@ -2863,6 +2882,9 @@ impl AuthenticationConfig {
         if self.oidc.issuers().count() > 1 {
             let mut reported_pairs = BTreeSet::<(String, String)>::new();
             for (profile_id, facts) in &profile_facts {
+                if hook_profiles.contains(profile_id) {
+                    continue;
+                }
                 if !facts.reads_principal && !facts.has_requester_clients {
                     continue;
                 }
@@ -2928,8 +2950,12 @@ impl AuthenticationConfig {
         registry: &CompiledRegistry,
     ) -> Vec<FoundExplicitSetting> {
         let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let hook_profiles = crate::auth::proposing_hook_profiles(registry);
         let mut settings = Vec::new();
         for (profile_id, facts) in &profile_facts {
+            if hook_profiles.contains(profile_id) {
+                continue;
+            }
             if facts.has_subject_row_rule {
                 continue;
             }
@@ -3236,8 +3262,8 @@ impl OidcVerifierConfig {
         })
     }
 
-    /// The compiled access profiles this issuer entry may reach, or `None` when
-    /// it reaches every profile in the package.
+    /// The explicit access profile list, or `None` to use the package's default
+    /// HTTP reach, which excludes profiles reserved for proposing Record hooks.
     #[must_use]
     pub fn access_profiles(&self) -> Option<&[String]> {
         self.access_profiles.as_deref()
@@ -4435,9 +4461,9 @@ struct RawOidcVerifierConfig {
     /// Optional JWKS fetch and cache tuning. Defaults to bounded cache behavior.
     #[serde(default)]
     jwks_cache: RawJwksCacheConfig,
-    /// The compiled access profiles this issuer entry may reach. Omitted, it
-    /// reaches every profile in the package; written, it lists at least one
-    /// profile identifier.
+    /// The compiled access profiles this issuer entry may reach. Omit the list
+    /// to reach all HTTP-reachable profiles. An explicit list needs at least
+    /// one profile identifier. Record hook profiles are reserved for delivery.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4471,8 +4497,7 @@ fn non_empty_revoked_key_ids<'de, D: serde::Deserializer<'de>>(
     Ok(kids)
 }
 
-/// An empty list is not how the file says "reach every profile" (CFG-EMPTY-2):
-/// omitting `accessProfiles` says it.
+/// Omit `accessProfiles` for the default HTTP reach (CFG-EMPTY-2).
 fn optional_non_empty_access_profiles<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<Vec<LocalId>>, D::Error> {
@@ -4480,7 +4505,7 @@ fn optional_non_empty_access_profiles<'de, D: serde::Deserializer<'de>>(
     if profiles.as_ref().is_some_and(Vec::is_empty) {
         return Err(registry_platform_yaml::Invalid::expected(
             "at least one access profile",
-            "List at least one access profile this issuer entry reaches, or omit accessProfiles to reach every profile.",
+            "List at least one access profile this issuer entry reaches, or omit accessProfiles to use the default HTTP profiles, which exclude profiles reserved for proposing Record hooks.",
         )
         .into_error());
     }

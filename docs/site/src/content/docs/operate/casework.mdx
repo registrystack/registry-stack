@@ -166,6 +166,16 @@ source headers on release. A Casework approval never applies a BReg Proposal.
     products/casework/generated/registry-casework.openapi.json, releaseReviewTask;
     crates/registry-casework/src/runtime.rs, build_context_providers(). */}
 
+`caseworkctl provider add` uses the selected BReg human review profile's `principalClaim` when available.
+Its fallback requires a single principal claim across the BReg access profiles.
+The generated Casework human profiles and the producer's `trustedInitiatorPrincipalClaim` use that claim.
+For `casework.provider-add.human-principal-claim-ambiguous`, set `principalClaim` on the human BReg profile that grants `get-review-context`.
+You can also configure a single principal claim across the BReg access profiles.
+Then rerun [`caseworkctl provider add`](../../configure/casework/#generate-the-policy-from-a-breg-action).
+
+{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, human-principal-claim-ambiguous,
+    trustedInitiatorPrincipalClaim, ambiguous_human_claim_refuses_before_writing_a_project. */}
+
 ### Check the runtime file offline
 
 Check the authored project against the runtime file before anything touches a database:
@@ -297,14 +307,26 @@ says the runtime credential can activate packages.
 
 ## Refuse a package that strands pinned work
 
-An accepted review keeps the policy closure it was admitted under. A candidate that removes a
-policy, producer, profile, team, queue, provider, or context contract an open review still needs is
-refused with `casework.activation.stranded-work`, and so is a change to pinned policy content under
-the same policy version. There is no override. Let the affected reviews finish, have their producer
-cancel them, or prepare a successor that keeps what they need.
+An accepted review keeps the policy closure it was admitted under.
+`caseworkctl plan` and `caseworkctl apply` report `casework.activation.stranded-work` when a candidate strands pinned reviews.
+Active reviews can still need their queues, reviewer profiles, bound producer, and current-source provider and contract.
+Casework checks the pinned principal claim of a retained initiator even after the review settles.
+Casework refuses activation if that claim changes or cannot be established.
+If the candidate can preserve the required dependencies and claim, revise it and run `caseworkctl plan` again.
+
+Keep the previous compatible Casework release and package running on the existing database.
+Let the affected active reviews finish there or have each review's bound producer cancel it.
+For settled reviews, [keep the erasure worker running](../casework-retention/#keep-erasure-running) so it can remove the retained requests at accountability expiry.
+Rerun `caseworkctl plan` and confirm the refusal has cleared before applying the candidate.
+
+If you need to start the candidate sooner, [provision a separate fresh database](#provision-postgresql) and apply the candidate there.
+Earlier reviews stay with the compatible deployment for completion and retention.
 
 {/* Evidence: crates/registry-casework/src/pinned_work.rs, compare_pinned_work() and stranded_work_refusal();
-    crates/registry-casework/src/activation.rs, stranded-work. */}
+    crates/registry-casework/src/activation.rs, stranded-work;
+    crates/registry-casework/src/store.rs, pinned_work_inventory_in();
+    crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at();
+    crates/registry-casework/tests/review_postgres.rs, activation_preserves_the_claim_binding_of_retained_initiators. */}
 
 ## Plan, apply, and serve
 
@@ -486,8 +508,10 @@ Run the operator preflight as the runtime user:
 caseworkctl doctor --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
-Doctor checks the configuration, the package, the database activation, open reviews against the
-configured package, and that the audit path is writable. It accepts the package already active.
+Doctor checks the configuration, the package, and the database activation.
+It also checks that the audit path is writable.
+It checks the configured package against active reviews and retained initiator bindings.
+It accepts the package already active.
 It warns when the serving teams cannot supply the distinct reviewers a stage requires; add eligible
 members and rerun it to confirm the warning clears. It opens no listener and proves no issuer or
 provider access; use `/ready` and an authenticated task read for those.
@@ -500,9 +524,10 @@ provider access; use `/ready` and an authenticated task read for those.
 A running process keeps the package it started with and does not recheck the activation ledger,
 so a predecessor left serving after apply goes on admitting work under the old package. Take it out
 of your proxy's routing, stop every process serving it, then plan, apply, and start the successor
-at once. The successor repeats the pinned-work check before it opens its listener. If it refuses
-with `casework.activation.stranded-work`, plan and apply the predecessor again, serve it until the
-named reviews finish or are cancelled, and retry the change.
+at once. The successor repeats the pinned-work check before it opens its listener.
+If startup reports stranded pinned reviews after apply, use the previous compatible release to plan and reapply its package.
+Then restart its runtime.
+Follow the [pinned-work recovery steps](#refuse-a-package-that-strands-pinned-work) before retrying the change.
 [Change an active package](../change-a-casework-package/) walks the plan and apply against a local
 session.
 

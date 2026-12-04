@@ -39,6 +39,7 @@ pub(crate) fn approval_project(pattern: &str) -> Result<Value> {
                 "issuer":"https://identity.example.test",
                 "subject":"review-producer.example.test",
                 "trustedInitiatorIssuer":"https://identity.example.test",
+                "trustedInitiatorPrincipalClaim":"sub",
                 "sourceNamespaces":["submitted"],
                 "reviewPolicies":[pattern],
                 "retention":{"receiptRetentionDays":30}

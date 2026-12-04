@@ -208,8 +208,8 @@ impl VerifiedRequestClaims {
         })
     }
 
-    /// Restrict the access profiles this caller may reach to those named on the
-    /// verifying issuer entry. `None` reaches every profile in the package.
+    /// Restrict profile reachability to those named on the verifying issuer
+    /// entry. `None` imposes no issuer-specific restriction.
     #[must_use]
     pub(crate) fn with_reachable_profiles(mut self, profiles: Option<BTreeSet<String>>) -> Self {
         self.reachable_profiles = profiles;
@@ -871,6 +871,7 @@ mod tests {
     fn authenticated_context_preserves_identity_values_larger_than_review_protocol_bounds() {
         let identity = registry_review_client::HumanIdentity {
             issuer: format!("https://identity.example/{}", "i".repeat(300)),
+            principal_claim: "sub".to_owned(),
             subject: "s".repeat(300),
         };
         let claims = VerifiedRequestClaims::authenticated(

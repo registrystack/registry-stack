@@ -9,11 +9,14 @@ allowedClients:
 - task-status
 claims:
   registry_actor_kind: string
+  registry_principal: string
 accessProfiles:
 - id: administrator
   scopes:
   - casework:admin
   actorKind: human
+  requiredClaims:
+  - registry_principal
 - id: requester
   scopes:
   - casework:request
@@ -21,10 +24,14 @@ accessProfiles:
   scopes:
   - casework:staff
   actorKind: human
+  requiredClaims:
+  - registry_principal
 - id: supervisor
   scopes:
   - casework:supervisor
   actorKind: human
+  requiredClaims:
+  - registry_principal
 - id: task-status
   scopes:
   - casework:grants:status

@@ -709,6 +709,7 @@ trustedProducers:
     subject: producer-b-sub
     initiatorProfile: initiator
     trustedInitiatorIssuer: {idp_issuer}
+    trustedInitiatorPrincipalClaim: sub
     sourceNamespaces: [standalone]
     reviewPolicies: [decision]
     retention:

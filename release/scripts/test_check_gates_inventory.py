@@ -2006,7 +2006,7 @@ class GateInventoryTest(unittest.TestCase):
     def test_release_manifest_validation_uses_only_the_maintained_manifest(
         self,
     ) -> None:
-        command = "uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current"
+        command = "uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current-ci"
         self.assertIn(command, self.workflow)
         self.assertNotIn(
             "for manifest in release/manifests/registry-stack-*.yaml",

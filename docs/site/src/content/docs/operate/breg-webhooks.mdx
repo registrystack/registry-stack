@@ -88,6 +88,7 @@ An event has at most one handler.
 If you need fanout, put an external event gateway behind one destination.
 Production compilation refuses an event without a handler (`breg.event.delivery-required`), because
 there is no supported outbox consumer API.
+A Record hook that declares `principal` also needs a handler during authoring.
 A Proposal lifecycle hook is declared on the Action under `execution.proposal.hooks`, selects native
 transitions, and uses its own value-free event schema; it is separate from Record field
 projections.
@@ -105,6 +106,7 @@ owns.
 
 {/* Evidence: crates/registry-breg/tests/compiler_webhook.rs
     outbox_only_event_is_authoring_only_and_production_requires_delivery,
+    proposal_hook_authority_requires_a_handler_in_authoring,
     additive_modules_add_nonconflicting_subscriptions_deterministically_and_refuse_conflicts;
     crates/registry-breg/src/compiler.rs breg.event.delivery-required. */}
 
@@ -204,6 +206,49 @@ input.
     webhook_projection_is_closed_and_classification_is_derived;
     crates/registry-breg/tests/postgres_ingestion_runs.rs
     event_inventory_faults_are_unavailable_for_direct_and_ingestion_writes. */}
+
+### Authorize a proposing hook
+
+A receiver can return a canonical proposal answer only when the Record hook declares `principal`.
+Set `principal` to an existing project access profile. Its Action grant limits what the proposal
+can apply.
+
+Declare `principalClaim` as required by the access profile format. For a hook that applies changes,
+use `requiredScopes: unrestricted` and omit `requiredPurposes`, `actorKind`, `requesterClients` and
+`taskGrant`. Give the profile an Action grant for `invoke`, name the permitted results and set each
+target's `rowBoundaries` to `unrestricted`. At application, the worker checks the compiled grant
+and refuses caller-dependent grants and targets with claim or membership boundaries.
+
+The handler can write any Record of a type declared by the Action, including a Record other than
+the one that triggered the hook. The Action's declared fields limit each write. For a URL handler,
+the operator configures the receiver and BReg signs each delivery with HMAC. BReg records the
+triggering event in the causation of the resulting write. The integration test creates a separate
+follow-up Record from a case event.
+
+BReg reserves the bound profile for the hook and exempts it from the principal-boundary requirement
+for open writes. When an issuer omits `accessProfiles`, BReg excludes the reserved profile from
+HTTP access. An issuer that lists the profile explicitly is refused with
+`breg.runtime.hook-profile-http-reachable`. Use a separate profile for HTTP writes, where the open
+write rule still applies.
+
+Omit `principal` for a notification-only webhook. It can still deliver and acknowledge events, but
+any proposal answer is dead-lettered rather than applied.
+
+{/* Evidence: crates/registry-breg/tests/compiler_webhook.rs,
+    proposing_hook_profile_binding_preserves_authored_caller_requirements,
+    proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding,
+    an_open_http_action_grant_still_requires_a_principal_boundary,
+    notification_only_hook_does_not_constrain_unrelated_caller_profiles;
+    crates/registry-breg/tests/http_auth.rs,
+    an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes,
+    an_issuer_entry_cannot_explicitly_reach_a_proposing_hook_profile;
+    crates/registry-breg/tests/postgres_hook_changes.rs,
+    real_postgres_the_same_proposal_applies_identically_across_handler_kinds,
+    real_postgres_hook_proposal_refuses_a_claim_bounded_action_target,
+    real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation,
+    real_postgres_a_hook_without_a_principal_compiles_and_delivers;
+    crates/registry-breg/tests/membership_authoring.rs,
+    a_hook_cannot_use_an_action_grant_with_membership. */}
 
 ## Bind each destination
 

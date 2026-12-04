@@ -381,6 +381,7 @@ fn project(version: &str) -> CaseworkProject {
             issuer: "https://issuer.test".to_owned(),
             subject: "registry-service".to_owned(),
             trusted_initiator_issuer: Some("https://issuer.test".to_owned()),
+            trusted_initiator_principal_claim: Some("sub".to_owned()),
             initiator_profile: None,
             reads_asks: false,
             source_namespaces: vec!["registry".to_owned()],
@@ -404,6 +405,34 @@ fn project(version: &str) -> CaseworkProject {
         inbox: InboxPolicy::default(),
         task_templates: Vec::new(),
     }
+}
+
+fn multi_producer_project(version: &str) -> CaseworkProject {
+    let mut project = project(version);
+    project
+        .access_profiles
+        .iter_mut()
+        .find(|profile| profile.id == "producer")
+        .expect("primary producer profile")
+        .principal_claim = "client_id".to_owned();
+    let mut other_producer_profile = profile("other-producer", CaseworkActsAs::Requester);
+    other_producer_profile.principal_claim = "client_id".to_owned();
+    project.access_profiles.push(other_producer_profile);
+
+    let mut other_policy = project.review_policies[0].clone();
+    other_policy.id = "other-review".to_owned();
+    project.review_policies.push(other_policy);
+
+    let mut other_producer = project.trusted_producers[0].clone();
+    other_producer.id = "other-registry".to_owned();
+    other_producer.profile = "other-producer".to_owned();
+    other_producer.subject = "other-registry-service".to_owned();
+    other_producer.source_namespaces = vec!["other-registry".to_owned()];
+    other_producer.review_policies = vec!["other-review".to_owned()];
+    other_producer.completion = None;
+    project.trusted_producers.push(other_producer);
+    project.check().expect("multi-producer project");
+    project
 }
 
 fn answer_project(completion: bool) -> CaseworkProject {
@@ -493,6 +522,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
         requester_reference: requester_reference.to_owned(),
         initiator: Some(HumanIdentity {
             issuer: "https://issuer.test".to_owned(),
+            principal_claim: "sub".to_owned(),
             subject: "initiator".to_owned(),
         }),
         context: ReviewContext::Submitted {
@@ -500,6 +530,68 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
         },
         result_constraints: None,
     }
+}
+
+fn pre_binding_policy_snapshot() -> ReviewPolicyClosure {
+    let project = project("1");
+    let mut snapshot = project
+        .compile_policy("registry-correction")
+        .expect("compile the current policy before modelling its old wire shape");
+    snapshot.dependencies.trusted_producers[0].trusted_initiator_principal_claim = None;
+
+    // Reproduce the policy's canonical behavioural digest after removing the
+    // field that did not exist when this retained closure was admitted. This
+    // bypasses current authoring validation only in the fixture; production
+    // reads still verify the stored closure normally.
+    let mut policy = project.review_policies[0].clone();
+    policy.label = None;
+    for stage in &mut policy.stages {
+        stage.label = None;
+    }
+    for outcome in &mut policy.outcomes {
+        outcome.label.clear();
+    }
+    for rule in &mut policy.routing {
+        rule.label = None;
+        rule.because.clear();
+    }
+    let mut dependencies = snapshot.dependencies.clone();
+    for queue in &mut dependencies.queues {
+        queue.label.clear();
+    }
+    for team in &mut dependencies.teams {
+        team.label.clear();
+    }
+    for template in &mut dependencies.task_templates {
+        template.label.clear();
+    }
+    for clock in &mut dependencies.clocks {
+        if let ClockPolicy::Stage { steps, .. } = clock {
+            for step in steps {
+                step.because.clear();
+            }
+        }
+    }
+    for profile in &mut dependencies.access_profiles {
+        profile.label = None;
+        profile.description = None;
+    }
+    if let Some(provider) = &mut dependencies.context_provider {
+        provider.description = None;
+    }
+    let value = json!({
+        "schema": "registry-casework-review-policy/v1",
+        "policy": policy,
+        "dependencies": dependencies,
+    });
+    snapshot.identity.digest = ContentDigest::for_bytes(
+        &registry_platform_canonical_json::canonicalize_json(&value)
+            .expect("canonicalize the old policy closure"),
+    );
+    snapshot
+        .verify()
+        .expect("the pre-binding stored closure has a valid canonical digest");
+    snapshot
 }
 
 fn bind_request(
@@ -2887,6 +2979,133 @@ async fn activation_preflight_counts_in_flight_reviews_a_package_would_strand() 
     assert!(
         stranded(edited_in_place).await.is_empty(),
         "accepted reviews keep their pinned stage rules when a policy changes"
+    );
+}
+
+#[tokio::test]
+async fn activation_preserves_the_claim_binding_of_retained_initiators() {
+    let fixture = fixture().await;
+    let cancelled = request(
+        "record-retained-initiator",
+        "producer-ref-retained-initiator",
+    );
+    let request_id = fixture
+        .service_v1
+        .create_review_request(
+            &fixture.producer,
+            cancelled.clone(),
+            "create-retained-initiator",
+        )
+        .await
+        .expect("create review with an initiator")
+        .accepted
+        .request_id;
+    fixture
+        .service_v1
+        .cancel_review_request(
+            &fixture.producer,
+            request_id,
+            ReviewCancelRequest {
+                subject: cancelled.subject,
+                reason: "no longer needed".to_owned(),
+            },
+            "cancel-retained-initiator",
+        )
+        .await
+        .expect("retain the cancelled review result");
+
+    let mut changed = project("2");
+    for profile in &mut changed.access_profiles {
+        if profile.id != "producer" {
+            profile.principal_claim = "registry_principal".to_owned();
+        }
+    }
+    changed.trusted_producers[0].trusted_initiator_principal_claim =
+        Some("registry_principal".to_owned());
+    changed.check().expect("candidate project");
+    assert_eq!(
+        registry_casework::stranded_pinned_work(&fixture.store, &changed, &[])
+            .await
+            .expect("preflight changed initiator claim"),
+        vec![registry_casework::StrandedWork {
+            policy: "registry-correction".into(),
+            version: "1".into(),
+            reviews: 1,
+            reason: "the retained initiator principal claim changed".into(),
+        }]
+    );
+
+    let legacy_snapshot = serde_json::to_value(pre_binding_policy_snapshot())
+        .expect("serialize a pre-binding retained policy");
+    fixture
+        .database
+        .execute(
+            "UPDATE casework_review_requests
+             SET policy_snapshot=$2
+             WHERE request_id=$1",
+            &[&request_id, &legacy_snapshot],
+        )
+        .await
+        .expect("model a retained request admitted before the claim binding was stored");
+    assert_eq!(
+        registry_casework::stranded_pinned_work(&fixture.store, &project("2"), &[])
+            .await
+            .expect("preflight legacy retained initiator"),
+        vec![registry_casework::StrandedWork {
+            policy: "registry-correction".into(),
+            version: "1".into(),
+            reviews: 1,
+            reason: "the retained initiator principal claim cannot be established".into(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn activation_uses_the_accepted_producers_pin_in_a_multi_producer_project() {
+    let fixture = fixture().await;
+    let retained_project = multi_producer_project("1");
+    let service = CaseworkService::new(
+        fixture.store.clone(),
+        retained_project,
+        Vec::<Arc<dyn registry_casework_core::ReviewContextProvider>>::new(),
+    )
+    .expect("multi-producer service");
+    let cancelled = bind_request(
+        &service,
+        request(
+            "record-retained-multi-producer",
+            "producer-ref-retained-multi-producer",
+        ),
+    );
+    let request_id = service
+        .create_review_request(
+            &fixture.producer,
+            cancelled.clone(),
+            "create-retained-multi-producer",
+        )
+        .await
+        .expect("create review under the primary producer")
+        .accepted
+        .request_id;
+    service
+        .cancel_review_request(
+            &fixture.producer,
+            request_id,
+            ReviewCancelRequest {
+                subject: cancelled.subject,
+                reason: "no longer needed".to_owned(),
+            },
+            "cancel-retained-multi-producer",
+        )
+        .await
+        .expect("retain the cancelled review result");
+
+    assert!(
+        registry_casework::stranded_pinned_work(&fixture.store, &multi_producer_project("2"), &[],)
+            .await
+            .expect("preflight the retained multi-producer review")
+            .is_empty(),
+        "an unrelated producer profile is not a human claim"
     );
 }
 
@@ -12257,12 +12476,25 @@ async fn an_initiator_is_refused_by_name_and_is_only_recorded_from_a_trusted_iss
         Err(ReviewRuntimeError::InitiatorRequired)
     ));
 
+    // The issuer alone cannot establish that the producer and Casework name
+    // the same person. Refuse a claim-name mismatch before storing the review.
+    let mut mismatched = request("record-wrong-initiator-claim", "producer-ref-wrong-claim");
+    mismatched.initiator.as_mut().unwrap().principal_claim = "registry_principal".into();
+    assert!(matches!(
+        fixture
+            .service_v1
+            .create_review_request(&fixture.producer, mismatched, "create-wrong-claim")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
+
     // A producer trusted with no initiator issuer submits only kinds that
     // exclude nobody. An initiator it names is not evidence of anyone, so it
     // is admitted without being recorded.
     let mut project = answer_project(false);
     project.review_policies[0].stages[0].exclude_initiator = false;
     project.trusted_producers[0].trusted_initiator_issuer = None;
+    project.trusted_producers[0].trusted_initiator_principal_claim = None;
     project.check().expect("untrusted initiator test project");
     let service = CaseworkService::new(
         fixture.store.clone(),

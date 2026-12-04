@@ -529,7 +529,10 @@ def external_pin_errors(external: Any, repo_root: Path, version: str) -> list[st
     return errors
 
 
-def validate(manifest_path: Path) -> int:
+def validate(
+    manifest_path: Path,
+    inherited_source_ref: str | None = None,
+) -> int:
     manifest = load_yaml(manifest_path)
     errors: list[str] = []
     stack = manifest.get("stack", {}) if isinstance(manifest, dict) else {}
@@ -580,6 +583,8 @@ def validate(manifest_path: Path) -> int:
     catalog_source_ref = source_ref if has_source_ref else None
     if catalog_source_ref is None:
         catalog_source_ref = local_tag_target(repo_root, source_tag)
+    if catalog_source_ref is None:
+        catalog_source_ref = inherited_source_ref
     errors.extend(
         identifier_catalog_errors(
             version,
@@ -620,7 +625,7 @@ def validate(manifest_path: Path) -> int:
     return 0
 
 
-def validate_current(manifest_dir: Path) -> int:
+def current_manifest_path(manifest_dir: Path) -> Path:
     candidates: list[tuple[tuple[int, int, int], Path]] = []
     for path in sorted(manifest_dir.glob("registry-stack-*.yaml")):
         try:
@@ -643,30 +648,133 @@ def validate_current(manifest_dir: Path) -> int:
             YamlDependencyError,
             ReleasePlanError,
         ) as exc:
-            print(
-                f"error: cannot select current release manifest from {path}: {exc}",
-                file=sys.stderr,
-            )
-            return 1
+            raise ReleasePlanError(
+                f"cannot select current release manifest from {path}: {exc}"
+            ) from exc
 
     if not candidates:
-        print(
-            f"error: no Registry Stack release manifests found in {manifest_dir}",
-            file=sys.stderr,
+        raise ReleasePlanError(
+            f"no Registry Stack release manifests found in {manifest_dir}"
         )
-        return 1
 
     current_version = max(version for version, _path in candidates)
     current_paths = [path for version, path in candidates if version == current_version]
     if len(current_paths) != 1:
         rendered = ", ".join(str(path) for path in current_paths)
-        print(
-            f"error: version {'.'.join(str(part) for part in current_version)} "
-            f"has multiple release manifests: {rendered}",
-            file=sys.stderr,
+        raise ReleasePlanError(
+            f"version {'.'.join(str(part) for part in current_version)} "
+            f"has multiple release manifests: {rendered}"
         )
+    return current_paths[0]
+
+
+def validate_current(manifest_dir: Path) -> int:
+    try:
+        manifest_path = current_manifest_path(manifest_dir)
+    except ReleasePlanError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
-    return validate(current_paths[0])
+    return validate(manifest_path)
+
+
+def validate_manifest_ci(manifest_path: Path, base_ref: str | None) -> int:
+    """Validate one manifest under the ordinary CI comparison policy.
+
+    A manifest changed from the event base belongs to the proposed checkout and
+    uses strict validation. An inherited manifest uses its own last-changing
+    commit from the trusted base history, after an exact byte comparison.
+    """
+    try:
+        history_ref = "HEAD"
+        repo_root = Path(
+            git_plan_output(
+                manifest_path.parent,
+                "rev-parse",
+                "--show-toplevel",
+            )
+        )
+        try:
+            relative_manifest = manifest_path.resolve().relative_to(repo_root.resolve())
+        except ValueError as exc:
+            raise ReleasePlanError(
+                f"current release manifest is outside its repository: {manifest_path}"
+            ) from exc
+
+        if base_ref is not None:
+            history_ref = resolve_commit(
+                repo_root,
+                base_ref,
+                "release manifest comparison base",
+            )
+            comparison = subprocess.run(
+                ["git", "diff", "--quiet", history_ref, "--", relative_manifest],
+                cwd=repo_root,
+                check=False,
+            )
+            if comparison.returncode == 1:
+                return validate(manifest_path)
+            if comparison.returncode != 0:
+                raise ReleasePlanError(
+                    f"cannot compare {relative_manifest} with {base_ref}"
+                )
+
+        worktree_comparison = subprocess.run(
+            ["git", "diff", "--quiet", "HEAD", "--", relative_manifest],
+            cwd=repo_root,
+            check=False,
+        )
+        if worktree_comparison.returncode == 1:
+            return validate(manifest_path)
+        if worktree_comparison.returncode != 0:
+            raise ReleasePlanError(
+                f"cannot compare {relative_manifest} with the checked-out source"
+            )
+
+        source_ref = git_plan_output(
+            repo_root,
+            "log",
+            "-1",
+            "--format=%H",
+            history_ref,
+            "--",
+            relative_manifest.as_posix(),
+        )
+        if HEX40.fullmatch(source_ref) is None:
+            raise ReleasePlanError(
+                f"cannot resolve the committed source of {relative_manifest}"
+            )
+        committed = subprocess.run(
+            ["git", "show", f"{source_ref}:{relative_manifest.as_posix()}"],
+            cwd=repo_root,
+            capture_output=True,
+            check=False,
+        )
+        if committed.returncode != 0:
+            raise ReleasePlanError(
+                f"{relative_manifest} is missing from its committed source {source_ref}"
+            )
+        if committed.stdout != manifest_path.read_bytes():
+            raise ReleasePlanError(
+                f"{relative_manifest} does not match its committed source {source_ref}"
+            )
+    except (OSError, UnicodeError, ReleasePlanError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    return validate(
+        manifest_path,
+        inherited_source_ref=source_ref,
+    )
+
+
+def validate_current_ci(manifest_dir: Path, base_ref: str | None) -> int:
+    """Select the maintained manifest and apply ordinary CI validation."""
+    try:
+        manifest_path = current_manifest_path(manifest_dir)
+    except ReleasePlanError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return validate_manifest_ci(manifest_path, base_ref)
 
 
 def published_release_tags(metadata: Any) -> set[str]:
@@ -4647,6 +4755,17 @@ def main() -> int:
     validate_current_parser.add_argument(
         "--manifest-dir", type=Path, default=RELEASE_MANIFEST_DIR
     )
+    validate_current_ci_parser = subparsers.add_parser(
+        "validate-current-ci",
+        help=(
+            "validate a changed current manifest against the checkout or an "
+            "inherited current manifest against its committed source"
+        ),
+    )
+    validate_current_ci_parser.add_argument(
+        "--manifest-dir", type=Path, default=RELEASE_MANIFEST_DIR
+    )
+    validate_current_ci_parser.add_argument("--base-ref")
     docsets_parser = subparsers.add_parser("validate-docsets")
     docsets_parser.add_argument(
         "--manifest-dir", type=Path, default=RELEASE_MANIFEST_DIR
@@ -4813,6 +4932,8 @@ def main() -> int:
         return validate(args.manifest)
     if args.command == "validate-current":
         return validate_current(args.manifest_dir)
+    if args.command == "validate-current-ci":
+        return validate_current_ci(args.manifest_dir, args.base_ref)
     if args.command == "validate-docsets":
         return validate_docsets(
             args.manifest_dir,

@@ -72,6 +72,10 @@ classes:
     - request_submission_date
     - evidence_assertions
     - recorded_at
+    slot_usage:
+      subject_uri:
+        annotations:
+          sensitivity: sensitive
     status: bibo:draft
     annotations:
       label_es: Solicitud de servicio
@@ -112,6 +116,10 @@ classes:
     - resolves_appeal
     - evidence_assertions
     - recorded_at
+    slot_usage:
+      subject_uri:
+        annotations:
+          sensitivity: sensitive
     status: bibo:draft
     annotations:
       label_es: Decisión administrativa

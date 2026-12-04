@@ -276,10 +276,15 @@ trustedProducers:
     issuer: https://identity.example.test
     subject: facility-registry-review-producer
     trustedInitiatorIssuer: https://identity.example.test
+    trustedInitiatorPrincipalClaim: registry_principal
     sourceNamespaces: [facility-registry]
     reviewPolicies: [facility-address-review]
     retention: {receiptRetentionDays: 30}
 ```
+
+`trustedInitiatorPrincipalClaim` is the claim BReg uses to name the person who
+submitted the Proposal. It must match every human Casework profile's
+`principalClaim`; this tutorial uses `registry_principal` in both products.
 
 Three values in the registry's binding must agree with that entry:
 
