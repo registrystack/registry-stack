@@ -7,10 +7,6 @@
 {{- $ports := get $targets $target.component | default list }}
 {{- $_ := set $targets $target.component (uniq (append $ports (int $target.podPort))) }}
 {{- end }}
-{{- if .Values.session.caseworkSender.enabled }}
-{{- $ports := get $targets "casework" | default list }}
-{{- $_ := set $targets "casework" (uniq (append $ports (int .Values.casework.sessionEdge.port))) }}
-{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -64,7 +60,11 @@ spec:
         {{- end }}
     {{- end }}
     {{- end }}
-    {{- range .Values.session.networkPolicy.dependencyEgress }}
+    {{- $egress := .Values.session.networkPolicy.dependencyEgress }}
+    {{- if .Values.session.caseworkSender.enabled }}
+    {{- $egress = concat $egress .Values.session.caseworkSender.egress }}
+    {{- end }}
+    {{- range $egress }}
     - to:
         - {{- toYaml .to | nindent 10 }}
       ports:

@@ -146,10 +146,8 @@ spec:
   {{- end }}
   {{- end }}
   {{- end }}
-  {{- $edge := .Values.casework.sessionEdge.enabled }}
-  {{- if or .Values.casework.networkPolicy.ingress $sessionReaches $edge }}
+  {{- if or .Values.casework.networkPolicy.ingress $sessionReaches }}
   ingress:
-    {{- if or .Values.casework.networkPolicy.ingress $sessionReaches }}
     - from:
       {{- range .Values.casework.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
@@ -162,17 +160,6 @@ spec:
       ports:
         - protocol: TCP
           port: 8100
-    {{- end }}
-    {{- if $edge }}
-    # The session edge admits the Session Pod alone.
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: {{ .Values.casework.sessionEdge.port }}
-    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}
