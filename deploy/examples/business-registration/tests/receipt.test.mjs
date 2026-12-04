@@ -901,7 +901,8 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
     await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
     try {
       const port = upstream.address().port
-      const edge = await startBrowserEdge(scratch, [port, port], [0, 0], assert.fail)
+      let edgeFailed = false
+      const edge = await startBrowserEdge(scratch, [port, port], [0, 0], () => { edgeFailed = true })
       const observed = new BrowserAuthorizationEvidence(24)
       try {
         const [app, issuer] = edge.servers.map(server => `https://127.0.0.1:${server.address().port}`)
@@ -935,7 +936,7 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
             await page.goto(issuer + '/logout-fixture')
             const metadataPath = '/flow/meta?page=' + name
             await Promise.all([
-              page.waitForRequest(issuer + metadataPath),
+              page.waitForRequest(request => request.url() === issuer + metadataPath),
               page.evaluate(path => { window.metadata = fetch(path) }, metadataPath),
             ])
           }
@@ -947,6 +948,7 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
             Promise.all([...pending.values()].map(item => item.promise)), deadline,
           ]).finally(() => clearTimeout(timer))
           const callbackRequested = first.waitForRequest(request => request.url() === callback && request.method() === 'POST')
+          let callbacksBeforeHeaders
           await Promise.all([
             withIssuerLogoutCallback(first, callback, observed, async () => {
               await Promise.all([first.waitForURL(signedOutUrl), first.getByRole('button', { name: 'Sign out' }).click()])
@@ -959,21 +961,23 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
                 return response.text()
               })
               assert.equal(target, signedOutUrl)
-              assert.deepEqual(callbacks, [{ body: 'other', firstMarkerSeen: false }])
+              callbacksBeforeHeaders = [...callbacks]
               firstHeaders.end('{}')
             })(),
           ])
+          otherHeaders.end('{}')
+          assert.equal(await other.evaluate(async () => (await window.metadata).text()), '{}')
+          assert.deepEqual(callbacksBeforeHeaders, [{ body: 'other', firstMarkerSeen: false }])
           assert.deepEqual(callbacks, [
             { body: 'other', firstMarkerSeen: false }, { body: 'first', firstMarkerSeen: true },
           ])
-          otherHeaders.end('{}')
-          assert.equal(await other.evaluate(async () => (await window.metadata).text()), '{}')
         } finally {
           await browser.close()
         }
       } finally {
         await edge.close()
       }
+      assert.equal(edgeFailed || edge.failed, false, 'Fixture browser edge failed.')
       observed.receipt(await readBrowserAuthorizationRecords(path, 24))
     } finally {
       upstream.closeAllConnections()
