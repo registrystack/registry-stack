@@ -1,8 +1,4 @@
 {{- if and .Values.casework.enabled .Values.casework.serve }}
-{{- $edge := .Values.casework.sessionEdge.enabled }}
-{{- if and $edge (not (and .Values.session.enabled .Values.session.serve)) }}
-{{- fail "casework.sessionEdge needs Session served (session.enabled and session.serve) in the same release." }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -66,31 +62,6 @@ spec:
               mountPath: /work/runtime
             - name: secret-private
               mountPath: /work/secrets
-        {{- if $edge }}
-        - name: stage-session-edge-tls
-          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
-          imagePullPolicy: IfNotPresent
-          command: ["/bin/sh", "-ec"]
-          args:
-            - |
-              umask 077
-              mkdir -p /work/tls/private
-              for name in tls.crt tls.key; do
-                cp "/staging/tls/$name" "/work/tls/private/$name"
-                chmod 0400 "/work/tls/private/$name"
-              done
-              chmod 0700 /work/tls/private
-          securityContext:
-            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
-          resources:
-            {{- toYaml .Values.staging.resources | nindent 12 }}
-          volumeMounts:
-            - name: tls-source
-              mountPath: /staging/tls
-              readOnly: true
-            - name: tls-private
-              mountPath: /work/tls
-        {{- end }}
       containers:
         - name: casework
           image: {{ include "registry-stack.image" .Values.casework.image | quote }}
@@ -142,34 +113,6 @@ spec:
               readOnly: true
             - name: audit
               mountPath: {{ .Values.casework.audit.mountPath }}
-        {{- if $edge }}
-        # Only Envoy runs beside Casework: no adopter code enters this Pod.
-        - name: session-edge
-          image: {{ include "registry-stack.image" .Values.envoy.image | quote }}
-          imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
-          command: ["envoy", "--disable-hot-restart"]
-          args:
-            - --config-yaml
-            - {{ include "registry-stack.caseworkSessionEdge" . | quote }}
-          ports:
-            - name: session-tls
-              containerPort: {{ .Values.casework.sessionEdge.port }}
-              protocol: TCP
-          readinessProbe:
-            tcpSocket:
-              port: {{ .Values.casework.sessionEdge.port }}
-            initialDelaySeconds: 2
-            periodSeconds: 5
-          securityContext:
-            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
-          resources:
-            {{- toYaml .Values.casework.sessionEdge.resources | nindent 12 }}
-          volumeMounts:
-            - name: tls-private
-              mountPath: /run/casework-edge-tls
-              subPath: private
-              readOnly: true
-        {{- end }}
       volumes:
         - name: runtime-source
           configMap:
@@ -195,20 +138,6 @@ spec:
         - name: audit
           persistentVolumeClaim:
             claimName: {{ .Values.casework.audit.existingClaim }}
-        {{- if $edge }}
-        - name: tls-source
-          secret:
-            secretName: {{ .Values.casework.sessionEdge.tls.secretName }}
-            defaultMode: 0444
-            items:
-              - key: tls.crt
-                path: tls.crt
-              - key: tls.key
-                path: tls.key
-        - name: tls-private
-          emptyDir:
-            medium: Memory
-        {{- end }}
       {{- with .Values.casework.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
