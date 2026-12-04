@@ -584,9 +584,13 @@ test('both credentials are read before any upload byte, and read again just befo
 
 test('a credential read that resumes after the deadline sends nothing, even before the timer has fired', async t => {
   const hold = ms => { const until = Date.now() + ms; while (Date.now() < until) { /* the process is descheduled */ } }
-  const { call, seen } = await pairedGateway(t, undefined, { deadline: 200, sourceAuthorization: () => { hold(300); return bregToken } })
-  const answer = await call('GET', '/v1/review-tasks')
-  assert.equal(answer.status, 408)
-  assert.equal((await answer.json()).code, 'session.request-timeout')
-  assert.equal(seen.length, 0)
+  // A read that succeeds late, and one that fails late: both are past the deadline.
+  for (const [label, read] of [['succeeds', () => { hold(300); return bregToken }],
+    ['fails', () => { hold(300); return Promise.reject(new Error('The credential file cannot be read.')) }]]) {
+    const { call, seen } = await pairedGateway(t, undefined, { deadline: 200, sourceAuthorization: read })
+    const answer = await call('GET', '/v1/review-tasks')
+    assert.equal(answer.status, 408, label)
+    assert.equal((await answer.json()).code, 'session.request-timeout', label)
+    assert.equal(seen.length, 0, label)
+  }
 })

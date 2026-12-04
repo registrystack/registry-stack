@@ -515,14 +515,19 @@ export async function startPreviewGateway({
     const beforeDispatch = async work => {
       const pending = Promise.resolve().then(work)
       pending.catch(() => {})
-      const result = await new Promise((resolve, reject) => {
+      const settled = new Promise((resolve, reject) => {
         const expired = () => reject(new SourcePairError(408, 'The request did not arrive in time'))
         if (signal.aborted) return expired()
         signal.addEventListener('abort', expired, { once: true })
         pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', expired))
       })
-      inTime()
-      return result
+      // The clock decides on either outcome: a wait that ends past the
+      // deadline, in success or failure, is a request timeout.
+      try {
+        return await settled
+      } finally {
+        inTime()
+      }
     }
     // Both credentials, read and checked. One the preview cannot read: 503,
     // as the session service answers when it holds no usable token.
