@@ -1434,7 +1434,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             // Hold the registry lock before checking any retained work, even
             // when plan would otherwise return an unchanged activation.
             match crate::review_store::review_initiator_upgrade_required(
-                connection.client_for_proposal_retention_guard(),
+                connection.client_for_activation_inspection(),
                 request.package.registry().registry_id(),
             )
             .await
