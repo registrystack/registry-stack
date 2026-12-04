@@ -305,14 +305,22 @@ fn rewrite_findings(
         None => (prefix, format!("/modules/{index}/upstream")),
     };
     if ordinary != sender {
+        // A prefix without its closing / and a peer at the root leave no
+        // rewrite to match: the sender's mapping is then the empty path.
+        let action = if sender.is_empty() {
+            "End the prefix with / and set prefixRewrite: /, or give the peer a base path below \
+             the root."
+        } else {
+            "Set prefixRewrite to the peer's base path (without its closing / when the prefix \
+             has none)."
+        };
         findings.push(Finding::new(
             "platform.session-runtime.source-pair-rewrite-differs",
             &pointer,
             "the ordinary route of the module with sourcePair reaches another Casework path than \
              the sender sends to (without prefixRewrite it forwards the public path as it is), \
              so another public path could reach a Casework call only the sender may send",
-            "Set prefixRewrite to the peer's base path (without its closing / when the prefix \
-             has none).",
+            action,
         ));
     }
 }
@@ -1043,6 +1051,23 @@ pub(crate) mod tests {
             routed("/casework/", bare, root),
         ] {
             assert!(differs(&text), "{text}");
+        }
+        // Without a closing / on the prefix, a peer at the root leaves no
+        // rewrite that matches: the advice says what does.
+        for upstream in [bare.to_owned(), rewrite("/v1")] {
+            let (_directory, path) = written(&routed("/api/casework", &upstream, root));
+            let check = check_runtime(&path, true, TEST_PRODUCTION);
+            let found = check
+                .diagnostics
+                .iter()
+                .find(|found| found.code == code("source-pair-rewrite-differs"))
+                .unwrap_or_else(|| panic!("{:?}", check.diagnostics));
+            assert_eq!(
+                found.suggested_action,
+                "End the prefix with / and set prefixRewrite: /, or give the peer a base \
+                     path below the root.",
+                "{upstream}"
+            );
         }
         // A peer still to come from the environment is compared once it does.
         let deferred = routed(
