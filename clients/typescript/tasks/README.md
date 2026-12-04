@@ -1,15 +1,17 @@
-# Task helpers: Proposals and files
+# Task helpers: Proposals, files and review tasks
 
-Two helpers sit on the generated clients. The generated service file attaches them, so a page reads
-`registry.proposals` (under the service's `authorProfile`) and `registry.documents` (when the Document
-Store is installed). They take the generated client for the module and
-add no transport of their own: deadlines, caps, page mode and errors are the core's.
+Three helpers sit on the generated clients. The generated service file attaches them, so a page reads
+`registry.proposals` (under the service's `authorProfile`), `registry.documents` (when the Document
+Store is installed) and `registry.casework.reviews` (when Casework is installed, in a page client).
+They take the generated client for the module and add no transport of their own: deadlines, caps,
+page mode and errors are the core's.
 
 ```ts
-import { documentCommands, proposalCommands } from './tasks/index.ts'
+import { caseworkCommands, documentCommands, proposalCommands } from './tasks/index.ts'
 
 const proposals = proposalCommands(bregClient, { accessProfile: 'licence-applicant', clientSentences })
 const documents = documentCommands(documentsClient)
+const reviews = caseworkCommands(caseworkClient, { accessProfile: 'licensing-officer' })
 ```
 
 Every failure throws a `RegistryError`. A refusal the helper makes before sending carries a
@@ -22,7 +24,7 @@ programme replaces under the key `client.fallback`. A `client.` code that arrive
 not one of these and gets the usual sentence. When a step is refused because the register no longer
 offers it (`client.command-unavailable`), the sentence is the one for the served reason, such as
 `package-changed`, because the person has a next step. A call the generated client cannot build is a
-configuration refusal (`client.unknown-operation`) in both helpers.
+configuration refusal (`client.unknown-operation`) in every helper.
 
 ## Proposals
 
@@ -137,6 +139,64 @@ await documents.call('listDocumentPolicies')   // every other operation stays re
   `waitUntilReady` (`client.document-<status>`), because it will never be ready. The Blob type
   follows the same safe list as Proposal downloads.
 - **`saveBlob`** saves a Blob through a download link. It never opens the file in the page.
+
+## Review tasks in Casework
+
+`registry.casework.reviews` is for a staff page. The page holds no token. The commands never take,
+accept or send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no
+option lets a page set them: the session part adds the reviewer's tokens and source profile on its
+own connection to Casework. Only the members each command names reach the query or the body.
+
+```ts
+const reviews = registry.casework.reviews
+const { items, nextCursor, status } = await reviews.inbox({ queue: 'licensing', ownership: 'unclaimed', limit: 25 })
+const more = await reviews.inbox({ queue: 'licensing', cursor: nextCursor!, limit: 25 })
+const task = await reviews.next({ queue: 'licensing' })   // null when there is none
+const mine = await reviews.holdings()
+const decided = await reviews.ownDecisions({ queue: 'licensing' })
+
+let held = await reviews.claim(task!)
+const context = await reviews.context(held.taskId)
+const saved = await reviews.draft(held.taskId)          // null when none is saved
+;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note }))
+await reviews.ask(held, { text: 'Please send the renewed diploma.', wants: [{ kind: 'document' }] })
+await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason })
+await reviews.delegate(held, { issuer, subject }, { reason })
+
+const rows = await reviews.supervision({ queue: 'licensing' })   // a supervisor's page
+await reviews.assign(rows.items[0]!, { issuer, subject }, { reason })
+reviewTaskStatus(held)   // 'open', 'held' or 'decided'
+```
+
+- **Types are the generated ones.** `ReviewTask`, `ReviewTaskContext`, `ReviewTaskDraft` and the
+  rest are the schemas in `generated/casework.ts`. Filters are typed from the generated query.
+- **Lists keep Casework's page `status`** (`complete`, `budget-exhausted` or `source-unavailable`)
+  beside `items` and `nextCursor`. Follow `nextCursor` unchanged. `next` sends no sort, page size or
+  cursor, because Casework ignores them there.
+- **Writes are safe to retry.** Every write sends the task revision as `If-Match` and an
+  `Idempotency-Key`. The key is the one passed in `idempotencyKey`, or one derived from the command,
+  the task, the revision and the body, so the same request on the same copy sends the same key,
+  after a reload too. Casework answers a replayed key as the first attempt did. A changed body or a
+  newer revision is a new request with a new key.
+- **Which revision a write sends.** The page's copy, unless this instance's own earlier write left
+  the task at a newer revision. Writes on one task run one at a time, so an autosave that passes the
+  copy it loaded does not fail as stale. A write on a task another person moved fails with Casework's
+  `412` (`reason: 'stale'`): read the task again.
+- **Commands take a task or a supervision row.** They need only `taskId` and `revision`.
+- **Draft saves and deletes move the task's revision on** without returning it, so the helper reads
+  the task again and returns it. If that read fails, the error is `client.read-after-write` with the
+  task id and the write's key, and the next write on that task reads it first.
+- **`decide` returns nothing**, as Casework does. Read the task again to show it decided.
+- **`draft` returns null** when Casework answers its empty `404` for a task without a saved draft. A
+  `404` with a problem document is a refusal and throws.
+- **`reviewTaskStatus`** names a task `open`, `held` (claimed or assigned) or `decided`: the words the
+  supervision view serves. Casework serves the task's `state` as `open`, `decided` or the holder.
+- **Refusals are Casework's.** A register refusal is thrown unchanged. A call the generated client
+  cannot build is `client.unknown-operation`.
+- **The profile.** With no `accessProfile`, Casework chooses the sole profile that admits the route,
+  or the default. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })`.
+- **Not covered:** release, history, notes, clocks, task grants and the accountability read. Use
+  `registry.casework.call` for those.
 
 ## Progress
 

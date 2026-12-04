@@ -1,0 +1,29 @@
+{
+  "taskId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  "requestId": "1e2d3c4b-5a69-4788-9a0b-c1d2e3f4a5b6",
+  "requesterReference": "breg:licensing:renew-licence:7a1b2c3d-0000-4000-8000-000000000007:1",
+  "queue": "licensing",
+  "stageId": "review",
+  "stageIndex": 0,
+  "createdAt": "2026-12-01T09:00:00Z",
+  "deadlineAt": "2026-12-08T17:00:00Z",
+  "eligibleProfiles": [
+    "licensing-officer"
+  ],
+  "subject": {
+    "source": "licence-register",
+    "type": "proposal",
+    "id": "7a1b2c3d-0000-4000-8000-000000000007",
+    "version": "1",
+    "digest": "sha256:9cf80a7de69b290284614c1e3d72cca9fd5acbafa0859e3033fbde652999dc1a"
+  },
+  "state": {
+    "held": {
+      "holder": {
+        "issuer": "https://identity.example.test",
+        "subject": "officer-1"
+      }
+    }
+  },
+  "revision": 4
+}

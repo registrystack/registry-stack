@@ -1,5 +1,5 @@
 import { RegistryError, type Page } from '../core.ts'
-import { clientError, downloadedBlob, refusal as refuse, resolveFileType, sha256Hex, type ProgressCallback } from './shared.ts'
+import { clientError, downloadedBlob, guarded, refusal as refuse, resolveFileType, sha256Hex, type ProgressCallback } from './shared.ts'
 import type {
   Schema_DocumentGrantView,
   Schema_DocumentPolicyView,
@@ -146,22 +146,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-/**
- * Settles with `promise`. The generated client throws a TypeError for a call it cannot build, before any
- * request. That is a fault in how the page is set up, so it is raised as the same refusal the Proposals
- * helper raises.
- */
-async function guarded<T>(operation: string, promise: Promise<T>): Promise<T> {
-  try {
-    return await promise
-  } catch (error) {
-    if (error instanceof TypeError) {
-      throw refuse('client.unknown-operation', `The register client cannot send "${operation}": ${error.message}.`, { operation })
-    }
-    throw error
-  }
 }
 
 /** A method of the client, callable on its own. */
