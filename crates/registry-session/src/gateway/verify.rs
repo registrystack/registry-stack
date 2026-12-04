@@ -140,6 +140,8 @@ struct Expected {
     /// The clusters only generated routes may reach: every module and page
     /// upstream and the service's own.
     protected: Vec<String>,
+    /// With a source pair, the sender routes' timeout in seconds.
+    sender_timeout_seconds: Option<u64>,
 }
 
 impl Expected {
@@ -226,6 +228,7 @@ impl Expected {
             kept,
             prefixes,
             protected,
+            sender_timeout_seconds: super::sender_of(config)?.map(|sender| sender.timeout_seconds),
         })
     }
 
@@ -1875,7 +1878,63 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         ));
     }
     host_filter_overrides(configuration, findings);
+    if let Some(timeout) = expected.sender_timeout_seconds {
+        sender_call_timeouts(manager, timeout, findings);
+    }
     verify_routes(expected, configuration, findings);
+}
+
+/// The manager's timeouts that could end a sender call before the sender
+/// answers at its deadline. Each must be off (zero) or at least the sender
+/// routes' timeout: a stream Envoy ends after the sender has sent the call on
+/// may follow a write that landed.
+fn sender_call_timeouts(manager: &Value, timeout: u64, findings: &mut Vec<String>) {
+    for (member, value) in [
+        ("stream_idle_timeout", manager.get("stream_idle_timeout")),
+        ("request_timeout", manager.get("request_timeout")),
+        (
+            "max_stream_duration",
+            manager.pointer("/common_http_protocol_options/max_stream_duration"),
+        ),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        let shorter = match duration_seconds(value) {
+            Some(seconds) => seconds > 0.0 && seconds < timeout as f64,
+            None => true,
+        };
+        if shorter {
+            findings.push(format!(
+                "the connection manager's {member} could end a call on the sender routes before \
+                 the sender answers at its deadline: leave it unset, set it to zero, or set it \
+                 to at least {timeout}s"
+            ));
+        }
+    }
+}
+
+/// An Envoy duration as JSON writes it, `"1.5s"` or `{"seconds": 1, "nanos":
+/// 500000000}`, in seconds. Any other form is none.
+fn duration_seconds(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => text
+            .strip_suffix('s')?
+            .parse::<f64>()
+            .ok()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0),
+        Value::Object(map) => {
+            if map.keys().any(|key| key != "seconds" && key != "nanos") {
+                return None;
+            }
+            let part = |key: &str| match map.get(key) {
+                None => Some(0.0),
+                Some(value) => value.as_u64().map(|value| value as f64),
+            };
+            Some(part("seconds")? + part("nanos")? / 1e9)
+        }
+        _ => None,
+    }
 }
 
 /// The clusters of the check and sender listeners, which answer a session
@@ -4228,6 +4287,64 @@ mod tests {
                 "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
                 "config": calls("auth-side")}});
         verified_against(&runtime, &document).expect("another service passes");
+    }
+
+    #[test]
+    fn a_manager_timeout_that_could_end_a_sender_call_first_is_refused() {
+        // The paired fixture's sender deadline is 14 seconds, so its routes
+        // time out at 15.
+        let runtime = paired_text();
+        let set = |document: &mut Value, member: &str, value: Value| {
+            let manager = manager(document);
+            if member == "max_stream_duration" {
+                manager["common_http_protocol_options"] = json!({member: value});
+            } else {
+                manager[member] = value;
+            }
+        };
+        for (member, value) in [
+            ("stream_idle_timeout", json!("5s")),
+            (
+                "stream_idle_timeout",
+                json!({"seconds": 14, "nanos": 999_000_000}),
+            ),
+            ("request_timeout", json!("14.5s")),
+            ("max_stream_duration", json!("3s")),
+            ("request_timeout", json!("soon")),
+        ] {
+            let mut document = assembled_from(&runtime);
+            set(&mut document, member, value.clone());
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains(member) && finding.contains("sender")),
+                "{member} {value}: {found:?}"
+            );
+        }
+        for (member, value) in [
+            ("stream_idle_timeout", json!("300s")),
+            ("stream_idle_timeout", json!("0s")),
+            ("request_timeout", json!("15s")),
+            ("request_timeout", json!({"seconds": 0})),
+            ("max_stream_duration", json!("60s")),
+        ] {
+            let mut document = assembled_from(&runtime);
+            set(&mut document, member, value.clone());
+            verified_against(&runtime, &document)
+                .unwrap_or_else(|error| panic!("{member} {value}: {error:?}"));
+        }
+        // A sender route's own timeout is the generated one.
+        let mut document = assembled_from(&runtime);
+        route(
+            &mut document,
+            &format!("registry-session.sender.{}", "listReviewTasks"),
+        )["route"]["timeout"] = json!("1s");
+        paired_refuses(&document, "registry-session.sender.listReviewTasks");
+        // Without a source pair the manager's timeouts are the host's.
+        let mut document = assembled();
+        manager(&mut document)["stream_idle_timeout"] = json!("1s");
+        verified_against(FIXTURE, &document).expect("no sender route");
     }
 
     #[test]
