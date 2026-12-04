@@ -1023,9 +1023,10 @@ const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestor
 /// page retries it the same way whichever of the two refused it. That mapper
 /// comes first among the sender's. A sender call that never reached the
 /// sender is `session.unavailable`; one that failed once the sender may have
-/// sent it on is a 502 `session.upstream-unavailable`, and one Envoy ended for
-/// time a 504 `session.upstream-timeout`, which a page reads as a write that
-/// may have landed. The sender routes' timeouts outlast the sender's deadline,
+/// sent it on, or on a protocol error, is a 502 `session.upstream-unavailable`,
+/// and one Envoy ended for time a 504 `session.upstream-timeout`, which a page
+/// reads as a write that may have landed. Each sender answer carries the
+/// sender's sealing headers. The sender routes' timeouts outlast the sender's deadline,
 /// so those last answers come only from a gateway or sender fault.
 fn local_reply(sender: Option<&Sender>) -> String {
     let order = "local reply configuration, to splice into the host's HTTP connection manager as \
@@ -1037,7 +1038,7 @@ fn local_reply(sender: Option<&Sender>) -> String {
             "{order}, then the answer when a source-pair route finds the sender full, then the \
              answer when a source-pair route cannot reach the sender, then the answers when a \
              source-pair call fails after the sender may have sent it on: unreachable, then \
-             timed out by the route, then ended for time on the stream"
+             timed out by the route, then ended for time on the stream, then a protocol error"
         )),
     };
     out.push_str("local_reply_config:\n  mappers:\n");
@@ -1071,19 +1072,14 @@ fn local_reply(sender: Option<&Sender>) -> String {
                 ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
             ],
         );
-        problem_mapper(
-            &mut out,
-            ProblemKind::Unavailable,
-            503,
-            &SENDER_UNSENT_FLAGS,
-            Some(&filter),
-            &[],
-        );
+        // Every answer on a sender route carries the sender's own sealing
+        // headers, so a host policy added only where absent never applies.
         let sealed = [
             ("x-content-type-options", "nosniff"),
             ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
         ];
         for (kind, status, flags) in [
+            (ProblemKind::Unavailable, 503, &SENDER_UNSENT_FLAGS[..]),
             (
                 ProblemKind::UpstreamUnavailable,
                 503,
@@ -1095,6 +1091,7 @@ fn local_reply(sender: Option<&Sender>) -> String {
                 408,
                 &SENDER_STREAM_TIME_FLAGS[..],
             ),
+            (ProblemKind::UpstreamUnavailable, 502, &["UPE"][..]),
         ] {
             problem_mapper(&mut out, kind, status, flags, Some(&filter), &sealed);
         }
@@ -2659,7 +2656,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 7);
+        assert_eq!(mappers.len(), 8);
         let sender = &mappers[3];
         let filters = sender
             .pointer("/filter/and_filter/filters")
@@ -2676,7 +2673,20 @@ end
             filters[1].pointer("/response_flag_filter/flags"),
             Some(&json!(["UF", "UH", "NC", "DF"]))
         );
-        assert_eq!(sender["headers_to_add"], mappers[0]["headers_to_add"]);
+        // The check's answer, sealed as the sender seals its own: a host's
+        // site-wide policy added only where absent stays off the answer.
+        let mut sealed = mappers[0]["headers_to_add"]
+            .as_array()
+            .expect("headers")
+            .clone();
+        for (key, value) in [
+            ("x-content-type-options", "nosniff"),
+            ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
+        ] {
+            sealed.push(json!({"header": {"key": key, "value": value},
+                               "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}));
+        }
+        assert_eq!(sender["headers_to_add"], json!(sealed));
         assert_eq!(
             sender["body_format_override"],
             mappers[0]["body_format_override"]
@@ -2726,7 +2736,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 7);
+        assert_eq!(mappers.len(), 8);
         // Envoy uses the first mapper that matches: the busy answer comes
         // before the sender's unavailable one.
         let busy = &mappers[2];
@@ -2828,6 +2838,27 @@ end
         );
         assert_eq!(filters[2], mappers[3]["filter"]["and_filter"]["filters"][2]);
         // The three sender mappers for a 503 share out the unreachable flags.
+        // An upstream protocol error, Envoy's 502, may also follow a call
+        // the sender has sent on.
+        let protocol = &mappers[7]["filter"]["and_filter"]["filters"];
+        assert_eq!(
+            protocol[0].pointer("/status_code_filter/comparison/value/default_value"),
+            Some(&json!(502))
+        );
+        assert_eq!(
+            protocol[1].pointer("/response_flag_filter/flags"),
+            Some(&json!(["UPE"]))
+        );
+        assert_eq!(
+            protocol[2],
+            mappers[3]["filter"]["and_filter"]["filters"][2]
+        );
+        assert_eq!(mappers[7]["headers_to_add"], failed["headers_to_add"]);
+        assert_eq!(
+            mappers[7]["body_format_override"],
+            failed["body_format_override"]
+        );
+        assert_eq!(mappers[7].get("status_code"), None, "Envoy's 502 stays");
         let mut flags: Vec<&str> = mappers[2..5]
             .iter()
             .flat_map(|mapper| {
