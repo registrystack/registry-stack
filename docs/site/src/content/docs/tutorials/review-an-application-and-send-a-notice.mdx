@@ -39,9 +39,10 @@ PostgreSQL databases.
     products/coordinator/examples/reviewed-notice/session.py, serve. */}
 
 Download the source archive for your chosen [release](https://github.com/registrystack/registry-stack/releases)
-and follow `release/VERIFY.md` at that tag to verify the manifest and asset
-checksums. Keep the verified manifest, `SHA256SUMS`, the unified Python wheel
-for your platform, and the native assets named below in one directory.
+and follow `release/VERIFY.md` at that tag to authenticate `SHA256SUMS` and verify
+the manifest and asset checksums. Keep the verified manifest, `SHA256SUMS`,
+the unified Python wheel for your platform, and the native assets named below
+in one directory.
 Extract the source archive in a fresh directory and work from its root.
 
 :::note[Original candidate evaluation]
@@ -68,7 +69,7 @@ prepare_reviewed_notice() {
     : "${REGISTRY_STACK_ASSETS:?set the absolute verified artifact directory}"
     mkdir -p tutorial-work &&
       python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" <<'PY'
-import hashlib, json, platform, shlex, shutil, sys, tempfile
+import hashlib, json, platform, re, shlex, shutil, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, "release/scripts")
 from macos_fips_packaging import extract_macos_binary_archive, extract_plain_macos_binary_archive
@@ -90,6 +91,18 @@ for line in (assets / "SHA256SUMS").read_text().splitlines():
         continue
     digest, name = line.split(maxsplit=1)
     checksums[name.removeprefix("*")] = digest
+manifest_path = assets / f"registry-stack-v{version}-release-manifest.json"
+try:
+    manifest_bytes = manifest_path.read_bytes()
+    if checksums.get(manifest_path.name) != hashlib.sha256(manifest_bytes).hexdigest():
+        raise SystemExit("Release manifest checksum is missing or does not match SHA256SUMS.")
+    manifest = json.loads(manifest_bytes)
+    [messaging] = [image for image in manifest["images"] if image["name"] == "messaging"]
+    digest = messaging["digest"]
+    if manifest["release"]["version"] != version or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError
+except (OSError, KeyError, TypeError, ValueError):
+    raise SystemExit("Use the verified release manifest with one Messaging image digest for this version.") from None
 wheels = [path for path in assets.glob(f"registry_stack_client-{version}-*.whl") if path.name.endswith(suffix)]
 if len(wheels) != 1:
     raise SystemExit("Supply exactly one verified host wheel.")
@@ -116,24 +129,16 @@ for tool, path in zip(tools, files):
         path = extract_plain_macos_binary_archive(path, attempt / tool, stem)
     shutil.copy2(path, command)
     command.chmod(0o755)
-print(json.dumps({"tools": str(output), "clientWheel": str(wheels[0])}))
+print(json.dumps({
+    "tools": str(output),
+    "clientWheel": str(wheels[0]),
+    "messagingImage": f"ghcr.io/registrystack/messaging@{digest}",
+}))
 PY
   )" || return
   bin_dir="$(jq -er .tools <<<"$prepared_tools")" || return
   client_wheel="$(jq -er .clientWheel <<<"$prepared_tools")" || return
-  messaging_image="$(
-    jq -ers --arg version "$REGISTRY_STACK_VERSION" '
-      select(length == 1) | .[0]
-      | select(.release.version == $version)
-      | [.images[] | select(.name == "messaging")]
-      | select(length == 1) | .[0].digest
-      | strings | select(test("^sha256:[0-9a-f]{64}$"; "s"))
-      | "ghcr.io/registrystack/messaging@" + .
-    ' "$REGISTRY_STACK_ASSETS/registry-stack-v${REGISTRY_STACK_VERSION}-release-manifest.json"
-  )" || {
-    printf '%s\n' 'Use the verified release manifest with one Messaging image digest for this version.' >&2
-    return 1
-  }
+  messaging_image="$(jq -er .messagingImage <<<"$prepared_tools")" || return
 
   COORDINATOR_TUTORIAL_BIN_DIR="$bin_dir"
   REGISTRY_STACK_CLIENT="$client_wheel"
@@ -143,7 +148,7 @@ prepare_reviewed_notice
 ```
 
 If preparation fails, correct the paths or replace the mismatched release assets and rerun the block.
-Preparation reads the Messaging image digest from the verified manifest for the selected release.
+Preparation checks the release manifest against `SHA256SUMS` before reading the Messaging image digest.
 The session pulls the Linux amd64 image when it starts.
 It uses the same local Unix socket and Docker engine for the pull and the rest of the session.
 
