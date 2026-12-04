@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,7 @@ const bregToken = 'Bearer officer.breg'
 const security = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
 
+const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
 const expand = path => path.replace(/\{[^{}]+\}/gu, task)
 const routesOf = shapes => {
   const routes = {}
@@ -26,7 +28,8 @@ const routesOf = shapes => {
 
 test('the preview sends exactly the Casework shapes that take a source credential', async () => {
   const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
-  const key = ({ method, path, query, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',') + ' ' + jsonBody
+  const key = ({ method, path, query, headers, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',')
+    + ' ' + [...headers].sort().join(',') + ' ' + jsonBody
   assert.equal(shapes.length, 25)
   assert.deepEqual(sourcePairShapes.map(key).sort(), shapes.map(key).sort())
 })
@@ -143,10 +146,12 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
 
 test('each shape is sent with both credentials and the page\'s own access profile', async t => {
   const { call, seen } = await pairedGateway(t)
-  for (const shape of sourcePairShapes) {
+  // The shape file says which shapes take Idempotency-Key and If-Match. Others do not pass them on.
+  const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
+  for (const shape of shapes) {
     const write = shape.jsonBody
     const answer = await call(shape.method, expand(shape.path) + '?accessProfile=permit-supervisor',
-      { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent: 't', 'accept-language': 'en' } })
+      { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent, 'accept-language': 'en' } })
     const label = shape.method + ' ' + shape.path
     assert.equal(answer.status, 200, label)
     await answer.text()
@@ -157,13 +162,70 @@ test('each shape is sent with both credentials and the page\'s own access profil
     assert.equal(sent.headers.authorization, caseworkToken, label)
     assert.equal(sent.headers['registry-source-authorization'], bregToken, label)
     assert.equal(sent.headers['registry-source-profile'], 'permit-reviewer', label)
+    const named = name => shape.headers.includes(name)
     assert.deepEqual([sent.headers['idempotency-key'], sent.headers['if-match'], sent.headers.traceparent, sent.headers['accept-language']],
-      ['k1', '"3"', 't', 'en'], label)
+      [named('idempotency-key') ? 'k1' : undefined, named('if-match') ? '"3"' : undefined, traceparent, 'en'], label)
     assert.equal(sent.body, write ? '{"a":1}' : '', label)
   }
   // Without a query, none is added.
   await (await call('GET', '/v1/review-tasks')).text()
   assert.equal(seen.pop().url, '/v1/review-tasks')
+})
+
+test('a shape checks the headers it passes on, as the session service does', async t => {
+  const { call, seen } = await pairedGateway(t)
+  for (const headers of [{ traceparent: 't' }, { traceparent: traceparent.toUpperCase() }, { 'accept-language': 'a'.repeat(257) },
+    { 'content-encoding': 'gzip' }]) {
+    assert.equal((await call('GET', '/v1/review-tasks', { headers })).status, 400, JSON.stringify(headers).slice(0, 60))
+  }
+  // A declared encoding is refused before any body is read.
+  assert.equal((await call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}', headers: { 'content-encoding': 'gzip' } })).status, 400)
+  assert.equal(seen.length, 0)
+  // An Accept the page sends is passed on.
+  assert.equal((await call('GET', '/v1/review-tasks', { headers: { accept: 'application/problem+json' } })).status, 200)
+  assert.equal(seen.pop().headers.accept, 'application/problem+json')
+})
+
+// The status a request written as raw header lines gets, so a header can repeat.
+function rawStatus(origin, lines) {
+  const { host, port } = new URL(origin)
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), '127.0.0.1', () => {
+      // Write without ending: the server answers, then closes as Connection: close asks.
+      socket.write(['GET /registry/review/v1/review-tasks HTTP/1.1', 'Host: ' + host, 'Connection: close', ...lines, '', ''].join('\r\n'))
+    })
+    let text = ''
+    socket.on('data', chunk => { text += chunk })
+    socket.on('end', () => resolve(Number(text.split(' ')[1])))
+    socket.on('error', reject)
+  })
+}
+
+test('a repeated header the session service reads once is refused before the page rules', async t => {
+  const { origin, seen } = await pairedGateway(t)
+  assert.equal(await rawStatus(origin, ['Registry-Client: page']), 200)
+  // Without an Accept of its own, the call asks for JSON.
+  assert.equal(seen.pop().headers.accept, 'application/json')
+  for (const [name, value] of [['traceparent', traceparent], ['accept-language', 'en'], ['registry-client', 'page'],
+    ['cookie', 'a=1'], ['origin', origin], ['sec-fetch-site', 'same-origin'], ['accept', 'application/json']]) {
+    const lines = ['Registry-Client: page', name + ': ' + value, name + ': ' + value]
+    assert.equal(await rawStatus(origin, lines), 400, name)
+  }
+  assert.equal(seen.length, 0)
+})
+
+test('a JSON body takes the same content types as the session service', async t => {
+  const { call, seen } = await pairedGateway(t)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  for (const type of ['application/json', 'Application/JSON', 'application/json; charset=utf-8', 'application/json;charset=UTF-8',
+    'application/json ; charset=utf-8']) {
+    assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': type } })).status, 200, type)
+    seen.pop()
+  }
+  for (const type of ['application/json; charset=latin1', 'application/json; charset=utf-8; x=1', 'application/problem+json', 'text/json']) {
+    assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': type } })).status, 415, type)
+  }
+  assert.equal(seen.length, 0)
 })
 
 test('a Casework route outside the shapes keeps the pinned profile and gets no source credential', async t => {
@@ -193,7 +255,7 @@ test('the page cannot send a source credential, a source profile or an authoriza
 test('every write needs the page origin, and reads keep the page rules', async t => {
   const { call, seen, origin } = await pairedGateway(t)
   const draft = '/v1/review-tasks/' + task + '/draft'
-  for (const [method, body] of [['PUT', '{}'], ['DELETE', undefined], ['POST', '{}']]) {
+  for (const [method, body] of [['PUT', '{}'], ['DELETE', undefined], ['POST', undefined]]) {
     const path = method === 'POST' ? '/v1/review-tasks/' + task + '/claim' : draft
     assert.equal((await call(method, path, { body, headers: { origin: 'http://127.0.0.1:1' } })).status, 403, method)
   }
