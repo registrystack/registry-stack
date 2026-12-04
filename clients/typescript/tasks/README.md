@@ -161,9 +161,11 @@ held = await reviews.claim(await reviews.get(held.taskId))
 const context = await reviews.context(held.taskId)
 const saved = await reviews.draft(held.taskId)          // null when none is saved
 ;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note }))
-await reviews.ask(held, { text: 'Please send the renewed diploma.', wants: [{ kind: 'document' }] })
+// Each write goes on the task the last one returned.
+;({ task: held } = await reviews.ask(held, { text: 'Please send the renewed diploma.', wants: [{ kind: 'document' }] }))
 await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason })
-await reviews.delegate(held, { issuer, subject }, { reason })
+// Or, instead of deciding, hand the task on:
+// held = await reviews.delegate(held, { issuer, subject }, { reason })
 
 const rows = await reviews.supervision({ queue: 'licensing' })   // a supervisor's page
 await reviews.assign(rows.items[0]!, { issuer, subject }, { reason })
@@ -178,10 +180,12 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Writes are safe to retry, and keep no state.** Every write sends the revision of the task copy
   it is given as `If-Match`, and an `Idempotency-Key`: the one passed in `idempotencyKey`, or one
   derived from the command, the task, that revision and the body. Retrying a call on the same copy,
-  after a reload too, sends the same request under the same key. Casework answers it with the first
-  answer while it keeps that answer, with `410` (`idempotency.expired`) once it no longer does, and
-  with `412` (`reason: 'stale'`) if the task moved on and the first attempt never landed. After a
-  `410` or `412`, read the task again.
+  after a reload too, sends the same request under the same key. Casework first applies its current
+  checks (access, result retention, the command's own preconditions), and any of them can refuse the
+  retry on its own terms, such as `410` `review.result-expired` or `409` `review.task-not-held`. A
+  retry that passes them gets the first answer while Casework keeps it, `410`
+  (`idempotency.expired`) once it no longer does, and `412` (`reason: 'stale'`) if the task moved on
+  and the first attempt never landed. After a refusal, read the task again.
 - **Chain writes on the task the last one returned.** A write on an older copy, such as an autosave
   that passes the copy the page loaded, fails with `412` once an earlier write moved the task on.
   Writes on one task run one at a time, in call order.

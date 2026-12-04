@@ -473,7 +473,7 @@ The session part adds the reviewer's tokens and source profile when it forwards 
 Every route below except `release` takes that source credential.
 In an `rstack dev` actors preview of a Casework project bound as a context provider, the gateway does the same on those routes.
 It adds the actor's Casework credential, BReg credential and BReg profile, and leaves the access profile to the page.
-It passes back only a JSON answer.
+It passes back a JSON answer, or an empty one, and one well-formed `traceparent`.
 
 ```ts
 const reviews = registry.casework.reviews
@@ -502,7 +502,8 @@ if (task) {
 
 - Lists return `items`, `nextCursor` and Casework's page `status`. Pass `nextCursor` back unchanged for the next page. `next` sends no sort, page size or cursor, because Casework ignores them there.
 - Each write sends the revision of the task copy you pass as `If-Match`, and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, that revision and the body. The commands keep no state, so a retry on the same copy, also after a reload, sends the same request under the same key.
-- Casework answers such a retry with its first answer while it keeps that answer. Once it no longer does, it answers `410` with `idempotency.expired`. If the task moved on and the first attempt never landed, it answers `412` with `reason: 'stale'`. After either, read the task again.
+- Casework first applies its current checks to a retry: access, result retention and the command's own preconditions. Any of them can refuse it on its own terms, such as `410` with `review.result-expired` or `409` with `review.task-not-held`.
+- A retry that passes those checks gets Casework's first answer while Casework keeps it. Once it no longer does, Casework answers `410` with `idempotency.expired`. If the task moved on and the first attempt never landed, it answers `412` with `reason: 'stale'`. After any refusal, read the task again.
 - To chain writes, pass the task the last write returned. A write on an older copy, such as a draft autosave on the copy the page loaded, fails with `412` once an earlier write moved the task on. Writes on one task run one at a time, in call order.
 - A command takes a task or a supervision row: it needs only `taskId` and `revision`.
 - Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Read the task again to go on. Retrying the same save or deletion on the same copy sends the same request, so it is not saved twice.

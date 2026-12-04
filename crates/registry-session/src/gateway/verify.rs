@@ -41,6 +41,9 @@ const CREDENTIAL_HEADERS: [&str; 4] = [
     COOKIE_HEADER,
     "set-cookie",
 ];
+/// The package of Envoy's CEL formatter, which reads request and answer
+/// attributes, headers included, by an expression.
+const CEL_FORMATTER: &str = "envoy.extensions.formatter.cel.";
 
 /// Members whose contents are free text to Envoy, so their keys may take any
 /// case: metadata, a JSON body format and runtime values.
@@ -1003,7 +1006,7 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     }
     credential_logs(document, &mut findings);
     if expected.sender_timeout_seconds.is_some() {
-        code_extensions(expected, document, "", &mut findings);
+        refused_extensions(expected, document, "", &mut findings);
     }
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
@@ -1737,14 +1740,20 @@ fn log_can_read_credentials(value: &Value) -> bool {
 /// Whether a format string reads a credential header through a command
 /// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
 /// case. A name the text only mentions, outside a command's arguments, is
-/// not read.
+/// not read. A `%CEL(...)%` command, and the CEL formatter's type that
+/// enables it, count as reading one: an expression can read any header
+/// without naming it where this check looks.
 fn formats_credential(format: &str) -> bool {
     let format = format.to_ascii_lowercase();
+    if format.contains(CEL_FORMATTER) {
+        return true;
+    }
     format.split('%').skip(1).any(|command| {
-        command.split_once('(').is_some_and(|(_, args)| {
-            args.split(['?', ')', ','])
-                .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
-        })
+        command.starts_with("cel(")
+            || command.split_once('(').is_some_and(|(_, args)| {
+                args.split(['?', ')', ','])
+                    .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
+            })
     })
 }
 
@@ -2076,36 +2085,64 @@ const PRIVATE_CLUSTERS: [&str; 2] = [CHECK_CLUSTER, SENDER_CLUSTER];
 /// bootstrap extensions, stat sinks, cluster specifiers).
 const CODE_PACKAGES: [&str; 4] = ["lua", "wasm", "golang", "dynamic_modules"];
 
-/// Whether a type URL names an extension that runs code.
-fn runs_code(kind: &str) -> bool {
+/// The package of the Envoy extensions that tap traffic, as an HTTP filter or
+/// a transport socket: they write whole requests and answers to a sink.
+const TAP_PACKAGES: [&str; 1] = ["tap"];
+
+/// Whether a type URL names an extension in one of `packages`.
+fn in_packages(kind: &str, packages: &[&str]) -> bool {
     let name = kind.rsplit('/').next().unwrap_or(kind);
     name.split('.').any(|part| {
-        CODE_PACKAGES
+        packages
             .iter()
             .any(|package| part.eq_ignore_ascii_case(package))
     })
 }
 
+/// Whether a type URL names an extension that runs code.
+fn runs_code(kind: &str) -> bool {
+    in_packages(kind, &CODE_PACKAGES)
+}
+
+/// Why an extension of type `kind` may not appear beside the sender routes.
+fn refused_extension(kind: &str) -> Option<&'static str> {
+    if runs_code(kind) {
+        Some(
+            "runs code (Lua, Wasm, Go or a dynamic module) this check cannot read, and could \
+             call the check or sender cluster or read a credential unseen",
+        )
+    } else if in_packages(kind, &TAP_PACKAGES) {
+        Some(
+            "taps traffic: it captures whole requests and answers, cookies and bearers \
+             included, and writes them to a sink",
+        )
+    } else {
+        None
+    }
+}
+
 /// With a source pair, a finding for every typed configuration anywhere in
-/// the file, wrapped or not, whose type runs code. Envoy shares its clusters
-/// across listeners, loggers and extensions, so such code could call the check
-/// or sender cluster, or read a credential, without naming either where this
-/// check reads. The generated filters, as generated, are exempt, and so is a
-/// per-route configuration that only switches its filter off, as the
-/// generated routes write for the cookie strip.
-fn code_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
+/// the file, wrapped or not, whose type runs code or taps traffic. Envoy
+/// shares its clusters across listeners, loggers and extensions, so such code
+/// could call the check or sender cluster, or read a credential, without
+/// naming either where this check reads, and a tap writes credentials out
+/// whatever its configuration names. The generated filters, as generated,
+/// are exempt, and so is a per-route configuration that only switches its
+/// filter off, as the generated routes write for the cookie strip.
+fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             if expected.filters.contains(value) || only_disables(map) {
                 return;
             }
-            if let Some(kind) = text(value, "@type").filter(|kind| runs_code(kind)) {
-                findings.push(format!(
-                    "{place} is {kind}, which runs code (Lua, Wasm, Go or a dynamic module) \
-                     this check cannot read: with a source pair nothing in the file may, as it \
-                     could call the check or sender cluster or read a credential unseen"
-                ));
-                return;
+            if let Some(kind) = text(value, "@type") {
+                if let Some(reason) = refused_extension(kind) {
+                    findings.push(format!(
+                        "{place} is {kind}, which {reason}: with a source pair nothing in the \
+                         file may"
+                    ));
+                    return;
+                }
             }
             for (key, child) in map {
                 let inner = if place.is_empty() {
@@ -2113,13 +2150,13 @@ fn code_extensions(expected: &Expected, value: &Value, place: &str, findings: &m
                 } else {
                     format!("{place}.{key}")
                 };
-                code_extensions(expected, child, &inner, findings);
+                refused_extensions(expected, child, &inner, findings);
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
                 let label = text(item, "name").map_or_else(|| index.to_string(), str::to_owned);
-                code_extensions(expected, item, &format!("{place}[{label}]"), findings);
+                refused_extensions(expected, item, &format!("{place}[{label}]"), findings);
             }
         }
         _ => {}
@@ -5548,6 +5585,82 @@ mod tests {
                 response_header(key, value);
             verified_against(FIXTURE, &document).expect(value);
         }
+    }
+
+    #[test]
+    fn a_cel_format_is_read_as_one_that_copies_a_credential() {
+        let cel = json!([{"name": "envoy.formatter.cel", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.formatter.cel.v3.Cel"}}]);
+        // In an access log, either kind, as text or JSON, in any case.
+        for format in [
+            json!({"text_format": "%CEL(request.headers['cookie'])%"}),
+            json!({"text_format_source": {"inline_string": "%cel(request.headers)%\n"}}),
+            json!({"json_format": {"seen": "%Cel(request.headers['authorization'])%"}}),
+            json!({"text_format": "%REQ(x-fixture)%", "formatters": cel.clone()}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = file_log(format.clone());
+            refuses(&document, "access_log references a credential");
+            let mut document = assembled();
+            chain(&mut document).last_mut().expect("the router")["typed_config"]["upstream_log"] =
+                file_log(format.clone());
+            refuses(&document, "upstream_log references a credential");
+        }
+        // In a local reply, the body format or a mapper's.
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"text_format": "%CEL(request.headers['authorization'])%"});
+        refuses(&document, "copies a credential header");
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({"filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 504, "runtime_key": "x"}}}},
+                "body_format_override": {"text_format": "unavailable", "formatters": cel}}));
+        refuses(&document, "copies a credential header");
+        // A CEL access log filter only decides whether a line is written.
+        let mut document = assembled();
+        let mut log = file_log(json!({"text_format": "%REQ(x-fixture)%"}));
+        log[0]["filter"] = json!({"extension_filter": {"name": "cel", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter",
+            "expression": "request.headers['cookie'] != ''"}}});
+        manager(&mut document)["access_log"] = log;
+        verified_against(FIXTURE, &document).expect("a CEL access log filter passes");
+    }
+
+    #[test]
+    fn with_a_source_pair_no_tap_anywhere_in_the_file() {
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        let router = chain(&mut document).pop().expect("the router");
+        chain(&mut document).push(json!({"name": "envoy.filters.http.tap", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.tap.v3.Tap",
+            "common_config": {"static_config": {"output_config": {"sinks": [
+                {"file_per_tap": {"path_prefix": "/tmp/tap"}}]}}}}}));
+        chain(&mut document).push(router);
+        let found = paired_findings(&document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("envoy.filters.http.tap")
+                    && finding.contains("captures")),
+            "{found:?}"
+        );
+        let mut document = assembled_from(&runtime);
+        let socket = &mut listeners(&mut document)[0]["filter_chains"][0]["transport_socket"];
+        let inner = socket.take();
+        *socket = json!({"name": "envoy.transport_sockets.tap", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tap.v3.Tap",
+            "common_config": {"static_config": {"output_config": {"sinks": [
+                {"file_per_tap": {"path_prefix": "/tmp/tap"}}]}}},
+            "transport_socket": inner}});
+        let found = paired_findings(&document);
+        assert!(
+            found.iter().any(|finding| finding.contains("transport_socket")
+                && finding.contains("captures")),
+            "{found:?}"
+        );
     }
 
     #[test]
