@@ -4584,6 +4584,9 @@ fn an_unknown_access_profile_on_an_issuer_entry_is_refused() {
         diag.path,
         "/authentication/oidc/issuers/first/accessProfiles/0"
     );
+    assert!(diag
+        .suggested_action
+        .contains("exclude profiles reserved for proposing Record hooks"));
 }
 
 #[test]

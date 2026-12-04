@@ -1211,11 +1211,41 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     fixture.finish().await;
 }
 
+async fn previous_named_review(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+) -> (Value, registry_review_protocol::ContentDigest) {
+    use registry_review_protocol::{canonical_bytes, submission_digest, ContentDigest};
+
+    let mut previous: Value = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request FROM registry_internal.registry_proposal_review_submissions
+              WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    previous["initiator"] =
+        json!({"issuer":"https://previous.example.test","subject":"previous-reviewer-canary"});
+    let request: ReviewCreateRequest = serde_json::from_value(previous.clone()).unwrap();
+    assert!(request.check().is_err());
+    assert!(submission_digest(PRODUCER, &request.subject.source, &request).is_err());
+    let envelope = json!({
+        "producer":PRODUCER,
+        "sourceNamespace":request.subject.source,
+        "request":previous
+    });
+    let digest = ContentDigest::for_bytes(&canonical_bytes(&envelope).unwrap());
+    (previous, digest)
+}
+
 #[tokio::test]
 async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
     use registry_breg::review_store::check_review_initiator_upgrade;
     use registry_breg_client::{BRegProposalReviewHandoffState, BRegProposalState};
-    use registry_review_protocol::{canonical_bytes, submission_digest, ContentDigest};
 
     let authority = Authority::start(false, true).await;
     let (fixture, source) = reviewed_fixture_with_recovery(&authority, false, true).await;
@@ -1238,26 +1268,7 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
 
     // Keep a complete predecessor closure with the previous wire shape and
     // digest in the retained rows, including the provider's recorded result.
-    let mut previous: Value = db
-        .query_one(
-            "SELECT create_request FROM registry_internal.registry_proposal_review_submissions
-              WHERE proposal_id=$1",
-            &[&id],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    previous["initiator"] =
-        json!({"issuer":"https://previous.example.test","subject":"previous-reviewer-canary"});
-    let request: ReviewCreateRequest = serde_json::from_value(previous.clone()).unwrap();
-    assert!(request.check().is_err());
-    assert!(submission_digest(PRODUCER, &accepted.subject.source, &request).is_err());
-    let envelope = json!({
-        "producer":PRODUCER,
-        "sourceNamespace":accepted.subject.source,
-        "request":previous
-    });
-    let digest = ContentDigest::for_bytes(&canonical_bytes(&envelope).unwrap());
+    let (previous, digest) = previous_named_review(&fixture, id).await;
     accepted.submission_digest = digest.clone();
     decision.submission_digest = digest;
     let updated = db
@@ -1319,6 +1330,78 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
     assert_eq!(retained.result_id, Some(decision.result_id.to_string()));
     assert_eq!(authority.state.requests.load(Ordering::SeqCst), 0);
     drop(http);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
+    use registry_breg::review_store::{check_review_initiator_upgrade, verify_retained_bindings};
+    use registry_breg_client::{
+        BRegProposalReviewHandoffReason, BRegProposalReviewHandoffState, BRegProposalState,
+    };
+
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let proposal = submitted_proposal(&fixture, "retained-refused-review").await;
+    let id = Uuid::parse_str(proposal.id()).unwrap();
+    let (previous, digest) = previous_named_review(&fixture, id).await;
+    let updated = fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET create_request=$2,expected_submission_digest=$3,state='failed',attempt_count=1,
+                    last_error_code='remote-refused',refusal_code='review.refused'
+              WHERE proposal_id=$1",
+            &[&id, &previous, &digest.as_str()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated, 1);
+
+    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+        .await
+        .unwrap();
+    let ReviewRecoveryError::Ineligible {
+        reason,
+        state,
+        code,
+    } = recovery(&fixture, &fixture.registry, &fixture.identity)
+        .resubmit(scope(id))
+        .await
+        .expect_err("a provider refusal ends this review submission")
+    else {
+        panic!("resubmit must preserve the existing failure reason");
+    };
+    assert_eq!(reason.as_str(), "submission-state");
+    assert_eq!(state, "failed");
+    assert_eq!(code.as_deref(), Some("remote-refused"));
+
+    let client = &fixture.http.client;
+    let submitted = client.read_proposal(&proposal).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    assert_eq!(submitted.blocked_reason(), None);
+    assert!(submitted.link("reviewStatus").is_some());
+    let status = client
+        .read_proposal_review_status(&submitted)
+        .await
+        .unwrap()
+        .value;
+    let handoff = status.handoff.as_ref().unwrap();
+    assert_eq!(handoff.state, BRegProposalReviewHandoffState::Failed);
+    assert_eq!(
+        handoff.reason,
+        Some(BRegProposalReviewHandoffReason::RemoteRefused)
+    );
+    assert!(status.request_id.is_none());
+    assert!(status.progress_code.is_none());
+    assert!(status.context.fields.is_none());
+    assert!(status.context.asks.is_empty());
+    assert!(!json!(status)
+        .to_string()
+        .contains("previous-reviewer-canary"));
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 0);
     fixture.finish().await;
 }
 
