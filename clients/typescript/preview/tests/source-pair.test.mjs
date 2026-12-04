@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { sourcePairShapes } from '../source-pair.mjs'
+import { RegistryError, Transport } from '../../core.ts'
 
 // For a Casework product, the preview sends the review calls that need the
 // reviewer's source credential the way the session service does in a deployment.
@@ -326,4 +327,37 @@ test('a shape\'s answer passes only JSON and its allowed headers, with the sende
     assert.equal(failed.headers.get('set-cookie'), null, label)
     await failed.text()
   }
+})
+
+const sessionType = 'https://id.registrystack.org/problems/registry-platform/session/'
+
+test('the preview answers its own source-pair failures with the session service\'s marked problems', async t => {
+  let next = { status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }
+  const { call } = await pairedGateway(t, () => next)
+  for (const [label, answer, status, kind] of [
+    ['malformed', () => call('GET', '/v1/review-tasks', { headers: { traceparent: 't' } }), 400, 'refused'],
+    ['credential', () => call('GET', '/v1/review-tasks', { headers: { authorization: 'Bearer page' } }), 403, 'refused'],
+    ['not JSON', () => call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}', headers: { 'content-type': 'text/plain' } }), 415, 'refused'],
+    ['peer answer', () => call('GET', '/v1/review-tasks'), 502, 'upstream-unavailable'],
+  ]) {
+    const response = await answer()
+    assert.equal(response.status, status, label)
+    assert.equal(response.headers.get('content-type'), 'application/problem+json', label)
+    assert.equal(response.headers.get('registry-session-answer'), '1', label)
+    assert.deepEqual([response.headers.get('cache-control'), response.headers.get('x-content-type-options'),
+      response.headers.get('content-security-policy')], [security['cache-control'], security['x-content-type-options'],
+      security['content-security-policy']], label)
+    const problem = await response.json()
+    assert.deepEqual([problem.type, problem.status, problem.code], [sessionType + kind, status, 'session.' + kind], label)
+  }
+  next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }
+})
+
+test('a page client reads the preview\'s unusable peer answer as a busy or unavailable service', async t => {
+  const { origin } = await pairedGateway(t, () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }))
+  const transport = new Transport({ baseUrl: origin + '/registry/review' })
+  const error = await transport.call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
+    .then(() => assert.fail('expected a failure'), caught => caught)
+  assert.ok(error instanceof RegistryError, String(error))
+  assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'busy', 502, 'session.upstream-unavailable'])
 })

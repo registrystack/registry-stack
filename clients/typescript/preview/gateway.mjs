@@ -239,7 +239,25 @@ const sourceHeaders = ['registry-source-authorization', 'registry-source-profile
 const lowerUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const compiledShapes = sourcePairShapes.map(shape => ({ ...shape, parts: shape.path.slice(1).split('/'), names: new Set(shape.query) }))
 
+// A failure of a source-pair call, answered as the session service answers
+// its own: a marked Session problem a page client recognises.
 class SourcePairError extends RequestError {}
+
+const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+// The session service's problem kind and title for each status a source-pair call fails with.
+const sessionProblems = new Map([
+  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']], [413, ['refused', 'Forbidden']],
+  [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
+  [504, ['upstream-timeout', 'Upstream timeout']],
+])
+
+function sendSessionProblem(response, status) {
+  const [kind, title] = sessionProblems.get(status)
+  response.writeHead(status, {
+    ...sourcePairSecurity, connection: 'close', 'content-type': 'application/problem+json', 'registry-session-answer': '1',
+  })
+  response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
+}
 
 /** `application/json`, with no parameter or only `charset=utf-8`, in any case, spaces around the parts allowed. */
 function jsonContentType(value) {
@@ -429,9 +447,10 @@ export async function startPreviewGateway({
         method: shape.method, body, headers: outgoing, redirect: 'error', signal: AbortSignal.timeout(timeout),
       })
       answer = await readResponseBody(upstream)
-    } catch {
-      // Unreachable, redirected, too slow or too large: the page sees the same
-      // 502 the session service gives, with the sender's security headers.
+    } catch (error) {
+      // Too slow: 504, as the session service answers. Unreachable,
+      // redirected or too large: 502.
+      if (error?.name === 'TimeoutError') throw new SourcePairError(504, 'Preview upstream timeout')
       throw new SourcePairError(502, 'Preview service unavailable')
     }
     const type = upstream.headers.get('content-type')
@@ -554,10 +573,13 @@ export async function startPreviewGateway({
     connectionsCheckingInterval: 1000,
   }, (request, response) => {
     route(request, response).catch((error) => {
+      if (error instanceof SourcePairError) {
+        sendSessionProblem(response, error.status)
+        return
+      }
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')
       sendError(response, error instanceof RequestError ? error.status : 502,
-        error instanceof RequestError ? error.message : 'Preview service unavailable',
-        error instanceof SourcePairError ? sourcePairSecurity : responseSecurity)
+        error instanceof RequestError ? error.message : 'Preview service unavailable')
     })
   })
   server.setTimeout(timeout, socket => socket.destroy())
