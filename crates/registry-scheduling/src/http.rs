@@ -61,6 +61,7 @@ use crate::auth::{AuthenticationError, AuthenticationFailure, SchedulingAuthenti
 use crate::metrics::{serve_metrics, Metrics, MetricsState, METRICS_PATH};
 use crate::service::{
     Caller, CommitmentAnswer, DetailAdmission, RefusalCode, SchedulingService, ServiceError,
+    RECEIPT_FAILED_CHECK,
 };
 use crate::source_busy::{
     validate_busy_reconciliation_request, BusyReconciliationRequest, BusyRequestError,
@@ -1347,8 +1348,9 @@ fn finish_problem<T: serde::Serialize>(status: u16, body: T, trace: &TraceContex
 /// answered. A release's empty receipt answers as an empty 204 again. A
 /// refusal receipt carries its problem without a trace id, so it re-renders
 /// from its pinned code under the answering request's trace: the first
-/// answer's words, this answer's correlation. A receipt in no known shape is
-/// corrupt stored state: the caller learns nothing from it.
+/// answer's words, this answer's correlation. A stored check is restored
+/// through the same refusal note the first answer used. A receipt in no
+/// known shape is corrupt stored state: the caller learns nothing from it.
 fn replay_response(status_code: u16, receipt: Value) -> Response {
     if receipt.is_null() {
         return StatusCode::NO_CONTENT.into_response();
@@ -1369,6 +1371,17 @@ fn replay_response(status_code: u16, receipt: Value) -> Response {
                     pinned = problem.http_status(),
                     "a stored attempt receipt disagrees with its pinned status"
                 );
+            }
+            if let Some(value) = receipt.get(RECEIPT_FAILED_CHECK) {
+                let check = value.as_str().and_then(|label| {
+                    FailedCheck::ALL
+                        .into_iter()
+                        .find(|check| check.as_str() == label)
+                });
+                if let (Some(code), Some(check)) = (RefusalCode::of(problem), check) {
+                    return HttpError::refused(code, check).into_response();
+                }
+                tracing::error!("a stored attempt receipt carries an invalid failed check");
             }
             problem_response(problem)
         }
@@ -2133,6 +2146,63 @@ mod tests {
             body["traceId"],
             serde_json::to_value(&trace.trace_id).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_replayed_authority_refusal_projects_only_a_stored_check() {
+        async fn project(receipt: Value, posture: Posture, check: Option<FailedCheck>) -> Value {
+            let app = http_edge(
+                Router::new()
+                    .route(
+                        "/replay",
+                        get(move || {
+                            let receipt = receipt.clone();
+                            async move { replay_response(403, receipt) }
+                        }),
+                    )
+                    .layer(name_failed_check(posture)),
+                posture,
+            );
+            let response = send(app, traced_request("GET", "/replay")).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                response
+                    .extensions()
+                    .get::<RefusalNote>()
+                    .map(|note| note.check),
+                check
+            );
+            let body = body_json(response).await;
+            assert_eq!(body["code"], "operation.not-authorized");
+            assert_eq!(body["traceId"], TRACE_ID);
+            body
+        }
+
+        let legacy = stored_refusal(ProblemCode::OperationNotAuthorized);
+        let production = project(legacy.clone(), Posture::Production, None).await;
+        assert!(production.get("failedCheck").is_none());
+        assert_eq!(
+            project(legacy.clone(), Posture::Development, None).await,
+            production
+        );
+        for (check, label) in [
+            (FailedCheck::Ownership, "ownership"),
+            (FailedCheck::Visibility, "visibility"),
+            (FailedCheck::TaskGrantExpired, "task-grant-expired"),
+        ] {
+            let mut receipt = legacy.clone();
+            receipt["failedCheck"] = Value::from(label);
+            assert_eq!(
+                project(receipt.clone(), Posture::Production, Some(check)).await,
+                production
+            );
+            let mut expected = production.clone();
+            expected["failedCheck"] = Value::from(label);
+            assert_eq!(
+                project(receipt, Posture::Development, Some(check)).await,
+                expected
+            );
+        }
     }
 
     #[tokio::test]
