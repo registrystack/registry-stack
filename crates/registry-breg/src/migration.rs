@@ -1774,6 +1774,8 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             .await
             .map(Activated::Applied);
     }
+
+    let registry = request.package.registry();
     if let Some(plan) = reviewed_plan {
         let prior_tables = successor_history
             .and_then(|(baseline, _)| baseline)
@@ -1782,16 +1784,14 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             .values()
             .map(|entity| entity.physical_table.clone())
             .collect::<Vec<_>>();
-        let candidate_tables = request
-            .package
-            .registry()
+        let candidate_tables = registry
             .entities()
             .values()
             .map(|entity| entity.physical_table.clone())
             .collect::<Vec<_>>();
         let execution = connection
             .execute_reviewed_package_plan(ReviewedPackageExecutionRequest {
-                registry: request.package.registry(),
+                registry,
                 current: current.ok_or(MigrationError::PackageBinding)?,
                 target_package_revision: &target.activation_id,
                 plan,
@@ -1830,52 +1830,6 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                     .await;
             }
         }
-        let engine_features = if installs_record_timer_store {
-            connection
-                .reconcile_exact_target_catalog(
-                    request.package.registry(),
-                    &target,
-                    MaintenanceTransition {
-                        ledger: &ledger,
-                        expected_catalog: &expected_catalog,
-                        migration_role: request.roles.migration,
-                        runtime_role: request.roles.runtime,
-                    },
-                    request.timeouts.statement,
-                )
-                .await
-        } else {
-            connection
-                .reconcile_runtime_acl(request.package.registry(), request.roles.runtime)
-                .await
-        };
-        if let Err(error) = engine_features {
-            return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
-        }
-        let activation_result = connection
-            .activate_verified_package(
-                request.package.registry(),
-                request.proposal_activation_compatibility_inventory,
-                current,
-                &target,
-                MaintenanceTransition {
-                    ledger: &ledger,
-                    expected_catalog: &expected_catalog,
-                    migration_role: request.roles.migration,
-                    runtime_role: request.roles.runtime,
-                },
-            )
-            .await;
-        let superseded = match activation_result {
-            Ok(superseded) => superseded,
-            Err(error) => {
-                return fail_with_error_and_release(connection, attempt, &target, &ledger, error)
-                    .await;
-            }
-        };
-        return finish_activation(connection, audit, attempt, superseded, target)
-            .await
-            .map(Activated::Applied);
     }
 
     let transition = || MaintenanceTransition {
@@ -1884,104 +1838,74 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         migration_role: request.roles.migration,
         runtime_role: request.roles.runtime,
     };
-    // On retry the compiler DDL may already be installed. Reconcile the
-    // engine-owned schema and runtime grants only if the resulting catalog
-    // matches the exact target.
-    if !installs_record_timer_store {
+    // Reviewed checkpoints have already handled their compiler DDL. Other
+    // retries may also hold the installed DDL, including initial activations
+    // and successors that installed timer storage. Fresh initial and first
+    // timer-store activations with compiler statements use their DDL path.
+    let can_run_compiler_ddl = reviewed_plan.is_none() && !statements.is_empty();
+    let probe_exact_catalog = !can_run_compiler_ddl
+        || resumes_activation_id.is_some()
+        || (current.is_some() && !installs_record_timer_store);
+    let needs_compiler_ddl = if probe_exact_catalog {
         match connection
             .reconcile_exact_target_catalog(
-                request.package.registry(),
+                registry,
                 &target,
                 transition(),
                 request.timeouts.statement,
             )
             .await
         {
-            Ok(()) => match connection
-                .activate_verified_package(
-                    request.package.registry(),
-                    request.proposal_activation_compatibility_inventory,
-                    current,
-                    &target,
-                    transition(),
-                )
-                .await
+            Ok(()) => false,
+            // Catalog and ACL checks can encounter missing compiler objects.
+            Err(PostgresKernelError::CatalogInvariant(_) | PostgresKernelError::Connection)
+                if can_run_compiler_ddl =>
             {
-                Ok(superseded) => {
-                    return finish_activation(connection, audit, attempt, superseded, target)
-                        .await
-                        .map(Activated::Applied);
-                }
-                Err(error) if current.is_some() => {
-                    return fail_with_error_and_release(
-                        connection, attempt, &target, &ledger, error,
-                    )
-                    .await;
-                }
-                Err(_) => {}
-            },
-            // Catalog checks can see the predecessor's shape or fingerprint.
-            // ACL reconciliation also reports missing DDL targets as Connection.
-            // Guarded DDL commits only with its own exact catalog proof.
-            Err(error)
-                if current.is_some()
-                    && (statements.is_empty()
-                        || !matches!(
-                            error,
-                            PostgresKernelError::CatalogInvariant(_)
-                                | PostgresKernelError::SchemaFingerprintMismatch { .. }
-                                | PostgresKernelError::Connection
-                        )) =>
+                true
+            }
+            // Successor DDL can change the fingerprint of existing objects.
+            Err(PostgresKernelError::SchemaFingerprintMismatch { .. })
+                if can_run_compiler_ddl && current.is_some() =>
             {
+                true
+            }
+            Err(error) => {
                 return fail_with_error_and_release(connection, attempt, &target, &ledger, error)
                     .await;
             }
-            Err(_) => {}
         }
-    }
-
-    let ddl_result = if current.is_some() && installs_record_timer_store && statements.is_empty() {
-        connection
-            .reconcile_exact_target_catalog(
-                request.package.registry(),
-                &target,
-                transition(),
-                request.timeouts.statement,
-            )
-            .await
-    } else if current.is_some() {
-        connection
-            .execute_successor_package_ddl(
-                request.package.registry(),
-                &statements,
-                &target,
-                transition(),
-                request.timeouts.statement,
-            )
-            .await
     } else {
-        connection
-            .execute_initial_package_ddl(
-                request.package.registry(),
-                &target.activation_id,
-                &statements,
-                request.roles.runtime,
-                request.timeouts.statement,
-            )
-            .await
+        true
     };
-    if let Err(error) = ddl_result {
-        return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
-    }
-    let acl_result = connection
-        .reconcile_runtime_acl(request.package.registry(), request.roles.runtime)
-        .await;
-    if let Err(error) = acl_result {
-        return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
+    if needs_compiler_ddl {
+        let ddl_result = if current.is_some() {
+            connection
+                .execute_successor_package_ddl(
+                    registry,
+                    &statements,
+                    &target,
+                    transition(),
+                    request.timeouts.statement,
+                )
+                .await
+        } else {
+            connection
+                .execute_initial_package_ddl(
+                    registry,
+                    &target.activation_id,
+                    &statements,
+                    request.roles.runtime,
+                    request.timeouts.statement,
+                )
+                .await
+        };
+        if let Err(error) = ddl_result {
+            return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
+        }
     }
     let activation_result = connection
         .activate_verified_package(
-            request.package.registry(),
+            registry,
             request.proposal_activation_compatibility_inventory,
             current,
             &target,
