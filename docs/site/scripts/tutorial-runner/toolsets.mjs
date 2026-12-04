@@ -85,28 +85,34 @@ export async function serveBinaries(binDir, entries, libraryDir) {
   await mkdir(binDir, { recursive: true });
   for (const [name, path] of entries) {
     const served = join(binDir, name);
+    let executable = path;
     if (!libraryDir) {
-      // A frozen session copies these executables out of this directory, so
-      // retain the release archive's loader-relative FIPS library alongside them.
-      const parent = dirname(realpathSync(path));
-      for (const file of readdirSync(parent).filter((file) => /^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$/u.test(file))) {
-        const source = join(parent, file);
-        const destination = join(binDir, file);
-        if (existsSync(destination)) {
-          if (!readFileSync(destination).equals(readFileSync(source))) {
-            throw new ToolsetError(`release binaries carry conflicting FIPS library bytes: ${file}`);
-          }
-        } else {
-          await copyFile(source, destination);
-        }
+      const binary = realpathSync(path);
+      const parent = dirname(binary);
+      const libraries = readdirSync(parent, { withFileTypes: true })
+        .filter((file) => /^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$/u.test(file.name));
+      if (libraries.length === 0) {
+        await symlink(path, served);
+        continue;
       }
-      await symlink(path, served);
-      continue;
+
+      // Match the native session's freeze input and keep loader-relative
+      // dependencies beside the executable that owns them.
+      const bundles = join(binDir, '.bundles');
+      const bundle = join(bundles, name);
+      await mkdir(bundles, { recursive: true, mode: 0o700 });
+      await mkdir(bundle, { mode: 0o700 });
+      for (const library of libraries) {
+        if (!library.isFile()) throw new ToolsetError(`release runtime library must be a regular file: ${join(parent, library.name)}`);
+        await copyFile(join(parent, library.name), join(bundle, library.name));
+      }
+      executable = join(bundle, name);
+      await copyFile(binary, executable);
     }
-    await writeFile(
-      served,
-      `#!/bin/sh\nDYLD_FALLBACK_LIBRARY_PATH=${quote(libraryDir)}\${DYLD_FALLBACK_LIBRARY_PATH:+:\$DYLD_FALLBACK_LIBRARY_PATH}\nexport DYLD_FALLBACK_LIBRARY_PATH\nexec ${quote(path)} "\$@"\n`,
-    );
+    const environment = libraryDir
+      ? `DYLD_FALLBACK_LIBRARY_PATH=${quote(libraryDir)}\${DYLD_FALLBACK_LIBRARY_PATH:+:\$DYLD_FALLBACK_LIBRARY_PATH}\nexport DYLD_FALLBACK_LIBRARY_PATH\n`
+      : '';
+    await writeFile(served, `#!/bin/sh\n${environment}exec ${quote(executable)} "$@"\n`);
     await chmod(served, 0o755);
   }
 }
