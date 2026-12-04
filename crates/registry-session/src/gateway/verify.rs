@@ -1528,19 +1528,43 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
 fn log_can_read_credentials(value: &Value) -> bool {
     match value {
         Value::String(format) => {
-            let format = format.to_ascii_lowercase();
-            CREDENTIAL_HEADERS.contains(&format.as_str())
-                || format.split('%').skip(1).any(|command| {
-                    command.split_once('(').is_some_and(|(_, args)| {
-                        args.split(['?', ')', ','])
-                            .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
-                    })
-                })
+            CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
+                || formats_credential(format)
         }
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || log_can_read_credentials(value)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a format string reads a credential header through a command
+/// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
+/// case. A name the text only mentions, outside a command's arguments, is
+/// not read.
+fn formats_credential(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.split('%').skip(1).any(|command| {
+        command.split_once('(').is_some_and(|(_, args)| {
+            args.split(['?', ')', ','])
+                .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
+        })
+    })
+}
+
+/// Whether any text in `value` formats a credential header, or is text this
+/// check cannot read: a `raw_value`, which Envoy formats as it does a
+/// `value`, or a format read from a file.
+fn copies_credential(value: &Value) -> bool {
+    match value {
+        Value::String(text) => formats_credential(text),
+        Value::Array(items) => items.iter().any(copies_credential),
+        Value::Object(map) => map.iter().any(|(key, child)| {
+            key == "raw_value"
+                || (key == "text_format_source" && text(child, "inline_string").is_none())
+                || copies_credential(child)
         }),
         _ => false,
     }
@@ -1619,6 +1643,13 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
                 "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
             ));
         }
+        if copies_credential(mapper) {
+            findings.push(format!(
+                "local reply mapper {index} copies a credential header into the answer, or \
+                 holds text this check cannot read (raw_value, a format file): a local reply \
+                 on a guarded route would hand the browser its bearer"
+            ));
+        }
         if mapper
             .get("status_code")
             .and_then(status_value)
@@ -1638,6 +1669,16 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
                  mapper may add"
             ));
         }
+    }
+    if manager
+        .pointer("/local_reply_config/body_format")
+        .is_some_and(copies_credential)
+    {
+        findings.push(
+            "the local reply body format copies a credential header into the answer, or holds \
+             text this check cannot read (raw_value, a format file)"
+                .to_owned(),
+        );
     }
     let Some(configuration) = manager.get("route_config") else {
         findings.push("the connection manager has no inline route configuration".to_owned());
@@ -1817,12 +1858,80 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
     }
 }
 
+/// The response headers added above the sender routes that may change their
+/// answers: each only tightens what a browser does with the answer, so none
+/// can carry a credential, make the answer cacheable, change its type, or
+/// open it to another origin.
+const SENDER_ANSWER_HEADERS: [&str; 5] = [
+    "strict-transport-security",
+    "x-content-type-options",
+    "x-frame-options",
+    "referrer-policy",
+    "content-security-policy",
+];
+
+/// The rules for the response headers a member above the generated routes
+/// changes, which every generated route inherits. No addition copies a
+/// credential header: the check puts the bearer in the request's
+/// `authorization` header, so a value formatted from it would hand the bearer
+/// to the browser. With a source pair, the sender's answer is as the sender
+/// filtered it, apart from the literal headers in [`SENDER_ANSWER_HEADERS`].
+fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<String>) {
+    for entry in array(value, "response_headers_to_add") {
+        let header = entry.get("header").unwrap_or(&Value::Null);
+        let key = text(header, "key")
+            .unwrap_or("(unnamed)")
+            .to_ascii_lowercase();
+        let value = text(header, "value");
+        if header.get("raw_value").is_some() {
+            findings.push(format!(
+                "{place} adds the response header {key} from raw_value, which this check does \
+                 not read: write it as value"
+            ));
+        } else if value.is_some_and(formats_credential) {
+            findings.push(format!(
+                "{place} adds the response header {key} with a value that copies a credential \
+                 header, which would hand it to the browser on the generated routes"
+            ));
+        }
+        let literal =
+            header.get("raw_value").is_none() && value.is_some_and(|value| !value.contains('%'));
+        if sender && !(literal && SENDER_ANSWER_HEADERS.contains(&key.as_str())) {
+            findings.push(format!(
+                "{place} adds the response header {key} to the sender routes' answers: above \
+                 them only a literal {} may be added",
+                SENDER_ANSWER_HEADERS.join(", ")
+            ));
+        }
+    }
+    if sender {
+        for name in array(value, "response_headers_to_remove")
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| !name.eq_ignore_ascii_case(ANSWER_MARKER_HEADER))
+        {
+            findings.push(format!(
+                "{place} removes the response header {} from the sender routes' answers, which \
+                 reach the browser as the sender filtered them",
+                name.to_ascii_lowercase()
+            ));
+        }
+    }
+}
+
 fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<String>) {
     let configuration_name = name_of(configuration);
+    let sender = expected.is_session_cluster(SENDER_CLUSTER);
     level_rules(
         configuration,
         &format!("route configuration {configuration_name}"),
         true,
+        findings,
+    );
+    answer_rules(
+        configuration,
+        &format!("route configuration {configuration_name}"),
+        sender,
         findings,
     );
     let configuration_removes = names_marker(configuration.get("response_headers_to_remove"));
@@ -1878,6 +1987,9 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
             generated,
             findings,
         );
+        if generated {
+            answer_rules(host, &format!("virtual host {host_name}"), sender, findings);
+        }
         let above_removes =
             configuration_removes || names_marker(host.get("response_headers_to_remove"));
         let routes = array(host, "routes");
@@ -3562,6 +3674,155 @@ mod tests {
         let mut document = assembled();
         manager(&mut document)["route_config"]["request_headers_to_add"] = add("cookie");
         refuses(&document, "cookie");
+    }
+
+    fn response_header(key: &str, value: &str) -> Value {
+        json!([{"header": {"key": key, "value": value}, "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+    }
+
+    #[test]
+    fn a_response_header_above_the_routes_that_copies_a_credential_is_refused() {
+        for runtime in [FIXTURE.to_owned(), paired_text()] {
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for (key, value) in [
+                    ("x-echo", "%REQ(Authorization)%"),
+                    ("x-echo", "Bearer %REQ(x-other?authorization):64%"),
+                    ("x-echo", "%REQUEST_HEADER(cookie)%"),
+                    ("x-echo", "%RESP(Set-Cookie)%"),
+                    ("x-content-type-options", "%REQ( authorization )%"),
+                ] {
+                    let mut document = assembled_from(&runtime);
+                    manager(&mut document).pointer_mut(pointer).expect("level")
+                        ["response_headers_to_add"] = response_header(key, value);
+                    let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                    else {
+                        panic!("{pointer} {value} passed");
+                    };
+                    assert!(
+                        found
+                            .iter()
+                            .any(|finding| finding.contains("copies a credential header")),
+                        "{pointer} {value}: {found:?}"
+                    );
+                }
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = json!([{"header": {"key": "x-echo", "raw_value": "JVJFUShhdXRob3JpemF0aW9uKSU="}}]);
+                let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                else {
+                    panic!("{pointer} raw_value passed");
+                };
+                assert!(
+                    found.iter().any(|finding| finding.contains("raw_value")),
+                    "{pointer}: {found:?}"
+                );
+            }
+        }
+        // A literal that names a credential header copies nothing.
+        for (key, value) in [
+            ("vary", "Authorization, Cookie"),
+            ("x-request", "%REQ(x-request-id)%"),
+        ] {
+            let mut document = assembled();
+            virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+                response_header(key, value);
+            verified_against(FIXTURE, &document).expect(value);
+        }
+    }
+
+    #[test]
+    fn a_later_local_reply_mapper_that_copies_a_credential_is_refused() {
+        for mapper in [
+            json!({"filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 504, "runtime_key": "x"}}}},
+                "headers_to_add": [{"header": {"key": "x-echo", "value": "%REQ(authorization)%"}}]}),
+            json!({"filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 504, "runtime_key": "x"}}}},
+                "body_format_override": {"text_format": "%REQ(Authorization)%"}}),
+        ] {
+            let mut document = assembled();
+            manager(&mut document)["local_reply_config"]["mappers"]
+                .as_array_mut()
+                .expect("mappers")
+                .push(mapper);
+            refuses(&document, "copies a credential header");
+        }
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"json_format": {"seen": "%REQ(cookie)%"}});
+        refuses(&document, "copies a credential header");
+        // A mapper may select on the header without copying it.
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({"filter": {"header_filter": {"header": {
+                "name": "authorization", "present_match": true}}},
+                "status_code": 401}));
+        verified_against(FIXTURE, &document).expect("a header filter copies nothing");
+    }
+
+    #[test]
+    fn above_the_sender_routes_only_listed_literal_answer_headers_are_added() {
+        let runtime = paired_text();
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (member, value) in [
+                (
+                    "response_headers_to_add",
+                    response_header("set-cookie", "registry-session=x"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("Content-Type", "text/html"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("cache-control", "max-age=600"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("access-control-allow-origin", "*"),
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("x-frame-options", "%REQ(x-frame)%"),
+                ),
+                (
+                    "response_headers_to_add",
+                    json!([{"header": {"key": "x-frame-options", "raw_value": "REVOWQ=="}}]),
+                ),
+                ("response_headers_to_remove", json!(["content-type"])),
+                ("response_headers_to_remove", json!(["cache-control"])),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")[member] = value.clone();
+                let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                else {
+                    panic!("{pointer} {member} {value} passed");
+                };
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains("the sender routes' answers")),
+                    "{pointer} {member} {value}: {found:?}"
+                );
+            }
+            let mut document = assembled_from(&runtime);
+            manager(&mut document).pointer_mut(pointer).expect("level")
+                ["response_headers_to_add"] = json!([
+                {"header": {"key": "Strict-Transport-Security", "value": "max-age=63072000"}},
+                {"header": {"key": "x-content-type-options", "value": "nosniff"}},
+                {"header": {"key": "x-frame-options", "value": "DENY"}},
+                {"header": {"key": "referrer-policy", "value": "no-referrer"}},
+                {"header": {"key": "content-security-policy", "value": "default-src 'none'"}},
+            ]);
+            verified_against(&runtime, &document).expect("listed literal headers pass");
+        }
+        // Without a source pair the same additions are the host's to make.
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+            response_header("cache-control", "max-age=600");
+        verified_against(FIXTURE, &document).expect("no sender route");
     }
 
     #[test]
