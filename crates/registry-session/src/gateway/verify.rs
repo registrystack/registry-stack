@@ -128,6 +128,9 @@ struct Expected {
     /// gateway block and the runtime listeners write them, normalised by
     /// [`endpoint_host`].
     session_endpoints: Vec<(String, u64)>,
+    /// The check and sender listeners, which answer a session cookie with
+    /// credentials.
+    private_listeners: Vec<PrivateListener>,
     /// The host's own filters the generated routes switch off.
     host_filters: Vec<String>,
     /// The host filters some generated route keeps on.
@@ -212,6 +215,7 @@ impl Expected {
             runtime_layer,
             session_clusters: clusters.clone(),
             session_endpoints: session_endpoints(config),
+            private_listeners: private_listeners(config),
             clusters,
             host_filters: config
                 .gateway
@@ -270,6 +274,70 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         endpoints.push((socket.ip().to_string(), u64::from(socket.port())));
     }
     endpoints
+}
+
+/// A private Session listener, the check's or the sender's: the ports it is
+/// reached and bound at, the addresses that are its own (its bind address and
+/// the gateway block's host, when that is an address), and whether it is
+/// bound to every address of its host.
+struct PrivateListener {
+    ports: Vec<u64>,
+    addresses: Vec<IpAddr>,
+    wildcard: bool,
+}
+
+fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
+    let Some(gateway) = &config.gateway else {
+        return Vec::new();
+    };
+    let service = &gateway.service;
+    let host = service
+        .host
+        .as_str()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical());
+    [
+        Some((service.check_port.get(), config.check_listener.0)),
+        service
+            .sender_port
+            .map(|port| port.get())
+            .zip(config.sender_listener.map(|bind| bind.0)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(port, bind)| PrivateListener {
+        ports: vec![u64::from(port), u64::from(bind.port())],
+        addresses: [Some(bind.ip().to_canonical()), host]
+            .into_iter()
+            .flatten()
+            .collect(),
+        wildcard: bind.ip().is_unspecified(),
+    })
+    .collect()
+}
+
+impl PrivateListener {
+    /// Whether an endpoint at `address` and `port` could be this listener, as
+    /// far as the file shows. A name may resolve to it, loopback or the
+    /// unspecified address is its own host, and a wildcard listener answers on
+    /// every address of that host. Only another literal address on a host
+    /// whose listener is bound elsewhere is known to be apart.
+    fn could_be(&self, address: &str, port: u64) -> bool {
+        if !self.ports.contains(&port) {
+            return false;
+        }
+        match address.parse::<IpAddr>() {
+            Ok(ip) => {
+                let ip = ip.to_canonical();
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || self.wildcard
+                    || self.addresses.contains(&ip)
+            }
+            Err(_) => true,
+        }
+    }
 }
 
 /// Write a static Envoy configuration for a loopback deployment. The same
@@ -980,8 +1048,11 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
 /// second cluster pointed at a Session listener; the sender's receives session
 /// cookies. The Session clusters are as generated, and no other cluster has an
 /// endpoint at a Session listener's address and port or picks its endpoints
-/// where this check cannot see them. A host name that resolves to a Session
-/// listener's address is not seen: the endpoint is compared as written.
+/// where this check cannot see them. At the check or sender listener's port,
+/// no other cluster has an endpoint that could be that listener (see
+/// [`PrivateListener::could_be`]). What the file cannot show is not seen: a
+/// literal address that is another address of the listener's host, or a
+/// proxy or port mapping elsewhere that forwards to the listener.
 fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<String>) {
     let clusters = document
         .get("static_resources")
@@ -1020,6 +1091,33 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
             cluster.get("load_assignment").unwrap_or(&Value::Null),
             &mut addresses,
         );
+        if addresses
+            .iter()
+            .any(|address| address.get("named_port").is_some())
+        {
+            findings.push(format!(
+                "cluster {name} names an endpoint port (named_port), so this check cannot see \
+                 whether it reaches a Session listener: write port_value"
+            ));
+        }
+        if addresses.iter().any(|address| {
+            let host = text(address, "address").unwrap_or_default();
+            let port = address.get("port_value").and_then(status_value);
+            port.is_some_and(|port| {
+                expected
+                    .private_listeners
+                    .iter()
+                    .any(|listener| listener.could_be(host, port))
+            })
+        }) {
+            findings.push(format!(
+                "cluster {name} has an endpoint that could be the check or sender listener: a \
+                 name, a loopback or unspecified address, the listener's own address, or any \
+                 address when the listener is bound to all of them, at the listener's port. Only \
+                 the generated Session clusters may reach it, so put the host's endpoint on \
+                 another port or another literal address"
+            ));
+        }
         if addresses.iter().any(|address| {
             let host = text(address, "address").map(endpoint_host);
             let port = address.get("port_value").and_then(status_value);
@@ -3074,6 +3172,59 @@ mod tests {
         clusters_of(&mut document).push(endpoint_cluster("side", "registry-session", 9000));
         clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8122));
         verified_against(&paired_text(), &document).expect("other endpoints pass");
+    }
+
+    #[test]
+    fn a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused() {
+        let paired = paired_text();
+        let wildcard = paired
+            .replacen("bind: 10.0.0.5:8120", "bind: 0.0.0.0:8120", 1)
+            .replacen(
+                "  tlsTermination: operator-controlled-upstream\n",
+                "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
+                1,
+            )
+            .replacen(
+                "checkListener: 10.0.0.5:8121\n",
+                "checkListener: 0.0.0.0:8121\n",
+                1,
+            );
+        for (runtime, address, port) in [
+            // A name may resolve to the listener, loopback included.
+            (&paired, "localhost", 8121),
+            (&paired, "session.localtest.me", 8122),
+            (&paired, "casework-relay.internal", 8121),
+            // The listener's own host, by loopback or the unspecified address.
+            (&paired, "127.0.0.1", 8121),
+            (&paired, "127.0.0.53", 8122),
+            (&paired, "::1", 8121),
+            (&paired, "::ffff:127.0.0.1", 8122),
+            (&paired, "0.0.0.0", 8121),
+            // A wildcard-bound listener answers on every address of its host.
+            (&wildcard, "10.0.0.9", 8121),
+        ] {
+            let mut document = assembled_from(runtime);
+            clusters_of(&mut document).push(endpoint_cluster("side", address, port));
+            let Err(GatewayError::Assembled(found)) = verified_against(runtime, &document) else {
+                panic!("{address}:{port} passed");
+            };
+            assert!(
+                found.iter().any(|finding| finding.contains("cluster side")
+                    && finding.contains("could be the check or sender listener")),
+                "{address}:{port}: {found:?}"
+            );
+        }
+        let mut document = assembled_from(&paired);
+        let mut named = endpoint_cluster("side", "10.0.0.6", 0);
+        named["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+            ["socket_address"] = json!({"address": "10.0.0.6", "named_port": "check"});
+        clusters_of(&mut document).push(named);
+        paired_refuses(&document, "cluster side");
+        // Another address at a private port, and a name at another port, pass.
+        let mut document = assembled_from(&paired);
+        clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8121));
+        clusters_of(&mut document).push(endpoint_cluster("named", "api.internal", 8120));
+        verified_against(&paired, &document).expect("separate endpoints pass");
     }
 
     #[test]
