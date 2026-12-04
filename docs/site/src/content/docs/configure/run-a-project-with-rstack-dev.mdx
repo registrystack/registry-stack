@@ -296,8 +296,9 @@ rstack dev start ./directory --ttl 30m
 `check` validates the plan and resolves its fixtures, roles and references with the installed
 authoring tools. It works with the database offline and needs no Docker. Success is
 `Development plan is valid` and exit status 0. Add `--deny-warnings` to refuse any warning. With the
-global `--format json` option, `check` writes a `BRegCtlReport` with `command` set to `dev-check`.
-Fix every error before you start: the report names the plan field that caused it.
+global `--format json` option, plan checks write a `BRegCtlReport` with `command` set to `dev-check`.
+Launcher refusals, such as a conflicting binary override, use [the launcher error format](#error-report-fields).
+Fix every plan error before you start. The report names the plan field that caused it.
 
 `start` pulls the PostgreSQL image on the first run, creates databases and logins for the run,
 starts BReg on a loopback port, runs the journey, and returns while BReg keeps running. The time to
@@ -1410,8 +1411,10 @@ Environment failures (class `operational`) also include a PostgreSQL server that
   It has `kind` (`lost-supervisor`), `run_directory`, `processes`, `objects` (or, for a managed run, `container`), and `field_encryption_key` when the run directory still holds the run's key file (the path, never the key).
   It carries `reason` when `--recover` could not finish.
 
-Without `--format json`, the message goes to standard error as `rstack dev: MESSAGE` with the same exit code.
-The reports of `rstack dev check` use `BRegCtlReport` instead.
+Without `--format json`, the launcher writes `rstack: MESSAGE` to standard error.
+A development helper writes `rstack dev: MESSAGE` for start, status, token or stop failures. The exit code stays the same in either format.
+Plan checks and posture refusals from `check` use `BRegCtlReport`.
+Launcher refusals for a missing component or a conflicting binary override use `registry.rstack.error.v1` in JSON.
 A helper started without the launcher's request prints a plain message and exits 2.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs registry.rstack.error.v1;
