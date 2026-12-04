@@ -1,0 +1,33 @@
+{{- if and .Values.session.enabled .Values.session.serve .Values.session.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "registry-stack.sessionName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: session
+  {{- with .Values.session.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.session.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.session.ingress.host | quote }}
+      secretName: {{ .Values.session.ingress.tls.secretName }}
+  rules:
+    - host: {{ .Values.session.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ .Values.session.ingress.path }}
+            pathType: {{ .Values.session.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "registry-stack.sessionName" . }}
+                port:
+                  name: http
+{{- end }}

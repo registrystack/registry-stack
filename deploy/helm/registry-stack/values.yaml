@@ -326,3 +326,158 @@ evidence:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+# The Envoy image shared by the Session gateway and the one-host relays.
+envoy:
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+
+# Registry Session, its generated Envoy gateway and a relay, in one Pod. The
+# gateway reaches Session's check listener and its upstreams on the Pod's
+# loopback, as the standalone gateway that `registry-session gateway envoy`
+# generates requires. Generate both files with deploy/one_host_config.py.
+session:
+  enabled: false
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # The Session runtime file (PlatformSessionRuntimeConfig).
+  runtimeConfig:
+    configMapName: ""
+    key: session.yaml
+  # Files the runtime file names under secretProviders.file.root
+  # (/run/session-secrets), for example the sign-in client secret and audit key.
+  runtimeSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for the issuer's HTTPS.
+  caBundleKey: ""
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/session
+  # The loopback port of the runtime file's checkListener.
+  checkPort: 8121
+  gateway:
+    # The standalone Envoy file the matching Session CLI generated and verified.
+    config:
+      configMapName: ""
+      key: envoy.json
+    # The loopback port passed to `gateway envoy --listen 127.0.0.1:<port>`.
+    listenPort: 8443
+    # Optional TLS pair for a gateway generated with --tls-certificate and
+    # --tls-key. Every key is staged under /run/tls.
+    tls:
+      secretName: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  # One entry per module or page cluster in the runtime file. listenPort is the
+  # loopback port passed to `gateway envoy --upstream <cluster>=127.0.0.1:<port>`.
+  # target is the served chart component the relay forwards to: breg, casework,
+  # pages or functions (the last two are the application host).
+  upstreams: []
+  relay:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  networkPolicy:
+    enabled: true
+    # Admit the ingress controller explicitly. An empty list admits no Pod.
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # The issuer's endpoints. The chart adds the paths to its own upstreams.
+    dependencyEgress: []
+  hostAliases: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# The reference host's Node page and function host, built from
+# deploy/examples/business-registration/Dockerfile by the adopter and pinned by
+# digest. It serves the checked preview bundle on its Pod's loopback, calls BReg
+# through the relay, and is reachable only from the Session Pod.
+application:
+  enabled: false
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  bundle:
+    existingClaim: ""
+    # The bundle digest `rstack dev export-preview` printed, 64 hex characters.
+    expectedDigest: ""
+    mountPath: /run/bundle
+  # Must match the non-root user of the host image (node in node:24).
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+  service:
+    type: ClusterIP
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  relay:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  networkPolicy:
+    enabled: true
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

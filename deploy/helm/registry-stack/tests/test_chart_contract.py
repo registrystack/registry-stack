@@ -15,6 +15,7 @@ from pathlib import Path
 CHART = Path(__file__).resolve().parent.parent
 FIXTURE = CHART / "tests" / "fixtures" / "complete.yaml"
 EXTENSIONS = CHART / "tests" / "fixtures" / "extensions.yaml"
+ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -179,6 +180,7 @@ class Invariants:
     STAGING = {
         "runtime-private", "secret-private", "config-private",
         "compiled-authority-private", "proxy-config-private", "proxy-secret-private",
+        "tls-private",
     }
     READ_ONLY_CLAIMS = {"package", "candidate", "bundle", "runtime-inputs"}
 
@@ -1037,6 +1039,265 @@ class SchemaRefusalTest(ChartTest):
                 ["--set-string", f"{product}.operation.operatorReference={'x' * 257}"],
                 f"at '/{product}/operation/operatorReference'", "maxLength",
             )
+
+
+def render_one_host(args=(), show_only=None):
+    return render(args, show_only, values=(ONE_HOST,))
+
+
+def relay_config(c):
+    """The inline Envoy configuration a relay container receives."""
+    args = c["args"]
+    return json.loads(args[args.index("--config-yaml") + 1])
+
+
+def relay_routes(config):
+    """Each relay listener as (address, port) -> (cluster address, port)."""
+    clusters = {}
+    for cluster in config["static_resources"]["clusters"]:
+        endpoint = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+        address = endpoint["address"]["socket_address"]
+        clusters[cluster["name"]] = (address["address"], address["port_value"])
+    routes = {}
+    for listener in config["static_resources"]["listeners"]:
+        address = listener["address"]["socket_address"]
+        typed = listener["filter_chains"][0]["filters"][0]["typed_config"]
+        if "cluster" in typed:
+            routes[(address["address"], address["port_value"])] = clusters[typed["cluster"]]
+    return routes
+
+
+class OneHostTest(ChartTest):
+    """Session, its gateway and the page and function host on the chart."""
+
+    SESSION = "pilot-registry-stack-session"
+    APPLICATION = "pilot-registry-stack-application"
+    BREG = "pilot-registry-stack-breg"
+    SVC = ".registry-pilot.svc.cluster.local"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render_one_host()
+
+    def selector(self, component):
+        return {"matchLabels": {
+            "app.kubernetes.io/name": "registry-stack",
+            "app.kubernetes.io/instance": RELEASE,
+            "app.kubernetes.io/component": component,
+        }}
+
+    def test_lint_passes(self):
+        result = run([HELM, "lint", str(CHART), "--values", str(ONE_HOST)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_shared_invariants(self):
+        self.assert_invariants(self.docs, "one host")
+
+    def test_resource_inventory(self):
+        self.assertEqual(
+            sorted((d["kind"], d["metadata"]["name"]) for d in self.docs),
+            sorted(
+                [(kind, self.SESSION) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
+                + [(kind, self.APPLICATION) for kind in ("Deployment", "Service", "NetworkPolicy")]
+                + [(kind, self.BREG) for kind in ("Deployment", "Service", "NetworkPolicy")]
+            ),
+        )
+
+    def test_components_are_off_by_default(self):
+        docs = render(NO_SERVE + ["--set", "appKit.enabled=false"])
+        self.assertEqual(docs, [])
+        docs = render_one_host(["--set", "session.serve=false", "--set", "application.serve=false"])
+        self.assertEqual({d["metadata"]["name"] for d in docs}, {self.BREG})
+
+    def test_session_pod_runs_session_gateway_and_relay(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        self.assertEqual(session["spec"]["replicas"], 1)
+        self.assertEqual(session["spec"]["strategy"], {"type": "Recreate"})
+        envoy = "docker.io/envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+        image = "ghcr.io/registrystack/registry-session@sha256:" + "5" * 64
+        self.assertEqual(
+            {c["name"]: c["image"] for c in containers(session)},
+            {"session": image, "gateway": envoy, "relay": envoy},
+        )
+        main = container(session, "session")
+        self.assertEqual(main["args"], ["--runtime-config", "/etc/registry-session/runtime.yaml",
+                                        "--posture", "production"])
+        self.assertEqual(
+            {k: v["mountPath"] for k, v in mounts(main).items()},
+            {"runtime-private": "/etc/registry-session", "secret-private": "/run/session-secrets",
+             "audit": "/var/lib/session"},
+        )
+        self.assertNotIn("ports", main)
+        gateway = container(session, "gateway")
+        self.assertEqual(gateway["command"], ["envoy", "--disable-hot-restart"])
+        self.assertEqual(gateway["args"], ["-c", "/etc/registry-gateway/envoy.json"])
+        self.assertEqual(
+            {k: v["mountPath"] for k, v in mounts(gateway).items()},
+            {"config-private": "/etc/registry-gateway", "tls-private": "/run/tls"},
+        )
+        self.assertNotIn("ports", gateway)
+        self.assertEqual(claims(session), {"audit": "session-audit"})
+        self.assertEqual(secret_names(session), {"session-runtime-inputs", "session-gateway-tls"})
+
+    def test_generated_files_are_checked_before_serving(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        inits = {c["name"]: c for c in init_containers(session)}
+        self.assertEqual(list(inits), ["stage-runtime-inputs", "check-runtime", "verify-gateway"])
+        image = "ghcr.io/registrystack/registry-session@sha256:" + "5" * 64
+        runtime = ["--runtime-config", "/etc/registry-session/runtime.yaml"]
+        self.assertEqual(inits["check-runtime"]["image"], image)
+        self.assertEqual(inits["check-runtime"]["args"],
+                         runtime + ["check", "--posture", "production", "--deny-warnings"])
+        self.assertEqual(inits["verify-gateway"]["args"], runtime + [
+            "gateway", "envoy", "--posture", "production",
+            "--verify-assembled", "/etc/registry-gateway/envoy.json"])
+        for name in ("check-runtime", "verify-gateway"):
+            self.assertEqual(writable(inits[name]), set(), name)
+            self.assertNotIn("secret-private", mounts(inits[name]), name)
+        staging = inits["stage-runtime-inputs"]["args"][0]
+        for line in ("/work/runtime/private/runtime.yaml", "/work/gateway/private/envoy.json",
+                     'target="/work/secrets/private/', 'target="/work/tls/private/'):
+            self.assertIn(line, staging)
+
+    def test_relay_maps_loopback_upstreams_to_services(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        relay = container(session, "relay")
+        self.assertEqual(relay["command"], ["envoy", "--disable-hot-restart"])
+        self.assertEqual(
+            relay_routes(relay_config(relay)),
+            {
+                ("0.0.0.0", 8080): ("127.0.0.1", 8443),
+                ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+                ("127.0.0.1", 8200): (self.APPLICATION + self.SVC, 9200),
+                ("127.0.0.1", 8300): (self.APPLICATION + self.SVC, 9300),
+            },
+        )
+        self.assertEqual([(p["name"], p["containerPort"]) for p in relay["ports"]],
+                         [("http", 8080), ("health", 8081)])
+
+    def test_session_health_reaches_only_the_health_routes(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        config = relay_config(container(session, "relay"))
+        health = [listener for listener in config["static_resources"]["listeners"]
+                  if listener["name"] == "health"][0]
+        manager = health["filter_chains"][0]["filters"][0]["typed_config"]
+        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        self.assertEqual([r["match"] for r in routes],
+                         [{"path": "/readyz"}, {"path": "/healthz"}, {"prefix": "/"}])
+        self.assertEqual(routes[0]["route"]["cluster"], "session_check")
+        self.assertEqual(routes[2]["direct_response"], {"status": 404})
+        check = [c for c in config["static_resources"]["clusters"] if c["name"] == "session_check"][0]
+        address = check["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+        self.assertEqual(address["socket_address"], {"address": "127.0.0.1", "port_value": 8121})
+        probe = container(session, "session")["readinessProbe"]["httpGet"]
+        self.assertEqual((probe["path"], probe["port"]), ("/readyz", 8081))
+
+    def test_session_service_and_ingress_expose_only_the_relay(self):
+        service = named(self.docs, "Service", self.SESSION)
+        self.assertEqual(service["spec"]["type"], "ClusterIP")
+        self.assertEqual(service["spec"]["ports"],
+                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}])
+        ingress = named(self.docs, "Ingress", self.SESSION)
+        self.assertEqual(ingress["spec"]["tls"], [{"hosts": ["apply.registry.example"], "secretName": "apply-tls"}])
+
+    def test_application_runs_the_checked_bundle_behind_its_relay(self):
+        app = named(self.docs, "Deployment", self.APPLICATION)
+        context = pod_spec(app)["securityContext"]
+        self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1000, 1000))
+        host = container(app, "application")
+        self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
+        self.assertEqual(env(host), {"BUSINESS_BUNDLE": "/run/bundle",
+                                     "BUSINESS_BUNDLE_SHA256": "7" * 64})
+        self.assertEqual({k: v["mountPath"] for k, v in mounts(host).items()}, {"bundle": "/run/bundle"})
+        self.assertTrue(mounts(host)["bundle"]["readOnly"])
+        self.assertEqual(claims(app), {"bundle": "business-bundle"})
+        self.assertEqual(init_containers(app), [])
+        self.assertEqual(pod_labels(app).get("registrystack.org/database-client"), None)
+        self.assertEqual(relay_routes(relay_config(container(app, "relay"))), {
+            ("0.0.0.0", 9200): ("127.0.0.1", 8200),
+            ("0.0.0.0", 9300): ("127.0.0.1", 8300),
+            ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+        })
+        probe = host["readinessProbe"]["httpGet"]
+        self.assertEqual((probe["path"], probe["port"]), ("/", 9200))
+        self.assertEqual(
+            sorted(p["port"] for p in named(self.docs, "Service", self.APPLICATION)["spec"]["ports"]),
+            [9200, 9300],
+        )
+
+    def test_network_policies_admit_only_the_one_host_paths(self):
+        dns = {
+            "to": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+            }],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        }
+        session = named(self.docs, "NetworkPolicy", self.SESSION)["spec"]
+        self.assertEqual(session["ingress"], [{
+            "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }])
+        self.assertEqual(session["egress"], [
+            dns,
+            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+            {"to": [{"podSelector": self.selector("application")}],
+             "ports": [{"protocol": "TCP", "port": 9200}, {"protocol": "TCP", "port": 9300}]},
+            {"to": [{"ipBlock": {"cidr": "203.0.113.10/32"}}], "ports": [{"protocol": "TCP", "port": 443}]},
+        ])
+        application = named(self.docs, "NetworkPolicy", self.APPLICATION)["spec"]
+        self.assertEqual(application["ingress"], [
+            {"from": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 9200}]},
+            {"from": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 9300}]},
+        ])
+        self.assertEqual(application["egress"], [
+            dns,
+            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+        ])
+        breg = named(self.docs, "NetworkPolicy", self.BREG)["spec"]
+        self.assertEqual(breg["ingress"], [{
+            "from": [{"podSelector": self.selector("session")}, {"podSelector": self.selector("application")}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }])
+
+    def test_private_ca_reaches_session(self):
+        docs = render_one_host(["--set-string", "session.caBundleKey=https-ca.pem"],
+                               "templates/session-deployment.yaml")
+        main = container(named(docs, "Deployment", self.SESSION), "session")
+        self.assertEqual(env(main), {"SSL_CERT_FILE": "/run/session-secrets/https-ca.pem"})
+
+    def test_gateway_without_tls_stages_no_tls(self):
+        docs = render_one_host(["--set-string", "session.gateway.tls.secretName="],
+                               "templates/session-deployment.yaml")
+        session = named(docs, "Deployment", self.SESSION)
+        self.assertNotIn("tls-private", volumes(session))
+        self.assertEqual(secret_names(session), {"session-runtime-inputs"})
+        self.assertNotIn("/work/tls", init_containers(session)[0]["args"][0])
+
+    def test_upstreams_need_their_target_served(self):
+        self.assert_refused(["--set", "breg.serve=false"], "session.upstreams", "breg",
+                            values=(ONE_HOST,))
+        self.assert_refused(["--set", "application.serve=false"], "session.upstreams", "pages",
+                            values=(ONE_HOST,))
+
+    def test_application_needs_breg_served(self):
+        self.assert_refused(["--set", "breg.serve=false", "--set", "session.serve=false"],
+                            "application", "breg", values=(ONE_HOST,))
+
+    def test_schema_refuses_incomplete_one_host_values(self):
+        for args, fragment in (
+            (["--set-string", "session.image.digest="], "digest"),
+            (["--set-string", "envoy.image.repository=envoyproxy/envoy:v1"], "repository"),
+            (["--set-string", "session.runtimeConfig.configMapName="], "configMapName"),
+            (["--set-string", "application.bundle.expectedDigest=sha256:" + "7" * 64], "expectedDigest"),
+            (["--set", "session.enabled=false"], "enabled"),
+            (["--set", "session.upstreams[0].target=evidence"], "target"),
+            (["--set", "session.upstreams[0].listenPort=8121"], "reuses loopback port 8121"),
+            (["--set", "session.upstreams[1].listenPort=8100"], "reuses loopback port 8100"),
+            (["--set", "session.upstreams[0].listenPort=8080"], "listenPort"),
+        ):
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=(ONE_HOST,))
 
 
 if __name__ == "__main__":
