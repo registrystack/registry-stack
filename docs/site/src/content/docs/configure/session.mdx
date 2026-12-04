@@ -448,7 +448,7 @@ The URI starts with `https://id.registrystack.org/problems/registry-platform/ses
 A product answer with the same status is still a product answer.
 
 {/* Evidence: crates/registry-session/src/check.rs Decision;
-    crates/registry-session/src/gateway.rs local_reply, unavailable_mapper, marker_removal_lines,
+    crates/registry-session/src/gateway.rs local_reply, problem_mapper, marker_removal_lines,
     the_local_reply_marks_an_unreachable_session_route_and_no_other;
     crates/registry-session/src/wire.rs ProblemKind, ANSWER_MARKER_HEADER. */}
 
