@@ -1798,11 +1798,6 @@ pub(crate) async fn load_progress_binding(
     else {
         return Ok(None);
     };
-    let Some(accepted) =
-        load_status_binding(client, registry, action_id, proposal_id, frozen).await?
-    else {
-        return Ok(None);
-    };
     let row = client
         .query_opt(
             "SELECT s.authority,s.producer_id,s.state,s.withdrawn,s.accepted_binding,
@@ -1819,17 +1814,22 @@ pub(crate) async fn load_progress_binding(
         .await
         .map_err(|_| MutationError::Unavailable)?
         .ok_or(MutationError::PreconditionFailed)?;
+    // The local status already validates retained correlation. Only a live
+    // acceptance needs the current request contract for a provider lookup.
+    if row.get::<_, String>(2) != "accepted" || row.get::<_, bool>(3) || !row.get::<_, bool>(5) {
+        return Ok(None);
+    }
+    let Some(accepted) =
+        load_status_binding(client, registry, action_id, proposal_id, frozen).await?
+    else {
+        return Ok(None);
+    };
     let retained: ReviewRequestAccepted = serde_json::from_value(
         row.get::<_, Option<Value>>(4)
             .ok_or(MutationError::PreconditionFailed)?,
     )
     .map_err(|_| MutationError::PreconditionFailed)?;
-    if row.get::<_, String>(0) != *expected_authority
-        || row.get::<_, String>(2) != "accepted"
-        || row.get::<_, bool>(3)
-        || retained != accepted
-        || !row.get::<_, bool>(5)
-    {
+    if row.get::<_, String>(0) != *expected_authority || retained != accepted {
         return Ok(None);
     }
     Ok(Some(ReviewProgressBinding {
