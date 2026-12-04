@@ -17,6 +17,7 @@ use registry_platform_httputil::{
 use tokio::time::{timeout_at, Instant};
 use zeroize::Zeroizing;
 
+use super::browser::answer_traceparent;
 use super::{Failure, SenderError};
 use crate::config::{PeerTransport, SourcePairConfig};
 use crate::wire::{SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER};
@@ -25,8 +26,9 @@ use crate::wire::{SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// The largest answer the sender reads from the peer: 4 MiB.
 const MAXIMUM_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
-/// The answer headers the browser receives from the peer. Every other one,
-/// `Set-Cookie` and the session answer marker included, is dropped.
+/// The answer headers the browser receives from the peer, besides one
+/// well-formed `traceparent`. Every other one, `Set-Cookie` and the session
+/// answer marker included, is dropped.
 const PASSED_HEADERS: [&str; 5] = [
     "content-type",
     "etag",
@@ -34,6 +36,8 @@ const PASSED_HEADERS: [&str; 5] = [
     "content-language",
     "registry-posture",
 ];
+/// The trace context header a peer answer may carry to the browser.
+const TRACEPARENT: &str = "traceparent";
 /// The media types a peer answer with a body may have.
 const ANSWER_MEDIA_TYPES: [&str; 2] = ["application/json", "application/problem+json"];
 
@@ -264,8 +268,9 @@ fn json_or_empty(headers: &HeaderMap, body: &[u8]) -> bool {
     }
 }
 
-/// The browser's answer: the peer's status and body, and only the passed
-/// headers.
+/// The browser's answer: the peer's status and body, only the passed
+/// headers, and the peer's trace context when it sent exactly one
+/// well-formed value, so the page can tell the peer's own answer apart.
 fn answer_of(status: StatusCode, headers: &HeaderMap, body: Vec<u8>) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
@@ -274,6 +279,14 @@ fn answer_of(status: StatusCode, headers: &HeaderMap, body: Vec<u8>) -> Response
             response
                 .headers_mut()
                 .append(HeaderName::from_static(name), value.clone());
+        }
+    }
+    let mut traceparents = headers.get_all(TRACEPARENT).iter();
+    if let (Some(value), None) = (traceparents.next(), traceparents.next()) {
+        if answer_traceparent(value.as_bytes()) {
+            response
+                .headers_mut()
+                .insert(HeaderName::from_static(TRACEPARENT), value.clone());
         }
     }
     response
