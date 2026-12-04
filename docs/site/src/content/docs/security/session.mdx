@@ -152,9 +152,12 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    It refuses an added response header, local reply mapper or body format that copies a credential header into the answer.
    It refuses a request header added above the routes that copies a credential header.
    It refuses any other connection manager that can reach the check or sender listener.
+   It also refuses a host filter in the public manager that names either listener's cluster.
    With a source pair, it refuses headers removed from the sender's answers above its routes.
    It refuses headers added there too, except a short list of literal security headers.
    A content security policy or `x-content-type-options` may be appended beside the sender's own, or added only where the answer has none, but never replace it.
+   It refuses a request header added or removed above the sender routes when the sender reads that header.
+   It refuses a manager timeout that could end a sender call before the sender answers at its deadline.
    For a checked standalone assembly, regenerate the assembly and re-export the inventory after
    every runtime change. The inventory describes every configured module and page and names one
    selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.

@@ -340,7 +340,8 @@ Splice the fragments into your static Envoy configuration:
 3. Add `clusters.yaml` to the host's cluster list.
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
    Keep their generated order: failed check first, unreachable `/session/` route second.
-   With a source pair, three sender mappers follow: a full sender cluster, a sender not reached, then a sender call that failed after dispatch.
+   With a source pair, five sender mappers follow.
+   They cover a full sender cluster, a sender not reached, a call that failed after dispatch, then two for a call that timed out.
 5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
    No later layer may set `re2.max_program_size.error_level` lower.
 6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
@@ -398,6 +399,9 @@ It also refuses each of these:
 - with a source pair, a response header those levels remove from the sender's answers
 - any other connection manager that names the check or sender cluster, picks its cluster at request time, or has a virtual host `matcher`
 - any other cluster with an endpoint that could be the check or sender listener (see [the security page](../../security/session/#operator-obligations))
+- a host filter in the public connection manager, or its per-route configuration at any level, that names the check or sender cluster
+- with a source pair, a request header added or removed above the routes that the sender reads, such as `if-match`, `idempotency-key`, `content-type` or `traceparent`
+- with a source pair, a connection manager `stream_idle_timeout`, `request_timeout` or `max_stream_duration` shorter than the sender routes' timeout, or written in a form the verifier cannot read
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
@@ -414,7 +418,11 @@ A standalone file written by an earlier `registry-session` lacks the step 6 sett
     a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused,
     host_security_headers_leave_the_senders_own_policy_in_place,
     a_request_header_above_the_routes_that_copies_a_credential_is_refused,
-    a_virtual_host_matcher_in_an_internal_manager_is_refused;
+    a_virtual_host_matcher_in_an_internal_manager_is_refused,
+    SENDER_REQUEST_HEADERS, sender_call_timeouts,
+    a_host_filter_in_the_public_manager_may_not_reach_the_check_or_sender_listener,
+    inherited_changes_to_a_header_the_sender_reads_are_refused,
+    a_manager_timeout_that_could_end_a_sender_call_first_is_refused;
     crates/registry-session/src/main.rs. */}
 
 ## 4. Check the running service
@@ -581,6 +589,7 @@ modules:
   The module's ordinary route must reach the same Casework path.
   Its `upstream.prefixRewrite`, or the module prefix when there is none, must equal the peer's base path.
   Otherwise the check reports `source-pair-rewrite-differs`.
+  An offline check defers this comparison while the rewrite, prefix, peer or module audience is still an expression, and makes it once the value resolves.
 - `caBundleRef` names the PEM roots that verify an `https` peer.
   It is required for `https` and refused for `http`.
   The service never uses the system roots for this peer.
@@ -666,12 +675,17 @@ A query name the call does not define does not change the route: the sender refu
     identifiers_are_lower_case_hyphenated_uuids_only. */}
 
 Regenerate the gateway fragments after adding the block.
-The routes fragment gains one route per call before the Casework route, and the local reply fragment gains three mappers.
+The routes fragment gains one route per call before the Casework route, and the local reply fragment gains five mappers.
+Each sender route has a timeout and an `idle_timeout` of `deadlineSeconds` plus one second.
+So Envoy does not end a call before the sender answers at its deadline.
 A call that finds the gateway's sender cluster full gets the sender's own 503 `session.busy` with `Retry-After: 1`.
 The cluster's limit equals `maximumConcurrentSends`.
 A call that cannot reach the sender gets a marked 503 `session.unavailable`.
 A call that fails after the gateway sent it on, by a reset or a lost connection, gets a marked 502 `session.upstream-unavailable`.
 The call may have reached Casework then, so a write may have taken effect, and the TypeScript client reports a write's outcome as unknown.
+A sender call that Envoy ends for time gets a marked 504 `session.upstream-timeout`, with the same caution about writes.
+That covers a route timeout (504, `UT`) and a stream ended for time (408, `SI`, `DT` or `UMSDR`).
+A 408 from the manager's `request_timeout` carries none of those flags and stays unmarked: nothing was sent then.
 A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
 Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
 Without it, Envoy refuses to load the configuration.
