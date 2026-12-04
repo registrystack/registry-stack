@@ -523,10 +523,12 @@ function makeCertificate(directory, name) {
   const openssl = spawnSync('openssl', [
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc', '-days', '1',
     '-subj', '/CN=reference-fixture', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:identity.reference.test',
-    '-keyout', key, '-out', cert,
-  ], { stdio: 'ignore' })
+    '-keyout', key,
+  ], { stdio: ['ignore', 'pipe', 'ignore'] })
   assert.equal(openssl.status, 0, 'Generate a disposable test certificate')
-  return { key, cert }
+  const certificate = openssl.stdout
+  writeFileSync(cert, certificate, { flag: 'wx' })
+  return { key, cert, certificate }
 }
 
 function prepareEdgeTls(directory) {
@@ -539,15 +541,15 @@ function prepareEdgeTls(directory) {
   }
   mkdirSync(join(directory, 'trust'))
   copyFileSync(local.cert, join(directory, 'trust', 'https-ca.pem'))
-  return local.cert
+  return local
 }
 
 test('HTTPS ingress records upstream headers and downstream finish and close for the same marker', { timeout: 5_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-lifecycle-'))
   try {
-    const trusted = prepareEdgeTls(scratch)
+    const { key, certificate } = prepareEdgeTls(scratch)
     const upstream = createHttpsServer({
-      key: readFileSync(join(scratch, 'local.key')), cert: readFileSync(trusted),
+      key: readFileSync(key), cert: certificate,
     }, (_, response) => {
       response.end('Synthetic fixture response')
     })
@@ -562,7 +564,7 @@ test('HTTPS ingress records upstream headers and downstream finish and close for
         id = await new Promise((resolve, reject) => {
           const fail = () => reject(new Error('Synthetic ingress request failed.'))
           httpsGet({ hostname: '127.0.0.1', port: edge.servers[1].address().port,
-            ca: readFileSync(trusted), path: '/flow/meta?key=synthetic-query-canary' }, response => {
+            ca: certificate, path: '/flow/meta?key=synthetic-query-canary' }, response => {
             response.resume()
             response.on('end', () => resolve(response.headers[browserEvidenceHeader]))
             response.on('error', fail)
@@ -658,7 +660,7 @@ test('upstream TLS refuses an untrusted fixture certificate under an inherited o
         await new Promise(resolve => upstream.close(resolve))
       }
     `
-    const result = spawnSync(process.execPath, ['--input-type=module', '-', scratch, trusted, untrusted.key, untrusted.cert], {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-', scratch, trusted.cert, untrusted.key, untrusted.cert], {
       input: script,
       env: { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
       encoding: 'utf8',
