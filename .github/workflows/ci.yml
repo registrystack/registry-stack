@@ -996,6 +996,12 @@ jobs:
             -p registry-render \
             -p registry-discoveryctl
 
+      # The evidencectl packaging tests resolve the matching evidence binary
+      # beside the CLI, even when the runtime package is outside the test selection.
+      - name: Build the Evidence runtime for evidencectl tests
+        if: matrix.name == 'evidence' && contains(matrix.packages, 'registry-evidencectl')
+        run: cargo build --locked -p registry-evidence --bin evidence
+
       - name: Test affected packages
         run: python3 .github/scripts/run_cargo_packages.py test
 
