@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Predecessor packages whose stored sources this release cannot read.
+//! Source compatibility for verified predecessor packages.
 
 #![cfg(feature = "tooling")]
 
@@ -33,6 +33,126 @@ fn historical_member_grant(source: &mut Value) {
         "principalField": "principal",
         "activeField": "active"
     }]);
+}
+
+#[test]
+fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
+    let mut source = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "kind": "BRegProject",
+        "project": {"id":"hook-rehearsal","version":"1","defaultLanguage":"en",
+                    "canonicalBaseIri":"https://hook-rehearsal.example.test"},
+        "package": {"sourceRevision":"hook-rehearsal-fixture"},
+        "datasets": {"test-dataset": {}},
+        "recordTypes": {
+            "entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"create-only",
+                "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}],
+                "hooks":[{"id":"entry-created","phase":"after","trigger":"created","projection":["label"],
+                    "handler":{"type":"url","destinationId":"observer"},"principal":"hook-worker"}]},
+            "followup": {"primaryDataset":"test-dataset","route":"followups","mutationMode":"create-only",
+                "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]}
+        },
+        "actions": {"open-followup": {"execution":{"mode":"immediate"},
+            "inputs":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}],
+            "plan":{"type":"fixed","effects":[{"id":"followup","target":{"recordType":"followup"},
+                "operation":"create","set":{"label":{"fromInput":"label"}}}]}}},
+        "accessProfiles": {"hook-worker": {"principalClaim":"principal","requiredScopes":"unrestricted",
+            "permissions":{"actions":[{"action":"open-followup","operations":["invoke"],
+                "targets":[{"recordType":"followup","rowBoundaries":"unrestricted"}],"results":["followup"]}]}}}
+    });
+    source["accessProfiles"]["operator"] = source["accessProfiles"]["hook-worker"].clone();
+    source["accessProfiles"]["operator"]["requiredScopes"] = json!(["records:write"]);
+    let mut prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "hook-rehearsal-fixture".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: serde_json::to_vec(&source).unwrap(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .expect("the candidate compiles with a dedicated hook profile");
+
+    // Archive the earlier binding in the source and both generated inventories.
+    source["recordTypes"]["entry"]["hooks"][0]["principal"] = json!("operator");
+    let source_bytes = serde_json::to_vec(&source).unwrap();
+    let project = parse_project_yaml(&source_bytes).expect("the archived source parses");
+    for profile in [CompileProfile::Authoring, CompileProfile::Production] {
+        let failure = compile_project_with_assets(&project, &[], &[], profile)
+            .expect_err("current compilation requires separate hook authority");
+        let errors = failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == crate::diagnostics::DiagnosticSeverity::Error
+            })
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(errors, ["breg.event.hook-authority-unsupported"]);
+    }
+    prepared
+        .files
+        .insert(prepared.manifest.sources.project.clone(), source_bytes);
+    edit_governed_model(&mut prepared, |model| {
+        model["recordTypes"]["entry"]["hooks"]["entry-created"]["principal"] = json!("operator");
+        model["eventDeliveryInventory"]["deliveries"][0]["principal"] = json!("operator");
+    });
+    let events_path = unique_manifest_file(&prepared.manifest, PackageFileRole::EventInventory)
+        .unwrap()
+        .path
+        .clone();
+    let mut events: Value = serde_json::from_slice(&prepared.files[&events_path]).unwrap();
+    events["deliveries"][0]["principal"] = json!("operator");
+    prepared
+        .files
+        .insert(events_path, canonicalize_json(&events).unwrap());
+    for entry in &mut prepared.manifest.files {
+        *entry = file_entry(&entry.path, entry.role, &prepared.files[&entry.path]).unwrap();
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("package");
+    let envelope = prepared
+        .publish_to_directory(&root)
+        .expect("the archived package seals");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    assert_eq!(
+        load_package(&root, &context).err(),
+        Some(PackageError::Derivation)
+    );
+    let (predecessor, reconstructed) = load_predecessor_rehearsal_baseline(&root, &context)
+        .expect("the verified predecessor still reconstructs for rehearsal");
+    assert_eq!(predecessor.package_digest(), envelope.digest());
+    assert_eq!(
+        predecessor.schema_fingerprint(),
+        prepared.manifest.schema_fingerprint
+    );
+    assert_eq!(reconstructed.ddl(), prepared.registry.ddl());
+    assert_eq!(
+        reconstructed.event_deliveries().deliveries[0]
+            .principal
+            .as_deref(),
+        Some("operator")
+    );
+
+    let diff = crate::tooling::classify_registry_diff(
+        &reconstructed.with_migration_baseline_schema(predecessor.migration_baseline()),
+        &prepared.registry,
+        predecessor.package_digest(),
+    );
+    assert!(diff.changes.iter().any(|change| {
+        change.change.code == CompiledRegistryChangeCode::EventChanged
+            && change.change.target.member_id.as_deref() == Some("entry-created")
+    }));
 }
 
 #[test]
