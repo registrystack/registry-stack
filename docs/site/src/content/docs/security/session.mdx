@@ -148,7 +148,7 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
 10. With a Casework source pair, reach the Casework peer over `https` with a CA bundle.
     Write `peerTransport: controlled-loopback` only when every process that can bind or read that loopback hop may be trusted with reviewers' tokens.
 11. With a Casework source pair, set the container's memory limit above the sender's bound: `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB).
-    That is about 136 MiB at the defaults and about 1.25 GiB at the largest accepted values, on top of the session store.
+    That is about 136 MiB at the defaults and about 320 MiB at the largest accepted values, on top of the session store.
 12. With a Casework source pair, add the generated `runtime-layer.yaml` after any other layer of the gateway's `layered_runtime`, and set its key lower in no later layer.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
