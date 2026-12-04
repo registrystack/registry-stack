@@ -142,10 +142,12 @@ struct AuthorityState {
     gates: [Gate; 2],
     gated: bool,
     first_succeeds: bool,
+    refuse_create: AtomicBool,
     cancel_already_terminal: AtomicBool,
     result_replies: [ResultReply; 2],
     requests: AtomicUsize,
     creates: Mutex<Vec<(String, ReviewCreateRequest)>>,
+    cancellations: Mutex<Vec<(Uuid, String, ReviewCancelRequest)>>,
     accepted: Mutex<Option<ReviewRequestAccepted>>,
     result_id: Uuid,
 }
@@ -174,10 +176,12 @@ impl Authority {
             gates: [Gate::default(), Gate::default()],
             gated,
             first_succeeds,
+            refuse_create: false.into(),
             cancel_already_terminal: false.into(),
             result_replies,
             requests: 0.into(),
             creates: Mutex::new(Vec::new()),
+            cancellations: Mutex::new(Vec::new()),
             accepted: Mutex::new(None),
             result_id: Uuid::new_v4(),
         });
@@ -307,10 +311,27 @@ async fn create_review(
     if call == 0 && !state.first_succeeds {
         return response(StatusCode::SERVICE_UNAVAILABLE, json!({}));
     }
+    if state.refuse_create.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            [
+                ("content-type", "application/problem+json"),
+                ("traceparent", TRACE),
+            ],
+            json!({
+                "type":"https://review-provider.example.test/problems/refused",
+                "title":"Review refused","status":403,"code":"producer.refused",
+                "traceId":"0123456789abcdef0123456789abcdef"
+            })
+            .to_string(),
+        )
+            .into_response();
+    }
     response(StatusCode::CREATED, json!(accepted))
 }
 async fn cancel_review(
     State(state): State<Arc<AuthorityState>>,
+    AxumPath(id): AxumPath<Uuid>,
     axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
     headers: HeaderMap,
     Json(request): Json<ReviewCancelRequest>,
@@ -319,6 +340,11 @@ async fn cancel_review(
     request.check().unwrap();
     let accepted = state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(request.subject, accepted.subject);
+    state.cancellations.lock().unwrap().push((
+        id,
+        headers["idempotency-key"].to_str().unwrap().into(),
+        request,
+    ));
     let call = state.requests.fetch_add(1, Ordering::SeqCst);
     if state.gated {
         if let Some(gate) = state.gates.get(call) {

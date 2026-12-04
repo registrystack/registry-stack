@@ -1444,6 +1444,204 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
 }
 
 #[tokio::test]
+async fn upgrade_dispatches_previous_review_cancellation_after_owner_withdrawal() {
+    previous_accepted_review_cancellation(true).await;
+}
+
+#[tokio::test]
+async fn upgrade_dispatches_previous_review_cancellation_after_incompatible_activation() {
+    previous_accepted_review_cancellation(false).await;
+}
+
+async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
+    use registry_breg::{
+        migration::MigrationError,
+        review_store::{
+            check_review_initiator_upgrade, verify_retained_bindings, RetainedReviewBindingError,
+        },
+    };
+    use registry_breg_client::BRegProposalState;
+
+    let authority =
+        Authority::start_with_results(false, true, [ResultReply::Pending, ResultReply::Unknown])
+            .await;
+    let (fixture, mut successor) = reviewed_fixture_with_recovery(&authority, true, true).await;
+    let proposal = submitted_proposal(&fixture, "retained-review-cancellation").await;
+    let id = Uuid::parse_str(proposal.id()).unwrap();
+    send(&fixture, &authority).await;
+    let mut accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    assert_eq!(job(&fixture, id).await["binding"], json!(accepted));
+
+    assert!(
+        run_review_authority_once_for_test(&fixture.pool, &authority.registry, &fixture.mutations)
+            .await
+            .unwrap()
+    );
+    assert_eq!(job(&fixture, id).await["error"], "result-unknown-to-authority");
+    let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
+    assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
+    authority.state.refuse_create.store(true, Ordering::SeqCst);
+    send(&fixture, &authority).await;
+    let refused = job(&fixture, id).await;
+    assert_eq!(refused["state"], "failed");
+    assert_eq!(refused["error"], "remote-refused");
+    assert_eq!(refused["binding"], json!(accepted));
+    let creates = authority.state.creates.lock().unwrap().clone();
+    assert_eq!(creates.len(), 2);
+    assert_eq!(creates[0], creates[1]);
+
+    // Represent the same accepted and refused round as retained by the predecessor.
+    let (previous, digest) = previous_named_review(&fixture, id).await;
+    accepted.submission_digest = digest;
+    let db = &fixture.database.admin;
+    assert_eq!(
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET create_request=$2,expected_submission_digest=$3,accepted_binding=$4
+              WHERE proposal_id=$1",
+            &[&id, &previous, &accepted.submission_digest.as_str(), &json!(accepted)],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
+
+    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    let ReviewRecoveryError::Ineligible { reason, state, code } =
+        operator.resubmit(scope(id)).await.unwrap_err()
+    else {
+        panic!("a provider refusal ends submission recovery even with a retained acceptance");
+    };
+    assert_eq!(reason.as_str(), "submission-state");
+    assert_eq!(state, "failed");
+    assert_eq!(code.as_deref(), Some("remote-refused"));
+
+    if withdraw_by_owner {
+        let client = &fixture.http.client;
+        let refused = client.read_proposal(&proposal).await.unwrap().value;
+        let cancel = client
+            .prepare_proposal(
+                &refused,
+                "cancel",
+                json!({}),
+                &BRegIdempotencyKey::parse("withdraw-retained-review").unwrap(),
+            )
+            .unwrap();
+        let cancelled = client.execute_proposal(&cancel).await.unwrap().value;
+        assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
+        assert_eq!(job(&fixture, id).await["state"], "cancelling");
+        check_review_initiator_upgrade(&fixture.pool)
+            .await
+            .expect("an owner withdrawal leaves only the retained cancellation to dispatch");
+    }
+
+    successor["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"review-note","type":"string","maximumLength":32,"required":false,"classification":"internal"}));
+    successor["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("review-note"));
+    let (package, active) = proposal_activation::activate_with_compatibility(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &successor,
+        Some(&authority.registry),
+    )
+    .await;
+    let cancelling = job(&fixture, id).await;
+    assert_eq!(cancelling["state"], "cancelling");
+    assert_eq!(cancelling["binding"], json!(accepted));
+    verify_retained_bindings(&fixture.pool, package.registry(), Some(&authority.registry))
+        .await
+        .expect("startup admits the exact retained cancellation after activation");
+
+    if withdraw_by_owner {
+        // A retained JSON object alone is insufficient to resolve the acceptance.
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET accepted_binding='{}'::jsonb WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            check_review_initiator_upgrade(&fixture.pool).await,
+            Err(MigrationError::ReviewInitiatorUpgrade)
+        );
+        assert_eq!(
+            verify_retained_bindings(&fixture.pool, package.registry(), Some(&authority.registry))
+                .await,
+            Err(RetainedReviewBindingError::ReviewInitiatorUpgrade)
+        );
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET accepted_binding=$2 WHERE proposal_id=$1",
+            &[&id, &json!(accepted)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(job(&fixture, id).await, cancelling);
+    }
+
+    let ReviewRecoveryError::Ineligible { reason, .. } =
+        recovery(&fixture, package.registry(), &active)
+            .resubmit(scope(id))
+            .await
+            .unwrap_err()
+    else {
+        panic!("withdrawn work cannot return to submission");
+    };
+    let expected_refusal = if withdraw_by_owner {
+        "withdrawn"
+    } else {
+        "package-changed"
+    };
+    assert_eq!(reason.as_str(), expected_refusal);
+    let (http, mutations) =
+        active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
+    let requests = authority.state.requests.load(Ordering::SeqCst);
+    assert!(run_review_authority_once_for_test(&fixture.pool, &authority.registry, &mutations)
+        .await
+        .unwrap());
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), requests + 1);
+    let cancellations = authority.state.cancellations.lock().unwrap().clone();
+    assert_eq!(cancellations.len(), 1);
+    assert_eq!(cancellations[0].0, accepted.request_id);
+    assert_eq!(cancellations[0].1, format!("{}-cancel", creates[0].0));
+    assert_eq!(cancellations[0].2.subject, accepted.subject);
+    assert_eq!(*authority.state.creates.lock().unwrap(), creates);
+
+    let cancelled = job(&fixture, id).await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(cancelled["binding"], json!(accepted));
+    let terminal = db
+        .query_one(
+            "SELECT s.create_request,r.result
+               FROM registry_internal.registry_proposal_review_results r
+               JOIN registry_internal.registry_proposal_review_submissions s
+               USING (action_id,proposal_id,submission_version)
+              WHERE r.proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(terminal.get::<_, Value>(0), previous);
+    let terminal: ReviewResult = serde_json::from_value(terminal.get(1)).unwrap();
+    assert_eq!(terminal.status, ReviewResultStatus::Cancelled);
+    assert_eq!(terminal.request_id, accepted.request_id);
+    assert_eq!(terminal.subject, accepted.subject);
+    assert_eq!(terminal.policy, accepted.policy);
+    assert_eq!(terminal.submission_digest, accepted.submission_digest);
+    assert!(application_jobs(&fixture, id).await.is_empty());
+    drop(http);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
     use registry_breg::review_store::{check_review_initiator_upgrade, verify_retained_bindings};
 
