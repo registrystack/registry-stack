@@ -980,7 +980,11 @@ acceptances:
 #[test]
 fn check_warns_when_a_record_condition_binds_a_refresh_profile() {
     let example = fs::read(external_views_example().join("registry.yaml")).unwrap();
-    let mut source: Value = serde_norway::from_slice(&example).unwrap();
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&example)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     let licence = &mut source["recordTypes"]["licence"];
     assert!(licence.get("disclosureConditions").is_none());
     licence["disclosureConditions"] = json!({

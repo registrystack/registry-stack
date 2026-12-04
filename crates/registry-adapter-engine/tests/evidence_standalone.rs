@@ -24,10 +24,11 @@ impl EvidenceHostHooks for Hooks {
 async fn lookup(route: &str, path: &str, response: Value) -> Result<EvidenceLookup, String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/evidence/examples/standalone/adapter-packs/synthetic-register");
-    let mut value: Value = serde_norway::from_slice(
-        &fs::read(root.join("pack.yaml")).expect("maintained pack exists"),
-    )
-    .expect("maintained pack is YAML");
+    let mut value = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&fs::read(root.join("pack.yaml")).expect("maintained pack exists"))
+        .expect("maintained pack is YAML")
+        .expect("maintained pack is not empty")
+        .to_json_value();
     let object = value.as_object_mut().unwrap();
     assert_eq!(
         object.remove("apiVersion"),

@@ -429,7 +429,11 @@ fn model_field_types_describe_unprojected_text_without_a_query_join() {
     let example =
         std::fs::read(fixture_path("products/breg/examples/minimal").join("registry.yaml"))
             .unwrap();
-    let mut source: Value = serde_norway::from_slice(&example).unwrap();
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&example)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     for path in [
         "/recordTypes/contact/fields",
         "/actions/register-contact/inputs",

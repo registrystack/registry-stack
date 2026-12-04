@@ -266,8 +266,11 @@ fn selector_authorization() -> ResolvedAuthorization {
 fn attribution_pack() -> (AdapterPack, PackArtifactBytes) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/evidence/examples/standalone/adapter-packs/synthetic-register");
-    let mut value: Value =
-        serde_norway::from_slice(&fs::read(root.join("pack.yaml")).unwrap()).unwrap();
+    let mut value = registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&fs::read(root.join("pack.yaml")).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     value.as_object_mut().unwrap().remove("apiVersion");
     value.as_object_mut().unwrap().remove("kind");
     let protocol = b"{}";

@@ -8243,10 +8243,13 @@ mod tests {
     fn sealed_statistics_preserve_historical_measure_order_and_identity() {
         use crate::compiler::{compile_project, CompileProfile};
 
-        let mut base: Value = serde_norway::from_slice(include_bytes!(
-            "../../../products/breg/fixtures/authoring-display/registry.yaml"
-        ))
-        .unwrap();
+        let mut base = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(include_bytes!(
+                "../../../products/breg/fixtures/authoring-display/registry.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
         base["recordTypes"]["entry"]["fields"]
             .as_array_mut()
             .unwrap()

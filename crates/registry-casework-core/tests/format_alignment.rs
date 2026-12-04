@@ -140,7 +140,13 @@ fn the_served_policy_takes_the_renamed_keys_and_lists_named_items_by_id() {
 
 #[test]
 fn reordering_a_named_map_changes_neither_the_served_policy_nor_its_digest() {
-    let mut authored: serde_norway::Value = serde_norway::from_str(EXAMPLE).unwrap();
+    let authored = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(EXAMPLE.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let mut authored = serde_norway::to_value(authored).unwrap();
+    let original = serde_norway::to_string(&authored).unwrap();
     for path in [
         &["queues"][..],
         &["reviewPolicies", "regional-review", "outcomes"],
@@ -156,7 +162,7 @@ fn reordering_a_named_map_changes_neither_the_served_policy_nor_its_digest() {
         map.extend(entries);
     }
     let reordered = serde_norway::to_string(&authored).unwrap();
-    let original = read(EXAMPLE)
+    let original = read(&original)
         .unwrap()
         .compile_policy("regional-review")
         .unwrap();
@@ -345,12 +351,10 @@ fn a_holiday_set_file_reads_id_and_refuses_holiday_set() {
 #[test]
 fn an_access_profile_reads_acts_as() {
     let project = read(EXAMPLE).expect("the example reads");
-    assert!(
-        project
-            .access_profiles
-            .iter()
-            .any(|profile| profile.acts_as == CaseworkActsAs::Staff)
-    );
+    assert!(project
+        .access_profiles
+        .iter()
+        .any(|profile| profile.acts_as == CaseworkActsAs::Staff));
 }
 
 #[test]
@@ -368,12 +372,10 @@ fn an_access_profile_reads_a_label_and_a_description() {
     assert_eq!(profile.label.as_deref(), Some("Reviewer"));
     assert_eq!(profile.description.as_deref(), Some("Decides review tasks"));
     let unlabelled = read(EXAMPLE).expect("the example reads");
-    assert!(
-        unlabelled
-            .access_profiles
-            .iter()
-            .all(|profile| profile.label.is_none() && profile.description.is_none())
-    );
+    assert!(unlabelled
+        .access_profiles
+        .iter()
+        .all(|profile| profile.label.is_none() && profile.description.is_none()));
 }
 
 #[test]

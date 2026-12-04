@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const ISSUER: &str = "http://127.0.0.1:9";
 const AUDIENCE: &str = "registry-adapter-breg-write-test";
@@ -183,9 +183,11 @@ fn required_executable(name: &str) -> PathBuf {
 
 fn extend_generated_contact_project(project: &Path) {
     let registry = project.join("registry.yaml");
-    let mut source: Value =
-        serde_norway::from_slice(&std::fs::read(&registry).expect("read generated registry"))
-            .expect("parse generated registry YAML");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&std::fs::read(&registry).expect("read generated registry"))
+        .expect("parse generated registry YAML")
+        .expect("generated registry is not empty")
+        .to_json_value();
     let contact = &mut source["recordTypes"]["contact"];
     assert_eq!(contact["mutationMode"], "mutable");
     assert!(contact.get("batch").is_none());

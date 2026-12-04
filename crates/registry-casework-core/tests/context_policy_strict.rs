@@ -3,7 +3,7 @@
 //! mode that remains a public unit variant.
 
 use registry_casework_core::{CaseworkProject, ContentDigest, ReviewContextPolicy};
-use serde_json::{json, Value};
+use serde_json::json;
 
 const STANDALONE: &str =
     include_str!("../../../products/casework/examples/standalone-decision/casework.yaml");
@@ -17,7 +17,11 @@ fn submitted_context_refuses_unknown_members_in_json_and_located_yaml() {
     )
     .is_err());
 
-    let mut authored: Value = serde_norway::from_str(STANDALONE).unwrap();
+    let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(STANDALONE.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     let context = authored["reviewPolicies"]["decision"]["context"]
         .as_object_mut()
         .expect("the standalone decision has a context mapping");

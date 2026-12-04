@@ -11,7 +11,11 @@ const ROWS: &str = "/accessProfiles/member/permissions/records/0/rowBoundaries";
 const DECLARATION: &str = "/recordTypes/membership/membership";
 
 fn project() -> Value {
-    serde_json::from_slice(PROJECT).unwrap()
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(PROJECT)
+        .unwrap()
+        .unwrap()
+        .to_json_value()
 }
 
 fn compile(project: &Value) -> Result<CompiledRegistry, CompileFailure> {

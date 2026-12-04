@@ -298,7 +298,11 @@ mod tests {
         let document: Value = serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/casework/examples/multi-stage-routing-clocks/casework.yaml");
-        let mut authored: Value = serde_norway::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
+            .scan(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
         let stage_clock = authored["clocks"]["review-deadline"]
             .as_object_mut()
             .expect("the example declares a review deadline clock");
