@@ -133,7 +133,8 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
  * newer one. Writes on one task run one at a time, so an autosave that passes the copy it loaded does not fail
  * as stale. When a write landed but the task could not be read again, the next write reads it first. If that
  * next write is the same draft save or deletion, on a copy no newer than the one it was sent on, it was already
- * saved: the command only reads the task again and keeps the first attempt's revision and key.
+ * saved: the command only reads the task again and keeps the first attempt's revision and key. That holds through
+ * another write queued in between that fails; one that succeeds ends the attempt.
  */
 export function caseworkCommands(client: CaseworkClient, options: { accessProfile?: string } = {}): CaseworkCommands {
   const profile = options.accessProfile === undefined ? {} : { accessProfile: options.accessProfile }
@@ -146,13 +147,19 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
   const landed = new Map<string, LandedWrite>()
   const tails = new Map<string, Promise<void>>()
 
-  function remember(task: ReviewTask): ReviewTask {
+  /** The task as read: its revision is known again. A draft write that landed keeps its attempt. */
+  function refreshed(task: ReviewTask): ReviewTask {
     own.delete(task.taskId)
     own.set(task.taskId, task.revision)
     if (own.size > cacheLimit) own.delete(own.keys().next().value!)
     untrusted.delete(task.taskId)
-    landed.delete(task.taskId)
     return task
+  }
+
+  /** The task a write left, or the read that completed one: no earlier draft attempt is pending. */
+  function remember(task: ReviewTask): ReviewTask {
+    landed.delete(task.taskId)
+    return refreshed(task)
   }
 
   function serial<T>(taskId: string, run: () => Promise<T>): Promise<T> {
@@ -167,7 +174,7 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
     (await guarded('getReviewTask', client.call('getReviewTask', { path: { taskId }, query: query(), signal }))).data
 
   async function revisionOf(task: ReviewTaskRef, signal?: AbortSignal): Promise<number> {
-    if (untrusted.has(task.taskId)) return remember(await read(task.taskId, signal)).revision
+    if (untrusted.has(task.taskId)) return refreshed(await read(task.taskId, signal)).revision
     return Math.max(task.revision, own.get(task.taskId) ?? task.revision)
   }
 
