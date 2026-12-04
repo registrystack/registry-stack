@@ -1,5 +1,5 @@
 import { RegistryError, type JsonValue } from '../core.ts'
-import { canonical, clientError, derivedKey, guarded } from './shared.ts'
+import { clientError, derivedKey, guarded } from './shared.ts'
 import type {
   Client,
   Operations,
@@ -93,14 +93,6 @@ export interface CaseworkCommands {
 
 const taskFilterMembers = ['queue', 'ownership', 'marker', 'sort', 'reference', 'subjectSource', 'subjectType', 'subjectId', 'subjectVersion', 'subjectDigest'] as const
 const nextFilterMembers = taskFilterMembers.filter(member => member !== 'sort')
-const cacheLimit = 100
-
-/** A draft write Casework accepted, as it was sent: its command, canonical body, revision and key, and its answer. */
-interface LandedWrite { command: string; body: string; revision: number; idempotencyKey: string }
-
-function landedFrom(command: string, body: unknown, values: { headers: { 'If-Match': string }; idempotencyKey: string }): LandedWrite {
-  return { command, body: canonical(body ?? null), revision: Number(values.headers['If-Match'].slice(1, -1)), idempotencyKey: values.idempotencyKey }
-}
 
 /** `held` for a claimed or assigned task, else the served `open` or `decided`. */
 export function reviewTaskStatus(task: Pick<ReviewTask, 'state'>): ReviewTaskStatus {
@@ -124,45 +116,20 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
 /**
  * Review task commands over the generated Casework client.
  *
- * Writes are safe to retry. Every write sends the revision as `If-Match` and an `Idempotency-Key`. The key is the
- * caller's, or one derived from the command, the task, that revision and the body. After an answer is lost the
- * same call sends the same request under the same key, and Casework answers it as the first attempt did. A
- * changed body or a newer revision is a new request with a new key.
+ * Writes are safe to retry, and the commands keep no state between calls. Every write sends the revision of the
+ * task copy the caller passes as `If-Match`, and an `Idempotency-Key`: the caller's, or one derived from the
+ * command, the task, that revision and the body. Retrying a call on the same copy therefore sends the same request
+ * under the same key. Casework answers it by its idempotency rules: with the first answer if the first attempt
+ * landed and Casework still keeps that answer, `idempotency.expired` (410) once it no longer does, stale (412) if
+ * the task moved on and the first attempt never landed, and otherwise as a first attempt.
  *
- * Which revision a write sends: the page's copy, unless this instance's own earlier write left the task at a
- * newer one. Writes on one task run one at a time, so an autosave that passes the copy it loaded does not fail
- * as stale. When a write landed but the task could not be read again, the next write reads it first. If that
- * next write is the same draft save or deletion, on a copy no newer than the one it was sent on, it is a retry:
- * the command sends the first attempt's request again, with its revision, key and body, and Casework answers it as
- * the first attempt did. That holds for every such retry and whatever became of a write in between; another
- * write that succeeds ends the attempt.
+ * To chain writes, pass the task the last write returned. A write on an older copy is refused as stale. Writes on
+ * one task run one at a time, in the order they were called.
  */
 export function caseworkCommands(client: CaseworkClient, options: { accessProfile?: string } = {}): CaseworkCommands {
   const profile = options.accessProfile === undefined ? {} : { accessProfile: options.accessProfile }
   const query = (values: Record<string, string | number> = {}) => ({ ...profile, ...values })
-  // The newest revision this instance's own writes produced, per task.
-  const own = new Map<string, number>()
-  // Tasks whose write landed but whose read failed: their revision is not known.
-  const untrusted = new Set<string>()
-  // The draft write that landed before such a failed read, per task, so every retry of the same write sends
-  // the same request. The next other write that succeeds on the task ends it.
-  const landed = new Map<string, LandedWrite>()
   const tails = new Map<string, Promise<void>>()
-
-  /** The task as read: its revision is known again. A draft write that landed keeps its attempt. */
-  function refreshed(task: ReviewTask): ReviewTask {
-    own.delete(task.taskId)
-    own.set(task.taskId, task.revision)
-    if (own.size > cacheLimit) own.delete(own.keys().next().value!)
-    untrusted.delete(task.taskId)
-    return task
-  }
-
-  /** The task a write left, or the read that completed one: no earlier draft attempt is pending. */
-  function remember(task: ReviewTask): ReviewTask {
-    landed.delete(task.taskId)
-    return refreshed(task)
-  }
 
   function serial<T>(taskId: string, run: () => Promise<T>): Promise<T> {
     const result = (tails.get(taskId) ?? Promise.resolve()).then(run)
@@ -175,50 +142,19 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
   const read = async (taskId: string, signal?: AbortSignal) =>
     (await guarded('getReviewTask', client.call('getReviewTask', { path: { taskId }, query: query(), signal }))).data
 
-  async function revisionOf(task: ReviewTaskRef, signal?: AbortSignal): Promise<number> {
-    if (untrusted.has(task.taskId)) return refreshed(await read(task.taskId, signal)).revision
-    return Math.max(task.revision, own.get(task.taskId) ?? task.revision)
-  }
-
-  /** The values one write sends: the path, the profile, the precondition and the key. */
+  /** The values one write sends: the path, the profile, the copy's revision as the precondition, and the key. */
   async function sent(command: string, task: ReviewTaskRef, body: unknown, opts: Signal & Keyed) {
-    const revision = await revisionOf(task, opts.signal)
+    const { revision } = task
     const idempotencyKey = opts.idempotencyKey ?? await derivedKey(['casework', command, task.taskId, revision, body ?? null])
     return { path: { taskId: task.taskId }, query: query(), headers: { 'If-Match': `"${revision}"` }, idempotencyKey, signal: opts.signal }
   }
 
-  /**
-   * The values a draft write sends: the request of the same write that already landed, when this is a retry of
-   * it on a copy no newer than its revision, or a new request.
-   */
-  async function draftValues(command: string, task: ReviewTaskRef, body: unknown, opts: Signal & Keyed) {
-    const write = landed.get(task.taskId)
-    if (write === undefined || write.command !== command || write.body !== canonical(body ?? null)
-      || task.revision > write.revision || (opts.idempotencyKey !== undefined && opts.idempotencyKey !== write.idempotencyKey)) {
-      return sent(command, task, body, opts)
-    }
-    return { path: { taskId: task.taskId }, query: query(), headers: { 'If-Match': `"${write.revision}"` }, idempotencyKey: write.idempotencyKey, signal: opts.signal }
-  }
-
-  function keepLanded(taskId: string, write: LandedWrite) {
-    landed.delete(taskId)
-    landed.set(taskId, write)
-    if (landed.size > cacheLimit) landed.delete(landed.keys().next().value!)
-  }
-
-  /**
-   * The read that follows a write whose answer lacks the task. If it fails the write stands, and the error says so.
-   * After a replay of the landed write, that write stays landed, so a later repeat of it replays it too.
-   */
-  async function readAfterWrite(taskId: string, write: LandedWrite, signal?: AbortSignal): Promise<ReviewTask> {
-    const { idempotencyKey } = write
+  /** The read that follows a write whose answer lacks the task. If it fails the write stands, and the error says so. */
+  async function readAfterWrite(taskId: string, idempotencyKey: string, signal?: AbortSignal): Promise<ReviewTask> {
     try {
-      const task = await read(taskId, signal)
-      return landed.get(taskId)?.idempotencyKey === idempotencyKey ? refreshed(task) : remember(task)
+      return await read(taskId, signal)
     } catch (cause) {
       if (!(cause instanceof RegistryError)) throw cause
-      untrusted.add(taskId)
-      keepLanded(taskId, write)
       const error = clientError({
         kind: 'unreachable', reason: cause.reason, status: cause.status, idempotencyKey, outcomeUnknown: false,
         problem: { code: 'client.read-after-write', taskId, detail: 'The change was saved, but the latest copy of the task could not be read. Read the task again.' },
@@ -274,41 +210,37 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
 
     claim: (task, opts = {}) => serial(task.taskId, async () => {
       const values = await sent('claim', task, undefined, opts)
-      return remember((await guarded('claimReviewTask', client.call('claimReviewTask', values))).data)
+      return (await guarded('claimReviewTask', client.call('claimReviewTask', values))).data
     }),
 
     delegate: (task, to, opts = {}) => serial(task.taskId, async () => {
       const body = { delegate: to, ...reasonOf(opts.reason) }
       const values = await sent('delegate', task, body, opts)
-      return remember((await guarded('delegateReviewTask', client.call('delegateReviewTask', { ...values, body }))).data)
+      return (await guarded('delegateReviewTask', client.call('delegateReviewTask', { ...values, body }))).data
     }),
 
     assign: (task, to, opts = {}) => serial(task.taskId, async () => {
       const body = { assignee: to, ...reasonOf(opts.reason) }
       const values = await sent('assign', task, body, opts)
-      return remember((await guarded('assignReviewTask', client.call('assignReviewTask', { ...values, body }))).data)
+      return (await guarded('assignReviewTask', client.call('assignReviewTask', { ...values, body }))).data
     }),
 
     decide: (task, decision, opts = {}) => serial(task.taskId, async () => {
       const body = { decision }
       const values = await sent('decide', task, body, opts)
       await guarded('decideReviewTask', client.call('decideReviewTask', { ...values, body }))
-      // A decided task takes no further write from this page.
-      own.delete(task.taskId)
-      landed.delete(task.taskId)
     }),
 
     ask: (task, request, opts = {}) => serial(task.taskId, async () => {
       const body = { text: request.text, wants: request.wants }
       const values = await sent('ask', task, body, opts)
       const { data } = await guarded('askApplicant', client.call('askApplicant', { ...values, body }))
-      remember(data.task)
       return data
     }),
 
     release: (task, opts = {}) => serial(task.taskId, async () => {
       const values = await sent('release', task, undefined, opts)
-      return remember((await guarded('releaseReviewTask', client.call('releaseReviewTask', values))).data)
+      return (await guarded('releaseReviewTask', client.call('releaseReviewTask', values))).data
     }),
 
     async draft(taskId, opts = {}) {
@@ -324,15 +256,15 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
 
     saveDraft: (task, body, opts = {}) => serial(task.taskId, async () => {
       const sentBody = { body }
-      const values = await draftValues('save-draft', task, sentBody, opts)
+      const values = await sent('save-draft', task, sentBody, opts)
       const { data: draft } = await guarded('saveReviewDecisionDraft', client.call('saveReviewDecisionDraft', { ...values, body: sentBody }))
-      return { draft, task: await readAfterWrite(task.taskId, landedFrom('save-draft', sentBody, values), opts.signal) }
+      return { draft, task: await readAfterWrite(task.taskId, values.idempotencyKey, opts.signal) }
     }),
 
     deleteDraft: (task, opts = {}) => serial(task.taskId, async () => {
-      const values = await draftValues('delete-draft', task, undefined, opts)
+      const values = await sent('delete-draft', task, undefined, opts)
       await guarded('deleteReviewDecisionDraft', client.call('deleteReviewDecisionDraft', values))
-      return readAfterWrite(task.taskId, landedFrom('delete-draft', undefined, values), opts.signal)
+      return readAfterWrite(task.taskId, values.idempotencyKey, opts.signal)
     }),
   }
 }

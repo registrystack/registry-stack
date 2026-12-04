@@ -190,14 +190,14 @@ test('assign takes a supervision row as the task', async () => {
 })
 
 test('release gives the task back under its revision and returns the task Casework answers', async () => {
-  // Release moves the revision on, and the next write sends the revision release answered.
+  // Release moves the revision on; the next write sends the revision of the task release answered.
   const released = { ...open, revision: held.revision + 1 }
   const { commands, seen } = server({
     [`POST ${taskPath}/release`]: json(released),
     [`POST ${taskPath}/claim`]: json(held),
   })
   assert.deepEqual(await commands.release(held), released)
-  await commands.claim(held)
+  await commands.claim(released)
   assert.deepEqual(seen.map(({ method, path, headers, body }) => [method, path, headers.get('if-match'), body]), [
     ['POST', `${taskPath}/release`, `"${held.revision}"`, ''],
     ['POST', `${taskPath}/claim`, `"${released.revision}"`, ''],
@@ -214,14 +214,15 @@ test('decide sends the decision and answers nothing', async () => {
   assert.equal(seen[0]!.headers.get('if-match'), `"${held.revision}"`)
 })
 
-test('ask sends the text and wants and later commands use the revision it answered', async () => {
+test('ask sends the text and wants and answers the task it left', async () => {
   const { commands, seen } = server({
     [`POST ${taskPath}/asks`]: json(asked),
     [`POST ${taskPath}/decisions`]: empty(204),
   })
   const request = { text: 'Please send the renewed diploma.', wants: [{ kind: 'document' as const }] }
-  assert.deepEqual(await commands.ask(held, request), asked)
-  await commands.decide(held, { type: 'reject', outcome: 'refused' })
+  const answer = await commands.ask(held, request)
+  assert.deepEqual(answer, asked)
+  await commands.decide(answer.task, { type: 'reject', outcome: 'refused' })
   assert.deepEqual(JSON.parse(seen[0]!.body), request)
   assert.deepEqual(seen.map(r => r.headers.get('if-match')), [`"${held.revision}"`, `"${asked.task.revision}"`])
 })
@@ -247,34 +248,42 @@ test('saveDraft saves under the task revision, then reads the task the save move
   assert.equal(seen[0]!.headers.get('if-match'), `"${held.revision}"`)
 })
 
-test('saves on one task run one at a time, each under the revision the last one left', async () => {
+test('writes on one task run one at a time in call order, each under the copy it is given', async () => {
   let revision = held.revision
+  const moves = (answer: () => Response) => (request: Seen) => {
+    if (request.headers.get('if-match') !== `"${revision}"`) return stale()
+    revision += 1
+    return answer()
+  }
   const { commands, seen } = server({
-    [`PUT ${taskPath}/draft`]: () => { revision += 1; return json(draft) },
+    [`PUT ${taskPath}/draft`]: moves(() => json(draft)),
     [`GET ${taskPath}`]: () => json({ ...held, revision }),
-    [`DELETE ${taskPath}/draft`]: () => { revision += 1; return empty(204) },
+    [`DELETE ${taskPath}/draft`]: moves(() => empty(204)),
   })
-  // The page passes the copy it loaded every time, as an autosave does.
-  const results = await Promise.all([commands.saveDraft(held, { note: 'a' }), commands.saveDraft(held, { note: 'ab' })])
-  assert.deepEqual(results.map(result => result.task.revision), [held.revision + 1, held.revision + 2])
-  const removed = await commands.deleteDraft(held)
-  assert.equal(removed.revision, held.revision + 3)
+  // Two saves on the copy the page loaded: the second goes out after the first, on that same copy, and is stale.
+  const [first, second] = await Promise.allSettled([commands.saveDraft(held, { note: 'a' }), commands.saveDraft(held, { note: 'ab' })])
+  assert.equal(first.status === 'fulfilled' && first.value.task.revision, held.revision + 1)
+  assert.ok(second.status === 'rejected' && second.reason instanceof RegistryError && second.reason.code === 'precondition.failed')
+  // Chained on the task the save returned, the deletion goes through.
+  const removed = await commands.deleteDraft((first as PromiseFulfilledResult<{ task: ReviewTask }>).value.task)
+  assert.equal(removed.revision, held.revision + 2)
   assert.deepEqual(writes(seen).map(r => [r.method, r.headers.get('if-match')]), [
-    ['PUT', `"${held.revision}"`], ['PUT', `"${held.revision + 1}"`], ['DELETE', `"${held.revision + 2}"`],
+    ['PUT', `"${held.revision}"`], ['PUT', `"${held.revision}"`], ['DELETE', `"${held.revision + 1}"`],
   ])
   // Deleting the draft takes no body.
   const deleted = writes(seen).find(r => r.method === 'DELETE')!
   assert.deepEqual([deleted.body, deleted.headers.get('content-type')], ['', null])
 })
 
-test('a page copy newer than the helper\'s own is used as given', async () => {
+test('every write sends the revision of the copy it is given, older or newer', async () => {
   const { commands, seen } = server({
     [`POST ${taskPath}/claim`]: json(held),
     [`POST ${taskPath}/decisions`]: empty(204),
   })
   await commands.claim(open)
   await commands.decide({ ...held, revision: held.revision + 5 }, { type: 'approve', outcome: 'renewed' })
-  assert.equal(seen[1]!.headers.get('if-match'), `"${held.revision + 5}"`)
+  await commands.decide(open, { type: 'approve', outcome: 'renewed' })
+  assert.deepEqual(seen.map(r => r.headers.get('if-match')), [`"${open.revision}"`, `"${held.revision + 5}"`, `"${open.revision}"`])
 })
 
 test('a retry after a lost answer sends the same key, and a different request a different key', async () => {
@@ -313,7 +322,7 @@ test('a register refusal surfaces unchanged', async () => {
   assert.equal(error.outcomeUnknown, false)
 })
 
-test('a saved draft whose task cannot be read again says the change was saved, and the next write reads first', async () => {
+test('a saved draft whose task cannot be read again says the change was saved, and the page reads the task to go on', async () => {
   const moved = { ...held, revision: held.revision + 1 }
   const { commands, seen } = server({
     [`PUT ${taskPath}/draft`]: json(draft),
@@ -324,7 +333,7 @@ test('a saved draft whose task cannot be read again says the change was saved, a
   assert.equal(error.problem?.taskId, taskId)
   assert.equal(error.idempotencyKey, keyOf(seen[0]!))
   assert.equal(error.outcomeUnknown, false)
-  await commands.decide(held, { type: 'approve', outcome: 'renewed' })
+  await commands.decide(await commands.get(taskId), { type: 'approve', outcome: 'renewed' })
   assert.deepEqual(seen.slice(2).map(r => [r.method, r.path, r.headers.get('if-match')]), [
     ['GET', taskPath, null], ['POST', `${taskPath}/decisions`, `"${moved.revision}"`],
   ])
@@ -363,7 +372,7 @@ test('retrying the same draft deletion after its task could not be read again se
   assert.deepEqual(writes(seen).map(r => [r.headers.get('if-match'), keyOf(r)]), Array(3).fill([`"${held.revision}"`, first.idempotencyKey]))
 })
 
-test('every repeat of a landed draft save or deletion sends its first request again', async () => {
+test('every repeat of a draft save or deletion on the same copy sends its first request again', async () => {
   const moved = { ...held, revision: held.revision + 1 }
   for (const [command, reported] of [['save', false], ['save', true], ['delete', false], ['delete', true]] as const) {
     const label = `${command} ${reported}`
@@ -384,69 +393,16 @@ test('every repeat of a landed draft save or deletion sends its first request ag
   }
 })
 
-test('a decision ends a landed draft attempt, so a later save is sent and Casework answers it', async () => {
-  const moved = { ...held, revision: held.revision + 1 }
+test('a different save on the same copy after a lost follow-up read is a new request under that copy', async () => {
   const { commands, seen } = server({
     [`PUT ${taskPath}/draft`]: [json(draft), stale()],
-    [`GET ${taskPath}`]: [lost(), json(moved)],
-    [`POST ${taskPath}/decisions`]: empty(204),
-  })
-  await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
-  await commands.decide(held, { type: 'approve', outcome: 'renewed' })
-  await refusal(commands.saveDraft(held, { note: 'x' }), 'precondition.failed')
-  assert.deepEqual(writes(seen).map(r => r.method), ['PUT', 'POST', 'PUT'])
-})
-
-test('a retry of a landed draft save replays its first request, whatever became of a write in between', async () => {
-  const moved = { ...held, revision: held.revision + 1 }
-  const later = { ...held, revision: held.revision + 2 }
-  for (const [betweenLanded, reported] of [[true, false], [true, true], [false, false], [false, true]] as const) {
-    const label = `between landed ${betweenLanded}, key reported ${reported}`
-    const { commands, seen } = server({
-      // Casework answers the replayed key with the answer it stored for the first save.
-      [`PUT ${taskPath}/draft`]: [json(draft), new Response(null, { status: 502 }), json(draft)],
-      [`GET ${taskPath}`]: [lost(), json(moved), json(betweenLanded ? later : moved)],
-    })
-    const error = await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
-    const between = await commands.saveDraft(held, { note: 'xy' }).then(() => assert.fail('expected a failure'), (caught: unknown) => caught)
-    assert.ok(between instanceof RegistryError && between.outcomeUnknown, label)
-    const keyed = reported ? { idempotencyKey: error.idempotencyKey! } : {}
-    assert.deepEqual(await commands.saveDraft(held, { note: 'x' }, keyed), { draft, task: betweenLanded ? later : moved }, label)
-    const [first, , replay] = writes(seen)
-    assert.deepEqual([replay!.headers.get('if-match'), keyOf(replay!), replay!.body], [first!.headers.get('if-match'), keyOf(first!), first!.body], label)
-    assert.equal(first!.headers.get('if-match'), `"${held.revision}"`, label)
-  }
-})
-
-test('a landed draft save keeps its request through a queued write that fails', async () => {
-  const moved = { ...held, revision: held.revision + 1 }
-  for (const reported of [false, true]) {
-    const { commands, seen } = server({
-      [`PUT ${taskPath}/draft`]: [json(draft), stale(), json(draft)],
-      [`GET ${taskPath}`]: [lost(), json(moved), json(moved)],
-    })
-    const first = commands.saveDraft(held, { note: 'x' })
-    // An autosave with other text is queued behind the first save, reads the task again, and then fails.
-    const queued = commands.saveDraft(held, { note: 'xy' })
-    const error = await refusal(first, 'client.read-after-write')
-    await refusal(queued, 'precondition.failed')
-    const keyed = reported ? { idempotencyKey: error.idempotencyKey! } : {}
-    assert.deepEqual(await commands.saveDraft(held, { note: 'x' }, keyed), { draft, task: moved }, String(reported))
-    assert.deepEqual(writes(seen).map(r => r.headers.get('if-match')), [`"${held.revision}"`, `"${moved.revision}"`, `"${held.revision}"`], String(reported))
-    assert.equal(keyOf(writes(seen)[2]!), error.idempotencyKey, String(reported))
-  }
-})
-
-test('a different save after a lost follow-up read is a new request on the newer revision', async () => {
-  const moved = { ...held, revision: held.revision + 1 }
-  const { commands, seen } = server({
-    [`PUT ${taskPath}/draft`]: json(draft),
-    [`GET ${taskPath}`]: [lost(), json(moved)],
+    [`GET ${taskPath}`]: lost(),
   })
   const error = await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
-  await commands.saveDraft(held, { note: 'xy' })
+  // Casework refuses it as stale: the first save moved the task on.
+  await refusal(commands.saveDraft(held, { note: 'xy' }), 'precondition.failed')
   const [first, second] = writes(seen)
-  assert.equal(second!.headers.get('if-match'), `"${moved.revision}"`)
+  assert.equal(second!.headers.get('if-match'), `"${held.revision}"`)
   assert.notEqual(keyOf(second!), error.idempotencyKey)
   assert.notEqual(keyOf(second!), keyOf(first!))
 })

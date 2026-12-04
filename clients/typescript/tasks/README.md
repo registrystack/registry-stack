@@ -175,21 +175,21 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Lists keep Casework's page `status`** (`complete`, `budget-exhausted` or `source-unavailable`)
   beside `items` and `nextCursor`. Follow `nextCursor` unchanged. `next` sends no sort, page size or
   cursor, because Casework ignores them there.
-- **Writes are safe to retry.** Every write sends the task revision as `If-Match` and an
-  `Idempotency-Key`. The key is the one passed in `idempotencyKey`, or one derived from the command,
-  the task, the revision and the body, so the same request on the same copy sends the same key,
-  after a reload too. Casework answers a replayed key as the first attempt did. A changed body or a
-  newer revision is a new request with a new key.
-- **Which revision a write sends.** The page's copy, unless this instance's own earlier write left
-  the task at a newer revision. Writes on one task run one at a time, so an autosave that passes the
-  copy it loaded does not fail as stale. A write on a task another person moved fails with Casework's
-  `412` (`reason: 'stale'`): read the task again.
+- **Writes are safe to retry, and keep no state.** Every write sends the revision of the task copy
+  it is given as `If-Match`, and an `Idempotency-Key`: the one passed in `idempotencyKey`, or one
+  derived from the command, the task, that revision and the body. Retrying a call on the same copy,
+  after a reload too, sends the same request under the same key. Casework answers it with the first
+  answer while it keeps that answer, with `410` (`idempotency.expired`) once it no longer does, and
+  with `412` (`reason: 'stale'`) if the task moved on and the first attempt never landed. After a
+  `410` or `412`, read the task again.
+- **Chain writes on the task the last one returned.** A write on an older copy, such as an autosave
+  that passes the copy the page loaded, fails with `412` once an earlier write moved the task on.
+  Writes on one task run one at a time, in call order.
 - **Commands take a task or a supervision row.** They need only `taskId` and `revision`.
 - **Draft saves and deletes move the task's revision on** without returning it, so the helper reads
   the task again and returns it. If that read fails, the error is `client.read-after-write` with the
-  task id and the write's key, and the next write on that task reads it first. Retrying the same
-  save or deletion on the same copy sends the first attempt's request again, with its revision, key
-  and body, so Casework answers it as it answered the first attempt and does not save twice.
+  task id and the write's key. Read the task again to go on. Retrying the same save or deletion on
+  the same copy sends the same request, so Casework does not save twice.
 - **`decide` returns nothing**, as Casework does. Read the task again to show it decided.
 - **`draft` returns null** when Casework answers its empty `404` for a task without a saved draft. A
   `404` with a problem document is a refusal and throws.
