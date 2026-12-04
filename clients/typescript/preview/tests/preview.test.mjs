@@ -821,9 +821,7 @@ test('each actor gateway carries only its own credentials and routes', async t =
     ['/v1/actions/submit-application?accessProfile=permit-applicant', 'Bearer applicant.permits'],
     ['/v1/runs', 'Bearer applicant.permit-flow'],
     ['/functions/assess-permit', 'Bearer applicant.permits'],
-    // The review task list takes the officer's BReg credential as its source
-    // pair, so the page chooses its own access profile there.
-    ['/v1/review-tasks', 'Bearer officer.casework'],
+    ['/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework'],
     ['/functions/assess-permit', 'Bearer officer.permits'],
   ])
 })

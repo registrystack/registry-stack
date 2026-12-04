@@ -40,7 +40,7 @@ test('routes compile PUT and DELETE and the review request placeholder', () => {
   assert.equal(allows('POST', '/v1/review-tasks/' + task + '/draft'), false)
 })
 
-test('an actor gateway pairs its Casework product with its own BReg credential and profile', async t => {
+test('an actor gateway pairs a current-source Casework product with its own BReg credential and profile', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
   t.after(() => rm(root, { recursive: true }))
   const file = async name => {
@@ -48,23 +48,65 @@ test('an actor gateway pairs its Casework product with its own BReg credential a
     await writeFile(path, 'Authorization: Bearer ' + name + '\n', { mode: 0o600 })
     return path
   }
-  const artifact = {
-    product: { id: 'permits' },
-    routeProducts: [{ id: 'review', kind: 'casework' }, { id: 'flow', kind: 'coordinator' }],
-    preview: { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks'] } }, clerk: {} } },
-  }
   const product = async (name, profile) => ({ baseUrl: 'http://127.0.0.1:9', profile, authorizationFile: await file(name) })
-  const [officer, clerk] = actorGatewayOptions(artifact, [
+  const options = async sourcePair => actorGatewayOptions({
+    product: { id: 'permits' },
+    // The run marks a Casework product whose context provider reads current
+    // source data with the reviewer's own BReg credential.
+    routeProducts: [{ id: 'review', kind: 'casework', ...sourcePair }, { id: 'flow', kind: 'coordinator', sourcePair: true }],
+    preview: { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks'] } }, clerk: {} } },
+  }, [
     { name: 'officer', port: 0, products: { permits: await product('officer.breg', 'permit-reviewer'),
       review: await product('officer.casework', 'permit-officer'), flow: await product('officer.flow', null) } },
     { name: 'clerk', port: 0, products: { review: await product('clerk.casework', 'permit-officer') } },
   ])
+  const [officer, clerk] = await options({ sourcePair: true })
   assert.equal(officer.products.review.sourcePair.profile, 'permit-reviewer')
   assert.equal(await officer.products.review.sourcePair.authorization(), 'Bearer officer.breg')
   assert.equal(officer.products.permits.sourcePair, undefined)
   assert.equal(officer.products.flow.sourcePair, undefined)
   // Without a BReg credential there is nothing to pair.
   assert.equal(clerk.products.review.sourcePair, undefined)
+  // A submitted-only Casework project gets no pair, even for an actor with a BReg grant.
+  for (const submittedOnly of [{}, { sourcePair: false }]) {
+    const [plain] = await options(submittedOnly)
+    assert.equal(plain.products.review.sourcePair, undefined, JSON.stringify(submittedOnly))
+  }
+})
+
+test('a submitted-only Casework inbox keeps the pinned profile and gets no source credential', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const seen = []
+  const upstream = createServer((request, response) => {
+    seen.push(request)
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{"items":[]}')
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const credential = async name => {
+    const path = join(root, name)
+    await writeFile(path, 'Authorization: Bearer ' + name + '\n', { mode: 0o600 })
+    return path
+  }
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port
+  const preview = { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks'] } } } }
+  const [options] = actorGatewayOptions({ product: { id: 'permits' }, routeProducts: [{ id: 'review', kind: 'casework' }], preview }, [
+    { name: 'officer', port: 0, products: {
+      permits: { baseUrl, profile: 'permit-reviewer', authorizationFile: await credential('officer.breg') },
+      review: { baseUrl, profile: 'permit-officer', authorizationFile: await credential('officer.casework') } } },
+  ])
+  const gateway = await startPreviewGateway({ ...options, origin: null, application: 'http://127.0.0.1:1', publicDirectory: root, preview })
+  t.after(() => gateway.close())
+  const answer = await fetch(gateway.origin + '/registry/review/v1/review-tasks', { headers: { 'registry-client': 'page' } })
+  assert.equal(answer.status, 200)
+  assert.equal(await answer.text(), '{"items":[]}')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].url, '/v1/review-tasks?accessProfile=permit-officer')
+  assert.equal(seen[0].headers.authorization, 'Bearer officer.casework')
+  assert.equal(seen[0].headers['registry-source-authorization'], undefined)
+  assert.equal(seen[0].headers['registry-source-profile'], undefined)
 })
 
 async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' })) {
