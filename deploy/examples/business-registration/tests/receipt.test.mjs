@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserAuthorizationReceiptRows, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -16,12 +16,15 @@ const edgeRow = (id, fields = {}) => ({
   id, headerNames: [], route: 'other', method: 'other',
   upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false, ...fields,
 })
+const receiptRow = (id, fields = {}) => ({ id, headerNames: [], ...fields })
 const recordedRequests = [edgeRow('app-1'), edgeRow('issuer-1')]
 const ledgerLine = (id, fields = {}) => JSON.stringify({
   id, headerNames: [], route: 'other', method: 'other', ...fields,
 }) + '\n'
 const eventLine = (id, event, extra = {}) => JSON.stringify({ id, event, ...extra }) + '\n'
-const browserAuthorization = { observedRequestIds: ['app-1', 'issuer-1'], recordedRequests }
+const browserAuthorization = {
+  observedRequestIds: ['app-1', 'issuer-1'], recordedRequests: [receiptRow('app-1'), receiptRow('issuer-1')],
+}
 
 const baseline = {
   distinctSubjects: true,
@@ -101,12 +104,12 @@ test('a positive browser receipt requires complete edge evidence without Authori
     undefined,
     { ...browserAuthorization, observedRequestIds: ['app-1', 'issuer-3'] },
     { ...browserAuthorization, observedRequestIds: ['app-1', 'issuer-1', 'app-1'] },
-    { ...browserAuthorization, recordedRequests: [...recordedRequests, recordedRequests[0]] },
-    { ...browserAuthorization, recordedRequests: [edgeRow('app-1', { headerNames: ['authorization'] }), recordedRequests[1]] },
-    { ...browserAuthorization, recordedRequests: [...recordedRequests, edgeRow('app-2', { headerNames: ['authorization'] })] },
-    { ...browserAuthorization, recordedRequests: [...recordedRequests, edgeRow('app-2', { private: 'redaction canary' })] },
-    ...[{ events: [] }, { upstreamHeaders: 1 }, { downstreamFinished: true }].map(fields => ({
-      ...browserAuthorization, recordedRequests: [edgeRow('app-1', fields), recordedRequests[1]],
+    { ...browserAuthorization, recordedRequests: [...browserAuthorization.recordedRequests, receiptRow('app-1')] },
+    { ...browserAuthorization, recordedRequests: [receiptRow('app-1', { headerNames: ['authorization'] }), receiptRow('issuer-1')] },
+    { ...browserAuthorization, recordedRequests: [...browserAuthorization.recordedRequests, receiptRow('app-2', { headerNames: ['authorization'] })] },
+    ...[{ private: 'redaction canary' }, { route: 'sign-out' }, { method: 'POST' },
+      { events: [] }, { upstreamHeaders: true }, { downstreamFinished: true }, { downstreamClosed: true }].map(fields => ({
+      ...browserAuthorization, recordedRequests: [receiptRow('app-1', fields), receiptRow('issuer-1')],
     })),
   ]) assert.throws(() => withEvidence(evidence))
 })
@@ -118,7 +121,7 @@ test('each edge ledger scope starts at one and has no sequence gaps', () => {
     ['app-1', 'issuer-1', 'app-3'],
     ['app-1', 'issuer-1', 'issuer-3', 'issuer-2'],
   ]) {
-    const evidence = { observedRequestIds: ids, recordedRequests: ids.map(id => edgeRow(id)) }
+    const evidence = { observedRequestIds: ids, recordedRequests: ids.map(id => receiptRow(id)) }
     assert.throws(() => assertReceipt('breg', { ...baseline, browserAuthorization: evidence }), {
       message: 'Browser edge record sequence is incomplete or out of order.',
     })
@@ -135,10 +138,14 @@ test('the stopped edge ledger must agree with the browser receipt at final valid
     const save = rows => writeFileSync(edgeLog, rows.map(({ id, headerNames }) => ledgerLine(id, { headerNames })).join(''))
     save(recordedRequests)
     assert.equal(spawnSync(process.execPath, command).status, 0)
-    writeFileSync(edgeLog, ledgerLine('app-1', { route: 'sign-out', method: 'POST' }) + ledgerLine('issuer-1'))
-    const changed = spawnSync(process.execPath, command, { encoding: 'utf8' })
-    assert.equal(changed.status, 1)
-    assert.match(changed.stderr, /Browser edge records changed after browser finalization/)
+    save([receiptRow('issuer-1'), receiptRow('app-1')])
+    const reordered = spawnSync(process.execPath, command, { encoding: 'utf8' })
+    assert.equal(reordered.status, 1)
+    assert.match(reordered.stderr, /Browser edge records changed after browser finalization/)
+    save([receiptRow('app-1')])
+    const missing = spawnSync(process.execPath, command, { encoding: 'utf8' })
+    assert.equal(missing.status, 1)
+    assert.match(missing.stderr, /Browser request has a missing or duplicated edge record/)
     save([...recordedRequests, edgeRow('app-2', { headerNames: ['authorization'] })])
     const forbidden = spawnSync(process.execPath, command, { encoding: 'utf8' })
     assert.equal(forbidden.status, 1)
@@ -152,7 +159,7 @@ test('the stopped edge ledger must agree with the browser receipt at final valid
   }
 })
 
-test('the stopped edge ledger preserves observed lifecycle events and accepts later events', () => {
+test('the stopped edge ledger validates private lifecycle events for both receipt profiles', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'reference-final-edge-lifecycle-'))
   try {
     const report = join(scratch, 'report.json')
@@ -166,32 +173,26 @@ test('the stopped edge ledger preserves observed lifecycle events and accepts la
     const later = observed + eventLine('issuer-1', 'downstreamFinished') + eventLine('issuer-1', 'downstreamClosed')
     const closedBeforeHeaders = requestRows + appHeaders + appFinished + appClosed
       + eventLine('issuer-1', 'downstreamClosed') + issuerHeaders
-    const evidence = {
-      ...browserAuthorization,
-      recordedRequests: [
-        edgeRow('app-1', { upstreamHeaders: true, downstreamFinished: true, downstreamClosed: true }),
-        edgeRow('issuer-1', { upstreamHeaders: true }),
-      ],
-    }
-
     for (const [profile, receipt] of [['breg', baseline], ['casework', casework]]) {
-      writeFileSync(report, JSON.stringify({ ...receipt, browserAuthorization: evidence }))
+      writeFileSync(report, JSON.stringify(receipt))
       const command = [fileURLToPath(new URL('./receipt.mjs', import.meta.url)), profile, report, edgeLog]
       for (const ledger of [observed, later, closedBeforeHeaders]) {
         writeFileSync(edgeLog, ledger)
         const result = spawnSync(process.execPath, command, { encoding: 'utf8' })
         assert.equal(result.status, 0, result.stderr)
       }
-      for (const [missing, ledger] of [
-        ['all events', requestRows],
-        ['issuer headers', requestRows + appHeaders + appFinished + appClosed],
-        ['app finish', requestRows + appHeaders + appClosed + issuerHeaders],
-        ['app close', requestRows + appHeaders + appFinished + issuerHeaders],
+      for (const [invalid, ledger] of [
+        ['missing prerequisite headers', requestRows + appFinished],
+        ['duplicate close', observed + appClosed],
+        ['event for an omitted row', observed + eventLine('issuer-2', 'downstreamClosed')],
+        ['invalid route', ledgerLine('app-1', { route: 'synthetic-route-canary' }) + ledgerLine('issuer-1')],
+        ['invalid method', ledgerLine('app-1', { method: 'synthetic-method-canary' }) + ledgerLine('issuer-1')],
       ]) {
         writeFileSync(edgeLog, ledger)
         const result = spawnSync(process.execPath, command, { encoding: 'utf8' })
-        assert.equal(result.status, 1, `${profile} ledger missing ${missing}`)
-        assert.match(result.stderr, /Browser edge records changed after browser finalization/u)
+        assert.equal(result.status, 1, `${profile} ledger with ${invalid}`)
+        assert.match(result.stderr, /Browser edge records missing, incomplete, or invalid/u)
+        assert.doesNotMatch(result.stderr, /canary/u)
       }
     }
   } finally {
@@ -211,7 +212,7 @@ test('browser authorization records match each observed request across both orig
   assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
   const withUnmatchedRow = [...recordedRequests, edgeRow('app-2')]
   assert.deepEqual(observed.receipt(withUnmatchedRow), {
-    ...browserAuthorization, recordedRequests: withUnmatchedRow,
+    ...browserAuthorization, recordedRequests: [...browserAuthorization.recordedRequests, receiptRow('app-2')],
   })
 })
 
@@ -236,10 +237,7 @@ test('a successful browser receipt serializes exactly the existing authorization
     const rows = await readBrowserAuthorizationRecords(path, 2)
     assert.equal(JSON.stringify(observed.receipt(rows)),
       '{"observedRequestIds":["app-1","issuer-1"],"recordedRequests":['
-      + '{"id":"app-1","headerNames":[],"route":"signed-out","method":"GET",'
-      + '"upstreamHeaders":true,"downstreamFinished":true,"downstreamClosed":false},'
-      + '{"id":"issuer-1","headerNames":[],"route":"flow-meta","method":"GET",'
-      + '"upstreamHeaders":true,"downstreamFinished":false,"downstreamClosed":true}]}')
+      + '{"id":"app-1","headerNames":[]},{"id":"issuer-1","headerNames":[]}]}')
   } finally {
     rmSync(scratch, { recursive: true })
   }
@@ -693,14 +691,16 @@ test('a live ingress request carrying Authorization prevents a checked receipt',
       observedRequestIds.push(response.headers.get(browserEvidenceHeader))
       await response.text()
     }
-    const readEvidence = async () => ({ observedRequestIds, recordedRequests: await readBrowserAuthorizationRecords(path, 10) })
+    const readEvidence = async () => ({
+      observedRequestIds, recordedRequests: browserAuthorizationReceiptRows(await readBrowserAuthorizationRecords(path, 10)),
+    })
     assertReceipt('breg', { ...baseline, browserAuthorization: await readEvidence() })
 
     const forbidden = await fetch(origin + '/app', { headers: { Authorization: '' } })
     const forbiddenId = forbidden.headers.get(browserEvidenceHeader)
     await forbidden.text()
     const evidence = await readEvidence()
-    assert.deepEqual(evidence.recordedRequests.at(-1), edgeRow(forbiddenId, { headerNames: ['authorization'], method: 'GET' }))
+    assert.deepEqual(evidence.recordedRequests.at(-1), receiptRow(forbiddenId, { headerNames: ['authorization'] }))
     assert.throws(() => assertReceipt('breg', { ...baseline, browserAuthorization: evidence }), {
       message: `${forbiddenId}: Authorization header present at the browser edge`,
     })
@@ -867,7 +867,6 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
     const pending = new Map(['first', 'other'].map(name => [name, Promise.withResolvers()]))
     const callbacks = []
     let signedOutUrl
-    let firstMarkerSeen = false
     const upstream = createHttpsServer({ key: readFileSync(key), cert: certificate }, (request, response) => {
       const { pathname, searchParams } = new URL(request.url, 'https://fixture.invalid')
       if (pathname === '/flow/meta') {
@@ -882,7 +881,7 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
         request.setEncoding('utf8')
         request.on('data', chunk => { body += chunk })
         request.on('end', () => {
-          callbacks.push({ body, firstMarkerSeen })
+          callbacks.push(body)
           response.end(signedOutUrl)
         })
         return
@@ -909,6 +908,7 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
         signedOutUrl = app + '/session/signed-out'
         const callback = issuer + '/oauth2/logout/callback'
         const firstMetadataUrl = issuer + '/flow/meta?page=first'
+        const otherMetadataUrl = issuer + '/flow/meta?page=other'
         const pin = createHash('sha256').update(new X509Certificate(certificate).publicKey
           .export({ type: 'spki', format: 'der' })).digest('base64')
         const browser = await chromium.launch({
@@ -918,6 +918,8 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
         try {
           const first = await browser.newPage()
           const other = await browser.newPage()
+          let firstMarkerSeen = false
+          let otherMarkerSeen = false
           for (const [page, name] of [[first, 'first'], [other, 'other']]) {
             page.setDefaultTimeout(8_000)
             const context = page.context()
@@ -930,6 +932,7 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
               const id = response.fromServiceWorker() ? undefined : response.headers()[browserEvidenceHeader]
               observed.observeResponse(response.request(), id)
               if (response.url() === firstMetadataUrl) firstMarkerSeen = /^issuer-[1-9][0-9]*$/u.test(id)
+              if (response.url() === otherMetadataUrl) otherMarkerSeen = /^issuer-[1-9][0-9]*$/u.test(id)
             })
             context.on('requestfinished', request => observed.observeRequestEnd(request, true))
             context.on('requestfailed', request => observed.observeRequestEnd(request, false))
@@ -947,30 +950,51 @@ test('Chromium continues the issuer logout callback after delayed metadata heade
           const [firstHeaders, otherHeaders] = await Promise.race([
             Promise.all([...pending.values()].map(item => item.promise)), deadline,
           ]).finally(() => clearTimeout(timer))
-          const callbackRequested = first.waitForRequest(request => request.url() === callback && request.method() === 'POST')
-          let callbacksBeforeHeaders
+          const intercepted = Promise.withResolvers()
+          const continuations = []
+          let wrappedHandler
+          const firstPage = {
+            mainFrame: () => first.mainFrame(),
+            route(url, handler) {
+              wrappedHandler = route => {
+                intercepted.resolve({ firstMarkerSeen, otherMarkerSeen })
+                return handler({
+                  request: () => route.request(),
+                  fallback: (...args) => route.fallback(...args),
+                  continue: (...args) => {
+                    // Measure forwarding here, before the upstream can report its arrival.
+                    continuations.push({ firstMarkerSeen, otherMarkerSeen, args })
+                    return route.continue(...args)
+                  },
+                })
+              }
+              return first.route(url, wrappedHandler)
+            },
+            unroute: url => first.unroute(url, wrappedHandler),
+          }
           await Promise.all([
-            withIssuerLogoutCallback(first, callback, observed, async () => {
+            withIssuerLogoutCallback(firstPage, callback, observed, async () => {
               await Promise.all([first.waitForURL(signedOutUrl), first.getByRole('button', { name: 'Sign out' }).click()])
             }),
             (async () => {
-              await callbackRequested
+              assert.deepEqual(await intercepted.promise, { firstMarkerSeen: false, otherMarkerSeen: false })
               const target = await other.evaluate(async () => {
                 const response = await fetch('/oauth2/logout/callback', { method: 'POST', body: 'other' })
                 if (!response.ok) throw new Error('Fixture callback did not succeed.')
                 return response.text()
               })
               assert.equal(target, signedOutUrl)
-              callbacksBeforeHeaders = [...callbacks]
               firstHeaders.end('{}')
             })(),
           ])
+          // Keep the other context's metadata pending until the first has completed logout.
+          assert.equal(otherHeaders.headersSent, false)
           otherHeaders.end('{}')
           assert.equal(await other.evaluate(async () => (await window.metadata).text()), '{}')
-          assert.deepEqual(callbacksBeforeHeaders, [{ body: 'other', firstMarkerSeen: false }])
-          assert.deepEqual(callbacks, [
-            { body: 'other', firstMarkerSeen: false }, { body: 'first', firstMarkerSeen: true },
-          ])
+          assert.equal(otherMarkerSeen, true)
+          assert.deepEqual(continuations, [{ firstMarkerSeen: true, otherMarkerSeen: false, args: [] }],
+            'First-frame callback must continue unchanged after its own metadata marker while the other context is pending.')
+          assert.deepEqual(callbacks.sort(), ['first', 'other'])
         } finally {
           await browser.close()
         }
