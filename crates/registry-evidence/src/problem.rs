@@ -81,7 +81,10 @@ impl RefusalCode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailureProblem {
     Plain(PlainCode),
-    Refused { code: RefusalCode, note: RefusalNote },
+    Refused {
+        code: RefusalCode,
+        note: RefusalNote,
+    },
 }
 
 impl FailureProblem {

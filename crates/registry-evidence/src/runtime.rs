@@ -1115,10 +1115,7 @@ impl EvidenceRuntime {
         if !definitions_contract_accepts(&contract_value)
             .map_err(|_| failure(PlainCode::ServiceUnavailable, "discovery-contract"))?
         {
-            return Err(failure(
-                PlainCode::ServiceUnavailable,
-                "discovery-contract",
-            ));
+            return Err(failure(PlainCode::ServiceUnavailable, "discovery-contract"));
         }
         Ok(response)
     }
@@ -1147,9 +1144,7 @@ impl EvidenceRuntime {
                     .config
                     .selector_profiles
                     .get(&granted.selector_profile)
-                    .ok_or_else(|| {
-                        failure(PlainCode::ServiceUnavailable, "discovery-selector")
-                    })?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-selector"))?;
                 let fields = profile
                     .fields
                     .iter()
@@ -1307,9 +1302,10 @@ impl EvidenceRuntime {
                 codelist_version,
                 maximum_bytes,
             } => {
-                let list = self.bundle().codelist(codelist).ok_or_else(|| {
-                    failure(PlainCode::ServiceUnavailable, "discovery-codelist")
-                })?;
+                let list = self
+                    .bundle()
+                    .codelist(codelist)
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-codelist"))?;
                 EvidenceSelectorField::ControlledCode {
                     name: name.to_owned(),
                     scheme: list.id().to_owned(),
@@ -2416,10 +2412,7 @@ impl EvidenceRuntime {
                             started,
                         )
                         .await?;
-                        return Err(failure(
-                            PlainCode::ServiceUnavailable,
-                            "sd-jwt-vc-mapping",
-                        ));
+                        return Err(failure(PlainCode::ServiceUnavailable, "sd-jwt-vc-mapping"));
                     }
                 };
                 // A signing failure is a safe 503. It never falls back to the
@@ -2909,10 +2902,7 @@ impl EvidenceRuntime {
         let (Some(authority_revision), Some(effective_grant_digest)) =
             (bundle.authority_revision(), bundle.effective_grant_digest())
         else {
-            return Err(failure(
-                PlainCode::ServiceUnavailable,
-                "authority-revision",
-            ));
+            return Err(failure(PlainCode::ServiceUnavailable, "authority-revision"));
         };
         Ok(PublicCheckAuditMaterial {
             assurance_profile: bundle.config.assurance_profile,
@@ -3462,12 +3452,7 @@ impl EvidenceRuntime {
             .append_authorization_refusal(event)
             .await
             .map(|_| ())
-            .map_err(|_| {
-                failure(
-                    PlainCode::ServiceUnavailable,
-                    "authorization-refusal-audit",
-                )
-            })
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "authorization-refusal-audit"))
     }
 
     /// The claim each concept of one requirement projects into an SD-JWT VC.
@@ -3824,12 +3809,7 @@ pub(crate) fn merge_channel_alternatives(
 fn merge_handle_group(
     mut group: Vec<EvidenceDefinition>,
 ) -> Result<EvidenceDefinition, RuntimeFailure> {
-    let ambiguous = || {
-        failure(
-            PlainCode::ServiceUnavailable,
-            "discovery-ambiguous-handle",
-        )
-    };
+    let ambiguous = || failure(PlainCode::ServiceUnavailable, "discovery-ambiguous-handle");
     let Some(last) = group.pop() else {
         return Err(ambiguous());
     };
@@ -3924,25 +3904,20 @@ pub fn pack_source_failure(error: PackSourceError) -> RuntimeFailure {
             PlainCode::DependencyUnavailable,
             "source-extract-unavailable",
         ),
-        PackSourceError::ExtractStale => {
-            (PlainCode::DependencyUnavailable, "source-extract-stale")
+        PackSourceError::ExtractStale => (PlainCode::DependencyUnavailable, "source-extract-stale"),
+        PackSourceError::StatementRefused => {
+            (PlainCode::DependencyUnavailable, "source-statement-refused")
         }
-        PackSourceError::StatementRefused => (
-            PlainCode::DependencyUnavailable,
-            "source-statement-refused",
-        ),
         PackSourceError::StatementParameter => (
             PlainCode::DependencyUnavailable,
             "source-statement-parameter",
         ),
-        PackSourceError::StatementBudget => (
-            PlainCode::DependencyUnavailable,
-            "source-statement-budget",
-        ),
-        PackSourceError::StatementResult => (
-            PlainCode::DependencyUnavailable,
-            "source-statement-result",
-        ),
+        PackSourceError::StatementBudget => {
+            (PlainCode::DependencyUnavailable, "source-statement-budget")
+        }
+        PackSourceError::StatementResult => {
+            (PlainCode::DependencyUnavailable, "source-statement-result")
+        }
         PackSourceError::StatementUnavailable => (
             PlainCode::DependencyUnavailable,
             "source-statement-unavailable",
