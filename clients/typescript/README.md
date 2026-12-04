@@ -578,8 +578,8 @@ transfer rules. A JSON response uses the whole-call deadline and JSON cap.
   per call if a callback throws, and the transfer continues.
 - Set a per-call `maxResponseBytes` to bound a transfer answer, for example
   `{ maxResponseBytes: 50 * 1024 * 1024 }`. Larger answers fail with
-  `too-large`. Page-mode 401 and 503 answers are read up to the client's cap, or
-  the call's cap if that is larger.
+  `too-large`. Page-mode 401, 408, 502, 503 and 504 answers are read up to the
+  client's cap, or the call's cap if that is larger.
 
 See [the transfer tests](tests/transfer.test.ts) for the transport behaviour.
 
@@ -635,6 +635,25 @@ harmless. A 303 replays as a GET with no body.
   call sets a smaller cap, so a small cap does not hide an expiry.
 - These session and configuration failures have `outcomeUnknown: false`.
   A bare 403 still means the person is not allowed.
+- The session part sends some calls itself, such as the review task calls that
+  need the reviewer's second token. When it cannot complete one, it answers with
+  its own marked problem: `session.busy` (503, with `Retry-After`),
+  `session.upstream-unavailable` (502), `session.upstream-timeout` (504) or
+  `session.request-timeout` (408), each with the same header and the `type`
+  `https://id.registrystack.org/problems/registry-platform/session/` plus the
+  name after `session.`. The client reports it as `kind: 'unreachable'`,
+  `reason: 'busy'`, keeps the problem and sets `retryAfterSeconds` from
+  `Retry-After`. `describeError` says the service is busy or unavailable.
+  - A read answered with a `Retry-After` is tried once more after that delay, at
+    most 2 seconds later. The call's `signal` ends the wait.
+  - A write is not tried again by the client. After `session.busy` or
+    `session.request-timeout` nothing was sent on (`outcomeUnknown: false`).
+    After the other two the write may have landed (`outcomeUnknown: true`).
+    Retry it under the same `idempotencyKey`. The task helpers keep that key.
+  - An unmarked 502, 503 or 504 is a product failure, as before.
+  - The session part gives up on such a call after 9 seconds by default, below
+    the client's 10-second `timeoutMs`. If the operator raises that deadline,
+    raise `timeoutMs` above it.
 
 - In a page and on a server a 412 has `reason: 'stale'`. Reload and try again. The Base
   Registry Engine (BReg) also answers a refused guard with 412, so it is
