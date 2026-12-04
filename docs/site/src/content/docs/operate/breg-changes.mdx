@@ -440,9 +440,15 @@ The outcome is one of five. `ready` means nothing is pinned. If you see `in_prog
 other apply or reconciliation to release the lock and assess again. `completable` means the target
 catalog and required checkpoints are ready for activation. `revertible` means the catalog still
 matches the active package, with no committed migration step or first field-encryption key binding
-from the failed attempt. For `unresolvable`, read the reason in the report. If the target committed
-steps or bound the first field-encryption key, fix the cause and retry that exact `apply`. Restore
-the backup if you cannot safely resume the migration.
+from the failed attempt.
+
+For `unresolvable`, read the reason and any catalog findings in the diagnostic.
+If the reason names committed reviewed steps, fix the cause and retry the exact pinned `apply`.
+Follow the same recovery if the diagnostic names the first field-encryption key binding.
+For other reasons, investigate the findings and reassess the exact pinned target.
+If you cannot safely continue, follow the [backup recovery steps](#roll-back-by-rolling-forward).
+
+Use `--execute` when the assessment reports `completable` or `revertible`.
 
 :::caution
 `--execute` commits the transition the assessment named, finishing or abandoning the activation, and you cannot take it back.
@@ -464,7 +470,7 @@ Abandoning a target closes its ledger row as `reverted` and leaves the active pa
 can apply the same package again once its cause is fixed. Completing one writes what a successful
 `apply` writes, so update the runtime file and restart as after any activation.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs;
+{/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs and unresolvable_reconcile_failure();
     crates/registry-breg/src/migration_reconcile.rs, classify();
     crates/registry-breg/src/migration_reconcile.rs, reconcile_under_lock();
     crates/registry-breg/src/postgres/migration_ledger.rs, record_reverted;
@@ -488,8 +494,8 @@ A successor that restores the earlier Action does not revive them. Check the aff
 Proposals before activation and arrange [requester recovery](#recover-a-blocked-proposal).
 :::
 
-When the data itself must go back, because `migration reconcile` reported `unresolvable` or a
-migration changed rows no successor can restore, restore the backup you took before the `apply`.
+Restore the backup you took before `apply` if you cannot safely continue the pinned migration.
+You also need that backup if an applied migration changed rows that a successor cannot recover.
 
 :::danger
 Restoring the pre-activation backup discards every write and activation committed after it, for good.
