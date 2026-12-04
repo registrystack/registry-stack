@@ -789,6 +789,9 @@ pub struct Options {
     /// The clock every expiry reads. The system clock when absent.
     pub clock: Option<Arc<dyn registry_session::clock::Clock>>,
     pub posture: Posture,
+    /// A plain loopback Casework peer: the Casework module gets a source
+    /// pair sent there, and the service a sender listener. Development only.
+    pub sender_peer: Option<String>,
 }
 
 impl Default for Options {
@@ -799,6 +802,7 @@ impl Default for Options {
             extra_document: String::new(),
             clock: None,
             posture: Posture::Development,
+            sender_peer: None,
         }
     }
 }
@@ -895,6 +899,8 @@ pub struct Harness {
     pub store: Arc<registry_session::store::Store>,
     pub public: String,
     pub check: String,
+    /// The sender listener's base URL, when the options name a peer.
+    pub sender: Option<String>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -929,6 +935,30 @@ signIns:\n\
 audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
         secrets = secrets.display(),
         audit = audit.display(),
+    )
+}
+
+/// `text` with a sender listener at `sender` and a source pair on the Casework
+/// module, sent to `peer` over controlled loopback.
+fn with_source_pair(
+    text: &str,
+    check: std::net::SocketAddr,
+    sender: std::net::SocketAddr,
+    peer: &str,
+) -> String {
+    let check_line = format!("checkListener: \"{check}\"\n");
+    let casework = format!("    audience: {CASEWORK_AUDIENCE}\n    signIns: [staff]\n");
+    assert!(text.contains(&check_line) && text.contains(&casework));
+    text.replace(
+        &check_line,
+        &format!("{check_line}senderListener: \"{sender}\"\n"),
+    )
+    .replace(
+        &casework,
+        &format!(
+            "{casework}    sourcePair:\n      sourceAudience: person\n      sourceProfiles:\n        \
+             staff: proposal-reviewer\n      peer: {peer}\n      peerTransport: controlled-loopback\n"
+        ),
     )
 }
 
@@ -983,13 +1013,29 @@ impl Harness {
         std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
             .expect("mode");
         let audit_path = audit_directory.join("audit.jsonl");
-        let text = document(
+        let mut text = document(
             public_address,
             check_address,
             issuer.origin(),
             &secrets,
             &audit_path,
         );
+        let sender_listener = match &options.sender_peer {
+            Some(peer) => {
+                assert_eq!(
+                    posture.posture,
+                    Posture::Development,
+                    "a sender peer is plain loopback"
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind");
+                let address = listener.local_addr().expect("address");
+                text = with_source_pair(&text, check_address, address, peer);
+                Some((listener, address))
+            }
+            None => None,
+        };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
             // Validate the production file with HTTPS URLs. The in-process
@@ -1033,11 +1079,24 @@ impl Harness {
             service.check,
             std::future::pending(),
         ));
+        let sender = match (sender_listener, service.sender) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the sender listener and the sender router go together"),
+        };
         Self {
             issuer,
             store,
             public,
             check: format!("http://{check_address}"),
+            sender,
             http: browser(),
             directory,
             audit_path,

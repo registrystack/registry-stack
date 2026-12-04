@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Assembling the service from a loaded runtime file, and serving its two
-//! listeners.
+//! Assembling the service from a loaded runtime file, and serving its
+//! listeners: the public one, the check listener, and with a source pair the
+//! sender listener.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use crate::issuer::HttpIssuer;
 use crate::journal::Journal;
 use crate::public::{self, App};
 use crate::revoker;
+use crate::sender::{sender_router, Sender};
 use crate::store::Store;
 
 /// Why the service could not start. The text names the member at fault and
@@ -38,13 +40,17 @@ pub enum RuntimeError {
     Audit(String),
     #[error("rateLimits could not be configured")]
     Limits,
+    #[error("{0}")]
+    Sender(String),
 }
 
-/// The two routers of a running service: the public listener's and the
-/// gateway check listener's.
+/// The routers of a running service: the public listener's, the gateway
+/// check listener's, and the sender listener's when a module has a source
+/// pair.
 pub struct Service {
     pub public: Router,
     pub check: Router,
+    pub sender: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
 }
@@ -156,6 +162,8 @@ impl Service {
         });
         let checker = Checker::new(config.clone(), store.clone(), issuer.clone())
             .with_journal(journal.clone());
+        let sender = source_pair_sender(&config, &secrets, &checker, posture)?
+            .map(|sender| sender_router(sender).layer(posture_mark(posture)));
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
             per_person: limiter(config.rate_limits.per_person)?,
@@ -167,9 +175,44 @@ impl Service {
         Ok(Self {
             public: public::router(app).layer(posture_mark(posture)),
             check: check_router(checker).layer(posture_mark(posture)),
+            sender,
             store,
         })
     }
+}
+
+/// The sender for the file's source pair, sharing the check's renewal, with
+/// the peer's roots read from `caBundleRef`. `None` without a source pair.
+fn source_pair_sender<G: crate::grants::Grants>(
+    config: &Arc<RuntimeConfig>,
+    secrets: &registry_platform_config::SecretResolver,
+    checker: &Checker<G>,
+    posture: registry_platform_posture::Posture,
+) -> Result<Option<Sender<G>>, RuntimeError> {
+    let bundle = match config
+        .source_pair()
+        .and_then(|(_, pair)| pair.ca_bundle_ref.as_ref())
+    {
+        Some(reference) => {
+            let reference = reference.as_str();
+            let secret = secrets.resolve(reference).map_err(|error| {
+                RuntimeError::Secret(describe_secret_failure(
+                    "modules.sourcePair.caBundleRef",
+                    reference,
+                    &error,
+                ))
+            })?;
+            Some(Zeroizing::new(secret.expose_secret().to_vec()))
+        }
+        None => None,
+    };
+    Sender::new(
+        config.clone(),
+        checker.clone(),
+        PeerPolicy::from_posture(posture),
+        bundle.as_deref().map(Vec::as_slice),
+    )
+    .map_err(|error| RuntimeError::Sender(error.to_string()))
 }
 
 /// Serve `router` on `listener` until `shutdown` completes, letting requests
@@ -184,12 +227,24 @@ pub async fn serve_until(
         .await
 }
 
-/// Serve both listeners until the process is interrupted or terminated.
+/// Serve every listener until the process is interrupted or terminated.
+/// `sender` is the sender listener, required when the service has a sender
+/// router and refused otherwise.
 pub async fn serve(
     public: tokio::net::TcpListener,
     check: tokio::net::TcpListener,
+    sender: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
+    let sender = match (sender, service.sender) {
+        (Some(listener), Some(router)) => Some((listener, router)),
+        (None, None) => None,
+        _ => {
+            return Err(std::io::Error::other(
+                "the sender listener and the source pair must be configured together",
+            ));
+        }
+    };
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -214,12 +269,23 @@ pub async fn serve(
     let until = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
         let _ = stopped.wait_for(|stop| *stop).await;
     };
-    let (public_result, check_result) = tokio::join!(
+    let sending = {
+        let stopped = stopped.clone();
+        async move {
+            match sender {
+                Some((listener, router)) => serve_until(listener, router, until(stopped)).await,
+                None => Ok(()),
+            }
+        }
+    };
+    let (public_result, check_result, sender_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
         serve_until(check, service.check, until(stopped)),
+        sending,
     );
     public_result?;
     check_result?;
+    sender_result?;
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),
