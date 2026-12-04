@@ -2845,7 +2845,7 @@ impl AuthenticationConfig {
                         let pointer = format!("{}/accessProfiles/{index}", entry.pointer());
                         let code = "breg.runtime.unknown-access-profile";
                         let message = "This issuer entry names an access profile that the compiled registry does not declare.";
-                        let action = "List only access profiles declared in the registry project, or omit accessProfiles to reach every profile.";
+                        let action = "List only declared profiles available to HTTP, or omit accessProfiles to use the default HTTP profiles, which exclude profiles reserved for proposing Record hooks.";
                         let diag = if let Some(check) = check {
                             check.error_at(RUNTIME_CONFIG_KIND, code, &pointer, message, action)
                         } else {
@@ -3262,8 +3262,8 @@ impl OidcVerifierConfig {
         })
     }
 
-    /// The compiled access profiles this issuer entry may reach, or `None` when
-    /// it reaches every profile in the package.
+    /// The explicit access profile list, or `None` to use the package's default
+    /// HTTP reach, which excludes profiles reserved for proposing Record hooks.
     #[must_use]
     pub fn access_profiles(&self) -> Option<&[String]> {
         self.access_profiles.as_deref()
@@ -4497,8 +4497,7 @@ fn non_empty_revoked_key_ids<'de, D: serde::Deserializer<'de>>(
     Ok(kids)
 }
 
-/// An empty list is not how the file says "reach every profile" (CFG-EMPTY-2):
-/// omitting `accessProfiles` says it.
+/// Omit `accessProfiles` for the default HTTP reach (CFG-EMPTY-2).
 fn optional_non_empty_access_profiles<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<Vec<LocalId>>, D::Error> {
@@ -4506,7 +4505,7 @@ fn optional_non_empty_access_profiles<'de, D: serde::Deserializer<'de>>(
     if profiles.as_ref().is_some_and(Vec::is_empty) {
         return Err(registry_platform_yaml::Invalid::expected(
             "at least one access profile",
-            "List at least one access profile this issuer entry reaches, or omit accessProfiles to reach every profile.",
+            "List at least one access profile this issuer entry reaches, or omit accessProfiles to use the default HTTP profiles, which exclude profiles reserved for proposing Record hooks.",
         )
         .into_error());
     }

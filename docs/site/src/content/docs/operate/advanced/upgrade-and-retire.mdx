@@ -91,10 +91,11 @@ matching release. Coordinator holds runs sealed with the earlier Review
 operation binding before dispatch.
 
 After upgrading, you can still follow the `reviewStatus` link for a retained
-terminal BReg Proposal, including one with a named initiator from the previous
-release. Your current access profile must grant review status. The response
-displays the retained result status and, after acceptance, the provider's
-request ID. Review context and initiator details stay private.
+BReg Review with a named initiator from the previous release. This includes
+a provider refusal on a Proposal that remains submitted. Your current access
+profile must grant review status. The response shows the handoff and result
+status and, after acceptance, the provider's request ID. Review context and
+initiator details stay private.
 
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
@@ -103,6 +104,7 @@ clients on the same release.
 
 {/* Evidence: crates/registry-breg/src/review_store.rs, check_review_initiator_upgrade;
     crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_terminal_status_for_a_previous_named_initiator;
+    crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_owner_status_after_a_previous_review_was_refused;
     crates/registry-breg/src/review_recovery.rs, ReviewRecoveryRefusal::InitiatorUpgrade;
     crates/registry-breg/src/startup.rs, review_binding_startup_error;
     crates/registry-breg/src/migration.rs, activate;

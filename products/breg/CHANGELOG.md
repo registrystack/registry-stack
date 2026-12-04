@@ -49,9 +49,11 @@
   to the selection before regenerating.
 - BREAKING: Before upgrading BReg, settle or cancel outstanding Proposal
   reviews with a named initiator using the previous matching release.
-  Startup, plan and apply refuse retained work that lacks the initiator's
-  claim binding. Export any needed historical review status before upgrading
-  because older named-initiator status reads require the previous release.
+  Startup, plan and apply refuse unfinished work that lacks the initiator's
+  claim binding, including failed reviews that an operator could resubmit.
+  After upgrading, current review-status grants still allow read-only access
+  to exact retained Review metadata, including provider refusals on submitted
+  Proposals.
 
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require

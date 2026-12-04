@@ -92,7 +92,7 @@ fn stored_submission_digest_compatibility_with(
     Ok((compatibility, current))
 }
 
-/// Verify the predecessor's named initiator only for a terminal status read.
+/// Verify the predecessor's named initiator only for a display-free status read.
 /// Its stored request must serialize exactly as issued, with no claim member.
 fn verify_previous_status_digest(
     producer: &str,
@@ -1635,9 +1635,10 @@ pub(crate) async fn load_status_binding(
     load_status_binding_inner(client, registry, action_id, proposal_id, frozen, false).await
 }
 
-/// Read the exact accepted correlation for display-free status. Cancellation
-/// keeps the original accepted binding while it settles. Terminal work may
-/// also retain the previous release's frozen request format.
+/// Read the exact retained correlation for display-free status. The original
+/// frozen request and any accepted binding govern this metadata read.
+/// Cancellation keeps the original accepted binding while it settles.
+/// Eligibility to dispatch or resume the Review is independent of this read.
 pub(crate) async fn load_review_status_binding(
     client: &impl GenericClient,
     registry: &CompiledRegistry,
@@ -1650,7 +1651,7 @@ pub(crate) async fn load_review_status_binding(
         &document.action_id,
         document.proposal_id,
         frozen,
-        document.header.is_terminal(),
+        true,
     )
     .await
 }
