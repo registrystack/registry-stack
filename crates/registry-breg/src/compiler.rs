@@ -250,6 +250,7 @@ pub fn compile_project_with_assets(
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
 /// A v0.51.0 package can declare writable references without target grants.
+/// A v0.52.0 package can carry an undeclared notification hook profile name.
 #[cfg(feature = "tooling")]
 pub(crate) fn compile_verified_predecessor_for_rehearsal(
     project: &RegistryProject,
@@ -362,6 +363,7 @@ fn compile_with_source_rules(
         &sources,
         &project.access_profiles,
         &origins.hook_paths,
+        source_rules,
         &mut diagnostics,
     );
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
@@ -4077,10 +4079,12 @@ fn validate_project_entity_access_profiles(
 /// A proposing Record hook binds an existing project access profile. Only
 /// hooks with handlers enter the delivery inventory, whose principal bindings
 /// authentication excludes from every HTTP issuer.
+/// An undeclared predecessor binding stays in the delivery inventory as metadata.
 fn validate_hook_proposal_authorities<'a>(
     entities: &BTreeMap<String, EntitySource>,
     profiles: &'a [ProjectAccessProfileSource],
     hook_paths: &HookPathMap,
+    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
 ) -> BTreeSet<&'a str> {
     let profiles = profiles
@@ -4094,17 +4098,19 @@ fn validate_hook_proposal_authorities<'a>(
                 continue;
             };
             let Some(&profile_id) = profiles.get(principal) else {
-                let hook_path = hook_paths
-                    .get(&(entity.id.clone(), hook.id.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id)
-                    });
-                errors.push(Diagnostic::error(
-                    "breg.event.hook-authority-unknown",
-                    format!("{hook_path}.principal"),
-                    "a proposing hook must bind an existing project access profile",
-                ));
+                if source_rules == SourceRules::Current {
+                    let hook_path = hook_paths
+                        .get(&(entity.id.clone(), hook.id.clone()))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id)
+                        });
+                    errors.push(Diagnostic::error(
+                        "breg.event.hook-authority-unknown",
+                        format!("{hook_path}.principal"),
+                        "a proposing hook must bind an existing project access profile",
+                    ));
+                }
                 continue;
             };
             if hook.handler.is_some() {
