@@ -1350,17 +1350,17 @@ fn action_contracts(actions: &CompiledActionInventory) -> Value {
                     serde_json::to_value(&proposal.review).expect("compiled review serializes");
                 contract["application"] = serde_json::to_value(&proposal.application)
                     .expect("compiled application policy serializes");
-                if let Some(submit_guards) = &proposal.submit_guards {
-                    let subject = proposal
-                        .subject
-                        .as_ref()
-                        .expect("a guarded Proposal Action has a subject input");
+                // A generator binds the subject input to the channel's
+                // signed-in person, so it is exported whenever declared.
+                if let Some(subject) = &proposal.subject {
                     let subject_input = action
                         .inputs
                         .iter()
                         .find(|input| input.id == subject.input)
                         .expect("a Proposal subject names a compiled Action input");
                     contract["subject"] = json!({"input": subject_input.api_name});
+                }
+                if let Some(submit_guards) = &proposal.submit_guards {
                     contract["submitGuards"] = json!(submit_guards
                         .identity
                         .iter()
@@ -1434,7 +1434,7 @@ fn action_contracts_schema() -> Value {
                 "kind":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
                 "label":{"type":"string"}
             }},
-            "Action":{"type":"object","additionalProperties":false,"required":["id","revision","display","mode","input","output"],"dependentRequired":{"subject":["submitGuards"],"submitGuards":["subject"]},"properties":{
+            "Action":{"type":"object","additionalProperties":false,"required":["id","revision","display","mode","input","output"],"dependentRequired":{"submitGuards":["subject"]},"properties":{
                 "id":{"type":"string"},"revision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
                 "display":{"$ref":"#/$defs/Display"},"mode":{"enum":["immediate","proposal"]},
                 "input":{"$ref":"#/$defs/Schema"},"output":{"$ref":"#/$defs/Schema"},

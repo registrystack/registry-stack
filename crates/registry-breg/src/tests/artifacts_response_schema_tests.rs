@@ -673,7 +673,7 @@ fn compiled_registry() -> CompiledRegistry {
 }
 
 #[test]
-fn action_contracts_add_the_subject_and_guards_only_for_a_guarded_action() {
+fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
     let unguarded = compiled_registry();
     let unguarded_contracts = super::action_contracts(unguarded.actions());
     let unguarded_action = unguarded_contracts["actions"]
@@ -710,36 +710,7 @@ fn action_contracts_add_the_subject_and_guards_only_for_a_guarded_action() {
             .is_some()
     );
 
-    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
-        .scan(include_bytes!(
-            "../../../../products/breg/examples/minimal/registry.yaml"
-        ))
-        .unwrap()
-        .unwrap()
-        .to_json_value();
-    source["actions"]["register-contact"]["inputs"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id":"applicant",
-            "apiName":"applicantId",
-            "type":"string",
-            "maximumLength":64,
-            "required":true,
-            "classification":"internal"
-        }));
-    source["actions"]["register-contact"]["execution"]["proposal"]["subject"] =
-        json!({"input":"applicant"});
-    source["actions"]["register-contact"]["execution"]["proposal"]["submitGuards"] = json!({
-        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
-    });
-    source["accessProfiles"]["directory-editor"]["actorKind"] = json!("human");
-    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["readableInputs"] =
-        json!(["name", "email", "jurisdiction", "applicant"]);
-    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["attests"] =
-        json!([{"guard":"applicant-identity","sourceLabel":"National eID"}]);
-    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-    let guarded = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let guarded = compiled_subject_registry(true);
     let contracts = super::action_contracts(guarded.actions());
     let guarded_action = contracts["actions"]
         .as_array()
@@ -774,6 +745,72 @@ fn action_contracts_add_the_subject_and_guards_only_for_a_guarded_action() {
         .unwrap()
         .remove("subject");
     assert_invalid(&schema, &missing_subject);
+}
+
+/// The minimal example with a subject input on `register-contact`, guarded
+/// by an identity Submit guard when `guarded` is set.
+fn compiled_subject_registry(guarded: bool) -> CompiledRegistry {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["actions"]["register-contact"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"applicant",
+            "apiName":"applicantId",
+            "type":"string",
+            "maximumLength":64,
+            "required":true,
+            "classification":"internal"
+        }));
+    source["actions"]["register-contact"]["execution"]["proposal"]["subject"] =
+        json!({"input":"applicant"});
+    source["accessProfiles"]["directory-editor"]["actorKind"] = json!("human");
+    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["name", "email", "jurisdiction", "applicant"]);
+    if guarded {
+        source["actions"]["register-contact"]["execution"]["proposal"]["submitGuards"] = json!({
+            "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+        });
+        source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["attests"] =
+            json!([{"guard":"applicant-identity","sourceLabel":"National eID"}]);
+    }
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+}
+
+#[test]
+fn action_contracts_export_a_declared_subject_without_a_guard() {
+    let registry = compiled_subject_registry(false);
+    let contracts = super::action_contracts(registry.actions());
+    let action = contracts["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "register-contact")
+        .unwrap();
+    assert_eq!(action["subject"], json!({"input":"applicantId"}));
+    assert!(action.get("submitGuards").is_none(), "{action}");
+    let compiled = registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "register-contact")
+        .unwrap();
+    // Exporting the subject changes the contract document, never the
+    // Action's revision, which stays pinned here.
+    assert_eq!(action["revision"], json!(compiled.definition_revision));
+    assert_eq!(
+        compiled.definition_revision,
+        "sha256:4971ee73a84ecd2c59cee383c98575bbde0da563b6f7c18deada833c2975e6e1"
+    );
+    let schema = inline_validator(&super::action_contracts_schema());
+    assert_valid(&schema, &contracts);
 }
 
 fn compiled_facility_registry() -> CompiledRegistry {

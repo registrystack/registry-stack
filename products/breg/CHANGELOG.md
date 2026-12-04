@@ -5,9 +5,10 @@
 - Proposal Actions can require a filing channel to attest the applicant's
   identity. Declare `submitGuards.identity` on the Action and `attests` on
   every Submit grant. BReg freezes the attesting channel's label with the
-  exact submission. Guarded `action-contracts/v1` exports add `subject` and
-  `submitGuards`. Regenerate the export and its paired schema before using
-  a guard with a form generator that validates against a pinned schema.
+  exact submission. `action-contracts/v1` exports add `subject` for every
+  Proposal Action that declares one, and `submitGuards` for a guarded
+  Action. Action revisions do not change. Regenerate the export and its
+  paired schema if a form generator validates against a pinned schema.
 
 - BREAKING: Statistical dataset authoring requires `recordType` in place of
   `unit` and a `measures` map keyed by measure ID in place of a list with
