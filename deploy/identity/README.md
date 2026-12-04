@@ -468,9 +468,26 @@ password into the serving Deployment. Before a pilot, change the following.
 - Delete the `qualification-officer-password` key from the fixture Secret.
 - Replace the test hostnames, CA and App Kit client secret with your
   own. Connect staff sign-in to your institutional identity provider.
-- Place the generated `front-gateway/envoy.yaml` between the ingress and
-  ThunderID, pointed at `thunderid-service:8090`, and route the ingress to the
-  front gateway instead of port 8090. This kit does not run it.
+- Run the generated `front-gateway/envoy.yaml` between the ingress and
+  ThunderID, and route the ingress to its port 8080 instead of ThunderID's
+  8090. This kit does not run it yet. The generator fixes the provider address
+  as `thunderid:8090`, the Compose service name. Do not edit the generated
+  file. Give it that name in the identity namespace with a Service alias for
+  the chart's `thunderid-service`:
+
+  ```yaml
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: thunderid
+    namespace: registry-identity-qualification
+  spec:
+    type: ExternalName
+    externalName: thunderid-service.registry-identity-qualification.svc.cluster.local
+  ```
+
+  Then admit the front gateway's Pods, not the ingress controller, to
+  ThunderID's port 8090, and the ingress controller to the front gateway.
 
 ## Backup and restore inputs
 
