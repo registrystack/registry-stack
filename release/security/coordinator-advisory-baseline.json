@@ -68,7 +68,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -89,8 +89,8 @@
       "component_layer_id": "sha256:3802f7ca71e9c6b61fa56408e7ea274dfe5b5036aeaa6adf79d440fbc5b6d260",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:4d286e2ad2c6a889272a444b537c59645bd8a4522ecfd35c3b79abf7d013320a",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:f63e32bbcf24dafc541c6e9a2db40cb83708a1186f1ad72902c6161b8bf60591",
         "files": [
@@ -123,7 +123,7 @@
             "sha256": "sha256:241791c3b936a4df1ff7aa86a8d947b3696cf73f43bc5f2c09761c01d5c9a2cf"
           }
         ],
-        "definition_digest": "sha256:234ba6aa4158f32e0a91d619fd1dc6c42d1fd2856a313e96d9492f8c0fd452af"
+        "definition_digest": "sha256:db7a63717c4aaf0725e7b10deeacd40f4e24c5c9fc8e4d640b59d2daad1fe61d"
       }
     },
     {
@@ -134,7 +134,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -155,8 +155,8 @@
       "component_layer_id": "sha256:3802f7ca71e9c6b61fa56408e7ea274dfe5b5036aeaa6adf79d440fbc5b6d260",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:4d286e2ad2c6a889272a444b537c59645bd8a4522ecfd35c3b79abf7d013320a",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:f63e32bbcf24dafc541c6e9a2db40cb83708a1186f1ad72902c6161b8bf60591",
         "files": [
@@ -189,7 +189,7 @@
             "sha256": "sha256:241791c3b936a4df1ff7aa86a8d947b3696cf73f43bc5f2c09761c01d5c9a2cf"
           }
         ],
-        "definition_digest": "sha256:234ba6aa4158f32e0a91d619fd1dc6c42d1fd2856a313e96d9492f8c0fd452af"
+        "definition_digest": "sha256:db7a63717c4aaf0725e7b10deeacd40f4e24c5c9fc8e4d640b59d2daad1fe61d"
       }
     },
     {
@@ -200,7 +200,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -221,8 +221,8 @@
       "component_layer_id": "sha256:3802f7ca71e9c6b61fa56408e7ea274dfe5b5036aeaa6adf79d440fbc5b6d260",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:4d286e2ad2c6a889272a444b537c59645bd8a4522ecfd35c3b79abf7d013320a",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:f63e32bbcf24dafc541c6e9a2db40cb83708a1186f1ad72902c6161b8bf60591",
         "files": [
@@ -255,7 +255,7 @@
             "sha256": "sha256:241791c3b936a4df1ff7aa86a8d947b3696cf73f43bc5f2c09761c01d5c9a2cf"
           }
         ],
-        "definition_digest": "sha256:234ba6aa4158f32e0a91d619fd1dc6c42d1fd2856a313e96d9492f8c0fd452af"
+        "definition_digest": "sha256:db7a63717c4aaf0725e7b10deeacd40f4e24c5c9fc8e4d640b59d2daad1fe61d"
       }
     },
     {
@@ -266,7 +266,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -287,8 +287,8 @@
       "component_layer_id": "sha256:3802f7ca71e9c6b61fa56408e7ea274dfe5b5036aeaa6adf79d440fbc5b6d260",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:4d286e2ad2c6a889272a444b537c59645bd8a4522ecfd35c3b79abf7d013320a",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:f63e32bbcf24dafc541c6e9a2db40cb83708a1186f1ad72902c6161b8bf60591",
         "files": [
@@ -321,7 +321,7 @@
             "sha256": "sha256:241791c3b936a4df1ff7aa86a8d947b3696cf73f43bc5f2c09761c01d5c9a2cf"
           }
         ],
-        "definition_digest": "sha256:234ba6aa4158f32e0a91d619fd1dc6c42d1fd2856a313e96d9492f8c0fd452af"
+        "definition_digest": "sha256:db7a63717c4aaf0725e7b10deeacd40f4e24c5c9fc8e4d640b59d2daad1fe61d"
       }
     },
     {
@@ -332,7 +332,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -353,8 +353,8 @@
       "component_layer_id": "sha256:3802f7ca71e9c6b61fa56408e7ea274dfe5b5036aeaa6adf79d440fbc5b6d260",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:4d286e2ad2c6a889272a444b537c59645bd8a4522ecfd35c3b79abf7d013320a",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:f63e32bbcf24dafc541c6e9a2db40cb83708a1186f1ad72902c6161b8bf60591",
         "files": [
@@ -387,7 +387,7 @@
             "sha256": "sha256:241791c3b936a4df1ff7aa86a8d947b3696cf73f43bc5f2c09761c01d5c9a2cf"
           }
         ],
-        "definition_digest": "sha256:234ba6aa4158f32e0a91d619fd1dc6c42d1fd2856a313e96d9492f8c0fd452af"
+        "definition_digest": "sha256:db7a63717c4aaf0725e7b10deeacd40f4e24c5c9fc8e4d640b59d2daad1fe61d"
       }
     }
   ]
