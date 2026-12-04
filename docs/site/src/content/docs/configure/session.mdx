@@ -400,8 +400,9 @@ No typed configuration anywhere in the gateway file may run code: a Lua, Wasm, G
 That covers every category: HTTP, network and listener filters, access logs, bootstrap extensions, stat sinks and cluster specifiers.
 The generated filters as generated are exempt, and so is a per-route entry that only switches its filter off (`disabled: true`).
 `ext_authz` and `ext_proc` host filters stay allowed under the cluster checks, and so do CEL access-log filters.
-Move a refused virtual host or route configuration member to a separate virtual host.
-Move a refused connection manager or router member, a host local reply mapper or a `body_format` to a separate connection manager, on its own listener.
+Move a refused virtual host member to a separate virtual host.
+Sibling virtual hosts share the route configuration, so a refused route configuration member needs a separate connection manager, on its own listener.
+So does a refused connection manager or router member, a host local reply mapper or a `body_format`.
 Put host code in a separate Envoy process.
 Or ask for the member to be added to the list.
 
