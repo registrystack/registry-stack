@@ -1301,6 +1301,15 @@ class OneHostTest(ChartTest):
             with self.subTest(args=args):
                 self.assert_refused(args, fragment, values=(ONE_HOST,))
 
+    def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
+        """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn('node "$recipe/merge-thunderid-deployment.mjs" "$yaml" '
+                      '"$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \\\n'
+                      '  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"\n',
+                      script)
+        self.assertNotIn("...base.server", script)
+
 
 class CaseworkSenderSlotTest(ChartTest):
     """The values slot for Session's direct calls to Casework's TLS ingress."""
