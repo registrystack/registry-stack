@@ -495,6 +495,9 @@ class Journey:
         self.env = os.environ.copy()
         self.bin = root / "bin"
         self.bin.mkdir(mode=0o700)
+        # An empty installation root makes rstack use the frozen binary overrides.
+        self.rstack_install_root = root / "rstack-install"
+        self.rstack_install_root.mkdir(mode=0o700)
         # Freeze executable bytes so a concurrent build cannot change a worker
         # at its restart. Library selection comes from the exact Cargo build.
         frozen_binaries = root / "native-binaries"
@@ -594,7 +597,10 @@ class Journey:
 
     def ctl(self, binary, *args, success=True, track_run=False):
         self.log_index += 1
-        result = subprocess.run([str(self.bin / binary), "--format", "json", *map(str, args)],
+        command = [str(self.bin / binary), "--format", "json"]
+        if binary == "rstack":
+            command.extend(("--install-root", str(self.rstack_install_root)))
+        result = subprocess.run([*command, *map(str, args)],
                                 env=self.env, capture_output=True, timeout=240)
         log = self.root / "logs" / f"command-{self.log_index:03d}.txt"
         private(log, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace"))
@@ -701,7 +707,7 @@ class Journey:
             "review-producer": (CASEWORK_PRINCIPALS["review-producer"], "service", {"casework": ["coordinator-producer"]}, {}),
             "staff": (CASEWORK_PRINCIPALS["staff"], "human", {"casework": ["staff"], "breg": ["reviewer"]}, {"breg": {"tenant_claim": "tenant-a"}}),
             "administrator": (CASEWORK_PRINCIPALS["administrator"], "human", {"casework": ["administrator"]}, {}),
-            "case-system": ("case-system", "service", {"messaging": ["case-system"]}, {}),
+            "case-system": ("case-system", "service", {"messaging": ["case-notices"]}, {}),
             "coordinator-producer": ("coordinator-producer", "service", {"coordinator": ["coordinator-producer"]}, {}),
             "status-client": ("status-client", "service", {"casework": ["task-status"]}, {}),
         }

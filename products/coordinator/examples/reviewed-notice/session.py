@@ -77,6 +77,7 @@ def retry_cleanup(session_dir, state):
         raise SystemExit("the reviewed-notice cleanup journal is invalid")
     owned = session_dir / "owned"
     bin_dir = owned / "bin"
+    install_root = owned / "rstack-install"
     if runs:
         if state.get("ownedBinDir") != str(bin_dir) or owned.is_symlink() or bin_dir.is_symlink():
             failures.append("invalid owned rstack binary directory")
@@ -85,6 +86,14 @@ def retry_cleanup(session_dir, state):
                 executable = bin_dir / name
                 if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
                     failures.append("missing or invalid owned executable " + name)
+        if not failures:
+            try:
+                # Sessions started before this directory existed can recover here too.
+                install_root.mkdir(mode=0o700, exist_ok=True)
+                if install_root.is_symlink() or any(install_root.iterdir()):
+                    failures.append("invalid owned rstack install root")
+            except OSError:
+                failures.append("invalid owned rstack install root")
         if failures:
             runs = []
     environment = dict(
@@ -98,7 +107,8 @@ def retry_cleanup(session_dir, state):
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
             failures.append("invalid run ownership")
             continue
-        command = [str(bin_dir / "rstack"), "--format", "json", "dev", "stop", run]
+        command = [str(bin_dir / "rstack"), "--format", "json", "--install-root", str(install_root),
+                   "dev", "stop", run]
         if run == issuer_run:
             result = subprocess.run(command, capture_output=True, timeout=120, env=environment)
             if result.returncode != 0:

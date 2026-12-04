@@ -73,7 +73,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
                     unittest.mock.patch.object(session.os, "umask"), \
                     unittest.mock.patch.object(session.secrets, "token_hex", return_value="synthetic"), \
-                    unittest.mock.patch.dict(session.os.environ):
+                    unittest.mock.patch.dict(session.os.environ, {}, clear=True):
                 session.serve(args)
 
             receiver = "http://127.0.0.1:18102/v1/review-completions"
@@ -97,6 +97,8 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             root = Path(directory)
             bin_dir = root / "owned/bin"
             bin_dir.mkdir(parents=True)
+            install_root = root / "owned/rstack-install"
+            install_root.mkdir()
             for name in ("rstack", "breg", "bregctl"):
                 (bin_dir / name).touch(mode=0o700)
             issuer, managed = "1" * 32, "2" * 32
@@ -108,6 +110,7 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
 
             with unittest.mock.patch.object(session, "alive", return_value=False), \
                     unittest.mock.patch.dict(session.os.environ, {
+                        "HOME": str(root / "test-home"),
                         "RSTACK_BREG_BIN": "/synthetic/other-breg",
                         "RSTACK_BREGCTL_BIN": "/synthetic/other-bregctl",
                     }, clear=True), \
@@ -122,13 +125,19 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             ]
             self.assertEqual(run.call_count, len(expected_commands))
             for actual, options in zip(run.call_args_list, expected_commands, strict=True):
-                self.assertEqual(actual.args, ([str(bin_dir / "rstack"), "--format", "json", "dev", "stop", *options],))
+                self.assertEqual(actual.args, ([
+                    str(bin_dir / "rstack"), "--format", "json", "--install-root", str(install_root),
+                    "dev", "stop", *options,
+                ],))
                 self.assertEqual(actual.kwargs["timeout"], 120)
                 self.assertTrue(actual.kwargs["capture_output"])
                 environment = actual.kwargs["env"]
+                self.assertEqual(environment["HOME"], str(root / "test-home"))
                 self.assertEqual(environment["RSTACK_DEV_STATE_DIR"], str(root / "owned/rstack-runs"))
                 self.assertEqual(environment["RSTACK_BREG_BIN"], str(bin_dir / "breg"))
                 self.assertEqual(environment["RSTACK_BREGCTL_BIN"], str(bin_dir / "bregctl"))
+            self.assertEqual(list(install_root.iterdir()), [])
+            self.assertFalse((root / "test-home").exists())
             self.assertEqual(session.read_state(root)["cleanupStatus"], "complete")
             self.assertTrue((root / "control/stop.done").is_file())
 
@@ -169,13 +178,39 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                 self.assertIn("owned", retained["cleanupError"])
                 self.assertFalse((root / "control/stop.done").exists())
 
+    def test_retry_refuses_an_install_root_with_a_generation_or_symlink(self):
+        session = load_session()
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bin_dir = root / "owned/bin"
+                bin_dir.mkdir(parents=True)
+                for name in ("rstack", "breg", "bregctl"):
+                    (bin_dir / name).touch(mode=0o700)
+                install_root = root / "owned/rstack-install"
+                if symlink:
+                    other = root / "other-install"
+                    other.mkdir()
+                    install_root.symlink_to(other, target_is_directory=True)
+                else:
+                    install_root.mkdir()
+                    (install_root / "current").touch()
+                state = {"ownedBinDir": str(bin_dir), "ownedRuns": ["2" * 32]}
+
+                with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
+                        unittest.mock.patch.object(session.subprocess, "run") as run:
+                    with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                        session.retry_cleanup(root, state)
+                self.assertEqual(run.call_count, 0)
+                self.assertIn("owned rstack install root", session.read_state(root)["cleanupError"])
+
     def test_dead_failed_session_retries_and_records_completed_cleanup(self):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             session.write_private(root / session.STATE, {
                 "status": "failed", "supervisorPid": 99, "cleanupStatus": "failed",
-                "ownedBinDir": str(root / "bin"), "ownedContainers": [], "ownedSessions": [],
+                "ownedBinDir": str(root / "bin"), "ownedContainers": [], "ownedRuns": [],
             })
             args = SimpleNamespace(session_dir=root, command_timeout=1)
             with unittest.mock.patch.object(session, "alive", return_value=False):
@@ -190,7 +225,7 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             root = Path(directory)
             state = {
                 "status": "failed", "supervisorPid": 99, "cleanupStatus": "failed",
-                "ownedBinDir": str(root / "bin"), "ownedContainers": [], "ownedSessions": [],
+                "ownedBinDir": str(root / "bin"), "ownedContainers": [], "ownedRuns": [],
             }
             session.write_private(root / session.STATE, state)
             args = SimpleNamespace(session_dir=root, command_timeout=1)
@@ -207,11 +242,12 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             state = {
                 "status": "failed", "supervisorPid": 99, "cleanupStatus": "failed",
                 "ownedBinDir": str(root / "bin"), "ownedContainers": ["owned-example"],
-                "ownedSessions": [],
+                "ownedRuns": [],
             }
             session.write_private(root / session.STATE, state)
             inspected = subprocess.CompletedProcess([], 0, "another-owner\n", "")
-            with unittest.mock.patch.object(session.subprocess, "run", return_value=inspected) as run:
+            with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
+                    unittest.mock.patch.object(session.subprocess, "run", return_value=inspected) as run:
                 with self.assertRaises(SystemExit):
                     session.retry_cleanup(root, state)
             self.assertEqual(run.call_count, 1, "an unowned container must never reach docker rm")

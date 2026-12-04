@@ -26,7 +26,7 @@ finally:
 
 class NativeFixtureContracts(unittest.TestCase):
 
-    def test_dev_issuer_stages_the_reader_and_completion_destination_before_reading_facts(self):
+    def test_dev_issuer_stages_authorities_and_completion_destination_before_reading_facts(self):
         project = native.REPO / "products/coordinator/examples/reviewed-notice"
         with tempfile.TemporaryDirectory() as directory:
             journey = native.Journey.__new__(native.Journey)
@@ -57,6 +57,19 @@ class NativeFixtureContracts(unittest.TestCase):
                     "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key",
                 }})
                 self.assertFalse((journey.root / "coordinator-review-secrets").exists())
+                service = json.loads((issuer_dir / "service.yaml").read_text())
+                dev = json.loads((issuer_dir / "dev.yaml").read_text())
+                sender = dev["people"]["case-system"]
+                self.assertEqual(sender, {
+                    "subject": "case-system", "client": "case-system", "roles": ["case-system"],
+                })
+                role = service["roles"][sender["roles"][0]]
+                self.assertEqual(role["accessProfiles"]["messaging"], ["case-notices"])
+                messaging = json.loads((issuer_dir / "messaging/messaging.yaml").read_text())
+                profile = messaging["accessProfiles"]["case-notices"]
+                self.assertIn(sender["client"], profile["requesterClients"])
+                self.assertEqual(profile["actorKind"], role["actorKind"])
+                self.assertEqual(profile["requiredScopes"], ["messaging:send"])
                 return {"run_id": "issuer-run", "issuer": "http://127.0.0.1:8125", "clients": {}}
 
             with patch.object(journey, "ctl", side_effect=ctl_reply):
@@ -100,7 +113,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 owned.mkdir()
                 with patch.object(native, "source_digest", return_value="synthetic"), \
                         patch.dict(os.environ, {"RSTACK_COORDINATORCTL_BIN": "/synthetic/other-coordinatorctl",
-                                                "RSTACK_MESSAGINGCTL_BIN": "/synthetic/other-messagingctl"}), \
+                                                "RSTACK_MESSAGINGCTL_BIN": "/synthetic/other-messagingctl"}, clear=True), \
                         patch.object(native.socket, "socket") as socket:
                     socket.return_value.getsockname.return_value = ("127.0.0.1", 1)
                     journey = native.Journey(owned, binaries, 2, required_binaries=cli_names,
@@ -151,6 +164,46 @@ class NativeFixtureContracts(unittest.TestCase):
             with self.assertRaises(KeyError):
                 journey.token_file("staff", "urn:example:unknown")
             self.assertEqual(ctl.call_count, 2)
+
+    def test_rstack_commands_use_a_shared_empty_install_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            released = root / "released"
+            released.mkdir()
+            (released / "rstack").write_text("frozen test rstack\n")
+            owned = root / "owned"
+            owned.mkdir()
+            test_home = root / "home"
+            installation = test_home / ".local/lib/registrystack"
+            installation.mkdir(parents=True)
+            (installation / "current").write_text("existing generation\n")
+            with patch.dict(os.environ, {"HOME": str(test_home), "PATH": "/usr/bin"}, clear=True), \
+                    patch.object(native, "source_digest", return_value="synthetic"):
+                journey = native.Journey(owned, released, 2, required_binaries=["rstack"],
+                                         require_reviewed_notice_starter=False, use_dev_issuer=True)
+
+            commands = [
+                ("issuer", owned / "dev-issuer"), ("start", owned / "project"),
+                ("token", "issuer-run", "--as", "case-system"), ("stop", "issuer-run"),
+                ("stop", "issuer-run", "--recover"),
+            ]
+            install_root = owned / "rstack-install"
+
+            def invoke(command, *, env, **kwargs):
+                self.assertEqual(command[:5], [
+                    str(owned / "bin/rstack"), "--format", "json", "--install-root", str(install_root),
+                ])
+                self.assertTrue(install_root.is_dir())
+                self.assertEqual(list(install_root.iterdir()), [])
+                self.assertEqual(env["HOME"], str(test_home))
+                return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+            with patch.object(native.subprocess, "run", side_effect=invoke) as run:
+                for args in commands:
+                    journey.ctl("rstack", "dev", *args)
+            self.assertEqual([invocation.args[0][5:] for invocation in run.call_args_list],
+                             [["dev", *map(str, args)] for args in commands])
+            self.assertEqual((installation / "current").read_text(), "existing generation\n")
 
     def test_cli_consumer_keeps_flat_casework_and_nested_coordinator_reports(self):
         journey = native.Journey.__new__(native.Journey)
