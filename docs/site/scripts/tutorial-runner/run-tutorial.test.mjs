@@ -833,7 +833,7 @@ test('a reviewed-notice stop failure retains the runner-owned receipt', async ()
 });
 
 test('interrupting a reviewed-notice replay stops its owned session despite a caller override', async () => {
-  const body = reviewedNoticeJourney + fence('sh', 'sleep 10');
+  const body = reviewedNoticeJourney + '\n## Wait for the interrupt\n\n' + fence('sh', 'sleep 10');
   await withPage(body, async ({ dir, page }) => {
     const env = await fakeReviewedNoticeEnvironment(dir);
     const child = spawn(process.execPath, [runner, '--toolset', 'coordinator', page], {
@@ -844,7 +844,7 @@ test('interrupting a reviewed-notice replay stops its owned session despite a ca
     let signaled = false;
     child.stdout.on('data', (chunk) => {
       output += chunk;
-      if (!signaled && output.includes('\nfixture receipt written\n')) {
+      if (!signaled && /\n==> line \d+ \(Wait for the interrupt\)\n/u.test(output)) {
         signaled = true;
         child.kill('SIGTERM');
       }
