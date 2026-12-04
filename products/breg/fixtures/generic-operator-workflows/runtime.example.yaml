@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json
 # An example runtime configuration. It is not read by any command: copy it to a
 # file the operator keeps outside this project, then replace every value below.
 # The runtime file is a deployment artifact. It binds one compiled package to
@@ -6,7 +6,7 @@
 # a `secret:file/<name>` reference names an owner-only file under the file
 # provider root, and `secret:env/<NAME>` an environment variable.
 # Every host here is under `.example.invalid`, which never resolves.
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 logLevel: info
 

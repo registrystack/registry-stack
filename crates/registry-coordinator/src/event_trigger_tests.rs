@@ -473,7 +473,7 @@ fn a_signed_event_over_the_value_profile_is_refused_naming_the_bound_and_fix() {
 
 fn project_text() -> &'static str {
     r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: record-follow-up, version: v1}
 types:

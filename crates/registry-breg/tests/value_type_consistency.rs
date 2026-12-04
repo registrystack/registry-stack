@@ -74,7 +74,7 @@ fn project_source(definition: Value, use_site: &str) -> Value {
         json!({})
     };
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "value-type-consistency",
@@ -97,7 +97,7 @@ fn project_source(definition: Value, use_site: &str) -> Value {
 
 fn module_source(definition: Value, use_site: &str) -> Value {
     let mut source = project_source(definition, use_site);
-    source["apiVersion"] = json!("id.registrystack.org/formats/breg/module/v1alpha1");
+    source["apiVersion"] = json!("id.registrystack.org/formats/breg/module/v1");
     source["kind"] = json!("BRegModule");
     source["id"] = json!("definitions");
     source["version"] = json!("1");
@@ -324,7 +324,7 @@ fn programmatic_compilation_checks_unused_module_value_types_like_project_value_
 
 fn module_host(with_action_permission: bool) -> RegistryProject {
     let mut source = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "module-host",

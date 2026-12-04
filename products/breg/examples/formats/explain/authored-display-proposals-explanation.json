@@ -228,6 +228,6 @@
       "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75"
     }
   ],
-  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v1alpha3",
+  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v1",
   "kind": "BRegProposalsExplanation"
 }

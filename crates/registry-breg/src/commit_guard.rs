@@ -190,7 +190,7 @@ mod tests {
             project["timezone"] = json!(timezone);
         }
         let source = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": project,
             "datasets": {"guards": {}},

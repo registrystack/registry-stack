@@ -1238,7 +1238,7 @@ class Journey:
             raise RuntimeError("coordinatorctl explain did not report a workflow ID")
         issuer = "https://dev-issuer.local.test"
         private(coord_dir / "runtime.yaml", {
-            "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1",
             "kind": "CoordinatorRuntimeConfig",
             # Identity facts validate this binding's shape. The served runtime
             # binds the actual endpoints and exported credentials after registration.
@@ -1267,7 +1267,7 @@ class Journey:
             }}},
         })
         private(issuer_dir / "casework/runtime.yaml", {
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
             "kind": "CaseworkRuntimeConfig",
             # Identity facts validate the policy's destination binding before
             # the fixture starts Casework and provisions its delivery key.
@@ -1479,7 +1479,7 @@ class Journey:
             if assertion_issuers:
                 main_issuer["assertionIssuers"] = assertion_issuers
             runtime_doc = {
-                "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
                 "kind": "BRegRuntimeConfig",
                 "identity": {"environment": "local", "instanceId": f"coordinator-{label}", "databaseId": f"coordinator-{label}"},
                 "package": {"root": str(package_dir)},
@@ -1679,7 +1679,7 @@ class Journey:
         self.proxies.append(jwks)
         runtime = self.root / "casework-runtime.yaml"
         private(runtime, {
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1", "kind": "CaseworkRuntimeConfig",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1", "kind": "CaseworkRuntimeConfig",
             "identity": {"databaseId": "coordinator-casework"}, "package": {"root": str(package)},
             "listener": {"bind": f"127.0.0.1:{self.ports['casework']}", "tlsTermination": "development-loopback",
                          "networkExposure": "private-address"},
@@ -2049,7 +2049,7 @@ class Journey:
                 "resource":resource,"scopes":scopes, **extra}
 
     def runtime(self, keys, connections):
-        return {"apiVersion":"id.registrystack.org/formats/coordinator/runtime/v1alpha1","kind":"CoordinatorRuntimeConfig",
+        return {"apiVersion":"id.registrystack.org/formats/coordinator/runtime/v1","kind":"CoordinatorRuntimeConfig",
                 "secretProviders":{"file":{"root":str(keys)},"environment":{}},
                 "database":{"runtimeUrlRef":"secret:env/COORDINATOR_TEST_DATABASE_URL"},
                 "namespace":"coordinator_" + uuid.uuid4().hex,"connections":connections}
@@ -2529,7 +2529,7 @@ class Journey:
         url = f"http://127.0.0.1:{port}"
         runtime = self.root / "review-casework-runtime.yaml"
         private(runtime, {
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1", "kind": "CaseworkRuntimeConfig",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1", "kind": "CaseworkRuntimeConfig",
             "identity": {"databaseId": "coordinator-review-casework"}, "package": {"root": str(package)},
             "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "development-loopback",
                          "networkExposure": "private-address"},

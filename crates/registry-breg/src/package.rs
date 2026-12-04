@@ -5123,8 +5123,9 @@ struct ParsedPackageSources {
     module_memberships: Vec<PredecessorMemberships>,
 }
 
-/// Parse verified source bytes. Only predecessor planning and rehearsal can
-/// use translated historical Action Plan, Proposal grant or membership keys.
+/// Parse verified source bytes. Both modes can read the previous project and
+/// module envelopes. Only predecessor planning and rehearsal can use translated
+/// historical Action Plan, Proposal grant or membership keys.
 fn parse_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
@@ -6383,7 +6384,7 @@ mod spatial_projection_migration_tests {
     fn compiled_spatial_registry_with_fields(fields: &str) -> CompiledRegistry {
         let source = format!(
             r#"{{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"spatial-projection-migration","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://spatial.example.test"}},
               "datasets":{{"registry": {{}}}},

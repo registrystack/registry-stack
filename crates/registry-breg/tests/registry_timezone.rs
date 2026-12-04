@@ -40,7 +40,7 @@ fn timezone_errors(failure: &CompileFailure) -> Vec<&Diagnostic> {
 /// A membership type whose validity is a date interval, listed by one profile.
 fn date_interval_project(start_type: &str) -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "licences", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://licences.example.test"},
         "datasets": {"licences": {}},
@@ -264,7 +264,7 @@ fn a_live_derived_field_reading_the_evaluation_date_requires_a_timezone() {
         .unwrap()
         .remove("temporal");
     source["recordTypes"]["licence"]["derived"] = json!([{
-        "id": "age", "sql": "sql/age.sql", "key": "id", "execution": "live",
+        "id": "age", "sql": "sql/age.sql", "key": "id",
         "fields": [{"id": "observed-on", "type": "date", "classification": "internal"}]
     }]);
     source["accessProfiles"]["reader"]["permissions"]["records"][0]["readableFields"]

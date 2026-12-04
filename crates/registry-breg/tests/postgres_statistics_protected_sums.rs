@@ -559,7 +559,7 @@ fn field_contributor() -> Value {
 /// publisher, a release reader and a live analyst.
 fn source() -> Value {
     json!({"datasets":{"protected-sums": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":PACKAGE_ID,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://statistics.example.test","timezone":"UTC"},
         "recordTypes":{

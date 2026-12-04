@@ -48,7 +48,7 @@ fn source() -> Value {
             "readableInputs":readable,"targets":targets()})
     };
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-subject","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal-subject.example.test"},
         "datasets":{"licences": {}},
         "reviewAuthorities":{"local-review": {"protocol":"id.registrystack.org/protocols/review/v1"}},

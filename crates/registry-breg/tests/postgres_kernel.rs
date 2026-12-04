@@ -773,7 +773,7 @@ async fn real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation() {
 
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let source = parse_project_json(br#"{
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"catalog-proof","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://catalog-proof.example.test","timezone":"UTC"},

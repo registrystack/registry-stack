@@ -18,7 +18,7 @@ fn boundary() -> Value {
 
 fn project(rows: Value, classification: &str) -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"task-rows","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://task-rows.example.test"},
         "datasets":{"test-dataset": {}},
         "recordTypes":{

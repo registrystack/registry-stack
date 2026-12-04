@@ -1914,7 +1914,7 @@ mod tests {
 
     fn data_project_source(operations: &[&str]) -> Vec<u8> {
         let source = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "ctl-data", "version": "1", "defaultLanguage": "en",
                          "canonicalBaseIri": "https://ctl-data.example.test"},
@@ -2066,7 +2066,7 @@ mod tests {
             })
             .collect::<serde_json::Map<_, _>>();
         serde_json::to_vec(&json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "review-capacity", "version": "1", "defaultLanguage": "en",
@@ -3143,7 +3143,7 @@ mod tests {
     /// canonical batch body exactly at the batch byte ceiling.
     fn ceiling_compiled() -> registry_breg::CompiledRegistry {
         let source = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "ctl-data", "version": "1", "defaultLanguage": "en",
                          "canonicalBaseIri": "https://ctl-data.example.test"},

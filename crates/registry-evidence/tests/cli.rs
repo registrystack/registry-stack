@@ -514,6 +514,43 @@ fn check_as_json_reports_the_envelope_on_success_and_refusal() {
     assert!(diagnostic["suggestedAction"].is_string(), "{report}");
 }
 
+#[test]
+fn runtime_check_and_startup_refuse_the_v052_runtime_header() {
+    let deployment = Deployment::stage("adult-status");
+    let runtime = deployment.path("runtime.yaml");
+    deployment.replace(
+        "runtime.yaml",
+        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1\n",
+        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1\n",
+    );
+    deployment.replace(
+        "runtime.yaml",
+        &format!("root: {}\n", deployment.path("bundle").display()),
+        &format!("root: {}\n", deployment.path("absent-bundle").display()),
+    );
+
+    let checked = invoke(&runtime, &["check", "--format", "json"]);
+    assert_eq!(checked.status.code(), Some(1));
+    assert!(checked.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "config.retired-api-version", "{report}");
+    assert_eq!(diagnostic["path"], "/apiVersion");
+    assert_eq!(diagnostic["source"]["line"], 1);
+    assert!(diagnostic["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("apiVersion: id.registrystack.org/formats/evidence/runtime/v1."));
+
+    let startup = invoke(&runtime, &["serve"]);
+    assert!(!startup.status.success());
+    let stderr = String::from_utf8_lossy(&startup.stderr);
+    assert!(
+        stderr.contains("apiVersion: id.registrystack.org/formats/evidence/runtime/v1."),
+        "{stderr}"
+    );
+}
+
 /// A runtime file the check cannot read was not refused: the command depends
 /// on it, so the check exits 3.
 #[test]
@@ -3480,7 +3517,7 @@ fn failure_cases() -> Vec<FailureCase> {
             break_deployment: |deployment| {
                 deployment.write(
                     "bundle/codelists/residence-region-map.yaml",
-                    &format!("apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\nuri: urn:example:broken\nversion: \"1\"\ntype: mapping\nentries: {CANARY}\nallowedOutputs: [A]\n"),
+                    &format!("apiVersion: id.registrystack.org/formats/evidence/codelist/v1\nkind: EvidenceCodelist\nuri: urn:example:broken\nversion: \"1\"\ntype: mapping\nentries: {CANARY}\nallowedOutputs: [A]\n"),
                 );
             },
             prefix: "evidence: the configuration reader refused the configuration\nerror[config.invalid-type] ",
@@ -6364,7 +6401,7 @@ impl Deployment {
             _ => panic!("the CLI deployment fixture has no runtime binding for {case}"),
         };
         format!(
-            "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+            "apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: {bundle}

@@ -9,14 +9,14 @@ pub(super) fn spec(product: ProductKind) -> Option<ProductSpec> {
         ProductKind::Discovery => (
             "origins.yaml",
             "apiVersion",
-            "id.registrystack.org/formats/discovery/origins/",
+            "id.registrystack.org/formats/discovery/origins/v1",
             "DiscoveryOrigins",
             DISCOVERY,
         ),
         ProductKind::Manifest => (
             "metadata.yaml",
             "apiVersion",
-            "id.registrystack.org/formats/manifest/metadata/",
+            "id.registrystack.org/formats/manifest/metadata/v1",
             "ManifestMetadata",
             MANIFEST,
         ),

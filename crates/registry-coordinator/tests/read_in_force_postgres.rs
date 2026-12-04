@@ -26,7 +26,7 @@ use wiremock::{
 };
 
 const WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: read-in-force-hold, version: v1}
 contracts:

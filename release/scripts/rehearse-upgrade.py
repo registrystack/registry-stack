@@ -1437,6 +1437,8 @@ EVIDENCE_KID = "upgrade-rehearsal-evidence-issuer"
 EVIDENCE_REQUIREMENT = "urn:example:requirement:record-status:v1"
 EVIDENCE_PURPOSE = "record-status-check"
 EVIDENCE_PUBLIC_ORIGIN = "https://evidence.example.test"
+EVIDENCE_ALPHA_RUNTIME_API_VERSION = "id.registrystack.org/formats/evidence/runtime/v1alpha1"
+EVIDENCE_RUNTIME_API_VERSION = "id.registrystack.org/formats/evidence/runtime/v1"
 
 
 def evidence_production_target(document: dict[str, Any], issuer: str,
@@ -1900,13 +1902,14 @@ class Evidence:
                       "profile": "record-reference",
                       "values": {"record-reference": "REC-0001"}}}]})
 
-    def signed_use(self, side: Side, nonce: str, *, current: bool) -> tuple[str, str]:
-        check = evidence_arguments(self.runtime, "check")
+    def signed_use(self, side: Side, nonce: str, *, runtime: Path,
+                   current: bool) -> tuple[str, str]:
+        check = evidence_arguments(runtime, "check")
         if current:
             check.append("--require-runtime-dependencies")
         side.run("evidence", *check)
         origin = f"http://127.0.0.1:{self.port}"
-        service = Service(side, "evidence", evidence_arguments(self.runtime, "serve"),
+        service = Service(side, "evidence", evidence_arguments(runtime, "serve"),
                           self.work / "evidence.log", f"{origin}/ready")
         try:
             status, headers, body = self.request(nonce)
@@ -1934,14 +1937,27 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
         with historical_transit:
             evidence.author(old)
             old_nonce = b64url(secrets.token_bytes(32))
-            old_id, old_kid = evidence.signed_use(old, old_nonce, current=not historical)
+            old_id, old_kid = evidence.signed_use(old, old_nonce, runtime=evidence.runtime,
+                                                  current=not historical)
         old_history = evidence_history(old, evidence.runtime, evidence.activation)
-        authority, _, audit = evidence.runtime_paths(load_yaml(evidence.runtime))
+        runtime_document = load_yaml(evidence.runtime)
+        authority, _, audit = evidence.runtime_paths(runtime_document)
         retained = evidence_snapshot(authority, audit)
         verify_evidence_audit(audit, old_history, old_id, old_kid, current=not historical)
         if continued:
+            if runtime_document.get("apiVersion") not in (
+                EVIDENCE_ALPHA_RUNTIME_API_VERSION, EVIDENCE_RUNTIME_API_VERSION
+            ):
+                raise RehearsalError("Evidence predecessor runtime has an unexpected apiVersion")
+            # Keep the predecessor's runtime and carry its deployment bindings
+            # into the successor with just the stable runtime envelope.
+            successor_runtime = evidence.runtime.with_name("runtime-successor.yaml")
+            dump_yaml(successor_runtime,
+                      {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION})
+            successor_runtime.chmod(0o444)
             nonce = b64url(secrets.token_bytes(32))
-            evidence_id, kid = evidence.signed_use(new, nonce, current=True)
+            evidence_id, kid = evidence.signed_use(new, nonce, runtime=successor_runtime,
+                                                  current=True)
             after = evidence_snapshot(authority, audit)
             # This small fixture fits in one active segment. The earlier
             # disclosure stays as a byte prefix and every other file is intact.
@@ -1949,7 +1965,7 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                     or {path: item for path, item in after.items() if path != audit}
                     != {path: item for path, item in retained.items() if path != audit}):
                 raise RehearsalError("retained Evidence state or audit changed")
-            if evidence_history(new, evidence.runtime, evidence.activation) != old_history:
+            if evidence_history(new, successor_runtime, evidence.activation) != old_history:
                 raise RehearsalError("Evidence predecessor authority history changed")
             if nonce == old_nonce or evidence_id == old_id or kid != old_kid:
                 raise RehearsalError("Evidence did not produce a fresh assertion with the retained signing key")
@@ -1969,7 +1985,7 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
             current.package(new, current.candidate)
             history = evidence_history(new, current.runtime, current.activation)
             nonce = b64url(secrets.token_bytes(32))
-            evidence_id, kid = current.signed_use(new, nonce, current=True)
+            evidence_id, kid = current.signed_use(new, nonce, runtime=current.runtime, current=True)
             if nonce == old_nonce or evidence_id == old_id:
                 raise RehearsalError("Evidence current request did not produce a fresh assertion")
             if kid != old_kid:

@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn a_patch_candidate_obeys_the_selected_profiles_write_disclosure() {
         let source = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1",
             "kind":"BRegProject",
             "project":{"id":"write-disclosure","version":"1","defaultLanguage":"en",
                        "canonicalBaseIri":"https://unit.example.test"},

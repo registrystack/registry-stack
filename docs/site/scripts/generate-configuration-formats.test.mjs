@@ -50,17 +50,17 @@ test('states each header, schema, check, and stability as the registry records i
     audience: 'authored',
     files: ['registry.yaml'],
     syntax: 'yaml',
-    apiVersion: 'id.registrystack.org/formats/breg/project/v1alpha1',
+    apiVersion: 'id.registrystack.org/formats/breg/project/v1',
     kind: 'BRegProject',
     exceptionClass: null,
-    schemaId: 'https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json',
+    schemaId: 'https://id.registrystack.org/schemas/breg/project/project.v1.schema.json',
     schemaPath: 'products/breg/generated/authoring/registry-project.schema.json',
     check: 'bregctl check <project>',
     stability: 'promised',
     docsetProduct: null,
   });
   const module = formats.get('breg/module');
-  assert.equal(module.apiVersion, 'id.registrystack.org/formats/breg/module/v1alpha1');
+  assert.equal(module.apiVersion, 'id.registrystack.org/formats/breg/module/v1');
   assert.equal(module.kind, 'BRegModule');
   const journeys = formats.get('breg/journeys');
   assert.equal(journeys.apiVersion, 'id.registrystack.org/formats/breg/journeys/v1');
@@ -72,7 +72,7 @@ test('states each header, schema, check, and stability as the registry records i
   assert.equal(discovery.kind, 'DiscoveryRuntimeConfig');
   assert.equal(
     formats.get('casework/project').schemaId,
-    'https://id.registrystack.org/schemas/casework/project/project.v1alpha1.schema.json',
+    'https://id.registrystack.org/schemas/casework/project/project.v1.schema.json',
   );
   assert.equal(
     formats.get('casework/project').schemaPath,
@@ -127,7 +127,7 @@ test('publishes the three Coordinator formats with their owned check commands', 
   ]);
   for (const format of coordinator.formats) {
     const name = format.id.split('/')[1];
-    assert.equal(format.apiVersion, `id.registrystack.org/formats/coordinator/${name}/v1alpha1`);
+    assert.equal(format.apiVersion, `id.registrystack.org/formats/coordinator/${name}/v1`);
     assert.equal(format.check, name === 'runtime'
       ? 'coordinatorctl check --runtime-config <file>'
       : 'coordinatorctl check --project <project>');

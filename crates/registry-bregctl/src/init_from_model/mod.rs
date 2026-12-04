@@ -444,7 +444,7 @@ mod tests {
         let selection = root.join("selection.yaml");
         std::fs::write(
             &selection,
-            "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+            "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
              kind: BRegModelSelection\n\
              model: publicschema\n\
              modelVersion: \"0.3.0\"\n\
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn the_next_steps_say_what_no_field_links() {
-        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
              kind: BRegModelSelection\nmodel: publicschema\nregistry:\n  id: example\n  title: Example\n\
              recordTypes:\n  - concept: Household\n    properties:\n      - name: name\n\
              \x20 - concept: School\n    properties:\n      - name: name\n";

@@ -744,7 +744,7 @@ mod tests {
         // protected field also admits `sealed-by-court`. `sealing-reason` is
         // used only by the protected dataset.
         let project = json!({
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"shared-codes","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://shared-codes.example.test"},
           "manifestProjection":{

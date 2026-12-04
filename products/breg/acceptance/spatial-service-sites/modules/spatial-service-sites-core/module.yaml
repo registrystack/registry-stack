@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: spatial-service-sites-core
 version: 0.1.0
@@ -8,7 +8,6 @@ extendRecordTypes:
       - id: map-labels
         sql: sql/map-labels.sql
         key: id
-        execution: live
         fields:
           - id: map-label
             type: string

@@ -41,7 +41,7 @@ journeys:
         expect: {outcome: success, status: 200, count: 0}
 "#;
 pub(super) const PROJECT: &str = r#"{
-  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
   "kind":"BRegProject",
   "project":{"id":"task-authority-http","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
   "datasets":{"test-dataset": {}},
@@ -278,7 +278,7 @@ pub(super) async fn start_from_runtime(
     fs::write(
         &runtime_path,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener: {{bind: 127.0.0.1:0}}
 identity:

@@ -312,7 +312,7 @@ fn document() -> Value {
         "openapi": "3.1.0",
         "info": {
             "title": "Registry Discovery",
-            "version": "v1alpha1"
+            "version": env!("CARGO_PKG_VERSION")
         },
         "paths": paths,
         "security": [],
@@ -558,6 +558,11 @@ mod tests {
     #[test]
     fn committed_openapi_is_the_deterministic_generator_output() {
         assert_eq!(generated_bytes().unwrap(), OPENAPI_BYTES);
+    }
+
+    #[test]
+    fn openapi_identifies_the_discovery_package_version() {
+        assert_eq!(document()["info"]["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[cfg(feature = "server")]

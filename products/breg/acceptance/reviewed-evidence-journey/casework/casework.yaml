@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: reviewed-evidence

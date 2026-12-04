@@ -78,7 +78,7 @@ fn project(root: &Path, spatial: bool) {
         readable.push("boundary");
     }
     let registry = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "provision-proof",
@@ -260,7 +260,7 @@ impl Deployment {
                 .as_bytes(),
         );
         let runtime = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
             "kind": "BRegRuntimeConfig",
             "listener": {"bind": bind},
             "identity": {"environment": "test", "instanceId": "provision-proof",

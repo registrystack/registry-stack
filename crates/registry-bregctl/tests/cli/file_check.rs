@@ -104,6 +104,48 @@ fn scratch() -> TestProject {
 }
 
 #[test]
+fn offline_checks_name_the_stable_format_for_retired_breg_headers() {
+    for (name, kind, file_name) in [
+        ("module", "BRegModule", "modules/core/module.yaml"),
+        ("runtime", "BRegRuntimeConfig", "standalone-runtime.yaml"),
+        ("model-selection", "BRegModelSelection", "selection.yaml"),
+        ("project", "BRegProject", "registry.yaml"),
+    ] {
+        let project = TestProject::from_registry_source(include_bytes!(
+            "../../../../products/breg/examples/minimal/registry.yaml"
+        ));
+        let file = project.path().join(file_name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let version = format!("id.registrystack.org/formats/breg/{name}/v1");
+        fs::write(
+            &file,
+            format!("apiVersion: {version}alpha1\nkind: {kind}\n"),
+        )
+        .unwrap();
+        let mut arguments = vec!["--format", "json", "check"];
+        match name {
+            "runtime" => arguments.extend([path(project.path()), "--runtime-config", path(&file)]),
+            "model-selection" => arguments.extend(["--file", path(&file)]),
+            _ => arguments.push(path(project.path())),
+        }
+        let output = bregctl(&arguments);
+        let report = json_report(&output);
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        let diagnostics = diagnostics_about(&report, &file);
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == "config.retired-api-version")
+            .unwrap_or_else(|| panic!("retirement for {name} is missing: {report}"));
+        assert_eq!(diagnostic["path"], "/apiVersion");
+        assert_eq!(diagnostic["source"]["line"], 1);
+        assert!(diagnostic["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains(&version));
+    }
+}
+
+#[test]
 fn every_registered_tool_example_checks_without_a_diagnostic() {
     let project = repository("products/breg/acceptance/asset-site-placement");
     for example in [
@@ -192,7 +234,7 @@ fn model_selection_effective_ids_refuse_separator_collisions_at_authored_sources
         fs::write(
             &file,
             format!(
-                "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+                "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
                  kind: BRegModelSelection\n\
                  model: publicschema\n\
                  registry:\n\
@@ -246,7 +288,7 @@ fn model_selection_effective_ids_refuse_separator_collisions_at_authored_sources
     let file = scratch.path().join("field-identifiers.yaml");
     fs::write(
         &file,
-        "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+        "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
          kind: BRegModelSelection\n\
          model: publicschema\n\
          registry:\n\

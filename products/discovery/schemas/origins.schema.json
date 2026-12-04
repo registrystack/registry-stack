@@ -8,7 +8,7 @@
     "OriginProfile": {
       "description": "The publication profile an approved origin implements.",
       "enum": [
-        "registry-discovery-v1alpha1"
+        "registry-discovery-v1"
       ],
       "type": "string"
     },
@@ -20,13 +20,13 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/discovery/origins/origins.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/discovery/origins/origins.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The origins the operator approves for one index.",
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/discovery/origins/v1alpha1",
+      "const": "id.registrystack.org/formats/discovery/origins/v1",
       "description": "The format and version of this file.",
       "type": "string"
     },

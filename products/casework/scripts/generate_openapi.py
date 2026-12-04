@@ -326,7 +326,7 @@ def document(contract: dict, wire: dict) -> dict:
             headers[prefix+"-Validation-Path"]={"description":"Bounded value-free JSON path of the member the request type refused; present together with the validation reason.","schema":{"type":"string","maxLength":256}}
             headers[prefix+"-Validation-Reason"]={"description":"Closed value-free validation category, always schema-mismatch for a request shape refusal; present together with the validation path.","schema":ref("ReviewValidationReason")}
         paths.setdefault(endpoint.path,{})[endpoint.method.lower()]=operation
-    result={"openapi":"3.1.0","info":{"title":"Registry Casework API","version":"v1alpha1","description":"Source-neutral review policies, requests, human decisions, and immutable results. Context providers and downstream grant authority remain independent trust boundaries.","license":{"name":"Apache-2.0","identifier":"Apache-2.0"}},"paths":paths,"components":{"schemas":schemas,"headers":{"TraceparentHeader":{"description":"W3C trace context.","schema":{"type":"string"}}},"securitySchemes":{"bearerAuth":{"type":"http","scheme":"bearer","bearerFormat":"JWT","description":"Exact trusted-issuer identity and governed scopes. A producer token grants no human review authority."}}},"x-registry-casework-framework-problems":contract["frameworkProblems"]}
+    result={"openapi":"3.1.0","info":{"title":"Registry Casework API","version":contract["packageVersion"],"description":"Source-neutral review policies, requests, human decisions, and immutable results. Context providers and downstream grant authority remain independent trust boundaries.","license":{"name":"Apache-2.0","identifier":"Apache-2.0"}},"paths":paths,"components":{"schemas":schemas,"headers":{"TraceparentHeader":{"description":"W3C trace context.","schema":{"type":"string"}}},"securitySchemes":{"bearerAuth":{"type":"http","scheme":"bearer","bearerFormat":"JWT","description":"Exact trusted-issuer identity and governed scopes. A producer token grants no human review authority."}}},"x-registry-casework-framework-problems":contract["frameworkProblems"]}
     verify_operation_responses(result,contract)
     verify_refs(result)
     return result
@@ -371,7 +371,7 @@ def load_rust_contract(repository_root: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="casework-contract-") as directory:
         output=Path(directory)/"contract.json";cargo_example(repository_root,"registry-casework","problem-catalog",output)
         contract=json.loads(output.read_text())
-    if set(contract)!={"entries","frameworkProblems","operations","reviewWireExamples"}:raise ValueError("runtime contract envelope drifted")
+    if set(contract)!={"entries","frameworkProblems","operations","packageVersion","reviewWireExamples"}:raise ValueError("runtime contract envelope drifted")
     codes=[entry["code"] for entry in contract["entries"]]
     if codes!=sorted(set(codes)):raise ValueError("runtime problem codes must be sorted and unique")
     return contract

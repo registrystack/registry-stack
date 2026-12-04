@@ -80,7 +80,7 @@
       "status": "enforced",
       "threat": "A pre-retirement Relay record is silently dropped from a mixed catalog or admitted into the current Evidence-only runtime.",
       "enforcementPoint": "Current provider-description parser, index parser, and verified package startup.",
-      "requiredNegativeBehavior": "Refuse Relay input and refuse a mixed index as a whole with guidance to remove Relay origins and rebuild the package.",
+      "requiredNegativeBehavior": "Refuse Relay under the stable profile. Refuse an index with a historical header as a whole and require a rebuilt v1 package.",
       "negativeTest": "retired-relay-input-is-refused-without-partial-catalog-semantics",
       "binding": {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_refuses_a_pre_retirement_mixed_package_with_rebuild_guidance"}
     },

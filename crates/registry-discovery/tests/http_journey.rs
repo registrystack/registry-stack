@@ -124,7 +124,7 @@ fn packaged_runtime(index: &DiscoveryIndex) -> (tempfile::TempDir, std::path::Pa
     fs::write(
         &runtime,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
 listener: {{ bind: 127.0.0.1:0, requestTimeoutMilliseconds: 10000 }}
 package:

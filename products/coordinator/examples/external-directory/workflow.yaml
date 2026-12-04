@@ -1,7 +1,7 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
 # Ten attempts and nine waits of at most the 300-second backoff cap fit, so a
 # directory that stays busy reaches the workflow on the final attempt.
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: external-directory

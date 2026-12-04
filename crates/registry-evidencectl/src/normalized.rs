@@ -3,7 +3,7 @@ use crate::{authored, check::Checked};
 use anyhow::{bail, Context as _, Result};
 use registry_evidence_authoring::{
     compile::{self, CheckedPackRoute, CompiledProject},
-    formats::finding_diagnostic,
+    formats::{self, finding_diagnostic},
     project::{self, EvidenceProject},
     target::{EvidenceTarget, TargetAssuranceProfile, TargetOutboundTls, TargetSigner},
 };
@@ -104,10 +104,14 @@ fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<Strin
                         .values()
                         .filter_map(|field| field.codelist().map(|(path, _)| path))
                 }),
-        );
-    for asset in assets.chain(codelists) {
+        )
+        .collect::<BTreeSet<_>>();
+    for asset in assets.chain(codelists.iter().copied()) {
         let bytes =
             authored::read_authored_file(&safe_asset(directory, asset)?, "reviewed project asset")?;
+        if codelists.contains(asset) {
+            formats::read_authored(asset, &bytes, &formats::CODELIST)?;
+        }
         scripts.insert(
             asset.to_owned(),
             String::from_utf8(bytes).context("reviewed project asset must be UTF-8")?,

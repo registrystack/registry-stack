@@ -1770,12 +1770,6 @@
       ],
       "type": "object"
     },
-    "DerivedExecutionSource": {
-      "enum": [
-        "live"
-      ],
-      "type": "string"
-    },
     "DerivedFieldSource": {
       "oneOf": [
         {
@@ -2057,10 +2051,6 @@
     "DerivedSource": {
       "additionalProperties": false,
       "properties": {
-        "execution": {
-          "$ref": "#/$defs/DerivedExecutionSource",
-          "default": "live"
-        },
         "fields": {
           "default": [],
           "items": {
@@ -4627,7 +4617,7 @@
       "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/module/module.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -4733,7 +4723,7 @@
       "type": "object"
     },
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/module/v1alpha1",
+      "const": "id.registrystack.org/formats/breg/module/v1",
       "type": "string"
     },
     "dependencies": {

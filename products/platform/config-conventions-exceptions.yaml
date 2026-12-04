@@ -843,7 +843,7 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-5
   format: breg/model-selection
-  location: products/breg/generated/tools/model-selection.v1alpha1.schema.json#/$defs/RegistrySelection/properties/title
+  location: products/breg/generated/tools/model-selection.v1.schema.json#/$defs/RegistrySelection/properties/title
   class: exchange-model
   reason: "The selection names a published PublicSchema model by the `title` that model publishes."
   resolution: Permanent for the PublicSchema model description.

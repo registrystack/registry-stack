@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result};
 /// reads. evidencectl writes runtime documents; the runtime owns the grammar
 /// and refuses any other envelope.
 pub(crate) const EVIDENCE_RUNTIME_API_VERSION: &str =
-    "id.registrystack.org/formats/evidence/runtime/v1alpha1";
+    "id.registrystack.org/formats/evidence/runtime/v1";
 
 /// The `kind` of the runtime document the matching `evidence` binary reads.
 pub(crate) const EVIDENCE_RUNTIME_KIND: &str = "EvidenceRuntimeConfig";

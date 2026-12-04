@@ -347,7 +347,7 @@ fn compile(source: &str, label: &str) -> registry_breg::CompiledRegistry {
 }
 
 const UNGRANTED_TARGET_PROJECT: &str = r#"{"datasets":{"test-dataset": {}},
-  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
   "kind":"BRegProject",
   "project":{"id":"ungranted-read-path-target","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://fixture.example.test"},
   "recordTypes":{
@@ -438,7 +438,7 @@ fn claims() -> VerifiedRequestClaims {
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"client-relationships","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://fixture.example.test"},
           "recordTypes":{
@@ -453,7 +453,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               ]
             },
             "person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","classification":"restricted",
-              "derived":[{"id":"population","sql":"population.sql","key":"id","execution":"live","fields":[{"id":"population","type":"int64","classification":"restricted"}]}],
+              "derived":[{"id":"population","sql":"population.sql","key":"id","fields":[{"id":"population","type":"int64","classification":"restricted"}]}],
               "fields":[
                 {"id":"person-code","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                 {"id":"sensitive-note","type":"string","required":true,"maximumLength":64,"classification":"restricted"}

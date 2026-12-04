@@ -3210,7 +3210,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
 
 const WEBHOOK_SOURCE_REVISION: &str = "webhook-delivery-fixture";
 const WEBHOOK_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "package":{"sourceRevision":"webhook-delivery-fixture"},
           "project":{"id":"webhook-delivery-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
@@ -3245,7 +3245,7 @@ const WEBHOOK_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
 fn local_hook_compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"webhook-delivery-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"create-only","classification":"restricted",
@@ -3634,7 +3634,7 @@ impl DestinationFixture {
             .display()
             .to_string();
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080

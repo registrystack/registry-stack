@@ -132,7 +132,7 @@ fn three_event_record_shapes_and_an_ordinary_record_compile() {
 }
 
 const CASES: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: event-record-cases, version: "1", defaultLanguage: en, canonicalBaseIri: https://event-record-cases.example.test}
 datasets: {test-dataset: {}}
@@ -955,7 +955,7 @@ fn descriptor_does_not_change_temporal_roles() {
     let yaml = |event_record: &str| {
         format!(
             r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {{id: event-record-temporal, version: "1", defaultLanguage: en, canonicalBaseIri: https://event-record-temporal.example.test}}
 datasets: {{test-dataset: {{}}}}

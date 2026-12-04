@@ -128,7 +128,7 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
         .collect::<serde_json::Map<_, _>>();
 
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "review-capacity", "version": "1", "defaultLanguage": "en",

@@ -295,6 +295,7 @@ entries:
       - {file: crates/registry-evidence/src/authority.rs, name: authority_snapshot_is_process_pinned_and_package_bound}
       - {file: crates/registry-evidence/src/bundle.rs, name: package_digest_binds_paths_and_exact_bytes_deterministically}
       - {file: crates/registry-evidence/src/bundle.rs, name: authority_activation_package_loading_honors_the_runtime_expected_digest}
+      - {file: crates/registry-evidence/src/bundle.rs, name: retained_v052_bundle_loads_with_its_original_codelist_and_package_pin}
       - {file: crates/registry-evidence/src/bundle.rs, name: definition_projection_excludes_connection_bindings_and_covers_selected_behavior}
       - {file: crates/registry-evidence/src/runtime_tests.rs, name: serving_runtime_never_reloads_merges_or_falls_back_after_package_capture}
   - id: sec-mutually-distrustful-configuration

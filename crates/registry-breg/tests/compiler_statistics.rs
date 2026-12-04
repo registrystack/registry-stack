@@ -36,7 +36,7 @@ fn assert_retained_authoring_finding(failure: &CompileFailure) {
 
 fn source() -> Value {
     serde_json::from_value(json!({"datasets":{"statistics-test": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "statistics-test",
@@ -3094,7 +3094,7 @@ fn exact_source_with_unit_profile(profile: Value) -> (Value, Value) {
         .unwrap()
         .extend(profile.as_object().unwrap().clone());
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"stats-module","version":"1",
         "extendRecordTypes":{"record": {"accessProfiles":{"stats":contributed}}}
     });
@@ -4379,7 +4379,7 @@ fn raw_statistical_measure_duplicates_are_refused_at_the_key() {
         "\"records-by-category\":{\"measures\":{\"count\":{\"type\":\"count\"},\"count\":{\"type\":\"count\"}},",
     );
     let yaml = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 statisticalDatasets:
   records-by-category:

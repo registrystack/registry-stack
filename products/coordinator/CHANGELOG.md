@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- BREAKING: Coordinator authoring uses `id.registrystack.org/formats/coordinator/project/v1`
+  in `workflow.yaml`, `id.registrystack.org/formats/coordinator/runtime/v1` in
+  `runtime.yaml`, and `id.registrystack.org/formats/coordinator/fixture/v1` in each
+  `fixtures/*.yaml`. Replace the `v1alpha1` suffix in those `apiVersion` values
+  and change the matching editor modelines from `.v1alpha1.schema.json` to
+  `.v1.schema.json`. Run `coordinatorctl check --project DIR` and
+  `coordinatorctl test --project DIR` with the upgraded tools. Keep existing
+  sealed packages and retained runs in place. For new package revisions, run
+  `coordinatorctl package --project DIR --output NEW_DIR`, update the runtime
+  package pin, and use the deployment's normal plan and apply steps.
+
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from

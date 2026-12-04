@@ -4,7 +4,7 @@ use registry_breg::contract::parse_project_yaml;
 use registry_breg::{compile_project, CompileProfile};
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: linked-example

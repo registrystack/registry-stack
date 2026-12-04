@@ -987,7 +987,7 @@ class RuntimePreflightTest(unittest.TestCase):
         self.assertNotIn("sensitive", stderr.getvalue())
         self.assertIn("native runtime check deadline", stderr.getvalue())
 
-    def test_a_retired_product_is_refused_before_compose_runs(self) -> None:
+    def test_an_unsupported_product_is_refused_before_compose_runs(self) -> None:
         run = unittest.mock.Mock()
         stdout = io.StringIO()
         stderr = io.StringIO()
@@ -997,7 +997,7 @@ class RuntimePreflightTest(unittest.TestCase):
             contextlib.redirect_stderr(stderr),
         ):
             result = self.module.main(
-                ["--compose-file", "compose.yaml", "--service", "relay=relay"]
+                ["--compose-file", "compose.yaml", "--service", "unsupported=mock"]
             )
         self.assertEqual(1, result)
         self.assertEqual("", stdout.getvalue())

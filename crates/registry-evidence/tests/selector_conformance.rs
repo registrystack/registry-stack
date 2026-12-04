@@ -1762,7 +1762,7 @@ fn rewrite_source_origin(bundle_root: &Path, source_origin: &str) {
 fn write_runtime(runtime_path: &Path, bundle_root: &Path, secret_root: &Path, audit_path: &Path) {
     let runtime = format!(
         concat!(
-            "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1\n",
+            "apiVersion: id.registrystack.org/formats/evidence/runtime/v1\n",
             "kind: EvidenceRuntimeConfig\n",
             "package:\n",
             "  root: {}\n",

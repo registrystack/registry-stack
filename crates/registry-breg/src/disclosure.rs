@@ -471,7 +471,7 @@ mod tests {
 
     fn entity() -> CompiledEntity {
         let source = json!({"datasets":{"d": {}},
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
             "project":{"id":"unit","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://unit.example.test"},
             "recordTypes":{"person": {"primaryDataset":"d","route":"people","mutationMode":"mutable","classification":"internal",
               "fields":[{"id":"level","type":"string","maximumLength":16,"classification":"internal"},
@@ -623,7 +623,7 @@ mod tests {
         let grant = json!({"recordType":"person","operations":["get"],"rowBoundaries":"unrestricted",
             "readableFields":fields});
         let source = json!({"datasets":{"d": {}},
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
             "project":{"id":"unit","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://unit.example.test"},
             "recordTypes":{"person": {"primaryDataset":"d","route":"people","mutationMode":"mutable","classification":"internal",
               "fields":[{"id":"level","type":"string","maximumLength":16,"classification":"internal"},

@@ -1,5 +1,5 @@
 # Deployment supplies PostgreSQL and authentication through the ordinary target.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: local-directory

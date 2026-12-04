@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 fn source() -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"native-plan-security","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://plans.example.test"},
         "datasets":{"test": {}},
         "recordTypes":{"item": {"primaryDataset":"test","route":"items","mutationMode":"mutable",

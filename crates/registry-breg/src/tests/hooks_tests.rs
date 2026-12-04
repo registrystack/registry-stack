@@ -24,7 +24,7 @@ const NONE_ANSWER_SCRIPT: &str = r#"fn handle(ctx) { #{"answer": "none"} }"#;
 /// Rhai program at [`SCRIPT_PATH`].
 fn project_with_local_hook() -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "hook-binding", "version": "1", "defaultLanguage": "en",
                      "canonicalBaseIri": "https://hook-binding.example.test"},

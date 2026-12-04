@@ -72,7 +72,7 @@ exchange. The other routes take no credential and reveal no definition or entitl
 - `GET /catalog.jsonld`, the provider description for [Registry Discovery](../../../start/discovery/)
 
 `GET /catalog.jsonld` returns the exact `catalog.jsonld` bytes sealed in the deployment package, as
-`application/ld+json` with the Registry Discovery profile. It answers `404` with an empty body when
+`application/ld+json;profile="https://registrystack.org/discovery/profile/v1"`. It answers `404` with an empty body when
 the package publishes no description. The description holds the service's public identity,
 endpoint, roles, conformance, and jurisdictions, with one entry per Evidence Type and compatible
 response profile. It is built from a closed public allowlist, so it carries no source binding,

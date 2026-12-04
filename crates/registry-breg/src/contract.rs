@@ -4510,17 +4510,7 @@ pub struct DerivedSource {
     pub sql: String,
     pub key: String,
     #[serde(default)]
-    pub execution: DerivedExecutionSource,
-    #[serde(default)]
     pub fields: Vec<DerivedFieldSource>,
-}
-
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DerivedExecutionSource {
-    #[default]
-    Live,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -6545,7 +6535,7 @@ pub const PROJECT_FILE: &str = "registry.yaml";
 pub const MODULE_FILE: &str = "module.yaml";
 
 /// The `apiVersion` every `module.yaml` opens with.
-pub const MODULE_API_VERSION: &str = "id.registrystack.org/formats/breg/module/v1alpha1";
+pub const MODULE_API_VERSION: &str = "id.registrystack.org/formats/breg/module/v1";
 
 /// The `kind` every `module.yaml` opens with.
 pub const MODULE_KIND: &str = "BRegModule";
@@ -6555,15 +6545,30 @@ const MODULE_API_VERSIONS: [ApiVersion<'static>; 1] = [ApiVersion::current(MODUL
 const PROJECT_API_VERSIONS: [ApiVersion<'static>; 1] =
     [ApiVersion::current(crate::compiler::AUTHORING_API_VERSION)];
 
+const ALPHA_PROJECT_API_VERSION: &str = "id.registrystack.org/formats/breg/project/v1alpha1";
+const ALPHA_MODULE_API_VERSION: &str = "id.registrystack.org/formats/breg/module/v1alpha1";
+const RETIRED_REGISTRY_PROJECT_HEADER: RetiredApiVersion<'static> = RetiredApiVersion {
+    api_version: "registry.registrystack.org/v1alpha1",
+    replacement: "Write apiVersion id.registrystack.org/formats/breg/project/v1 and kind BRegProject, and rename the top-level registry block to project.",
+};
+const RETIRED_PROJECT_API_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: ALPHA_PROJECT_API_VERSION,
+        replacement: "Write apiVersion id.registrystack.org/formats/breg/project/v1 and remove execution from derived declarations. Run bregctl check on the project and its modules.",
+    },
+    RETIRED_REGISTRY_PROJECT_HEADER,
+];
+const RETIRED_MODULE_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
+    api_version: ALPHA_MODULE_API_VERSION,
+    replacement: "Write apiVersion id.registrystack.org/formats/breg/module/v1 and remove execution from derived declarations. Run bregctl check on the containing project.",
+}];
+
 /// `registry.yaml`, the authored project file.
 pub const PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: crate::compiler::AUTHORING_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &PROJECT_API_VERSIONS,
-        retired_api_versions: &[RetiredApiVersion {
-            api_version: "registry.registrystack.org/v1alpha1",
-            replacement: "Write apiVersion id.registrystack.org/formats/breg/project/v1alpha1 and kind BRegProject, and rename the top-level registry block to project.",
-        }],
+        retired_api_versions: RETIRED_PROJECT_API_VERSIONS,
     },
     removed_keys: PROJECT_REMOVED_KEYS,
 };
@@ -6602,10 +6607,17 @@ const RETIRED_PROPOSAL_OWNERSHIP: RemovedKey<'static> = RemovedKey {
     replacement: "Replace `ownership: caller` with `party: owner`. See https://docs.registrystack.org/configure/breg-proposals/.",
 };
 
+const DERIVED_EXECUTION_REPLACEMENT: &str = "Remove `execution`. Derived SQL always runs live.";
+const RETIRED_DERIVED_EXECUTION: RemovedKey<'static> = RemovedKey {
+    pointer: "/recordTypes/*/derived/*/execution",
+    replacement: DERIVED_EXECUTION_REPLACEMENT,
+};
+
 const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RETIRED_ACTION_PLAN_KEYS[0],
     RETIRED_ACTION_PLAN_KEYS[1],
     RETIRED_PROPOSAL_OWNERSHIP,
+    RETIRED_DERIVED_EXECUTION,
     RemovedKey {
         pointer: "/datasets/*/id",
         replacement: "Write datasets as a mapping from each id to the rest of its entry, datasets: {DATASET_ID: {display: ...}}, with no id member.",
@@ -6820,6 +6832,11 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
 const MODULE_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RETIRED_ACTION_PLAN_KEYS[0],
     RETIRED_ACTION_PLAN_KEYS[1],
+    RETIRED_DERIVED_EXECUTION,
+    RemovedKey {
+        pointer: "/extendRecordTypes/*/derived/*/execution",
+        replacement: DERIVED_EXECUTION_REPLACEMENT,
+    },
     RemovedKey {
         pointer: "/actions/*/id",
         replacement: "Write actions as a mapping from each id to the rest of its entry, actions: {ACTION_ID: {execution: ...}}, with no id member.",
@@ -7034,20 +7051,35 @@ pub const MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: MODULE_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &MODULE_API_VERSIONS,
-        retired_api_versions: &[],
+        retired_api_versions: RETIRED_MODULE_API_VERSIONS,
     },
     removed_keys: MODULE_REMOVED_KEYS,
 };
 
-// Verified predecessors may carry historical Action Plan and Proposal grant
-// spellings. Other retired keys are still checked by the shared reader.
+// Package readers accept the previous authoring envelopes after closure
+// verification. Historical Action Plan and Proposal grant spellings are
+// still restricted to predecessor planning and rehearsal.
 const SEALED_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[
+            PROJECT_API_VERSIONS[0],
+            ApiVersion::current(ALPHA_PROJECT_API_VERSION),
+        ],
+        retired_api_versions: &[RETIRED_REGISTRY_PROJECT_HEADER],
+    },
     removed_keys: PROJECT_REMOVED_KEYS
         .split_at(RETIRED_ACTION_PLAN_KEYS.len() + 1)
         .1,
     ..PROJECT_FORMAT
 };
 const SEALED_MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[
+            MODULE_API_VERSIONS[0],
+            ApiVersion::current(ALPHA_MODULE_API_VERSION),
+        ],
+        retired_api_versions: &[],
+    },
     removed_keys: MODULE_REMOVED_KEYS
         .split_at(RETIRED_ACTION_PLAN_KEYS.len())
         .1,
@@ -7457,6 +7489,53 @@ fn normalize_predecessor_membership_grant(
     Ok(())
 }
 
+// These changes preserve compiler input meaning for byte-for-byte package
+// derivation. The exact captured bytes still carry the previous envelope.
+fn normalize_sealed_authoring_version(
+    value: &mut Value,
+    document: &Document,
+    report: Option<Report>,
+) -> (Option<Report>, bool) {
+    let Some(header) = value.get_mut("apiVersion") else {
+        return (report, false);
+    };
+    let current = match header.as_str() {
+        Some(ALPHA_PROJECT_API_VERSION) => crate::compiler::AUTHORING_API_VERSION,
+        Some(ALPHA_MODULE_API_VERSION) => MODULE_API_VERSION,
+        _ => return (report, false),
+    };
+    *header = Value::String(current.to_owned());
+
+    let Some(report) = report else {
+        return (None, true);
+    };
+    // The previous envelope had one execution mode. Keep other values
+    // and other removed keys for the normal positioned refusal.
+    let mut removed = BTreeSet::new();
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (record_path, record) in entries_mut(value, collection, "") {
+            for (derived_path, derived) in entries_mut(record, "derived", &record_path) {
+                let Some(members) = derived.as_object_mut() else {
+                    continue;
+                };
+                if members.get("execution").and_then(Value::as_str) == Some("live") {
+                    members.remove("execution");
+                    removed.insert(format!("{derived_path}/execution"));
+                }
+            }
+        }
+    }
+    let diagnostics = report
+        .into_diagnostics()
+        .into_iter()
+        .filter(|diagnostic| !removed.contains(&diagnostic.path))
+        .collect::<Vec<_>>();
+    (
+        (!diagnostics.is_empty()).then(|| document.report_with(diagnostics)),
+        true,
+    )
+}
+
 fn read_with_value_types<T: DeserializeOwned>(
     file: &str,
     bytes: &[u8],
@@ -7579,6 +7658,11 @@ fn read_with_value_types<T: DeserializeOwned>(
             "Declare the set under rowBoundarySets in this file and reference it by its identifier, with no other member.",
         )])
     })?;
+    let (removed_error, normalized_authoring_version) = if sealed {
+        normalize_sealed_authoring_version(&mut value, &document, removed_error)
+    } else {
+        (removed_error, false)
+    };
     let removed_error = if let Some(memberships) = predecessor_memberships {
         normalize_predecessor_memberships(&mut value, &document, memberships)?;
         translated |= !memberships.historical.is_empty();
@@ -7628,6 +7712,7 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         if !translated
             && !normalized_statistics
+            && !normalized_authoring_version
             && !has_value_types
             && !resolved_sets
             && !has_row_boundary_sets
@@ -8363,6 +8448,11 @@ mod tests {
         let count = json!({"id": "z-count", "type": "count"});
         let mean = json!({"id": "a-mean", "type": "mean", "field": "amount", "scale": 2});
         let old_order = historical(json!([count, mean]));
+        let alpha_order = old_order.replacen(
+            crate::compiler::AUTHORING_API_VERSION,
+            ALPHA_PROJECT_API_VERSION,
+            1,
+        );
         let old_sorted = historical(json!([mean, count]));
         base["statisticalDatasets"]["entry-counts"]["measures"] = json!({
             "z-count": {"type": "count"},
@@ -8381,6 +8471,10 @@ mod tests {
             registry.statistical_datasets()["entry-counts"].clone()
         };
         let old = compile(&old_order);
+        assert_ne!(alpha_order, old_order);
+        let alpha = compile(&alpha_order);
+        assert_eq!(alpha.measures, old.measures);
+        assert_eq!(alpha.definition_digest, old.definition_digest);
         let sorted = compile(&old_sorted);
         let current = compile(&current);
         assert_eq!(

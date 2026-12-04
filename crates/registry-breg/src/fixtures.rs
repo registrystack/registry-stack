@@ -7601,7 +7601,7 @@ journeys:
 
     fn native_rhai_fixture_project() -> Vec<u8> {
         serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
             "project":{"id":"planner-fixture","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://fixture.example.test"},
             "package":{"sourceRevision":"fixture-project-source"},
             "datasets":{"people": {}},
@@ -7850,7 +7850,7 @@ journeys:
             .and_then(|project| project.remove("recordTypes"))
             .expect("planner project has entities");
         let module_value = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id": "person-module",
             "version": "0.1.0",
             "recordTypes": entities,
@@ -9427,7 +9427,7 @@ journeys:
         .unwrap();
 
         let runtime_yaml = format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 logLevel: info
 listener:

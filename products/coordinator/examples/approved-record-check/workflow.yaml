@@ -1,8 +1,8 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
 # This is a run cutoff. It never extends the shorter Casework approval.
     # Copy only the UUID and original Unix expiry returned by Casework approval.
     # The adapter acquires a fresh assertion and bearer at the time of each read.
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: approved-record-check

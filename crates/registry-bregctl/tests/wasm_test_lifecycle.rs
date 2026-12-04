@@ -686,7 +686,7 @@ bindings:
 }
 
 fn project_source() -> &'static str {
-    r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: wasm-schema-test
@@ -834,7 +834,7 @@ fn runtime_source(
         FixtureAudit::Stdout => "destination: stdout".to_owned(),
     };
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener: {{bind: 127.0.0.1:0}}
 identity:

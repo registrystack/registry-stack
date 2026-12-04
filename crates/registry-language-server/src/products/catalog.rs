@@ -753,19 +753,19 @@ pub(super) fn spec(product: ProductKind) -> Option<ProductSpec> {
     let (marker, version_prefix, kind, documents) = match product {
         ProductKind::Breg => (
             "registry.yaml",
-            "id.registrystack.org/formats/breg/project/v1alpha1",
+            "id.registrystack.org/formats/breg/project/v1",
             "BRegProject",
             BREG_DOCUMENTS,
         ),
         ProductKind::Casework => (
             "casework.yaml",
-            "id.registrystack.org/formats/casework/project/",
+            "id.registrystack.org/formats/casework/project/v1",
             "CaseworkProject",
             CASEWORK_DOCUMENTS,
         ),
         ProductKind::Coordinator => (
             "workflow.yaml",
-            "id.registrystack.org/formats/coordinator/project/v1alpha1",
+            "id.registrystack.org/formats/coordinator/project/v1",
             "CoordinatorProject",
             super::catalog_coordinator::DOCUMENTS,
         ),

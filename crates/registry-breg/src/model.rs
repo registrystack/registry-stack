@@ -183,7 +183,8 @@ pub struct CompiledDerivedRelation {
     pub id: String,
     pub sql_path: String,
     pub key_field: String,
-    pub execution: crate::contract::DerivedExecutionSource,
+    /// Retained in the compiled model and package digest domain.
+    pub execution: DerivedExecution,
     pub sql_sha256: String,
     pub sql_bytes: Vec<u8>,
     pub fields: Vec<String>,
@@ -193,6 +194,12 @@ pub struct CompiledDerivedRelation {
     /// Whether this SQL calls `registry_context.evaluation_date()`.
     #[serde(default)]
     pub uses_evaluation_date: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DerivedExecution {
+    Live,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

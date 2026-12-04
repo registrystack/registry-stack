@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use registry_platform_yaml::{
     tagged_union, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, Invalid, Reader,
-    RemovedKey, Report, Severity, UniqueList,
+    RemovedKey, Report, RetiredApiVersion, Severity, UniqueList,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -19,7 +19,9 @@ use crate::bundle::Codelist;
 use crate::config::BundleExpressions;
 
 /// The `apiVersion` a codelist file declares.
-pub const EVIDENCE_CODELIST_API_VERSION: &str =
+pub const EVIDENCE_CODELIST_API_VERSION: &str = "id.registrystack.org/formats/evidence/codelist/v1";
+
+const ALPHA_EVIDENCE_CODELIST_API_VERSION: &str =
     "id.registrystack.org/formats/evidence/codelist/v1alpha1";
 
 /// The kind the reader names an Evidence codelist by in its diagnostics.
@@ -32,7 +34,10 @@ pub const EVIDENCE_CODELIST_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: EVIDENCE_CODELIST_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(EVIDENCE_CODELIST_API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: ALPHA_EVIDENCE_CODELIST_API_VERSION,
+            replacement: "Write apiVersion: id.registrystack.org/formats/evidence/codelist/v1.",
+        }],
     },
     removed_keys: &[
         RemovedKey {
@@ -52,10 +57,31 @@ const MAXIMUM_CODELIST_ITEMS: usize = 4_096;
 /// Read one codelist file and check its rules. `file` is the name the
 /// diagnostics carry.
 pub fn read_codelist(file: &str, bytes: &[u8]) -> Result<Codelist, Report> {
+    decode_codelist(file, bytes, &EVIDENCE_CODELIST_FORMAT)
+}
+
+/// Read captured artifact bytes after the bundle loader has verified their
+/// exact package closure. Alpha codelists have the same body grammar as v1.
+/// Reading them in place preserves the original package and requirement digests.
+pub(super) fn read_packaged_codelist(file: &str, bytes: &[u8]) -> Result<Codelist, Report> {
+    const PACKAGED_FORMAT: FormatSpec<'static> = FormatSpec {
+        envelope: EnvelopeRule::ApiVersionKind {
+            api_versions: &[
+                ApiVersion::current(EVIDENCE_CODELIST_API_VERSION),
+                ApiVersion::current(ALPHA_EVIDENCE_CODELIST_API_VERSION),
+            ],
+            retired_api_versions: &[],
+        },
+        ..EVIDENCE_CODELIST_FORMAT
+    };
+    decode_codelist(file, bytes, &PACKAGED_FORMAT)
+}
+
+fn decode_codelist(file: &str, bytes: &[u8], format: &FormatSpec<'_>) -> Result<Codelist, Report> {
     let mut hook = BundleExpressions;
     let decoded = Reader::new(file)
         .with_hook(&mut hook)
-        .decode::<CodelistDocument>(bytes, &Expect::one(&EVIDENCE_CODELIST_FORMAT))?;
+        .decode::<CodelistDocument>(bytes, &Expect::one(format))?;
     decoded
         .value
         .into_codelist(&decoded.document)
@@ -64,7 +90,7 @@ pub fn read_codelist(file: &str, bytes: &[u8]) -> Result<Codelist, Report> {
 
 /// The `uri` and `version` a codelist file declares, when the file reads as
 /// YAML and declares both as text. Bucket schemes find their codelist this
-/// way; the codelist found is then read in full by [`read_codelist`].
+/// way; the codelist found is then read in full by [`read_packaged_codelist`].
 pub(crate) fn declared_identity(bytes: &[u8]) -> Option<(String, String)> {
     let mut hook = BundleExpressions;
     let root = Reader::new("codelist")
@@ -337,7 +363,7 @@ mod tests {
 
     /// The two envelope lines every codelist opens with.
     const ENVELOPE: &str =
-        "apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\n";
+        "apiVersion: id.registrystack.org/formats/evidence/codelist/v1\nkind: EvidenceCodelist\n";
 
     fn enveloped(body: &str) -> String {
         format!("{ENVELOPE}{body}")
@@ -397,6 +423,17 @@ mod tests {
                 allowed_outputs: vec!["NORTH".to_owned(), "SOUTH".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn retired_codelist_api_version_names_the_stable_header_in_authoring() {
+        let document = "apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\nuri: urn:example:codelist:status\nversion: '2026-01'\ntype: code-list\ncodes: [ACTIVE]\n";
+        let diagnostic = refusal(document);
+        assert_eq!(diagnostic.code, "config.retired-api-version");
+        assert_eq!(position(&diagnostic), ("/apiVersion".to_owned(), 1));
+        assert!(diagnostic
+            .suggested_action
+            .contains("apiVersion: id.registrystack.org/formats/evidence/codelist/v1."));
     }
 
     #[test]

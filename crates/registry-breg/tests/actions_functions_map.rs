@@ -8,7 +8,7 @@
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
 
-const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: action-example
@@ -19,7 +19,7 @@ datasets:
   test-dataset: {}
 ";
 
-const MODULE_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+const MODULE_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extension
 version: 0.1.0
@@ -105,10 +105,9 @@ fn retired_action_plan_spellings_name_their_replacements() {
 
 #[test]
 fn a_scripted_action_keeps_the_historical_module_digest() {
-    let module = parse_module_yaml(include_bytes!(
-        "fixtures/historical-action-plan-module/module.yaml"
-    ))
-    .unwrap();
+    let source = include_str!("fixtures/historical-action-plan-module/module.yaml")
+        .replace("/module/v1alpha1", "/module/v1");
+    let module = parse_module_yaml(source.as_bytes()).unwrap();
     let asset = ModuleAssetSource {
         module: Some("extension".into()),
         path: "scripts/request-information.rhai".into(),

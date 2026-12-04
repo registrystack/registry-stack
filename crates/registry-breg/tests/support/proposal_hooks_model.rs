@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 
 pub fn source(hooks: Value) -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-observers","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "datasets":{"directory": {}},
         "recordTypes":{"target": {"primaryDataset":"directory","route":"targets","mutationMode":"mutable",

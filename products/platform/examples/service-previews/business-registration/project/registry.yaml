@@ -1,6 +1,6 @@
 # The business register owns the authoritative record shape, uniqueness rule,
 # immediate registration Action, and registrar authority.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: business-register

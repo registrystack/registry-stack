@@ -1524,7 +1524,7 @@ mod tests {
 
     fn compile_fixture() -> crate::model::CompiledRegistry {
         let source = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: gis-test, version: "1", defaultLanguage: en, canonicalBaseIri: https://gis-test.example.test}
 datasets: {"test-dataset": {}}

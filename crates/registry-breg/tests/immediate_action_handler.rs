@@ -15,7 +15,7 @@ use time::macros::date;
 
 fn project() -> Value {
     json!({"datasets":{"test-dataset": {}},"actionPlans":{"register-person-plan": {"runtime":"rhai","source":"handlers/register.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"action-handler-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","fields":[
             {"id":"name","type":"string","maximumLength":160,"required":true,"classification":"restricted"},
@@ -1399,7 +1399,7 @@ fn handler_package_captures_exact_project_and_module_script_origins() {
     source.as_object_mut().unwrap().remove("actions");
     let functions = source["actionPlans"].take();
     source.as_object_mut().unwrap().remove("actionPlans");
-    let module_value = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"actions","version":"1","actions":action,"actionPlans":functions});
+    let module_value = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"actions","version":"1","actions":action,"actionPlans":functions});
     let module =
         registry_breg::contract::parse_module_json(&serde_json::to_vec(&module_value).unwrap())
             .unwrap();

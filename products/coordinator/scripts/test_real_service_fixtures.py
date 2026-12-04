@@ -332,7 +332,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 "ok": True,
                 "command": "dev-token",
                 "status": "complete",
-                "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+                "apiVersion": "id.registrystack.org/formats/casework/report/v1",
                 "kind": "CaseworkReport",
                 "version": "1.0.0",
                 "headerFile": "casework.header",

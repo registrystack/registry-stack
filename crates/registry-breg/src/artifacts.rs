@@ -5837,7 +5837,7 @@ mod spatial_tests {
 
     fn registry() -> CompiledRegistry {
         let project = parse_project_json(br#"{
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1",
             "kind":"BRegProject",
             "project":{"id":"spatial-artifacts","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://spatial-artifacts.example.test"},
             "datasets":{"test-dataset": {}},"recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable",

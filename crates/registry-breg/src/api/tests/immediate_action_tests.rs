@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use zeroize::Zeroizing;
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: action-admission, version: "1", defaultLanguage: en, canonicalBaseIri: https://action-admission.example.test}
 datasets: {test-dataset: {}}
@@ -1619,7 +1619,7 @@ async fn proposal_metadata_serves_party_entries_writable_inputs_and_reader_effec
     use tower::ServiceExt;
 
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"party-metadata","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://party-metadata.example.test"},
         "datasets":{"licences": {}},
         "recordTypes":{
@@ -2317,7 +2317,7 @@ async fn task_review_record_reads_bind_the_grant_to_the_request_principal_and_pu
 async fn task_statistics_reads_bind_the_grant_to_the_request_principal_and_purpose() {
     use super::super::statistics::{authorize_with_reason, Kind};
     use crate::audit::ReadRefusalReason;
-    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"task-statistics","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://statistics.example.test","timezone":"UTC"},
         "datasets":{"records": {}},

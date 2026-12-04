@@ -212,7 +212,7 @@ fn cross_file_label_warnings_locate_the_second_extension_member() {
         })
     };
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"extension","version":"0.1.0",
         "extendRecordTypes":{"entry":{
             "accessProfiles":{
@@ -301,7 +301,7 @@ fn hook_labels_are_scoped_to_their_record_type_across_authored_files() {
         source["recordTypes"][id] = record;
     }
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"extension","version":"0.1.0",
         "extendRecordTypes":{"ledger": {
             "hooks":[{
@@ -1054,7 +1054,7 @@ fn hook_projection_errors_point_to_the_second_hook_in_each_owning_file() {
         hook("root-second", "no-such-field")
     ]);
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"events","version":"1",
         "extendRecordTypes":{"contact": {"hooks":[
             hook("module-first", "name"),hook("module-second", "no-such-field")
@@ -1118,7 +1118,7 @@ fn hook_projection_errors_point_to_the_second_hook_in_each_owning_file() {
 #[test]
 fn check_places_record_extension_diagnostics_in_the_exact_module_blocks() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: extension-diagnostic-fixture
@@ -1136,7 +1136,7 @@ modules:
     fs::create_dir_all(&module_directory).expect("module directory is created");
     fs::write(
         module_directory.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -1210,7 +1210,7 @@ extendRecordTypes:
 #[test]
 fn hook_program_errors_point_to_the_declaring_module_and_explain_names_the_stopped_stage() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: hook-diagnostic-fixture
@@ -1228,7 +1228,7 @@ modules:
     fs::create_dir_all(module_directory.join("hooks")).expect("module asset directory is created");
     fs::write(
         module_directory.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: hooks
 version: "1"
@@ -1568,7 +1568,7 @@ fn capture_failure_shares_the_registry_warning_budget() {
 #[test]
 fn capture_fallback_retains_warnings_from_documents_read_before_or_after_a_refusal() {
     let project_warning = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: fallback-project-warning
@@ -1591,7 +1591,7 @@ recipients:
     fs::create_dir_all(&module_directory).expect("module directory creates");
     fs::write(
         module_directory.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -1627,7 +1627,7 @@ recordTypes: invalid
     }));
 
     let module_warning = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: fallback-module-warning
@@ -1643,7 +1643,7 @@ recordTypes: invalid
     fs::create_dir_all(&module_directory).expect("module directory creates");
     fs::write(
         module_directory.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -1797,7 +1797,7 @@ fn access_review_example_explains_simulates_and_refuses_footguns_without_live_da
 #[test]
 fn access_explanation_renders_timer_writers_and_product_owned_future_effect() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: timer-explanation
@@ -1880,7 +1880,7 @@ accessProfiles:
     let explanation = &report["explanation"];
     assert_eq!(
         explanation["apiVersion"],
-        "id.registrystack.org/formats/breg/access-explanation/v1alpha9"
+        "id.registrystack.org/formats/breg/access-explanation/v1"
     );
     let timer = &explanation["timers"][0];
     assert_eq!(timer["recordType"], "entry");
@@ -2066,7 +2066,7 @@ fn asset_fixture_module() -> &'static [u8] {
 }
 
 fn authoring_fixture() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: cli-authoring-fixture
@@ -2089,7 +2089,7 @@ recordTypes:
 }
 
 fn action_fixture() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: action-fixture
@@ -2183,7 +2183,7 @@ accessProfiles:
 /// grants both an entity-level operation and an action invocation, so `explain routes`
 /// serves a genuinely mixed list: entity routes and action routes side by side.
 fn mixed_entity_and_action_route_fixture() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: mixed-route-fixture
@@ -3120,7 +3120,7 @@ fn project_lock_check_refuses_stale_digest_without_rewriting() {
 #[test]
 fn project_lock_keeps_comments_written_inside_the_modules_block() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: modular-lock-fixture
@@ -3245,7 +3245,7 @@ fn project_lock_replaces_the_modules_block_when_a_module_is_added() {
 #[test]
 fn project_lock_sorts_module_locks_authored_out_of_order() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: modular-lock-fixture
@@ -3376,7 +3376,7 @@ fn project_lock_refuses_missing_locked_source_without_rendering_values() {
     const MODULE_CANARY: &str = "missing-module-canary";
     let project = TestProject::from_registry_source(
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: modular-lock-missing
@@ -3941,7 +3941,7 @@ fn issuer_set_runtime(scratch: &TestProject, entries: &str) -> PathBuf {
     fs::write(
         &runtime,
         format!(
-            "apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1\n\
+            "apiVersion: id.registrystack.org/formats/breg/runtime/v1\n\
              kind: BRegRuntimeConfig\n\
              listener:\n  bind: 127.0.0.1:8080\n\
              identity:\n  environment: example\n  instanceId: local-directory\n  databaseId: local-directory-db\n\
@@ -4913,7 +4913,7 @@ fn an_authored_claim_name_cannot_forge_a_line_of_the_access_report() {
     // the closed identifier grammar, so a claim name is the authored value
     // that reaches a rendered line with nothing removed from it.
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: forged-line-fixture
@@ -5237,7 +5237,7 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
     let selection: Value = serde_norway::from_str(&selection).expect("selection echo is YAML");
     assert_eq!(
         selection["apiVersion"],
-        "id.registrystack.org/formats/breg/model-selection/v1alpha1"
+        "id.registrystack.org/formats/breg/model-selection/v1"
     );
     assert_eq!(selection["kind"], "BRegModelSelection");
     assert!(selection["recordTypes"]
@@ -5483,7 +5483,7 @@ fn init_from_publicschema_derives_complete_value_lists_deterministically() {
     let selection = root.join("selection.yaml");
     fs::write(
         &selection,
-        r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -5608,7 +5608,7 @@ fn init_from_publicschema_reporting_uses_only_authored_grants() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().canonicalize().unwrap();
     let selection = root.join("selection.yaml");
-    let model = r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+    let model = r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -5792,7 +5792,7 @@ fn init_from_publicschema_reads_a_selection_file_and_refuses_a_bad_one() {
     let selection = project.path().join("selection.yaml");
     fs::write(
         &selection,
-        b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+        b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -5846,7 +5846,7 @@ recordTypes:
 
     fs::write(
         &selection,
-        b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+        b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -6016,8 +6016,8 @@ fn first_line(path: &Path) -> String {
         .to_owned()
 }
 
-const PROJECT_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json";
-const RUNTIME_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json";
+const PROJECT_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json";
+const RUNTIME_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json";
 
 #[test]
 fn init_emits_native_kind_for_editor_schema_inference() {
@@ -7288,7 +7288,7 @@ const MINIMAL_ABI_WAT: &str = r#"
 #[test]
 #[cfg(feature = "wasm")]
 fn check_collects_project_and_module_hook_handler_assets() {
-    let module_source = br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+    let module_source = br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: hook-module
 version: "1"
@@ -7312,7 +7312,7 @@ extendRecordTypes:
         bytes: wasm_module.clone(),
     }];
     let project_source = format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: hook-asset-fixture
@@ -7377,7 +7377,7 @@ recordTypes:
 
 #[cfg(feature = "wasm")]
 fn wasm_action_fixture() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: wasm-explain-fixture
@@ -7503,7 +7503,7 @@ fn explain_proposals_reports_fixed_mode_review_and_bounded_target_scope() {
 #[test]
 fn explain_query_filter_examples_match_field_types() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: typed-query-examples
@@ -7594,7 +7594,7 @@ accessProfiles:
 #[test]
 fn explain_spatial_queries_maps_the_exact_profile_and_api_geometry() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: map-explanation, version: "1", defaultLanguage: en, canonicalBaseIri: https://map-explanation.example.test}
 datasets:
@@ -7666,7 +7666,7 @@ accessProfiles:
 #[test]
 fn explain_model_reports_polygon_type_and_position_bound() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: polygon-explanation, version: "1", defaultLanguage: en, canonicalBaseIri: https://polygon-explanation.example.test}
 datasets:
@@ -7701,7 +7701,7 @@ recordTypes:
 #[test]
 fn check_reports_derived_sql_module_path_without_sql_values() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: derived-diagnostic-fixture
@@ -7719,7 +7719,7 @@ modules:
     fs::create_dir_all(module_dir.join("sql")).expect("module SQL directory creates");
     fs::write(
         module_dir.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -7787,7 +7787,7 @@ recordTypes:
 #[test]
 fn check_positions_both_cross_file_id_collision_definitions() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: collision-fixture
@@ -7814,7 +7814,7 @@ recordTypes:
     fs::write(
         module_directory.join("module.yaml"),
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -7897,7 +7897,7 @@ recordTypes:
 #[test]
 fn check_combines_cross_file_errors_and_reader_warnings_under_the_module_budget() {
     let mut registry = String::from(
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: collision-budget-fixture
@@ -7913,7 +7913,7 @@ recordTypes:
 "#,
     );
     let mut module = String::from(
-        r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -7978,7 +7978,7 @@ recordTypes:
 #[test]
 fn check_locates_an_unsafe_display_text_reader_refusal_in_a_module_extension() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: extension-display
@@ -8004,7 +8004,7 @@ recordTypes:
     );
     let module_directory = project.path().join("modules/core");
     fs::create_dir_all(&module_directory).unwrap();
-    let module = r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+    let module = r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -8050,7 +8050,7 @@ extendRecordTypes:
 #[test]
 fn generate_preserves_related_compiler_paths_in_json_and_human_reports() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: collision-fixture
@@ -8074,7 +8074,7 @@ recordTypes:
     fs::create_dir_all(&module_directory).unwrap();
     fs::write(
         module_directory.join("module.yaml"),
-        br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -8158,7 +8158,7 @@ recordTypes:
 #[test]
 fn check_positions_implicit_constraint_collisions_across_files() {
     let seed = parse_project_yaml(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: constraint-collisions
@@ -8192,7 +8192,7 @@ recordTypes:
         .replace('-', "_");
 
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: constraint-collisions
@@ -8224,7 +8224,7 @@ recordTypes:
     fs::write(
         module_directory.join("module.yaml"),
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -8272,7 +8272,7 @@ extendRecordTypes:
 #[test]
 fn check_positions_both_cross_file_duplicate_label_definitions() {
     let project = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: duplicate-label-fixture
@@ -8299,7 +8299,7 @@ recordTypes:
     fs::write(
         module_directory.join("module.yaml"),
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -8365,7 +8365,7 @@ fn explain_events_is_empty_for_outbox_only_and_deterministic_for_webhooks() {
     assert_eq!(json_stdout(&empty)["explanation"]["deliveries"], json!([]));
 
     let outbox_only = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: event-explain-outbox
@@ -8402,7 +8402,7 @@ recordTypes:
     assert_eq!(json_stdout(&outbox)["explanation"]["deliveries"], json!([]));
 
     let hook = TestProject::from_registry_source(
-        br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: event-explain-webhook
@@ -11919,13 +11919,13 @@ fn generation_refuses_a_broken_symlink_destination_without_publishing_output() {
 
 fn package_project_bytes(module_digest: &str) -> Vec<u8> {
     format!(
-        r#"{{"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject","project":{{"id":"verify-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://package.example.test"}},"package":{{"sourceRevision":"{PACKAGE_SOURCE_REVISION}"}},"datasets":{{"verify-registry": {{}}}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"restricted","catalog":{{"baseUrl":"https://package.example.test","title":"Verify Registry Catalog","publisher":{{"id":"verify-registry-authority","name":"Verify Publisher"}}}},"authorities":[{{"id":"verify-registry-authority","name":"Verify Publisher"}}],"publicServices":[{{"id":"verify-registry-service","title":"Verify Registry Catalog","competentAuthority":"verify-registry-authority"}}],"datasets":[{{"id":"verify-registry","title":"Verify Registry Dataset","owner":"Verify Publisher","status":"active"}}],"dataServices":[{{"id":"verify-registry-data-service","title":"Verify Registry Catalog","endpointUrl":"https://package.example.test","servesDatasets":["verify-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{module_digest}"}}}}}}"#
+        r#"{{"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject","project":{{"id":"verify-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://package.example.test"}},"package":{{"sourceRevision":"{PACKAGE_SOURCE_REVISION}"}},"datasets":{{"verify-registry": {{}}}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"restricted","catalog":{{"baseUrl":"https://package.example.test","title":"Verify Registry Catalog","publisher":{{"id":"verify-registry-authority","name":"Verify Publisher"}}}},"authorities":[{{"id":"verify-registry-authority","name":"Verify Publisher"}}],"publicServices":[{{"id":"verify-registry-service","title":"Verify Registry Catalog","competentAuthority":"verify-registry-authority"}}],"datasets":[{{"id":"verify-registry","title":"Verify Registry Dataset","owner":"Verify Publisher","status":"active"}}],"dataServices":[{{"id":"verify-registry-data-service","title":"Verify Registry Catalog","endpointUrl":"https://package.example.test","servesDatasets":["verify-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{module_digest}"}}}}}}"#
     )
     .into_bytes()
 }
 
 fn modular_project_without_locks() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: modular-lock-fixture
@@ -11938,7 +11938,7 @@ datasets:
 }
 
 fn modular_project_extra_module() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extra
 version: "1"
@@ -11963,7 +11963,7 @@ recordTypes:
 }
 
 fn modular_project_module() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"
@@ -11988,22 +11988,22 @@ recordTypes:
 }
 
 fn package_module_bytes() -> Vec<u8> {
-    br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"verify-registry","route":"records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":16,"classification":"internal"}],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get","list"],"readableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
+    br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"verify-registry","route":"records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":16,"classification":"internal"}],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get","list"],"readableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
         .to_vec()
 }
 
 fn encrypted_package_module_bytes() -> Vec<u8> {
-    br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"verify-registry","route":"records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":16,"classification":"restricted","encrypted":true}],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get","list"],"readableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
+    br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"verify-registry","route":"records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":16,"classification":"restricted","encrypted":true}],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get","list"],"readableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#
         .to_vec()
 }
 
 fn data_package_fixture() -> (TestProject, PathBuf) {
-    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":["records:write"],"rowBoundaries":"unrestricted"}}}}}"#.to_vec();
+    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":["records:write"],"rowBoundaries":"unrestricted"}}}}}"#.to_vec();
     let module = parse_module_json(&module_bytes).expect("data module parses");
     let module_digest = module_digest(&module);
     let project = TestProject::from_registry_source(
         format!(
-            r#"{{"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject","project":{{"id":"data-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://data.example.test"}},"package":{{"sourceRevision":"data-source"}},"datasets":{{"data-registry": {{}}}},"manifestProjection":{{"accessProfile":"operator","classificationCeiling":"restricted","catalog":{{"baseUrl":"https://data.example.test","title":"Data Registry Catalog","publisher":{{"id":"data-registry-authority","name":"Data Publisher"}}}},"authorities":[{{"id":"data-registry-authority","name":"Data Publisher"}}],"publicServices":[{{"id":"data-registry-service","title":"Data Registry Catalog","competentAuthority":"data-registry-authority"}}],"datasets":[{{"id":"data-registry","title":"Data Registry Dataset","owner":"Data Publisher","status":"active"}}],"dataServices":[{{"id":"data-registry-data-service","title":"Data Registry Catalog","endpointUrl":"https://data.example.test","servesDatasets":["data-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{module_digest}"}}}}}}"#
+            r#"{{"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject","project":{{"id":"data-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://data.example.test"}},"package":{{"sourceRevision":"data-source"}},"datasets":{{"data-registry": {{}}}},"manifestProjection":{{"accessProfile":"operator","classificationCeiling":"restricted","catalog":{{"baseUrl":"https://data.example.test","title":"Data Registry Catalog","publisher":{{"id":"data-registry-authority","name":"Data Publisher"}}}},"authorities":[{{"id":"data-registry-authority","name":"Data Publisher"}}],"publicServices":[{{"id":"data-registry-service","title":"Data Registry Catalog","competentAuthority":"data-registry-authority"}}],"datasets":[{{"id":"data-registry","title":"Data Registry Dataset","owner":"Data Publisher","status":"active"}}],"dataServices":[{{"id":"data-registry-data-service","title":"Data Registry Catalog","endpointUrl":"https://data.example.test","servesDatasets":["data-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{module_digest}"}}}}}}"#
         )
         .as_bytes(),
     );
@@ -12050,7 +12050,7 @@ fn write_runtime_config(parent: &Path, package: &Path, bind: SocketAddr) -> Path
     fs::write(
         &path,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: {bind}

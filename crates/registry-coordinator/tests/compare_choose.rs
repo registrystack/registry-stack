@@ -12,7 +12,7 @@ const CANARY: &str = "private-canary-value";
 
 fn project(compare: Value) -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {"id": "compared", "version": "1"},
         "workflow": {
@@ -834,7 +834,7 @@ fn a_step_output_is_read_through_the_same_reference() {
     );
 }
 
-const WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+const WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: farm-size, version: '1'}
 operations:

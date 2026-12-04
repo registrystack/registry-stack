@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 fn source(required_filters: Value, operations: Value) -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"required-filters","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://required-filters.example.test"},
         "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","classification":"internal",
           "fields":[{"id":"national-id","type":"string","maximumLength":32,"classification":"internal"},

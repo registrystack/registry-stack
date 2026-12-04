@@ -31,7 +31,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 fn project_with_hooks(hooks: Value) -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "hook-contract", "version": "1", "defaultLanguage": "en",
                      "canonicalBaseIri": "https://hook-contract.example.test"},
@@ -158,7 +158,7 @@ fn an_events_member_is_refused_as_an_unknown_field_in_a_project() {
 #[test]
 fn an_events_member_is_refused_as_an_unknown_field_in_a_module() {
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id": "case-events",
         "version": "1",
         "extendRecordTypes": {"case": {"events": [url_hook()]}}

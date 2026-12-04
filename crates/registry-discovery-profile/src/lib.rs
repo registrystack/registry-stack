@@ -16,12 +16,12 @@ use thiserror::Error;
 use url::{Host, Url};
 
 /// The sole Registry Discovery publication profile understood by this crate.
-pub const PROFILE_ID: &str = "registry-discovery-v1alpha1";
+pub const PROFILE_ID: &str = "registry-discovery-v1";
 /// The sole JSON-LD context a published description may name.
-pub const CONTEXT_URL: &str = "https://registrystack.org/discovery/context/v1alpha1";
+pub const CONTEXT_URL: &str = "https://registrystack.org/discovery/context/v1";
 /// The media type for the closed provider-publication representation.
 pub const MEDIA_TYPE: &str =
-    "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1alpha1\"";
+    "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1\"";
 /// Maximum accepted provider-description size before JSON parsing.
 pub const MAX_DESCRIPTION_BYTES: usize = 1024 * 1024;
 /// Maximum advertised services in one provider description.
@@ -347,11 +347,13 @@ pub enum ProfileError {
     StrictJson(#[from] StrictJsonError),
     #[error("Registry Discovery description cannot be rendered as canonical JSON")]
     CanonicalJson(#[from] JcsError),
-    #[error("Registry Discovery description has an unsupported JSON-LD context")]
+    #[error(
+        "Registry Discovery description must use https://registrystack.org/discovery/context/v1"
+    )]
     Context,
     #[error("Registry Discovery description must be a dcat:Catalog")]
     CatalogType,
-    #[error("Registry Discovery description has an unsupported profile")]
+    #[error("Registry Discovery description must use profile registry-discovery-v1")]
     Profile,
     #[error("Registry Discovery description must contain a bounded non-empty service list")]
     ServiceCount,
@@ -371,10 +373,6 @@ pub enum ProfileError {
     IdentifierCollection(&'static str),
     #[error("Registry Discovery service-kind capabilities do not match the service kind")]
     KindCapabilities,
-    #[error(
-        "Registry Discovery service kind is retired; remove Relay origins and rebuild the package"
-    )]
-    RetiredServiceKind,
 }
 
 /// Strictly parse and validate a provider description. This function performs
@@ -384,6 +382,20 @@ pub fn parse_description(bytes: &[u8]) -> Result<DiscoveryDescription, ProfileEr
         return Err(ProfileError::DocumentTooLarge);
     }
     let strict = parse_json_strict(bytes)?;
+    if strict
+        .get("@context")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|context| context != CONTEXT_URL)
+    {
+        return Err(ProfileError::Context);
+    }
+    if strict
+        .get("profile")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|profile| profile != PROFILE_ID)
+    {
+        return Err(ProfileError::Profile);
+    }
     validate_kind_field_presence(&strict)?;
     let description: DiscoveryDescription = serde_json::from_value(strict)?;
     description.validate()?;
@@ -398,18 +410,14 @@ fn validate_kind_field_presence(value: &serde_json::Value) -> Result<(), Profile
         let Some(fields) = service.as_object() else {
             continue;
         };
-        match fields
+        if fields
             .get("serviceKind")
             .and_then(serde_json::Value::as_str)
+            == Some("evidence")
+            && (fields.contains_key("semanticClassIds")
+                || fields.contains_key("operationFamilyIds"))
         {
-            Some("evidence")
-                if fields.contains_key("semanticClassIds")
-                    || fields.contains_key("operationFamilyIds") =>
-            {
-                return Err(ProfileError::KindCapabilities);
-            }
-            Some("relay") => return Err(ProfileError::RetiredServiceKind),
-            _ => {}
+            return Err(ProfileError::KindCapabilities);
         }
     }
     Ok(())
@@ -770,7 +778,7 @@ mod tests {
 
     #[test]
     fn duplicate_members_are_refused_before_deserialization() {
-        let document = br#"{"@context":"https://registrystack.org/discovery/context/v1alpha1","@type":"dcat:Catalog","profile":"registry-discovery-v1alpha1","services":[],"services":[]}"#;
+        let document = br#"{"@context":"https://registrystack.org/discovery/context/v1","@type":"dcat:Catalog","profile":"registry-discovery-v1","services":[],"services":[]}"#;
         assert!(matches!(
             parse_description(document),
             Err(ProfileError::StrictJson(_))
@@ -898,11 +906,11 @@ mod tests {
     }
 
     #[test]
-    fn pre_retirement_evidence_fixture_keeps_its_bytes_and_binding_identity() {
+    fn stable_evidence_fixture_is_canonical_and_keeps_its_binding_identity() {
         let fixture =
-            include_bytes!("../../../products/discovery/fixtures/compatibility/pre-retirement-evidence-description.jsonld");
-        let description = parse_description(fixture)
-            .expect("the pre-retirement Evidence description remains supported");
+            include_bytes!("../../../products/discovery/fixtures/descriptions/v1/evidence.jsonld");
+        let description =
+            parse_description(fixture).expect("the stable Evidence description is supported");
         assert_eq!(
             render_description(&description).expect("the Evidence description renders"),
             fixture
@@ -914,13 +922,38 @@ mod tests {
     }
 
     #[test]
-    fn historical_relay_profile_fixture_is_refused_by_current_rust() {
+    fn retired_context_and_profile_are_refused_individually() {
+        let value: serde_json::Value =
+            serde_json::from_slice(&render_description(&evidence()).expect("render"))
+                .expect("json");
+        let mut retired_context = value.clone();
+        retired_context["@context"] =
+            serde_json::json!("https://registrystack.org/discovery/context/v1alpha1");
+        assert!(matches!(
+            parse_description(&serde_json::to_vec(&retired_context).unwrap()),
+            Err(ProfileError::Context)
+        ));
+        let mut retired_profile = value;
+        retired_profile["profile"] = serde_json::json!("registry-discovery-v1alpha1");
+        assert!(matches!(
+            parse_description(&serde_json::to_vec(&retired_profile).unwrap()),
+            Err(ProfileError::Profile)
+        ));
+    }
+
+    #[test]
+    fn historical_descriptions_are_refused_by_context_before_service_parsing() {
+        let evidence = include_bytes!(
+            "../../../products/discovery/fixtures/compatibility/pre-retirement-evidence-description.jsonld"
+        );
         let fixture =
             include_bytes!("../../../products/discovery/fixtures/descriptions/relay.jsonld");
-        assert!(matches!(
-            parse_description(fixture),
-            Err(ProfileError::RetiredServiceKind)
-        ));
+        for bytes in [evidence.as_slice(), fixture.as_slice()] {
+            assert!(matches!(
+                parse_description(bytes),
+                Err(ProfileError::Context)
+            ));
+        }
     }
 
     #[test]

@@ -59,7 +59,7 @@ const PACKAGE_REVISION: &str = "package-import-1";
 const SUCCESSOR_REVISION: &str = "package-import-2";
 
 const FIXTURE: &str = r#"{
-  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
   "kind":"BRegProject",
   "project":{"id":"import-authority-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
   "datasets":{"test-dataset": {}},

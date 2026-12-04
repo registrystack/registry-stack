@@ -1,5 +1,5 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
 kind: CoordinatorRuntimeConfig
 # Synthetic deployment references. Product policy must expose the read fields,
 # request-information action and Messaging template; names grant no authority.

@@ -46,10 +46,11 @@ async fn a_breg_project_root_is_claimed_by_its_own_family() {
 }
 
 #[tokio::test]
-async fn a_retired_relay_root_is_not_adopted() {
+async fn an_unknown_project_root_is_not_adopted() {
     let temp = tempfile::tempdir().unwrap();
     let registry = temp.path().join("registry.yaml");
-    let document = "apiVersion: relay.registrystack.org/v2alpha1\nkind: RegistryContract\n";
+    let document =
+        "apiVersion: example.org/formats/unsupported/project/v1\nkind: UnsupportedProject\n";
     fs::write(&registry, document).unwrap();
     let mut session = LspSession::start();
     session.initialize(temp.path()).await;

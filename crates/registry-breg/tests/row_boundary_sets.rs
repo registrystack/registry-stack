@@ -28,7 +28,7 @@ fn reference() -> Value {
 fn inline() -> Value {
     json!({
         "datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"access-example","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://access-example.example.test"},
         "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
           "accessRequirements":{"rowBoundaries":[boundary()]},
@@ -263,7 +263,7 @@ fn a_reference_shaped_schema_literal_beside_a_real_reference_stays_unchanged() {
 #[test]
 fn a_module_profile_takes_the_reference_where_it_writes_its_reach() {
     let module = serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"extra","version":"1",
         "rowBoundarySets":{ SET: [boundary()] },
         "extendRecordTypes":{"entry": {"accessProfiles":{"auditor":{
@@ -342,7 +342,7 @@ fn unrestricted_inline_lists_and_omission_keep_their_meaning() {
 fn a_module_resolves_its_own_sets_and_never_the_projects() {
     let module = |set_declared: bool| {
         let mut module = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id":"extra","version":"1",
             "extendRecordTypes":{"entry": {"accessRequirements":{"rowBoundaries": reference()}}}
         });

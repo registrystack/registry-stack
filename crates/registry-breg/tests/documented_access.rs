@@ -36,7 +36,7 @@ fn documented_runtime_config_parses_after_filling_the_package_digest() {
     let page = include_str!("../../../docs/site/src/content/docs/operate/breg.mdx");
     let mut source = fragment(
         page,
-        "apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1",
+        "apiVersion: id.registrystack.org/formats/breg/runtime/v1",
     );
     // The page documents the digest pin as optional and leaves it out of the
     // example; the example must parse as shown and with the pin an operator

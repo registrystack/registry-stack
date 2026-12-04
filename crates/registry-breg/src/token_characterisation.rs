@@ -170,7 +170,7 @@ impl Shape {
         };
         format!(
             r#"
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
@@ -264,7 +264,7 @@ operationalTimeouts:
         }
         format!(
             r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {{id: token-characterisation, version: 0.1.0, defaultLanguage: en, canonicalBaseIri: https://authoring.example.test}}
 recordTypes:

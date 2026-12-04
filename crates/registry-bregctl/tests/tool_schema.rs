@@ -24,7 +24,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "products/breg/examples/formats/credentials.yaml",
     ),
     (
-        "model-selection.v1alpha1.schema.json",
+        "model-selection.v1.schema.json",
         "crates/registry-linkml/publicschema/starters/household.yaml",
     ),
     (
@@ -167,7 +167,7 @@ fn example_scenario_schema_uses_bounded_display_text() {
 #[test]
 fn model_selection_registry_title_uses_display_text() {
     let documents = documents().expect("the tool schemas generate");
-    let schema = compile(&documents["model-selection.v1alpha1.schema.json"]);
+    let schema = compile(&documents["model-selection.v1.schema.json"]);
     let valid = example("crates/registry-linkml/publicschema/starters/household.yaml");
     for accepted in ["Registry שלום\u{200f}", "ทะเบียนประชาชน"] {
         let mut changed = valid.clone();
@@ -184,7 +184,7 @@ fn model_selection_registry_title_uses_display_text() {
 #[test]
 fn model_selection_reporting_requires_a_purpose_and_explicit_fields() {
     let documents = documents().expect("the tool schemas generate");
-    let schema = compile(&documents["model-selection.v1alpha1.schema.json"]);
+    let schema = compile(&documents["model-selection.v1.schema.json"]);
     let mut selection = example("crates/registry-linkml/publicschema/starters/household.yaml");
     selection["reporting"] = json!({
         "purpose": "directory-statistics",
@@ -483,7 +483,7 @@ const IDENTIFIERS: [&str; 7] = [
     "https://id.registrystack.org/schemas/breg/example-scenarios/example-scenarios.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json",
     "https://id.registrystack.org/schemas/breg/migration-descriptor/migration-descriptor.v1alpha1.schema.json",
-    "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1alpha1.schema.json",
+    "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1.schema.json",
     "https://id.registrystack.org/schemas/breg/schema-test-credentials/schema-test-credentials.v1.schema.json",
 ];
 

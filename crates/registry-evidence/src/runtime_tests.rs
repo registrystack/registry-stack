@@ -13764,7 +13764,7 @@ fn runtime_config(
         )
     };
     format!(
-        r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: {}

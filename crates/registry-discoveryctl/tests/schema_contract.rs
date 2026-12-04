@@ -78,7 +78,7 @@ fn validators() -> BTreeMap<&'static str, JSONSchema> {
         ("index", validator("schemas/index.schema.json")),
         (
             "profile",
-            validator("profile/schema/registry-discovery-v1alpha1.schema.json"),
+            validator("profile/schema/registry-discovery-v1.schema.json"),
         ),
     ])
 }
@@ -89,7 +89,7 @@ fn positive_document(contract: &str) -> Value {
         "evidence-mapping" => load_yaml("fixtures/project/mappings/adult-status.yaml"),
         "runtime" => load_yaml("fixtures/project/runtime.yaml"),
         "index" => load_json("fixtures/project/discovery-index.json"),
-        "profile" => load_json("fixtures/descriptions/evidence.jsonld"),
+        "profile" => load_json("fixtures/descriptions/v1/evidence.jsonld"),
         _ => panic!("unknown contract {contract}"),
     }
 }
@@ -253,6 +253,12 @@ fn current_fixtures_match_rust_while_historical_profile_fixtures_remain_schema_v
         );
     }
 
+    let active = positive_document("profile");
+    let historical = validator("profile/schema/registry-discovery-v1alpha1.schema.json");
+    assert!(validators["profile"].is_valid(&active));
+    assert!(accepted_by_rust("profile", &active));
+    assert!(!historical.is_valid(&active));
+
     for fixture in fs::read_dir(product_path("fixtures/descriptions"))
         .expect("description fixture directory reads")
     {
@@ -263,29 +269,38 @@ fn current_fixtures_match_rust_while_historical_profile_fixtures_remain_schema_v
         let document: Value = serde_json::from_slice(&fs::read(&path).expect("fixture reads"))
             .expect("description fixture is JSON");
         assert!(
-            validators["profile"].is_valid(&document),
-            "{} must satisfy the profile Draft 2020-12 schema",
+            historical.is_valid(&document),
+            "{} must satisfy the historical profile Draft 2020-12 schema",
             path.display()
         );
-        if path.file_name().and_then(|value| value.to_str()) == Some("evidence.jsonld") {
-            assert!(
-                accepted_by_rust("profile", &document),
-                "{} must satisfy the current Evidence-only Rust parser",
-                path.display()
-            );
-        } else {
-            assert!(
-                !accepted_by_rust("profile", &document),
-                "{} is a historical broad-profile oracle and must be refused by current Rust",
-                path.display()
-            );
-        }
+        assert!(!validators["profile"].is_valid(&document));
+        assert!(
+            !accepted_by_rust("profile", &document),
+            "{} must be refused by the current parser",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn stable_publication_schema_and_parser_refuse_relay_and_its_fields() {
+    let validator = validator("profile/schema/registry-discovery-v1.schema.json");
+    for (pointer, value) in [
+        ("/services/0/serviceKind", serde_json::json!("relay")),
+        ("/services/0/semanticClassIds", serde_json::json!([])),
+        ("/services/0/operationFamilyIds", serde_json::json!([])),
+        ("/services/0/evidenceTypeIds", serde_json::json!([])),
+    ] {
+        let mut document = positive_document("profile");
+        set_pointer(&mut document, pointer, value);
+        assert!(!validator.is_valid(&document), "{pointer}");
+        assert!(!accepted_by_rust("profile", &document), "{pointer}");
     }
 }
 
 #[test]
 fn profile_multibyte_strings_use_json_schema_character_semantics() {
-    let validator = validator("profile/schema/registry-discovery-v1alpha1.schema.json");
+    let validator = validator("profile/schema/registry-discovery-v1.schema.json");
     let mut document = positive_document("profile");
     let boundary = "é".repeat(registry_discovery_profile::MAX_STRING_CHARACTERS);
     assert!(boundary.len() > registry_discovery_profile::MAX_STRING_CHARACTERS);
@@ -304,16 +319,17 @@ fn profile_multibyte_strings_use_json_schema_character_semantics() {
 
 #[test]
 fn current_profile_text_is_stricter_than_the_frozen_historical_schema() {
-    let validator = validator("profile/schema/registry-discovery-v1alpha1.schema.json");
+    let historical = validator("profile/schema/registry-discovery-v1alpha1.schema.json");
+    let current = validator("profile/schema/registry-discovery-v1.schema.json");
     for field in ["title", "description"] {
+        let mut old_document = load_json("fixtures/descriptions/evidence.jsonld");
         let mut document = positive_document("profile");
-        set_pointer(
-            &mut document,
-            &format!("/services/0/{field}"),
-            Value::String("review\u{202e}txt".to_owned()),
-        );
+        let pointer = format!("/services/0/{field}");
+        let refused = Value::String("review\u{202e}txt".to_owned());
+        set_pointer(&mut old_document, &pointer, refused.clone());
+        set_pointer(&mut document, &pointer, refused);
         assert!(
-            validator.is_valid(&document),
+            historical.is_valid(&old_document),
             "the immutable historical schema must remain unchanged"
         );
         assert!(
@@ -331,7 +347,7 @@ fn current_profile_text_is_stricter_than_the_frozen_historical_schema() {
                 &format!("/services/0/{field}"),
                 Value::String(text.to_owned()),
             );
-            assert!(validator.is_valid(&document), "schema refused {text:?}");
+            assert!(current.is_valid(&document), "schema refused {text:?}");
             assert!(
                 accepted_by_rust("profile", &document),
                 "current parser refused {text:?}"
@@ -342,7 +358,7 @@ fn current_profile_text_is_stricter_than_the_frozen_historical_schema() {
 
 #[test]
 fn profile_endpoint_schema_and_rust_reject_preparser_whitespace_and_controls() {
-    let validator = validator("profile/schema/registry-discovery-v1alpha1.schema.json");
+    let validator = validator("profile/schema/registry-discovery-v1.schema.json");
     for endpoint in [
         "https://evidence.example.org/catalog.jsonld",
         "http://localhost:8080/catalog.jsonld",
@@ -350,7 +366,7 @@ fn profile_endpoint_schema_and_rust_reject_preparser_whitespace_and_controls() {
         "http://[::1]:8080/catalog.jsonld",
     ] {
         let baseline = parse_description(
-            &fs::read(product_path("fixtures/descriptions/evidence.jsonld"))
+            &fs::read(product_path("fixtures/descriptions/v1/evidence.jsonld"))
                 .expect("profile fixture reads"),
         )
         .expect("profile fixture parses");

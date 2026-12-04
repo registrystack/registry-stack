@@ -1,7 +1,7 @@
 # Written by `bregctl module add consent --subject __SUBJECT__`. The module is
 # project-owned from here on: review it, extend it with a local module, or
 # edit it and run `bregctl project lock`.
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: consent-__SUBJECT__
 version: 0.1.0

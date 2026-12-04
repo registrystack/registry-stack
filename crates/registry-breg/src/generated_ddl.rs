@@ -3864,7 +3864,7 @@ mod tests {
     fn compile_polygon_registry() -> crate::CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"polygon-ddl","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://polygon-ddl.example.test"},
               "datasets":{"test-dataset": {}}, "recordTypes":{"area": {"primaryDataset":"test-dataset","route":"areas","mutationMode":"mutable","classification":"internal",
@@ -3883,7 +3883,7 @@ mod tests {
     fn compile_spatial_registry() -> crate::CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"spatial-ddl","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://spatial-ddl.example.test"},
               "datasets":{"test-dataset": {}}, "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",
@@ -3943,7 +3943,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let project = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "wide-action-ddl",

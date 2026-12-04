@@ -16,7 +16,7 @@
 
 use registry_platform_yaml::{
     ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, Node, Reader,
-    Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
+    Refusal, RemovedKey, Report, RetiredApiVersion, ScalarHook, ScalarSite, Severity,
 };
 use serde::de::DeserializeOwned;
 
@@ -47,6 +47,23 @@ pub const SELECTOR_FRAGMENT_API_VERSION: &str =
     "id.registrystack.org/formats/evidence/selector/v1alpha1";
 /// The `kind` of a selector fragment published for import.
 pub const SELECTOR_FRAGMENT_KIND: &str = "EvidenceSelector";
+/// The `apiVersion` of an authored or compiler-emitted codelist.
+pub const CODELIST_API_VERSION: &str = "id.registrystack.org/formats/evidence/codelist/v1";
+/// The `kind` of a codelist.
+pub const CODELIST_KIND: &str = "EvidenceCodelist";
+
+/// A codelist asset referenced from an authored Output or lookup field.
+pub const CODELIST: FormatSpec<'static> = FormatSpec {
+    kind: CODELIST_KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(CODELIST_API_VERSION)],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/evidence/codelist/v1alpha1",
+            replacement: "Write apiVersion: id.registrystack.org/formats/evidence/codelist/v1.",
+        }],
+    },
+    removed_keys: &[],
+};
 
 const NO_FORMAT_VERSION: &str = "Remove `version`; `apiVersion` names the format version.";
 

@@ -14,16 +14,15 @@ use uuid::Uuid;
 use crate::artifacts::{event_data_schema_binding, generate_artifacts};
 use crate::contract::{
     parsed_bbox, valid_decimal_bounds, valid_structured_schema, AccessProfileSource,
-    ActionExecutionSource, ActionSource, Classification, ConstraintSource, DerivedExecutionSource,
-    DerivedFieldSource, DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource,
-    EventConditionSource, EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource,
-    GeoJsonSource, HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase,
-    LookupValueOrigin, ManifestProjectionTextSource, ModelDisplaySource, ModuleAssetSource,
-    MutationMode, Operation, PresentationSource, ProjectAccessProfileSource,
-    ReadPathPermissionSource, RegistryModule, RegistryProject, SpatialBboxPermissionSource,
-    SpatialQueryPermissionSource, TimerInputSource, TimerPredicateSource, TimerSource,
-    TimerValueSource, UniqueWhenPredicate, ValidTimeRole, DECIMAL_BOUNDS_REQUIREMENTS,
-    MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
+    ActionExecutionSource, ActionSource, Classification, ConstraintSource, DerivedFieldSource,
+    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource, EventConditionSource,
+    EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource,
+    HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
+    ManifestProjectionTextSource, ModelDisplaySource, ModuleAssetSource, MutationMode, Operation,
+    PresentationSource, ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule,
+    RegistryProject, SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource,
+    TimerPredicateSource, TimerSource, TimerValueSource, UniqueWhenPredicate, ValidTimeRole,
+    DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
     MAX_ACCESS_LOG_RETENTION_DAYS, MAX_ACCESS_LOG_SUBJECT_CHARACTERS,
     MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES,
     MAX_ENCRYPTED_FIELD_STRING_CHARACTERS, MAX_FIELD_LOOKUP_NORMALIZATION_STEPS,
@@ -73,7 +72,7 @@ mod statistics;
 pub(crate) use statistics::{MAX_NON_ADDITIVE_DIMENSIONS, MAX_STATISTICAL_DIMENSIONS};
 mod timezone;
 
-pub const AUTHORING_API_VERSION: &str = "id.registrystack.org/formats/breg/project/v1alpha1";
+pub const AUTHORING_API_VERSION: &str = "id.registrystack.org/formats/breg/project/v1";
 pub const AUTHORING_KIND: &str = "BRegProject";
 pub const MAX_BATCH_ITEMS: u16 = 100;
 pub const MAX_BATCH_BYTES: u32 = 2_097_152;
@@ -3516,6 +3515,19 @@ pub(crate) fn module_source_digest(
     let members = value
         .as_object_mut()
         .expect("module serializes as a mapping");
+    // Keep the module digest projection stable for both authored versions.
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        let derived = members
+            .get_mut(collection)
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(serde_json::Map::values_mut)
+            .filter_map(|record| record.get_mut("derived").and_then(Value::as_array_mut))
+            .flatten();
+        for declaration in derived {
+            declaration["execution"] = serde_json::json!(crate::model::DerivedExecution::Live);
+        }
+    }
     let action_plans = members
         .remove("actionPlans")
         .expect("module has an Action Plan map");
@@ -5379,13 +5391,6 @@ fn validate_derived(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
                 "breg.derived.key-invalid",
                 "recordTypes[].derived[].key",
                 "derived SQL must declare the canonical id key",
-            ));
-        }
-        if derived.execution != DerivedExecutionSource::Live {
-            errors.push(Diagnostic::error(
-                "breg.derived.execution-unsupported",
-                "recordTypes[].derived[].execution",
-                "derived SQL currently supports only live execution",
             ));
         }
         if derived.fields.is_empty() {
@@ -8332,7 +8337,7 @@ fn compile_entities(
                     id: derived.id.clone(),
                     sql_path: derived.sql.clone(),
                     key_field: derived.key.clone(),
-                    execution: derived.execution,
+                    execution: crate::model::DerivedExecution::Live,
                     sql_sha256: sha256_hex(&asset.bytes),
                     sql_bytes: asset.bytes.clone(),
                     fields: field_ids,
@@ -9992,7 +9997,7 @@ mod polygon_compiler_tests {
         parse_project_json(
             format!(
                 r#"{{
-                    "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                    "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                     "kind":"BRegProject",
                     "project":{{"id":"polygon-compiler","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://polygon.example.test"}},
                     "datasets":{{"test-dataset": {{}}}},

@@ -26,7 +26,7 @@ use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
 const READ_WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: read-lease-recovery, version: v1}
 operations:
@@ -56,7 +56,7 @@ workflow:
 "#;
 
 const MUTATION_WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: mutation-lease-recovery, version: v1}
 operations:

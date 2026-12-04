@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 fn project() -> Value {
     json!({
         "datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "generated-only-proposal-policy",

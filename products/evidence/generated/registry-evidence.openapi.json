@@ -2529,7 +2529,7 @@
         "responses": {
           "200": {
             "content": {
-              "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1alpha1\"": {
+              "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1\"": {
                 "schema": {
                   "type": "object"
                 }

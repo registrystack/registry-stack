@@ -2189,6 +2189,13 @@ mod tests {
             document["paths"]["/catalog.jsonld"]["get"]["security"],
             json!([])
         );
+        assert_eq!(
+            document["paths"]["/catalog.jsonld"]["get"]["responses"]["200"]["content"],
+            json!({
+                "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1\"":
+                    {"schema": {"type": "object"}}
+            })
+        );
         assert!(
             document["paths"]["/v1/evidence"]["post"]["responses"]["200"]["content"]
                 ["application/jose+json"]

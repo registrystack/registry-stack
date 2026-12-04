@@ -21,7 +21,7 @@ use registry_platform_yaml::{
     duplicate_display_text_diagnostics, local_id_collision_diagnostics, optional_display_text,
     ApiVersion, AuthoredDisplayText, AuthoredId, BoundedU32, Diagnostic, Document, EnvelopeRule,
     Expect, ForeignValue, FormatSpec, Invalid, LocalId, ProjectIdentity, Reader, RemovedKey,
-    Severity,
+    RetiredApiVersion, Severity,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,15 +30,18 @@ use std::{
     path::{Component, Path},
 };
 
-pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/project/v1alpha1";
+pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/project/v1";
 pub const KIND: &str = "CoordinatorProject";
 pub const SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json";
-const FORMAT: FormatSpec<'static> = FormatSpec {
+    "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json";
+pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/coordinator/project/v1alpha1",
+            replacement: "Set apiVersion to id.registrystack.org/formats/coordinator/project/v1.",
+        }],
     },
     removed_keys: &[
         RemovedKey { pointer: "/input", replacement: "Move input to workflow.input." },

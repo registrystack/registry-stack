@@ -20,7 +20,7 @@ use crate::{decode_exact_json, BRegActionReceipt, BRegProposalApplication, Regis
 
 /// Contract identifier carried by every event record view.
 pub const EVENT_RECORD_VIEW_CONTRACT: &str =
-    "id.registrystack.org/formats/breg/event-record-view/v1alpha1";
+    "id.registrystack.org/formats/breg/event-record-view/v1";
 
 /// The only runtime descriptor version this client projects.
 pub const EVENT_RECORD_DESCRIPTOR_VERSION: u64 = 1;

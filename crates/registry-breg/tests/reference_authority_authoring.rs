@@ -40,7 +40,7 @@ fn project_with(operations: &[&str], writable: &[&str], target_grant: Option<Val
         records.push(grant);
     }
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"reference-authority","version":"1","defaultLanguage":"en",
                    "canonicalBaseIri":"https://reference.example.test"},
         "datasets":{"records":{}},
@@ -160,7 +160,7 @@ fn a_module_target_grant_keeps_its_own_reason_requirement() {
         grant["requireAccessReason"] = json!(true);
         let module = parse_module_yaml(
             &serde_json::to_vec(&json!({
-                "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/breg/module/v1",
                 "kind":"BRegModule","id":"target-authority","version":"1",
                 "extendRecordTypes":{"target":{"accessProfiles":{"linker":grant}}}
             }))

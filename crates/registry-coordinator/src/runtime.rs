@@ -11,14 +11,19 @@ use registry_platform_config::{
 use registry_platform_httputil::{
     valid_resource_uri, valid_scope_token, validate_requested_scopes, ServiceBaseUrl,
 };
+use registry_platform_yaml::RetiredApiVersion;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
 use url::Url;
 use zeroize::Zeroizing;
 
-pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/runtime/v1alpha1";
+pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/runtime/v1";
 pub const KIND: &str = "CoordinatorRuntimeConfig";
+pub(crate) const RETIRED_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
+    api_version: "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
+    replacement: "Set apiVersion to id.registrystack.org/formats/coordinator/runtime/v1.",
+}];
 
 pub const DEFAULT_POSTURE: DeclaredPosture = DeclaredPosture {
     posture: Posture::Production,
@@ -629,6 +634,7 @@ impl RuntimeConfig {
             declared,
         )
         .removed_keys(REMOVED_KEYS)
+        .retired_api_versions(RETIRED_API_VERSIONS)
         .require_trusted_ownership()
     }
 
@@ -1710,9 +1716,8 @@ pub fn runtime_schema() -> Result<String> {
         "then":{"not":{"required":["workflows"]}},
         "else":{"required":["workflows"]}
     }]);
-    schema["$id"] = json!(
-        "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json"
-    );
+    schema["$id"] =
+        json!("https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json");
     schema["properties"]["apiVersion"] = json!({"type":"string", "const":API_VERSION});
     schema["properties"]["kind"] = json!({"type":"string", "const":KIND});
     schema["required"]

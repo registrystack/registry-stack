@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 fn project() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"plan-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://plans.example.test"},
         "datasets":{"test": {}},
         "recordTypes":{"person": {"primaryDataset":"test","route":"people","mutationMode":"mutable",

@@ -3059,7 +3059,7 @@ fn action_claims_for(scope: &str, jurisdiction: &str) -> VerifiedRequestClaims {
 }
 
 const ACTION_PROJECT: &[u8] = br#"{
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/breg/project/v1",
   "kind": "BRegProject",
   "project": {
     "id": "immediate-action-registry",

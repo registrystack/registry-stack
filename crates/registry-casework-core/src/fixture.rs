@@ -158,17 +158,22 @@ impl schemars::JsonSchema for CalendarDate {
     }
 }
 
-pub const CASEWORK_FIXTURE_API_VERSION: &str =
-    "id.registrystack.org/formats/casework/fixture/v1alpha1";
+pub const CASEWORK_FIXTURE_API_VERSION: &str = "id.registrystack.org/formats/casework/fixture/v1";
 pub const CASEWORK_FIXTURE_KIND: &str = "CaseworkFixture";
 pub const CASEWORK_FIXTURE_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: CASEWORK_FIXTURE_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(CASEWORK_FIXTURE_API_VERSION)],
-        retired_api_versions: &[RetiredApiVersion {
-            api_version: "registry.registrystack.org/casework-fixture/v1alpha1",
-            replacement: "Set apiVersion to id.registrystack.org/formats/casework/fixture/v1alpha1 and use the current review.policy and expect members.",
-        }],
+        retired_api_versions: &[
+            RetiredApiVersion {
+                api_version: "id.registrystack.org/formats/casework/fixture/v1alpha1",
+                replacement: "Write apiVersion: id.registrystack.org/formats/casework/fixture/v1.",
+            },
+            RetiredApiVersion {
+                api_version: "registry.registrystack.org/casework-fixture/v1alpha1",
+                replacement: "Set apiVersion to id.registrystack.org/formats/casework/fixture/v1 and use the current review.policy and expect members.",
+            },
+        ],
     },
     removed_keys: &[],
 };

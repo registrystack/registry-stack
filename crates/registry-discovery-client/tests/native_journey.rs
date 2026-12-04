@@ -110,6 +110,12 @@ impl PublishedBinding {
     ) -> Self {
         let description = registry_discovery_profile::parse_description(bytes)
             .expect("the product-generated description satisfies the shared profile");
+        let publication: Value = serde_json::from_slice(bytes).expect("catalog is JSON");
+        assert_eq!(publication["profile"], "registry-discovery-v1");
+        assert_eq!(
+            publication["@context"],
+            "https://registrystack.org/discovery/context/v1"
+        );
         let mut candidates = description
             .services()
             .iter()
@@ -433,7 +439,7 @@ fn evidence_description(provider_base: &str, untrusted: bool) -> Vec<u8> {
 fn write_authoring_project(root: &Path, provider: &ProviderDeployment, invalid: bool) {
     let invalid_origin = if invalid {
         format!(
-            "  invalid-origin:\n    catalogUrl: {}/origins/invalid.jsonld\n    profile: registry-discovery-v1alpha1\n",
+            "  invalid-origin:\n    catalogUrl: {}/origins/invalid.jsonld\n    profile: registry-discovery-v1\n",
             provider.base_url
         )
     } else {
@@ -442,7 +448,7 @@ fn write_authoring_project(root: &Path, provider: &ProviderDeployment, invalid: 
     fs::write(
         root.join("origins.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n  evidence-origin:\n    catalogUrl: {base}/origins/evidence.jsonld\n    profile: registry-discovery-v1alpha1\n  untrusted-origin:\n    catalogUrl: {base}/origins/untrusted.jsonld\n    profile: registry-discovery-v1alpha1\n{invalid_origin}",
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n  evidence-origin:\n    catalogUrl: {base}/origins/evidence.jsonld\n    profile: registry-discovery-v1\n  untrusted-origin:\n    catalogUrl: {base}/origins/untrusted.jsonld\n    profile: registry-discovery-v1\n{invalid_origin}",
             base = provider.base_url,
         ),
     )
@@ -454,7 +460,7 @@ fn write_authoring_project(root: &Path, provider: &ProviderDeployment, invalid: 
     fs::write(
         mappings.join("adult-status.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\nkind: DiscoveryEvidenceMapping\nmappingId: urn:example:journey:mapping:adult-status\nmappingAuthorityId: urn:example:journey:mapping-authority\nrequirementId: {REQUIREMENT}\njurisdiction: {JURISDICTION}\nalternatives:\n  - evidenceTypeListId: urn:example:journey:list:adult-status\n    evidenceTypeIds:\n      - {EVIDENCE_TYPE}\n"
+            "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1\nkind: DiscoveryEvidenceMapping\nmappingId: urn:example:journey:mapping:adult-status\nmappingAuthorityId: urn:example:journey:mapping-authority\nrequirementId: {REQUIREMENT}\njurisdiction: {JURISDICTION}\nalternatives:\n  - evidenceTypeListId: urn:example:journey:list:adult-status\n    evidenceTypeIds:\n      - {EVIDENCE_TYPE}\n"
         ),
     )
     .expect("the Discovery mapping writes");

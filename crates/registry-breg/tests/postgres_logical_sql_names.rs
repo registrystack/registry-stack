@@ -24,7 +24,7 @@ fn compile(
 
 fn project_with_entities(entities: Value) -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "logical-sql-names",
@@ -95,7 +95,6 @@ async fn one_64_byte_entity_and_field_install_with_exact_canonical_catalog_names
             "id": "copy",
             "sql": "sql/copy.sql",
             "key": "id",
-            "execution": "live",
             "fields": [{"id": "copied", "type": "boolean", "classification": "internal"}]
         }]
     }}));

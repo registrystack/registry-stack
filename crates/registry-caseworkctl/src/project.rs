@@ -3,6 +3,7 @@ use anyhow::{bail, Context, Result};
 use registry_casework::{
     open_audit, package_limits, secret_resolver, PostgresStore, RuntimeConfig, PACKAGE_COMMAND,
 };
+use registry_casework_breg::{BregContextExport, CONTEXT_EXPORT_FORMAT};
 use registry_casework_core::{
     CaseworkActsAs, CaseworkProject, ClockPolicy, ConfigLoadError, ReviewContextPolicy,
 };
@@ -10,7 +11,7 @@ use registry_platform_config::{
     plan_package, write_package, DeclaredPosture, DevelopmentWitness, LoadedRuntimeConfig, Posture,
     SecretResolver,
 };
-use registry_platform_yaml::{Decoded, Diagnostic, Report, Severity, Source};
+use registry_platform_yaml::{Decoded, Diagnostic, Expect, Reader, Report, Severity, Source};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -86,7 +87,7 @@ impl std::fmt::Display for ProjectRefusal {
 
 impl std::error::Error for ProjectRefusal {}
 pub(super) const STANDALONE_YAML: &str = r#"# yaml-language-server: $schema=.casework/schemas/project.schema.json
-apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: standalone-decision
@@ -159,7 +160,7 @@ trustedProducers:
 "#;
 
 const STANDALONE_FIXTURE: &str = r#"# yaml-language-server: $schema=../.casework/schemas/fixture.schema.json
-apiVersion: id.registrystack.org/formats/casework/fixture/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
 kind: CaseworkFixture
 id: standalone-decision-offline
 review:
@@ -245,7 +246,7 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
         )?;
     }
     let absolute = std::path::absolute(project)?;
-    let runtime = json!({"apiVersion":"id.registrystack.org/formats/casework/runtime/v1alpha1","kind":"CaseworkRuntimeConfig",
+    let runtime = json!({"apiVersion":"id.registrystack.org/formats/casework/runtime/v1","kind":"CaseworkRuntimeConfig",
         "identity":{"databaseId":"casework-example"},"package":{"root":absolute.join(LOCAL_PACKAGE_DIRECTORY)},
         "listener":{"bind":"127.0.0.1:8100","tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
         "secretProviders":{"file":{"root":absolute.join("secrets")}},
@@ -481,13 +482,7 @@ fn check_impl(project: &Path, production: bool, deny_warnings: bool) -> Result<V
         for provider in &policy.context_providers {
             if let Some(description) = &provider.description {
                 files_checked.insert(description.clone());
-                let bytes = read_package_input(&project_input_path(project, description)?)?;
-                let export: registry_casework_breg::BregContextExport =
-                    serde_json::from_value(registry_breg_client_value(&bytes)?)
-                        .map_err(|_| ProjectRefusal::ProviderExportInvalid)?;
-                export
-                    .check()
-                    .map_err(|_| ProjectRefusal::ProviderExportInvalid)?;
+                let export = read_context_export(project, description)?;
                 if export.source_namespace != provider.source_namespace {
                     return Err(ProjectRefusal::ProviderNamespaceMismatch.into());
                 }
@@ -714,11 +709,15 @@ fn holiday_file_diagnostic(
     });
     diagnostic
 }
-fn registry_breg_client_value(bytes: &[u8]) -> Result<Value> {
-    let document = registry_platform_yaml::Reader::new("context-provider.json")
-        .scan(bytes)?
-        .ok_or(ProjectRefusal::ProviderExportInvalid)?;
-    Ok(document.to_json_value())
+pub(crate) fn read_context_export(project: &Path, description: &str) -> Result<BregContextExport> {
+    let bytes = read_package_input(&project_input_path(project, description)?)?;
+    let export = Reader::new(description)
+        .decode::<BregContextExport>(&bytes, &Expect::one(&CONTEXT_EXPORT_FORMAT))?
+        .value;
+    export
+        .check()
+        .map_err(|_| ProjectRefusal::ProviderExportInvalid)?;
+    Ok(export)
 }
 pub(super) fn explain(project: &Path) -> Result<Value> {
     check(project, false, false)?;
@@ -1468,6 +1467,74 @@ mod display_integrity_tests {
             warning.accepted_reason.as_deref(),
             Some("The two outcomes are deliberately phrased alike for this pilot.")
         );
+    }
+
+    #[test]
+    fn check_names_retired_breg_context_exports_and_prescribes_fresh_pairing() {
+        let root = crate::canonical_tempdir();
+        let project = root.path().join("project");
+        init(&project, "canonical-review").unwrap();
+        let path = project.join("casework.yaml");
+        let authored = fs::read_to_string(&path).unwrap().replacen(
+            "deploymentRef: facility-registry",
+            "deploymentRef: facility-registry\n    description: provider.json",
+            1,
+        );
+        fs::write(&path, authored).unwrap();
+        let schema_bytes =
+            fs::read_to_string(project.join("schemas/correct-address.schema.json")).unwrap();
+        let schema: Value = serde_json::from_str(&schema_bytes).unwrap();
+        let mut description = json!({
+            "apiVersion": "id.registrystack.org/formats/casework/breg-context-export/v1",
+            "kind": "CaseworkBregContextExport",
+            "sourceNamespace": "facility-registry",
+            "actionId": "correct-address",
+            "contextId": "facility-address-context",
+            "contract": {
+                "id": schema["$id"],
+                "revision": schema["x-registry-definition-revision"],
+                "schemaDigest": registry_platform_config::sha256_uri(schema_bytes.as_bytes()),
+            },
+            "schema": schema,
+            "schemaBytes": schema_bytes,
+        });
+        let description_path = project.join("provider.json");
+        fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
+        check(&project, false, false).unwrap();
+        for (retired, kind) in [
+            (
+                "id.registrystack.org/formats/casework/breg-context-export/v1alpha1",
+                "CaseworkBregContextExport",
+            ),
+            (
+                "id.registrystack.org/formats/casework/breg-source-description/v1alpha1",
+                "CaseworkBregSourceDescription",
+            ),
+            (
+                "registry.registrystack.org/casework-source-description/v1alpha1",
+                "BRegCaseworkSourceDescription",
+            ),
+            (
+                "registry.registrystack.org/casework-source-description/v1alpha2",
+                "BRegCaseworkSourceDescription",
+            ),
+        ] {
+            description["apiVersion"] = json!(retired);
+            description["kind"] = json!(kind);
+            fs::write(&description_path, serde_json::to_vec(&description).unwrap()).unwrap();
+            let error = check(&project, false, false).unwrap_err();
+            let report = crate::configuration_report(&error).unwrap();
+            let diagnostic = report
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| diagnostic.code == "config.retired-api-version")
+                .unwrap_or_else(|| panic!("{retired}: {report:?}"));
+            assert_eq!(diagnostic.path, "/apiVersion");
+            assert_eq!(diagnostic.source.as_ref().unwrap().file, "provider.json");
+            assert!(diagnostic
+                .suggested_action
+                .contains("caseworkctl provider pair"));
+        }
     }
 
     #[test]

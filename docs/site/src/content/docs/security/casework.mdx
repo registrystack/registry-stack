@@ -324,6 +324,10 @@ The residuals refer to these obligations by number.
     Set `trustedInitiatorPrincipalClaim` beside `trustedInitiatorIssuer` to that same claim. Casework
     refuses a producer's initiator when the submitted issuer or claim name differs.
     Producer profiles, which are services, share one claim among themselves.
+    Casework can read an issuer-only producer in a sealed v0.52 package after verifying the package pin and checksums.
+    Pin both the issuer and claim in a successor package before the producer names an initiator in a new Review.
+    {/* Evidence: crates/registry-casework/src/config.rs, sealed_v052_context_preserves_contract_and_v1_requires_a_current_export;
+        crates/registry-casework/src/review.rs, create_review. */}
 
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
 explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the

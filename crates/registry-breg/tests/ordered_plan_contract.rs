@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 fn project() -> Value {
     json!({
-     "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+     "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
      "project":{"id":"ordered-proof","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
      "datasets":{"records": {}},
      "recordTypes":{"entry": {"route":"entries","primaryDataset":"records","mutationMode":"mutable","fields":[
@@ -121,13 +121,13 @@ fn modules_share_native_record_types_value_types_and_function_asset_provenance()
         .unwrap()
         .push(permission);
     let records = parse_module_json(&serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"records","version":"1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"records","version":"1",
         "valueTypes":{"name":{"type":"string","maximumLength":32}},
         "recordTypes":{"entry": {"route":"entries","primaryDataset":"records","mutationMode":"mutable","fields":[{"id":"name","typeRef":"name","required":true,"classification":"internal"}]}},
         "actionPlans":{"module-plan": {"runtime":"rhai","source":"plans/plan.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]}}
     })).unwrap()).unwrap();
     let extensions = parse_module_json(&serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"extensions","version":"1","dependencies":["records"],
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"extensions","version":"1","dependencies":["records"],
         "valueTypes":{"note":{"type":"string","maximumLength":64}},
         "extendRecordTypes":{"entry": {"fields":[{"id":"note","typeRef":"note","classification":"internal"}]}}
     })).unwrap()).unwrap();

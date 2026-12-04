@@ -215,7 +215,7 @@ render_runtime_config() {
   local migration_ref=$5
   local listener=$6
   cat >"$output" <<EOF
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: $listener

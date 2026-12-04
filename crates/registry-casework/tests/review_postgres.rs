@@ -1085,7 +1085,7 @@ async fn configured_completion_worker_retries_a_development_response() {
     std::fs::write(
         &runtime,
         serde_json::to_vec_pretty(&json!({
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
             "kind": "CaseworkRuntimeConfig",
             "identity": {"databaseId": database_id},
             "package": {"root": package_root},
@@ -12484,6 +12484,30 @@ async fn an_initiator_is_refused_by_name_and_is_only_recorded_from_a_trusted_iss
         fixture
             .service_v1
             .create_review_request(&fixture.producer, mismatched, "create-wrong-claim")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
+
+    // A retained issuer-only project can load, but an explicitly bound
+    // request still needs the producer's principal-claim pin to name a person.
+    let mut retained = answer_project(false);
+    retained.api_version = registry_casework_core::SEALED_V052_PROJECT_API_VERSION.to_owned();
+    retained.trusted_producers[0].trusted_initiator_principal_claim = None;
+    let retained_service = CaseworkService::new(
+        fixture.store.clone(),
+        retained,
+        Vec::<Arc<dyn ReviewContextProvider>>::new(),
+    )
+    .expect("retained issuer-only project");
+    let mut named = request("record-old-initiator-pin", "producer-ref-old-initiator-pin");
+    named.policy = retained_service
+        .review_policy_description(&fixture.producer, "registry-answer")
+        .unwrap()
+        .binding()
+        .into();
+    assert!(matches!(
+        retained_service
+            .create_review_request(&fixture.producer, named, "create-old-initiator-pin")
             .await,
         Err(ReviewRuntimeError::Invalid)
     ));

@@ -50,7 +50,7 @@ impl TestProject {
     }
 }
 
-const SAMPLE_EVENT_SOURCE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const SAMPLE_EVENT_SOURCE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: hook-sample

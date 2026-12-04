@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 mod strict_query;
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: read-surface
@@ -96,7 +96,7 @@ accessProfiles:
 "#;
 
 const LOOKUP_PATH_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: lookup-path-surface
@@ -187,7 +187,7 @@ accessProfiles:
 "#;
 
 const DERIVED_DISCOVERY_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: derived-discovery
@@ -206,7 +206,6 @@ recordTypes:
       - id: eligibility
         sql: sql/eligibility.sql
         key: id
-        execution: live
         fields:
           - id: eligibility-score
             type: int64
@@ -232,7 +231,7 @@ accessProfiles:
 "#;
 
 const DISCOVERY_MATRIX_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: discovery-matrix
@@ -311,7 +310,7 @@ vocabularies:
 "#;
 
 const LOGICAL_SCHEMA_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: logical-schema-surface
@@ -348,7 +347,7 @@ vocabularies:
 "#;
 
 const METADATA_LABEL_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: metadata-labels
@@ -482,7 +481,7 @@ accessProfiles:
 "#;
 
 const SPATIAL_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: spatial-read-surface
@@ -579,7 +578,7 @@ impl SnapshotReadService for RecordingSnapshotReadService {
 }
 
 const SNAPSHOT_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: snapshot-surface, version: "1", defaultLanguage: en, canonicalBaseIri: https://authoring.example.test, timezone: UTC}
 recordTypes:
@@ -2939,7 +2938,7 @@ impl ReadinessProbe for ControlledReadiness {
 }
 
 const EVENT_RECORD_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: event-record-http-registry, version: "1", defaultLanguage: en, canonicalBaseIri: https://event-record-http.example.test}
 datasets: {test-dataset: {}}
@@ -4960,7 +4959,7 @@ async fn workspace_temporal_capabilities_and_no_store_cover_success_and_refusal(
 }
 
 const TEMPORAL_ROW_BOUNDARY_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: temporal-row-boundary
@@ -5195,7 +5194,7 @@ async fn assert_problem_type(response: axum::response::Response, code: &str) {
 }
 
 const FIELD_ENCRYPTION_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: field-encryption-surface

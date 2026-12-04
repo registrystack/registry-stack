@@ -10,7 +10,7 @@ use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: record-type-example
@@ -21,7 +21,7 @@ datasets:
   test-dataset: {}
 ";
 
-const MODULE_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+const MODULE_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extension
 version: 0.1.0

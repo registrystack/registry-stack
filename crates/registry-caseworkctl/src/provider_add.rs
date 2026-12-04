@@ -1776,8 +1776,7 @@ fn existing_agreement(
             path: format!("/contextProviders/{provider_id}/description"),
             remedy: PAIR_REMEDY,
         })?;
-    let retained: BregContextExport =
-        serde_json::from_slice(&fs::read(project.join(description))?)?;
+    let retained = crate::project::read_context_export(project, description)?;
     if retained.contract != export.contract
         || retained.schema_bytes != export.schema_bytes
         || retained.source_namespace != plan.source_namespace
@@ -2599,7 +2598,7 @@ exit 1
         )
         .unwrap();
         let mut project = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "facility-registry",

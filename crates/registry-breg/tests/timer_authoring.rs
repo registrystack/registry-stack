@@ -462,7 +462,7 @@ fn timer_authoring_is_closed_and_root_grants_are_root_only() {
     assert!(parse_project_json(&bytes).is_err());
 
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"timer-module",
         "version":"1",
@@ -558,7 +558,7 @@ fn module_timer_definition_requires_and_uses_root_enablement() {
     source["modules"] = json!({"timer-module": {"version":"1"}});
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule",
             "id":"timer-module",
             "version":"1",
@@ -626,7 +626,7 @@ fn module_timer_definition_requires_and_uses_root_enablement() {
         &duplicate_project,
         &[parse_module_json(
             &serde_json::to_vec(&json!({
-                "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/breg/module/v1",
                 "kind":"BRegModule",
                 "id":"timer-module",
                 "version":"1",
@@ -652,7 +652,7 @@ fn module_timer_definition_requires_and_uses_root_enablement() {
 
     let second_module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule","id":"timer-module-2","version":"1",
             "extendRecordTypes":{"contact": {"timers":timer_project_value()["recordTypes"]["contact"]["timers"].clone()}}
         }))

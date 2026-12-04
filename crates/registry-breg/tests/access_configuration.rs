@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 fn source() -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"access-example","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://access-example.example.test"},
         "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
           "fields":[{"id":"code","type":"string","maximumLength":32,"classification":"internal"},
@@ -185,12 +185,12 @@ fn an_anonymous_member_on_a_module_profile_is_refused_when_the_module_is_read() 
     let profile = json!({"reader":{"anonymous":true,"operations":["get"],"rowBoundaries":[]}});
     for (module, path) in [
         (
-            json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","recordTypes":{"place": {"primaryDataset":"test-dataset",
+            json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","recordTypes":{"place": {"primaryDataset":"test-dataset",
               "route":"places","mutationMode":"mutable","accessProfiles":profile.clone()}}}),
             "module.recordTypes.place.accessProfiles.reader.anonymous",
         ),
         (
-            json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {
+            json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {
               "accessProfiles":profile.clone()}}}),
             "module.extendRecordTypes.entry.accessProfiles.reader.anonymous",
         ),
@@ -233,12 +233,12 @@ fn a_module_profile_that_names_no_principal_claim_is_refused_when_the_module_is_
     let module = |profile: &Value| {
         [
             (
-                json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","recordTypes":{"place": {"primaryDataset":"test-dataset",
+                json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","recordTypes":{"place": {"primaryDataset":"test-dataset",
                   "route":"places","mutationMode":"mutable","accessProfiles":profile.clone()}}}),
                 "module.recordTypes.place.accessProfiles.reader",
             ),
             (
-                json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {
+                json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {
                   "accessProfiles":profile.clone()}}}),
                 "module.extendRecordTypes.entry.accessProfiles.reader",
             ),
@@ -291,7 +291,7 @@ fn module_extensions_may_add_but_never_replace_requirements() {
     let mut value = source();
     value["modules"] = json!({"extra": {"version":"1"}});
     let module = parse_module_json(
-        &serde_json::to_vec(&json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessRequirements":{"requiredScopes":["entry:read"]}
+        &serde_json::to_vec(&json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessRequirements":{"requiredScopes":["entry:read"]}
         }}}))
         .unwrap(),
     )

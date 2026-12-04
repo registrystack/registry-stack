@@ -37,7 +37,7 @@ fn acceptance_action() -> CompiledAction {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/breg/acceptance/person-registration-rhai");
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"acceptance-benchmark","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"records": {}},
         "recordTypes":{"person": {"route":"people","primaryDataset":"records","mutationMode":"mutable","fields":[
@@ -87,7 +87,7 @@ fn acceptance_example(name: &str) -> (Map<String, Value>, Value) {
 /// project and write slots as `tests/script_baseline.rs`.
 fn characterization_action(script: &str) -> CompiledAction {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"script-baseline","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"baseline": {}},
         "recordTypes":{"record": {"primaryDataset":"baseline","route":"records","mutationMode":"mutable","fields":[

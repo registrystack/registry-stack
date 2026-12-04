@@ -188,7 +188,7 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
     let projection = json!({"type":"object","required":["proposalId","revision","transition"],
         "properties":{"proposalId":schema["properties"]["proposalId"],
             "revision":schema["properties"]["revision"],"transition":schema["properties"]["transition"]}});
-    let mut workflow = json!({"apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1","kind":"CoordinatorProject",
+    let mut workflow = json!({"apiVersion":"id.registrystack.org/formats/coordinator/project/v1","kind":"CoordinatorProject",
         "project":{"id":"proposal-event-proof","version":"1"},
         "workflow":{"input":{"type":"object","additionalProperties":false,"required":["proposalId"],"properties":{"proposalId":{"type":"string","format":"uuid"}}},
             "eventTriggers":{"submitted":{"source":"registry","eventType":"proposal.submitted","dataSchema":"https://id.registrystack.org/contracts/breg/proposal-event/v1",

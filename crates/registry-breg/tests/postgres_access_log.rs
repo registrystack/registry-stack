@@ -87,7 +87,7 @@ fn access_source(with_reasoned: bool) -> Value {
         "readableFields":["label"], "lookups":[{"selector":"by-subject","valueOrigin":"request"}],
         "rowBoundaries":"unrestricted"});
     let mut source = json!({"datasets":{"records": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{"entry": {"primaryDataset":"records","route":"entries","mutationMode":"mutable","classification":"restricted",
             "fields":[{"id":"subject","type":"string","minimumLength":1,"maximumLength":128,"required":true,"classification":"restricted"},
@@ -111,7 +111,7 @@ fn access_source(with_reasoned: bool) -> Value {
 
 fn compiled_relationships() -> CompiledRegistry {
     let source = json!({"datasets":{"records": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{
             "case": {"primaryDataset":"records","route":"cases","mutationMode":"mutable","classification":"restricted",
@@ -964,7 +964,7 @@ async fn a_retention_tick_without_failure_records_its_last_success() {
 
 fn compiled_with_history() -> CompiledRegistry {
     let source = json!({"datasets":{"records": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{"entry": {"primaryDataset":"records","route":"entries","mutationMode":"mutable","classification":"restricted",
             "fields":[{"id":"subject","type":"string","minimumLength":1,"maximumLength":128,"required":true,"classification":"restricted"},
@@ -1778,7 +1778,7 @@ fn compiled_with_writes() -> CompiledRegistry {
             "permissions":{"records":records}})
     };
     let source = json!({"datasets":{"records": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{
             "entry": {"primaryDataset":"records","route":"entries","mutationMode":"mutable",

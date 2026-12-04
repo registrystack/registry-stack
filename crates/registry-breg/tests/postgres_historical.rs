@@ -994,7 +994,7 @@ fn compiled_timestamp_registry() -> registry_breg::CompiledRegistry {
 
 fn compiled_registry_for_temporal_type(temporal_type: &str) -> registry_breg::CompiledRegistry {
     let project = r#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"history-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"membership": {"primaryDataset":"test-dataset","route":"memberships","mutationMode":"mutable","classification":"internal",
@@ -1007,7 +1007,7 @@ fn compiled_registry_for_temporal_type(temporal_type: &str) -> registry_breg::Co
         ],
         "temporal":{"startField":"valid-from","endField":"valid-to"},
         "derived":[{
-          "id":"membership-rollup","sql":"sql/membership-rollup.sql","key":"id","execution":"live",
+          "id":"membership-rollup","sql":"sql/membership-rollup.sql","key":"id",
           "fields":[{"id":"member-count","type":"int64","classification":"restricted"}]
         }]
       }},

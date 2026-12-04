@@ -78,7 +78,7 @@ fn compile_source(source: Value) -> registry_breg::CompiledRegistry {
 }
 
 fn guard_project(readable: &[&str], offset: Option<(&str, i32)>) -> Value {
-    let mut source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    let mut source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"guard-failure-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://guard.example.test"},
         "datasets":{"directory": {}},
         "recordTypes":{"target": {"primaryDataset":"directory","route":"targets","mutationMode":"mutable",

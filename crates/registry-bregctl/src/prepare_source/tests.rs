@@ -401,7 +401,7 @@ fn preparation_adds_the_optional_top_level_profiles_without_changing_module_auth
         .unwrap()
         .extend(permission.as_object().unwrap().clone());
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"local-authority","version":"1","extendRecordTypes":{"record":{"accessProfiles":{"operator":operator}}}
     });
     let module_bytes = bytes(&module);

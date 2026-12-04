@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProblemCatalog<'a> {
+    package_version: &'static str,
     entries: Vec<ProblemEntry<'a>>,
     framework_problems: Vec<&'a str>,
     operations: Vec<OperationEntry<'a>>,
@@ -86,6 +87,7 @@ fn main() -> ExitCode {
         }
     };
     let catalog = ProblemCatalog {
+        package_version: env!("CARGO_PKG_VERSION"),
         entries: ProblemCode::ALL
             .iter()
             .copied()

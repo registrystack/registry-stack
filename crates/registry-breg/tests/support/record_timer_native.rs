@@ -4009,7 +4009,7 @@ impl NativeTimerHarness {
             format!("metricsListener:\n  bind: {bind}\n")
         });
         let config = format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: {listener}

@@ -131,6 +131,31 @@ coexisting revisions, differing requester entitlements, and relationship
 combinations. Rate controls and after-the-fact audit analysis do not make an
 unsafe bundle safe.
 
+### Upgrade runtime and codelist headers from v0.52.0
+
+Keep the previous binary, runtime file, sealed bundle and pin, and authority
+state for rollback. In the runtime file for the new binary, set `apiVersion` to
+`id.registrystack.org/formats/evidence/runtime/v1` and update any editor schema
+reference to `https://id.registrystack.org/schemas/evidence/runtime/runtime.v1.schema.json`.
+
+When retaining a sealed bundle without a publication-format migration, keep its
+original `SHA256SUMS`, `package.expectedDigest`, authority binding and audit
+path. Evidence reads the retained alpha codelist bytes after verifying the
+package closure. Its package digest and requirement revisions carry over. Check
+the retained deployment with `evidence check --runtime-config FILE` and
+`evidencectl doctor --runtime-config FILE`. Inspect authority history where
+configured and verify a signed assertion and its disclosure audit after startup.
+
+For fresh packaging, set each authored codelist's `apiVersion` to
+`id.registrystack.org/formats/evidence/codelist/v1`. Keep `uri`, artifact
+`version` and the matching `codelistVersion` or `schemeVersion` values. With
+the matching release, run `evidencectl check PROJECT --target TARGET` and
+`evidencectl package PROJECT --target TARGET --output CANDIDATE`. Install the
+candidate, set `package.expectedDigest` to its new digest if the deployment uses
+a pin, and follow the activation handoff below. Recheck any relying-party pins
+for requirements that reach the changed files. Their revisions cover exact
+artifact bytes.
+
 ### Production candidate handoff
 
 `evidencectl package` compiles an editable project and one explicit production

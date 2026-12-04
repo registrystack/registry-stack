@@ -30,7 +30,7 @@ const QFIELD_REGISTRY_FORMAT: registry_platform_yaml::FormatSpec<'static> =
         kind: "BRegProject",
         envelope: registry_platform_yaml::EnvelopeRule::ApiVersionKind {
             api_versions: &[registry_platform_yaml::ApiVersion::current(
-                "id.registrystack.org/formats/breg/project/v1alpha1",
+                "id.registrystack.org/formats/breg/project/v1",
             )],
             retired_api_versions: &[],
         },

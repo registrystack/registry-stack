@@ -1,5 +1,5 @@
 $schema: https://json-schema.org/draft/2020-12/schema
-$id: https://id.registrystack.org/schemas/evidence/runtime/runtime.v1alpha1.schema.json
+$id: https://id.registrystack.org/schemas/evidence/runtime/runtime.v1.schema.json
 title: Evidence closed operator runtime configuration Version 1
 type: object
 additionalProperties: false
@@ -17,7 +17,7 @@ properties:
     description: >-
       Names the grammar this runtime document is written in; the loader refuses any other
       value, so a future incompatible runtime shape is never read as if it were this one.
-    const: id.registrystack.org/formats/evidence/runtime/v1alpha1
+    const: id.registrystack.org/formats/evidence/runtime/v1
   kind:
     description: >-
       Names the document type; together with `apiVersion` it tells an Evidence runtime file

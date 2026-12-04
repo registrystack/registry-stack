@@ -168,13 +168,13 @@
       "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "What a model-driven `init` generates from. The shared reader checks and\nremoves the header before the members are decoded, so the header members\nare written from the format and never read.",
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/model-selection/v1alpha1",
+      "const": "id.registrystack.org/formats/breg/model-selection/v1",
       "description": "The format and version this file is written in.",
       "type": "string"
     },

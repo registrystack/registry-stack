@@ -2,7 +2,7 @@
 # and the one producer it trusts to ask for a review. The Coordinator is that
 # producer. Its issuer below is the logical name `rstack dev` rebinds to the
 # run issuer under the exact guards in dev.yaml.
-apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: permit-review

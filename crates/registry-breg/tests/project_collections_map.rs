@@ -9,7 +9,7 @@
 
 use registry_breg::contract::{parse_project_yaml, RegistryProject};
 
-const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: collection-example

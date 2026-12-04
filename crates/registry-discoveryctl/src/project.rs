@@ -23,16 +23,15 @@ use registry_platform_config::{
 use registry_platform_httputil::client::is_loopback_host;
 use registry_platform_yaml::{
     ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, Identified, LocalId,
-    NodeValue, Position, Reader, Related, RemovedKey, Report, Severity, Source, UniqueList, Url,
-    MAXIMUM_DOCUMENT_BYTES,
+    NodeValue, Position, Reader, Related, RemovedKey, Report, RetiredApiVersion, Severity, Source,
+    UniqueList, Url, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
 /// The `apiVersion` an origins file writes.
-pub const ORIGINS_API_VERSION: &str = "id.registrystack.org/formats/discovery/origins/v1alpha1";
+pub const ORIGINS_API_VERSION: &str = "id.registrystack.org/formats/discovery/origins/v1";
 /// The `apiVersion` an evidence mapping file writes.
-pub const MAPPING_API_VERSION: &str =
-    "id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1";
+pub const MAPPING_API_VERSION: &str = "id.registrystack.org/formats/discovery/evidence-mapping/v1";
 /// The `kind` an origins file writes.
 pub const ORIGINS_KIND: &str = "DiscoveryOrigins";
 /// The `kind` an evidence mapping file writes.
@@ -53,19 +52,22 @@ const ORIGINS_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: ORIGINS_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(ORIGINS_API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/discovery/origins/v1alpha1",
+            replacement: "Write apiVersion: id.registrystack.org/formats/discovery/origins/v1.",
+        }],
     },
     removed_keys: &[
         RemovedKey {
             pointer: "/schemaVersion",
-            replacement: "Write apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1 \
+            replacement: "Write apiVersion: id.registrystack.org/formats/discovery/origins/v1 \
                           and kind: DiscoveryOrigins instead.",
         },
         RemovedKey {
             pointer: "/origins/*/id",
             replacement: "Write origins as a mapping from each id to the rest of its entry, \
                           origins: {evidence-one: {catalogUrl: https://evidence.example/catalog.jsonld, \
-                          profile: registry-discovery-v1alpha1}}, with no id member.",
+                          profile: registry-discovery-v1}}, with no id member.",
         },
     ],
 };
@@ -74,12 +76,16 @@ const MAPPING_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: MAPPING_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(MAPPING_API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1",
+            replacement:
+                "Write apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1.",
+        }],
     },
     removed_keys: &[RemovedKey {
         pointer: "/schemaVersion",
         replacement: "Write apiVersion: \
-                      id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1 and kind: \
+                      id.registrystack.org/formats/discovery/evidence-mapping/v1 and kind: \
                       DiscoveryEvidenceMapping instead.",
     }],
 };
@@ -88,8 +94,8 @@ const MAPPING_FORMAT: FormatSpec<'static> = FormatSpec {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum OriginProfile {
-    #[serde(rename = "registry-discovery-v1alpha1")]
-    RegistryDiscoveryV1Alpha1,
+    #[serde(rename = "registry-discovery-v1")]
+    RegistryDiscoveryV1,
 }
 
 /// The origins the operator approves for one index.
@@ -1080,15 +1086,15 @@ mod tests {
         (source.line, source.column)
     }
 
-    const ORIGINS: &str = r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1
+    const ORIGINS: &str = r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
 kind: DiscoveryOrigins
 origins:
   evidence-one:
     catalogUrl: https://unreachable.example.invalid/catalog.jsonld
-    profile: registry-discovery-v1alpha1
+    profile: registry-discovery-v1
 "#;
 
-    const MAPPING: &str = r#"apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+    const MAPPING: &str = r#"apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1
 kind: DiscoveryEvidenceMapping
 mappingId: urn:example:mapping:one
 mappingAuthorityId: urn:example:authority
@@ -1106,6 +1112,43 @@ alternatives:
     }
 
     #[test]
+    fn retired_project_api_versions_name_the_stable_replacements() {
+        let old_origins = ORIGINS.replace("/origins/v1\n", "/origins/v1alpha1\n");
+        let old_mapping = MAPPING.replace("/evidence-mapping/v1\n", "/evidence-mapping/v1alpha1\n");
+        for (root, replacement) in [
+            (
+                project(&old_origins, &[]),
+                "id.registrystack.org/formats/discovery/origins/v1",
+            ),
+            (
+                project(ORIGINS, &[("one.yaml", &old_mapping)]),
+                "id.registrystack.org/formats/discovery/evidence-mapping/v1",
+            ),
+        ] {
+            let diagnostics = refusal(root.path());
+            assert_eq!(codes(&diagnostics), ["config.retired-api-version"]);
+            assert_eq!(diagnostics[0].path, "/apiVersion");
+            assert_eq!(line_and_column(&diagnostics[0]), (Some(1), Some(13)));
+            assert!(diagnostics[0].suggested_action.contains(replacement));
+        }
+    }
+
+    #[test]
+    fn retired_origin_profile_names_the_stable_profile() {
+        let origins = ORIGINS.replace(
+            "profile: registry-discovery-v1\n",
+            "profile: registry-discovery-v1alpha1\n",
+        );
+        let root = project(&origins, &[]);
+        let diagnostics = refusal(root.path());
+        assert_eq!(codes(&diagnostics), ["config.unknown-variant"]);
+        assert_eq!(diagnostics[0].path, "/origins/evidence-one/profile");
+        assert!(diagnostics[0]
+            .suggested_action
+            .contains("registry-discovery-v1"));
+    }
+
+    #[test]
     fn an_origin_is_enabled_unless_it_says_enabled_false() {
         let root = project(ORIGINS, &[]);
         let checked = check_project(root.path(), PRODUCTION).expect("enabled by default");
@@ -1113,8 +1156,8 @@ alternatives:
         assert!(checked.origins[0].enabled);
 
         let disabled = ORIGINS.replace(
-            "    profile: registry-discovery-v1alpha1\n",
-            "    profile: registry-discovery-v1alpha1\n    enabled: false\n",
+            "    profile: registry-discovery-v1\n",
+            "    profile: registry-discovery-v1\n    enabled: false\n",
         );
         let root = project(&disabled, &[]);
         let checked = check_project(root.path(), PRODUCTION).expect("explicitly disabled");
@@ -1154,8 +1197,8 @@ alternatives:
         );
 
         let inner = ORIGINS.replace(
-            "    profile: registry-discovery-v1alpha1\n",
-            "    profile: registry-discovery-v1alpha1\n    id: evidence-one\n",
+            "    profile: registry-discovery-v1\n",
+            "    profile: registry-discovery-v1\n    id: evidence-one\n",
         );
         let root = project(&inner, &[]);
         let diagnostics = refusal(root.path());
@@ -1171,7 +1214,7 @@ alternatives:
     #[test]
     fn origins_are_held_in_id_order() {
         let origins = format!(
-            "{ORIGINS}  alpha:\n    catalogUrl: https://other.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1alpha1\n"
+            "{ORIGINS}  alpha:\n    catalogUrl: https://other.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1\n"
         );
         let root = project(&origins, &[]);
         let checked = check_project(root.path(), PRODUCTION).expect("two origins");
@@ -1266,7 +1309,7 @@ alternatives:
     #[test]
     fn a_repeated_origin_key_is_refused_at_the_repeat() {
         let origins = format!(
-            "{ORIGINS}  evidence-one:\n    catalogUrl: https://other.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1alpha1\n"
+            "{ORIGINS}  evidence-one:\n    catalogUrl: https://other.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1\n"
         );
         let root = project(&origins, &[]);
         let diagnostics = refusal(root.path());
@@ -1278,7 +1321,7 @@ alternatives:
     #[test]
     fn a_catalog_url_approved_twice_points_at_the_first_origin() {
         let origins = format!(
-            "{ORIGINS}  evidence-two:\n    catalogUrl: https://unreachable.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1alpha1\n    enabled: false\n"
+            "{ORIGINS}  evidence-two:\n    catalogUrl: https://unreachable.example.invalid/catalog.jsonld\n    profile: registry-discovery-v1\n    enabled: false\n"
         );
         let root = project(&origins, &[]);
         let diagnostics = refusal(root.path());
@@ -1425,7 +1468,7 @@ alternatives:
 
     #[test]
     fn a_wrong_header_null_or_repeated_evidence_type_is_refused() {
-        let wrong_header = MAPPING.replace("evidence-mapping/v1alpha1", "evidence-mapping/v2");
+        let wrong_header = MAPPING.replace("evidence-mapping/v1", "evidence-mapping/v2");
         let null_jurisdiction = MAPPING.replace(
             "requirementId: urn:example:requirement\n",
             "requirementId: urn:example:requirement\njurisdiction: null\n",
@@ -1509,7 +1552,7 @@ alternatives:
         let root = project(ORIGINS, &[("one.yaml", MAPPING)]);
         fs::write(
             root.path().join("runtime.yaml"),
-            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  requestTimeoutMilliseconds: 10000\n",
+            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  requestTimeoutMilliseconds: 10000\n",
         )
         .unwrap();
         fs::write(
@@ -1549,7 +1592,7 @@ alternatives:
         let path = root.path().join("nested").join("..").join("runtime.yaml");
         fs::write(
             root.path().join("runtime.yaml"),
-            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  surprise: true\n",
+            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  surprise: true\n",
         )
         .unwrap();
         fs::create_dir(root.path().join("nested")).unwrap();
@@ -1571,11 +1614,11 @@ alternatives:
     fn cfg_env_1_the_origins_and_mapping_files_name_their_format_and_kind() {
         assert_eq!(
             ORIGINS_API_VERSION,
-            "id.registrystack.org/formats/discovery/origins/v1alpha1"
+            "id.registrystack.org/formats/discovery/origins/v1"
         );
         assert_eq!(
             MAPPING_API_VERSION,
-            "id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1"
+            "id.registrystack.org/formats/discovery/evidence-mapping/v1"
         );
         let root = project(ORIGINS, &[("one.yaml", MAPPING)]);
         let checked = check_project(root.path(), PRODUCTION).expect("both files are read");
@@ -1596,22 +1639,22 @@ alternatives:
     #[test]
     fn cfg_change_2_a_schema_version_header_names_the_envelope_to_write() {
         let old_origins = ORIGINS.replace(
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\n",
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\n",
             "schemaVersion: registry-discovery/origins/v1alpha1\n",
         );
         let old_mapping = MAPPING.replace(
-            "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\nkind: DiscoveryEvidenceMapping\n",
+            "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1\nkind: DiscoveryEvidenceMapping\n",
             "schemaVersion: registry-discovery/evidence-mapping/v1alpha1\n",
         );
         for (root, api_version, kind) in [
             (
                 project(&old_origins, &[]),
-                "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1",
+                "apiVersion: id.registrystack.org/formats/discovery/origins/v1",
                 "kind: DiscoveryOrigins",
             ),
             (
                 project(ORIGINS, &[("one.yaml", &old_mapping)]),
-                "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1",
+                "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1",
                 "kind: DiscoveryEvidenceMapping",
             ),
         ] {
@@ -1637,7 +1680,7 @@ alternatives:
     #[test]
     fn the_profile_spelling_matches_its_constant() {
         assert_eq!(
-            serde_json::to_value(OriginProfile::RegistryDiscoveryV1Alpha1).unwrap(),
+            serde_json::to_value(OriginProfile::RegistryDiscoveryV1).unwrap(),
             registry_discovery_profile::PROFILE_ID
         );
     }

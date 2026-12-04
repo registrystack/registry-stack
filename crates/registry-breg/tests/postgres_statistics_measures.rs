@@ -634,7 +634,7 @@ fn cell(document: &Value, period: &str, category: Option<&str>, measure: &str) -
 
 fn registry_source(dimensions: &[&str], measures: Value) -> Value {
     json!({"datasets":{"statistics-measures": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":PACKAGE_ID,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://statistics.example.test","timezone":"UTC"},
         "recordTypes":{"record": {"primaryDataset":"statistics-measures","route":"records","mutationMode":"mutable",

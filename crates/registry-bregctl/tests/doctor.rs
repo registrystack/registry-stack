@@ -100,7 +100,7 @@ fn startup_value_disclosure_and_listener_activation_threats_are_enforced_by_prep
     fs::write(
         &runtime_config,
         format!(
-            "apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1\nkind: BRegRuntimeConfig\nlistener:\n  bind: {address}\nunexpected: {CONFIG_VALUE_CANARY}\n"
+            "apiVersion: id.registrystack.org/formats/breg/runtime/v1\nkind: BRegRuntimeConfig\nlistener:\n  bind: {address}\nunexpected: {CONFIG_VALUE_CANARY}\n"
         ),
     )
     .expect("invalid runtime configuration is written");
@@ -164,7 +164,7 @@ fn doctor_names_a_missing_package_root_distinctly_from_other_configuration_cause
     fs::write(
         &runtime_config,
         format!(
-            "apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1\n\
+            "apiVersion: id.registrystack.org/formats/breg/runtime/v1\n\
 kind: BRegRuntimeConfig\n\
 listener:\n  bind: 127.0.0.1:0\n\
 identity:\n  environment: development\n  instanceId: generic-registry-1\n  databaseId: generic-registry-db-1\n\

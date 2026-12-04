@@ -232,7 +232,7 @@ jwk = {"alg": "ES256", "crv": "P-256", "kid": "restore-issuer", "kty": "EC", "us
 open(sys.argv[2], "w", encoding="utf-8").write(json.dumps({"keys": [jwk]}))
 PY
 cat >"$runtime_config" <<YAML
-apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/runtime/v1
 kind: CaseworkRuntimeConfig
 package:
   root: $temporary_root/package

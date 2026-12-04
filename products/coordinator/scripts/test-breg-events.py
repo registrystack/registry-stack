@@ -165,7 +165,7 @@ def write_workflow(journey, owner, sample, data_schemas):
     input_schema = {"type": "object", "additionalProperties": False, "required": ["recordId"],
                     "properties": {"recordId": {"type": "string", "format": "uuid"}}}
     workflow = {
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1", "kind": "CoordinatorProject",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1", "kind": "CoordinatorProject",
         "project": {"id": "event-follow-up", "version": "1"},
         "operations": {"read-current": {"uses": "breg.read-record/v1", "connection": "source"}},
         "workflow": {"input": input_schema, "deadlineSeconds": 3600, "start": "read-current",
@@ -192,7 +192,7 @@ def write_alternate_workflow(journey):
     schema = {"type": "object", "additionalProperties": False, "required": ["appointmentId"],
               "properties": {"appointmentId": {"type": "string", "format": "uuid"}}}
     native.private(project / "workflow.yaml", {
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1", "kind": "CoordinatorProject",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1", "kind": "CoordinatorProject",
         "project": {"id": "scheduling-event-observer", "version": "1"},
         "workflow": {"input": schema, "deadlineSeconds": 3600, "start": "observed",
             "eventTriggers": {"confirmed": {"source": "appointments", "eventType": "appointment-confirmed-v1",

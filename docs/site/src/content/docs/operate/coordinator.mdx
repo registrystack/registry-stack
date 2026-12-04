@@ -346,7 +346,7 @@ Allow 32 connections per process in the role's connection limit and the server's
 
 ## Write the runtime file
 
-Runtime files use the `id.registrystack.org/formats/coordinator/runtime/v1alpha1` `apiVersion` and the `CoordinatorRuntimeConfig` kind.
+Runtime files use the `id.registrystack.org/formats/coordinator/runtime/v1` `apiVersion` and the `CoordinatorRuntimeConfig` kind.
 Offline checking reads no credentials and contacts no endpoint.
 Start from the author's `runtime.yaml` and complete it.
 Keep the file outside the packages; it holds secret references, never values.

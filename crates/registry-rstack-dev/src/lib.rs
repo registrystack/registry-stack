@@ -4644,7 +4644,7 @@ fi
             r#"#!/usr/bin/env bash
 set -euo pipefail
 cat <<'EOF'
-{"apiVersion":"id.registrystack.org/formats/casework/report/v1alpha2","kind":"CaseworkReport","command":"explain","status":"complete","ok":true,"accessProfiles":[{"id":"staff","principalClaim":"casework_principal"}],"trustedProducers":[],"contextProviders":[]}
+{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"explain","status":"complete","ok":true,"accessProfiles":[{"id":"staff","principalClaim":"casework_principal"}],"trustedProducers":[],"contextProviders":[]}
 EOF
 "#,
         )

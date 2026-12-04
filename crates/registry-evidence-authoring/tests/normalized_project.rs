@@ -694,8 +694,16 @@ fn colliding_local_ids_retain_distinct_artifacts_and_deterministic_output() {
         .as_str()
         .unwrap();
     assert_ne!(first_codelist, second_codelist);
-    assert!(text(first_codelist).contains("\"first\""));
-    assert!(text(second_codelist).contains("\"second\""));
+    for (path, code) in [(first_codelist, "first"), (second_codelist, "second")] {
+        let codelist: serde_json::Value = serde_json::from_str(&text(path)).unwrap();
+        assert_eq!(
+            codelist["apiVersion"],
+            "id.registrystack.org/formats/evidence/codelist/v1"
+        );
+        assert_eq!(codelist["kind"], "EvidenceCodelist");
+        assert_eq!(codelist["version"], "1");
+        assert_eq!(codelist["codes"], json!([code]));
+    }
 }
 
 #[test]
@@ -972,7 +980,7 @@ fn typed_selector_fields_round_trip_and_compile_without_presentation() {
             authored
         );
         let mut scripts = scripts();
-        scripts.insert("codelists/codes.yaml".to_owned(), "apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\nuri: urn:example:codes\nversion: '1'\ntype: code-list\ncodes: [one, two]\n".to_owned());
+        scripts.insert("codelists/codes.yaml".to_owned(), "apiVersion: id.registrystack.org/formats/evidence/codelist/v1\nkind: EvidenceCodelist\nuri: urn:example:codes\nversion: '1'\ntype: code-list\ncodes: [one, two]\n".to_owned());
         if field["type"] == "string" {
             let compiled = compile_project(&project, &scripts).unwrap();
             assert_eq!(

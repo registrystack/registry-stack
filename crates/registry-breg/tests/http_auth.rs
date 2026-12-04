@@ -134,7 +134,7 @@ const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 const ACTOR_ID: &str = "00000000-0000-4000-8000-0000000000aa";
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: authenticated-read-surface
@@ -182,7 +182,7 @@ accessProfiles:
 "#;
 
 const PROPOSING_HOOK_PROFILE_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: proposing-hook-profile
@@ -257,7 +257,7 @@ accessProfiles:
 "#;
 
 const CANONICAL_ID_BOUNDARY_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: canonical-id-auth-boundary
@@ -292,7 +292,7 @@ accessProfiles:
 "#;
 
 const CONTEXTUAL_PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: contextual-auth, version: 0.1.0, defaultLanguage: en, canonicalBaseIri: https://authoring.example.test}
 recordTypes:
@@ -3483,7 +3483,7 @@ async fn record_admission_failure_is_byte_identical_for_existing_and_unknown_ids
 }
 
 fn dataset_only_claim_source() -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"dataset-auth", "version":"1", "defaultLanguage":"en", "canonicalBaseIri":"https://statistics.example.test", "timezone":"UTC"},
         "datasets":{"records": {}},
         "recordTypes":{"record": { "primaryDataset":"records", "route":"records", "mutationMode":"mutable",
@@ -4327,7 +4327,7 @@ fn issued_token_with(
 
 fn two_issuer_runtime_yaml(first_extra: &str, second_extra: &str) -> String {
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 logLevel: info
 listener:
@@ -4394,7 +4394,7 @@ destinations:
 #[test]
 fn a_profile_reading_the_principal_reachable_from_two_issuers_refuses_at_startup() {
     let source = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: principal-two-issuers
@@ -4461,7 +4461,7 @@ accessProfiles:
 #[test]
 fn a_profile_naming_requester_clients_reachable_from_two_issuers_refuses_at_startup() {
     let source = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: client-two-issuers
@@ -4828,7 +4828,7 @@ async fn an_issuer_reaches_only_the_profiles_it_names() {
 #[test]
 fn a_profile_without_a_subject_rule_admitting_scopeless_tokens_is_listed_as_explicit() {
     let source = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: scopeless-posture
@@ -4874,7 +4874,7 @@ accessProfiles:
         compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
     let scratch = tempfile::tempdir().expect("tempdir");
     let path = scratch.path().join("runtime.yaml");
-    let runtime_yaml = r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+    let runtime_yaml = r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 logLevel: info
 listener:

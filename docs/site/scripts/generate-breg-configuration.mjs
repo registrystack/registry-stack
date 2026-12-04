@@ -83,7 +83,7 @@ const BREG_TOOL_CONTRACTS = [
   {
     id: 'model-selection',
     title: 'model/selection.yaml',
-    file: 'tools/model-selection.v1alpha1.schema.json',
+    file: 'tools/model-selection.v1.schema.json',
     reference: 'reference/bregctl-publicschema-wizard.mdx',
   },
   {

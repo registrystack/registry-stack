@@ -70,10 +70,10 @@ const DATAKEY_PATH: &str = "/v1/transit/datakey/plaintext/breg-field-dek";
 const DECRYPT_PATH: &str = "/v1/transit/decrypt/breg-field-dek";
 
 const MODULE_SOURCE: &str =
-    "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\nkind: BRegModule\n\
+    "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\n\
      id: field-encryption-core\nversion: 1.0.0\n";
 
-const PROJECT_TEMPLATE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const PROJECT_TEMPLATE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: field-encryption-fixture
@@ -325,7 +325,7 @@ fn write_runtime_config(booted: &BootedDatabase, field_encryption: Option<String
     fs::write(
         &path,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9

@@ -19,7 +19,7 @@ fn patch_effect() -> Value {
 }
 fn source(effects: Value) -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-preparation","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
         "datasets":{"records": {}},
         "recordTypes":{"target": {"primaryDataset":"records","route":"targets","mutationMode":"mutable","mutationPolicy":{"create":"proposal-required","patch":"proposal-required"},"fields":[

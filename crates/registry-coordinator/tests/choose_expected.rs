@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 fn enum_project(expected: Option<Value>) -> Value {
     let mut project = json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {"id": "expected-enum", "version": "1"},
         "workflow": {
@@ -41,7 +41,7 @@ fn enum_project(expected: Option<Value>) -> Value {
 
 fn compare_project(expected: Option<Value>) -> Value {
     let mut project = json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {"id": "expected-compare", "version": "1"},
         "workflow": {
@@ -328,7 +328,7 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
         (
             "01-matched-branch.yaml",
             json!({
-                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1",
                 "kind": "CoordinatorFixture",
                 "id": "matched-branch",
                 "admittedAt": "2026-10-10T09:00:00Z",
@@ -344,7 +344,7 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
         (
             "02-unmatched-branch.yaml",
             json!({
-                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1",
                 "kind": "CoordinatorFixture",
                 "id": "unmatched-branch",
                 "admittedAt": "2026-10-10T09:00:00Z",

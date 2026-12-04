@@ -1054,7 +1054,7 @@ fn compiled_registry_with_create_policy(
 ) -> registry_breg::CompiledRegistry {
     let mut project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"batch-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"test-dataset": {}},

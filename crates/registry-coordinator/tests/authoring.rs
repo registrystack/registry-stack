@@ -158,7 +158,7 @@ fn synthetic_fixture_maps_current_permission_and_receipt() {
 #[test]
 fn shared_mapping_is_validated_only_for_the_executing_branch() {
     let workflow = json!({
-        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1","kind":"CoordinatorProject","project":{"id":"shared-mapping","version":"1"},
+        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1","kind":"CoordinatorProject","project":{"id":"shared-mapping","version":"1"},
         "transforms":{
             "branch":{"runtime":"rhai","source":"functions.rhai","entrypoint":"branch","inputs":{"input":{"type":"object"}},"output":{"type":"string","enum":["number","text"]}},
             "value":{"runtime":"rhai","source":"functions.rhai","entrypoint":"value","inputs":{"input":{"type":"object"}},"output":{}}
@@ -728,7 +728,7 @@ fn resource_limits_include_recursion_input_values_and_non_object_commands() {
 
 #[test]
 fn minimal_finished_workflow_needs_no_mapping_or_timer() {
-    let workflow = json!({"apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1","kind":"CoordinatorProject","project":{"id":"minimal","version":"1"},
+    let workflow = json!({"apiVersion":"id.registrystack.org/formats/coordinator/project/v1","kind":"CoordinatorProject","project":{"id":"minimal","version":"1"},
         "workflow":{"input":true,"deadlineSeconds":3600,"start":"done","steps":{"done":{"type":"finish","outcome":"done"}},"outcomes":{"done":{"type":"null"}}}}).to_string();
     let definition = load(&workflow, "").unwrap();
     assert_eq!(

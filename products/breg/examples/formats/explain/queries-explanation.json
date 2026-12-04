@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/breg/queries-explanation/v1alpha5",
+  "apiVersion": "id.registrystack.org/formats/breg/queries-explanation/v1",
   "kind": "BRegQueriesExplanation",
   "operations": [
     {

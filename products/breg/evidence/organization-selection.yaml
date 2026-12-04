@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 modelVersion: "0.3.0"

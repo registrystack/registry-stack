@@ -1606,7 +1606,7 @@ mod tests {
 
     fn selection(body: &str) -> Selection {
         let document = format!(
-            "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+            "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
              kind: BRegModelSelection\n\
              model: publicschema\n\
              registry:\n  id: example\n  title: Example\n\

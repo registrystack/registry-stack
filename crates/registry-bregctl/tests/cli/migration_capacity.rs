@@ -106,7 +106,7 @@ fn capacity_project(profile_count: usize) -> Vec<u8> {
         })
         .collect::<serde_json::Map<_, _>>();
     serde_json::to_vec(&json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "review-capacity", "version": "1", "defaultLanguage": "en",

@@ -1,11 +1,11 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/module/module.v1.schema.json
 # A module contributes to the model from its own file, so a reusable part of a
 # registry can be reviewed and versioned separately from the project that adopts
 # it. `extendRecordTypes` adds to a Record type the module does not own.
 #
 # Raise `version` and re-run `bregctl project lock` after every edit
 # here; the project's `modules` entry pins this file by content digest.
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: record-notes
 version: 0.1.0

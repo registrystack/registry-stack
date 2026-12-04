@@ -30,7 +30,7 @@ const COMPILED_MAXIMUM_PAGE_SIZE: usize = 100;
 
 fn compiled(allow_data_export: bool) -> registry_breg::CompiledRegistry {
     let source = json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "data-contract", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "recordTypes": {ENTITY: {
@@ -95,7 +95,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// can fill the response bound.
 fn wide_export_registry() -> registry_breg::CompiledRegistry {
     let source = json!({"datasets":{(WIDE_DATASET): {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": WIDE_REGISTRY, "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "recordTypes": {WIDE_ENTITY: {
@@ -168,7 +168,7 @@ fn data_export_requires_explicit_profile_permission() {
 
     let base = |operations: Value, readable: Value| {
         json!({"datasets":{"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "export-contract", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
             "recordTypes": {ENTITY: { "primaryDataset": "test-dataset", "route": "records", "mutationMode": "create-only",
@@ -202,7 +202,7 @@ fn data_export_requires_explicit_profile_permission() {
     assert_eq!(plan.profile_id(), PROFILE);
 
     let project_profile = json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "project-export", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "accessProfiles": {"project-exporter": { "principalClaim": "principal", "requiredScopes": "unrestricted",
@@ -330,7 +330,7 @@ fn data_validate_and_chunk_plan_reuse_runtime_rules_and_compiled_batch_bounds() 
     );
     let oversized_valid_field_registry = {
         let source = json!({"datasets":{"test-dataset": {}},
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
             "project":{"id":"oversize", "version":"1", "defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
             "recordTypes":{ENTITY: {"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
                 "batch":{"maximumItems":2,"maximumBytes":100},
@@ -365,7 +365,7 @@ fn data_validate_and_chunk_plan_reuse_runtime_rules_and_compiled_batch_bounds() 
 #[test]
 fn data_lifecycle_uses_exact_compiled_api_names() {
     let registry = compile_source(json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "data-logical-names", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "recordTypes": {ENTITY: {

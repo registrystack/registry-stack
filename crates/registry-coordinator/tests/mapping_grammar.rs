@@ -10,7 +10,7 @@ const CANARY: &str = "private-canary-value";
 
 fn project() -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {
             "id": "declarative",

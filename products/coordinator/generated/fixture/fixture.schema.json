@@ -318,7 +318,7 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One offline fixture for a workflow: runs the workflow from a start input\nagainst synthetic product replies on a virtual clock, and states where the\nrun must end. `coordinatorctl test` runs every fixture under `fixtures/`;\nno product is contacted.",
@@ -329,7 +329,7 @@
       "type": "string"
     },
     "apiVersion": {
-      "const": "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+      "const": "id.registrystack.org/formats/coordinator/fixture/v1",
       "description": "The format and version this document is written in.",
       "type": "string"
     },

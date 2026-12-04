@@ -1,6 +1,6 @@
 {
   "admitted": true,
-  "apiVersion": "id.registrystack.org/formats/breg/access-preview/v1alpha4",
+  "apiVersion": "id.registrystack.org/formats/breg/access-preview/v1",
   "authorityIssued": false,
   "credentialsVerified": false,
   "effectiveProfile": {

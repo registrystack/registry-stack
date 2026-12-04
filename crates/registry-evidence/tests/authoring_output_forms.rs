@@ -137,7 +137,7 @@ fn authored_project() -> EvidenceProject {
 
 fn codelist(uri: &str, codes: &[&str]) -> String {
     serde_json::to_string_pretty(&json!({
-        "apiVersion": "id.registrystack.org/formats/evidence/codelist/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/evidence/codelist/v1",
         "kind": "EvidenceCodelist",
         "uri": uri,
         "version": "1",

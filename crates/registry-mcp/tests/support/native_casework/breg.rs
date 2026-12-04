@@ -126,7 +126,7 @@ impl Breg {
         let runtime = |test: bool, package: &Path| {
             let prefix = if test { "breg-test" } else { "breg-live" };
             json!({
-                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1",
                 "kind":"BRegRuntimeConfig",
                 "listener":{"bind":address.to_string()},
                 "identity":{"environment":"test","instanceId":"native-staff-proof","databaseId":format!("native-staff-{prefix}")},

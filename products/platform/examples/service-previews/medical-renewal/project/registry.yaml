@@ -5,7 +5,7 @@
 # webhook receiver. This isolated rstack dev project deliberately omits those
 # asynchronous hooks because it does not operate that receiver. Issue, read,
 # target-condition and renew behavior is unchanged.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: licence-registry

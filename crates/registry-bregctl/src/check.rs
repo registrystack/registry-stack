@@ -2216,12 +2216,12 @@ mod tests {
     fn authoring_lists_exact_pointers_for_each_source_document() {
         let documents = Documents {
             project: document(
-                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles: {}\n",
+                "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles: {}\n",
             ),
             modules: vec![(
                 "base".to_owned(),
                 module_document(
-                    "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\nkind: BRegModule\nid: base\nversion: 0.1.0\n",
+                    "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: base\nversion: 0.1.0\n",
                 ),
             )],
         };
@@ -2260,12 +2260,12 @@ mod tests {
     fn a_same_module_record_extension_resolves_to_the_extension_member() {
         let documents = Documents {
             project: document(
-                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\n",
+                "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\n",
             ),
             modules: vec![(
                 "combined".to_owned(),
                 module_document(
-                    "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\nkind: BRegModule\nid: combined\nversion: 0.1.0\nrecordTypes:\n  record:\n    route: records\n    mutationMode: mutable\n    fields:\n      - {id: base, type: string, maximumLength: 20, classification: internal}\nextendRecordTypes:\n  record:\n    fields:\n      - {id: extension, type: string, maximumLength: 20, classification: internal}\n",
+                    "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: combined\nversion: 0.1.0\nrecordTypes:\n  record:\n    route: records\n    mutationMode: mutable\n    fields:\n      - {id: base, type: string, maximumLength: 20, classification: internal}\nextendRecordTypes:\n  record:\n    fields:\n      - {id: extension, type: string, maximumLength: 20, classification: internal}\n",
                 ),
             )],
         };
@@ -2289,7 +2289,7 @@ mod tests {
     #[test]
     fn named_filter_and_sort_fields_resolve_to_distinct_scalar_elements() {
         let source = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: test\n  version: 1.0.0\n  canonicalBaseIri: https://example.test\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [list]\n          rowBoundaries: unrestricted\n          filterableFields: [name, category]\n          sortableFields: [name, category]\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: test\n  version: 1.0.0\n  canonicalBaseIri: https://example.test\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [list]\n          rowBoundaries: unrestricted\n          filterableFields: [name, category]\n          sortableFields: [name, category]\n",
         );
         for member in ["filterableFields", "sortableFields"] {
             for (index, field) in ["name", "category"].iter().enumerate() {
@@ -2309,7 +2309,7 @@ mod tests {
     #[test]
     fn an_unnamed_profile_step_resolves_when_the_mapping_holds_one_profile() {
         let source = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: test\n  version: 1.0.0\n  canonicalBaseIri: https://example.test\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [list]\n          rowBoundaries: unrestricted\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: test\n  version: 1.0.0\n  canonicalBaseIri: https://example.test\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [list]\n          rowBoundaries: unrestricted\n",
         );
         let resolved = resolve(
             source.root(),
@@ -2336,7 +2336,7 @@ mod tests {
     #[test]
     fn a_compiler_path_resolves_to_the_pointer_of_the_value_it_names() {
         let project = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\nrecordTypes:\n  first:\n    route: firsts\n    mutationMode: mutable\n    fields:\n      - id: label\n        type: string\n        maximumLength: 20\n        required: true\n        classification: internal\n  second:\n    route: seconds\n    mutationMode: mutable\n    fields:\n      - id: code\n        type: string\n        maximumLength: 20\n        required: true\n        classification: internal\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\nrecordTypes:\n  first:\n    route: firsts\n    mutationMode: mutable\n    fields:\n      - id: label\n        type: string\n        maximumLength: 20\n        required: true\n        classification: internal\n  second:\n    route: seconds\n    mutationMode: mutable\n    fields:\n      - id: code\n        type: string\n        maximumLength: 20\n        required: true\n        classification: internal\n",
         );
         let found = resolve(
             project.root(),
@@ -2379,7 +2379,7 @@ mod tests {
     #[test]
     fn an_entity_access_path_is_found_under_the_profile_that_grants_it() {
         let project = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  clerk:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: other\n          operations: [get]\n          rowBoundaries: unrestricted\n        - recordType: record\n          operations: [get]\n          rowBoundaries: unrestricted\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  clerk:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: other\n          operations: [get]\n          rowBoundaries: unrestricted\n        - recordType: record\n          operations: [get]\n          rowBoundaries: unrestricted\n",
         );
         let steps = parse_steps("recordTypes[id=record].accessProfiles[id=clerk].operations");
         let found = alternatives(&steps)
@@ -2396,7 +2396,7 @@ mod tests {
     #[test]
     fn an_action_permission_path_is_found_under_the_profile_that_grants_it() {
         let project = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n  steward:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [get]\n          rowBoundaries: unrestricted\n      actions:\n        - action: import-record\n          operations: [invoke]\n          targets:\n            - {recordType: other, rowBoundaries: unrestricted}\n            - {recordType: record, rowBoundaries: unrestricted}\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n  steward:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: record\n          operations: [get]\n          rowBoundaries: unrestricted\n      actions:\n        - action: import-record\n          operations: [invoke]\n          targets:\n            - {recordType: other, rowBoundaries: unrestricted}\n            - {recordType: record, rowBoundaries: unrestricted}\n",
         );
         let steps = parse_steps(
             "actions[id=import-record].permissions[profile=steward].targets[recordType=record].rowBoundaries",
@@ -2415,7 +2415,7 @@ mod tests {
     #[test]
     fn a_proposal_permission_path_is_found_under_the_profile_that_grants_it() {
         let project = document(
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n  steward:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      proposals:\n        - action: update-record\n          operations: [edit]\n          targets:\n            - {recordType: other, rowBoundaries: unrestricted}\n            - {recordType: record, rowBoundaries: unrestricted}\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  reader:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n  steward:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      proposals:\n        - action: update-record\n          operations: [edit]\n          targets:\n            - {recordType: other, rowBoundaries: unrestricted}\n            - {recordType: record, rowBoundaries: unrestricted}\n",
         );
         let steps = parse_steps(
             "actions[id=update-record].execution.proposal.permissions[profile=steward].targets[recordType=record].rowBoundaries",

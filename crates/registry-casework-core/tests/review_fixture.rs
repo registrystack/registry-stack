@@ -118,18 +118,24 @@ fn fixture_envelope_and_substitution_use_the_shared_reader() {
 }
 #[test]
 fn retired_fixture_version_is_refused_with_current_migration_guidance() {
+    let stable = "id.registrystack.org/formats/casework/fixture/v1";
     let mut document = fixture();
-    document["apiVersion"] = json!("registry.registrystack.org/casework-fixture/v1alpha1");
-    let error = refused(&document);
-    let diagnostic = error
-        .diagnostics()
-        .iter()
-        .find(|item| item.code == "config.retired-api-version")
-        .unwrap();
-    assert_eq!(diagnostic.path, "/apiVersion");
-    assert!(diagnostic
-        .suggested_action
-        .contains(CASEWORK_FIXTURE_API_VERSION));
+    assert_eq!(document["apiVersion"], stable);
+    CaseworkFixture::read("fixture.yaml", &serde_json::to_vec(&document).unwrap()).unwrap();
+    for retired in [
+        "id.registrystack.org/formats/casework/fixture/v1alpha1",
+        "registry.registrystack.org/casework-fixture/v1alpha1",
+    ] {
+        document["apiVersion"] = json!(retired);
+        let error = refused(&document);
+        let diagnostic = error
+            .diagnostics()
+            .iter()
+            .find(|item| item.code == "config.retired-api-version")
+            .unwrap_or_else(|| panic!("{retired}: {error:?}"));
+        assert_eq!(diagnostic.path, "/apiVersion");
+        assert!(diagnostic.suggested_action.contains(stable));
+    }
 }
 
 #[test]
@@ -301,6 +307,10 @@ fn generated_fixture_schema_is_closed_and_enforces_meaningful_expectations() {
     let documents = schema::offline_documents().unwrap();
     let schema: Value = serde_json::from_str(&documents[schema::FIXTURE_SCHEMA_FILE]).unwrap();
     assert_eq!(
+        schema["$id"],
+        "https://id.registrystack.org/schemas/casework/fixture/fixture.v1.schema.json"
+    );
+    assert_eq!(
         schema["properties"]["apiVersion"]["const"],
         CASEWORK_FIXTURE_API_VERSION
     );
@@ -310,6 +320,9 @@ fn generated_fixture_schema_is_closed_and_enforces_meaningful_expectations() {
         .compile(&schema)
         .unwrap();
     assert!(validator.is_valid(&fixture()));
+    let mut retired = fixture();
+    retired["apiVersion"] = json!("id.registrystack.org/formats/casework/fixture/v1alpha1");
+    assert!(!validator.is_valid(&retired));
     for expect in [
         json!({}),
         json!({"outcomes":[]}),

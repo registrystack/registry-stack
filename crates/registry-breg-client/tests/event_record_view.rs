@@ -238,7 +238,7 @@ fn transfer_arguments() -> Map<String, Value> {
 
 fn expected_incorporation() -> Value {
     json!({
-        "contract": "id.registrystack.org/formats/breg/event-record-view/v1alpha1",
+        "contract": "id.registrystack.org/formats/breg/event-record-view/v1",
         "descriptorVersion": 1,
         "registryRevision": REGISTRY_REVISION,
         "source": {"recordType": "incorporation", "recordId": INCORPORATION_ID, "revision": "1"},
@@ -266,7 +266,7 @@ fn expected_incorporation() -> Value {
 
 fn expected_decision() -> Value {
     json!({
-        "contract": "id.registrystack.org/formats/breg/event-record-view/v1alpha1",
+        "contract": "id.registrystack.org/formats/breg/event-record-view/v1",
         "descriptorVersion": 1,
         "registryRevision": REGISTRY_REVISION,
         "source": {"recordType": "suspension-decision", "recordId": DECISION_ID, "revision": "1"},
@@ -300,7 +300,7 @@ fn expected_correction() -> Value {
 
 fn expected_transfer() -> Value {
     json!({
-        "contract": "id.registrystack.org/formats/breg/event-record-view/v1alpha1",
+        "contract": "id.registrystack.org/formats/breg/event-record-view/v1",
         "descriptorVersion": 1,
         "registryRevision": REGISTRY_REVISION,
         "source": {"recordType": "ownership-transfer", "recordId": TRANSFER_ID, "revision": "1"},
@@ -410,6 +410,9 @@ fn view_schema() -> JSONSchema {
         std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let schema: Value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    let schema_id =
+        "https://id.registrystack.org/schemas/breg/event-record-view/event-record-view.v1.schema.json";
+    assert_eq!(schema["$id"].as_str(), Some(schema_id));
     assert_eq!(
         schema["properties"]["contract"]["const"],
         json!(EVENT_RECORD_VIEW_CONTRACT),
@@ -492,9 +495,13 @@ fn every_status_and_degraded_member_validates_against_the_view_schema() {
 fn the_view_schema_refuses_shapes_the_projection_never_emits() {
     let schema = view_schema();
     let valid = read_fixture("incorporation.json");
-    let mutations: [(&str, DescriptorMutation); 7] = [
+    let mutations: [(&str, DescriptorMutation); 8] = [
         ("an unknown member", |view| view["extra"] = json!(true)),
         ("a wrong contract", |view| view["contract"] = json!("other")),
+        ("the retired v1alpha1 contract", |view| {
+            let retired = "id.registrystack.org/formats/breg/event-record-view/v1alpha1";
+            view["contract"] = json!(retired);
+        }),
         ("a missing recordedAtSource", |view| {
             view.as_object_mut()
                 .expect("view")

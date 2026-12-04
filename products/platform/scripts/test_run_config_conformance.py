@@ -1064,7 +1064,7 @@ class ReportTest(unittest.TestCase):
             root = Path(directory)
             source = root / "registry.yaml"
             schema = root / "schema.json"
-            version = "id.registrystack.org/formats/breg/project/v1alpha1"
+            version = "id.registrystack.org/formats/breg/project/v1"
             schema_id = "https://example.test/breg.schema.json"
             definition = {"$id": schema_id, "properties": {"kind": {"const": "BRegProject"}, "apiVersion": {"const": version}}}
             schema.write_text(json.dumps(definition), encoding="utf-8")

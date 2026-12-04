@@ -13,7 +13,7 @@ use registry_breg::model::CompiledEntity;
 fn provenance_project() -> registry_breg::contract::RegistryProject {
     parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"module-provenance","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://module-provenance.example.test"},
           "modules":{"declarer": {"version":"1"},"extender": {"version":"1"}},
           "recordTypes":{"root-case": {"primaryDataset":"test-dataset","route":"root-cases","mutationMode":"mutable",
@@ -33,7 +33,7 @@ fn provenance_project() -> registry_breg::contract::RegistryProject {
 
 fn declarer_module() -> RegistryModule {
     parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"declarer","version":"1","recordTypes":{"module-case": {"primaryDataset":"test-dataset","route":"module-cases","mutationMode":"mutable",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"declarer","version":"1","recordTypes":{"module-case": {"primaryDataset":"test-dataset","route":"module-cases","mutationMode":"mutable",
           "fields":[{"id":"base-field","type":"string","maximumLength":8,"classification":"internal"}],
           "hooks":[{"id":"module-case-created","phase":"after","trigger":"created","projection":["base-field"]}],
           "constraints":[{"type":"unique","fields":["base-field"]}]
@@ -44,7 +44,7 @@ fn declarer_module() -> RegistryModule {
 
 fn extender_module() -> RegistryModule {
     parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"extender","version":"1","extendRecordTypes":{"module-case": {
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"extender","version":"1","extendRecordTypes":{"module-case": {
           "fields":[{"id":"extra-field","type":"string","maximumLength":8,"classification":"internal"}],
           "hooks":[{"id":"module-case-extended","phase":"after","trigger":"created","projection":["extra-field"]}],
           "constraints":[{"type":"unique","fields":["extra-field"]}]
@@ -185,7 +185,7 @@ fn extension_attributes_appended_ids_to_the_extending_module_only() {
 fn module_free_project_omits_source_module_and_module_origins() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"module-free","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://module-free.example.test"},
           "recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"mutable",
             "fields":[{"id":"label","type":"string","maximumLength":8,"classification":"internal"}],

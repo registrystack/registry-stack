@@ -788,7 +788,7 @@ mod tests {
         let root = fixture_copy(|root| {
             fs::write(
                 root.join("mappings/adult-status.yaml"),
-                "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\nkind: DiscoveryEvidenceMapping\nsurprise: true\n",
+                "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1\nkind: DiscoveryEvidenceMapping\nsurprise: true\n",
             )
             .unwrap();
         });

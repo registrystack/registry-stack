@@ -550,7 +550,7 @@ fn event_destinations(
             .expect("key is private");
     }
     let config = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/runtime/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/runtime/v1",
         "kind":"BRegRuntimeConfig",
         "listener":{"bind":"127.0.0.1:8080"},
         "identity":{"environment":"local", "instanceId":"facility-test", "databaseId":"facility-test"},

@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/casework/fixture/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
 kind: CaseworkFixture
 id: licence-renewal-offline
 review:

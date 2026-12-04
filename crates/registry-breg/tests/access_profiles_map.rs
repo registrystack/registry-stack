@@ -6,7 +6,7 @@
 
 use registry_breg::contract::{parse_project_yaml, read_module_yaml, read_project_yaml};
 
-const HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: access-example
@@ -296,7 +296,7 @@ fn an_id_member_inside_a_module_profile_is_refused_like_the_project_level() {
         .unwrap();
     for list in ["recordTypes", "extendRecordTypes"] {
         let module = format!(
-            "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extension
 version: 0.1.0

@@ -4783,7 +4783,7 @@ async fn reason_required_reference_batch() -> (IngestionHarness, Vec<Value>) {
     // Batch grant has no reason precondition of its own.
     let ledger = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule","id":"ledger-authority","version":"1",
             "extendRecordTypes":{"ledger":{"accessProfiles":{"operator":{
                 "principalClaim":"registry_principal","requiredScopes":["records:write"],
@@ -6018,7 +6018,7 @@ fn reader_claims() -> VerifiedRequestClaims {
 }
 
 const FIXTURE_HEAD: &str = r#"{
-  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
   "kind":"BRegProject",
   "project":{"id":"ingestion-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
   "datasets":{"test-dataset": {}},
@@ -6141,7 +6141,7 @@ fn encrypted_widget_registry() -> Arc<registry_breg::CompiledRegistry> {
 /// create and batch and the announced patch is unexecutable either way.
 fn patch_only_registry() -> Arc<registry_breg::CompiledRegistry> {
     let project = r#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"ingestion-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"widget": {"primaryDataset":"test-dataset","route":"widgets","mutationMode":"mutable","classification":"public",

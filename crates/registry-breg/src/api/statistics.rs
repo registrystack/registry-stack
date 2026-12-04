@@ -1260,7 +1260,7 @@ mod tests {
     #[test]
     fn statistics_count_on_the_registry_local_date() {
         let source = serde_json::json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "statistics-today", "version": "1", "defaultLanguage": "en",
                 "canonicalBaseIri": "https://statistics.example.test", "timezone": "Asia/Colombo"},

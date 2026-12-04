@@ -18,7 +18,7 @@ command -v uv >/dev/null || {
 # follows is locked, no-sync, offline, and additionally denies socket connects.
 uv sync --project "$oracle_project" --locked
 uv run --project "$oracle_project" --locked --offline --no-sync \
-  python -m unittest "$script_dir/test_standards_oracle.py"
+  python -m unittest "$script_dir/test_standards_oracle.py" "$script_dir/test_standards_v1.py"
 CARGO_BUILD_RUSTC_WRAPPER= CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   cargo run --locked --manifest-path "$repository_root/Cargo.toml" --quiet \
     -p registry-discovery --example openapi -- --check

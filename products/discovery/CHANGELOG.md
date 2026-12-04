@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- BREAKING: Discovery origins, evidence mappings, runtime configuration, and
+  packaged indexes now use the `/v1` format IDs. Upgrade Evidence publishers
+  so their packages serve `registry-discovery-v1` catalogs, change the
+  origins' `profile` values and each authored `apiVersion` to the stable
+  spelling, and remove any Relay origins. Build a fresh index with
+  `discoveryctl package`, update `package.root` and any
+  `package.expectedDigest` pin, and deploy the v1 runtime. Revalidate saved
+  selections against the rebuilt catalog and apply current local acceptance
+  before using them. The v1alpha1 publication resources remain available for
+  offline historical validation.
+- Discovery OpenAPI reports the Discovery package version in `info.version`.
 - BREAKING: The Rust client's `DiscoveryClientError::UnrecognizedProblem` keeps the problem `type` and the optional `code`, and the Node (`problemType`, `code`) and Python (`problem_type`, `code`) errors carry them. Migration: Match the Rust variant with `{ status, .. }`.
 - The Rust, Node, Python, and TypeScript Discovery clients classify a problem by its status, `type`, and `code`, and no longer refuse a known problem whose `title` was reworded.
 - A known Discovery problem type that carries a newer code is reported as an unrecognized problem with its `type` and `code` instead of a protocol failure, in the Rust, Node, Python, and TypeScript clients. A code that names a different known problem is still a protocol failure.

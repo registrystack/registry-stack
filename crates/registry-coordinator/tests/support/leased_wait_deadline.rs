@@ -10,7 +10,7 @@ use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 const WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: leased-timer
@@ -172,7 +172,7 @@ async fn leased_finish_preserves_outcome_under_restore_review_and_after_retentio
     std::fs::write(
         project.path().join("workflow.yaml"),
         r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: leased-finish, version: v1}
 transforms:

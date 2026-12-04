@@ -19,7 +19,7 @@ use tempfile::tempdir_in;
 const FINDING_CODE: &str = "breg.manifest-projection.cross-dataset-reference-omitted";
 
 const PROJECT: &[u8] = br#"{
-  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
   "kind":"BRegProject",
   "project":{
     "id":"manifest-omission",
@@ -111,7 +111,7 @@ const PROJECT: &[u8] = br#"{
 }"#;
 
 const MODULE: &[u8] = br#"{
-  "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+  "apiVersion":"id.registrystack.org/formats/breg/module/v1",
   "kind":"BRegModule",
   "id":"links",
   "version":"1",

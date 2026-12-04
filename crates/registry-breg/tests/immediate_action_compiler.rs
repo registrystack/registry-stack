@@ -240,7 +240,7 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
 
 fn household_contact_project(extra: &str) -> String {
     r#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"immediate-actions","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable",
@@ -519,7 +519,7 @@ fn create_effects_may_rely_entirely_on_server_generated_fields() {
     ] {
         let project = json!({
             "datasets": {"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "generated-only-action",
@@ -693,7 +693,7 @@ fn action_effect_graph_rejects_invalid_sources_cycles_and_overlaps() {
         .any(|diagnostic| diagnostic.code == "breg.action.effect-overlapping-write"));
 
     let cycle = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"action-cycle","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"alpha": {"primaryDataset":"test-dataset","route":"alphas","mutationMode":"mutable",
@@ -738,7 +738,7 @@ fn action_effect_graph_rejects_invalid_sources_cycles_and_overlaps() {
 fn action_inputs_resolve_project_vocabulary_values_for_type_compatibility() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"action-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "vocabularies":{"asset-type": {"values":["bridge","road"]}},
@@ -770,7 +770,7 @@ fn action_inputs_resolve_project_vocabulary_values_for_type_compatibility() {
 fn action_inputs_reject_unknown_project_vocabulary_references() {
     let failure = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"action-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"asset": {"primaryDataset":"test-dataset","route":"assets","mutationMode":"mutable",
@@ -815,7 +815,7 @@ fn action_bounds_apply_before_runtime_target_work() {
     );
     let source = format!(
         r#"{{"datasets":{{"test-dataset": {{}}}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"action-bounds","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
@@ -870,7 +870,7 @@ fn action_field_and_snapshot_ceilings_refuse_otherwise_valid_plans() {
             .unwrap()
             .extend(field_type.as_object().unwrap().clone());
         let project = json!({"datasets":{"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "action-size-bounds", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
             "recordTypes": {"bounded-record": { "primaryDataset": "test-dataset", "route": "bounded-records", "mutationMode": "mutable",
@@ -935,7 +935,7 @@ fn generated_create_fields_count_toward_the_proposal_snapshot_ceiling() {
     }
     let project = json!({
         "datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "generated-proposal-snapshot-bound",

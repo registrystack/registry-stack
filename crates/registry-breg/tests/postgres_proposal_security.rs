@@ -42,7 +42,7 @@ fn source(membership: bool) -> Value {
             .unwrap()
             .push(json!({"field":"organization","membership":"membership"}));
     }
-    let mut source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    let mut source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-security","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
         "datasets":{"directory": {}},"recordTypes":{
             "organization": {"primaryDataset":"directory","route":"organizations","mutationMode":"mutable",
@@ -4507,7 +4507,7 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
     use tower::ServiceExt as _;
 
     let project = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "self-service-notes",

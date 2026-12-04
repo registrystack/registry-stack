@@ -319,6 +319,22 @@ impl Product {
             Self::Discovery => "discovery",
         }
     }
+
+    pub(super) fn runtime_api_version(self) -> String {
+        let version = match self {
+            Self::Breg | Self::Casework | Self::Evidence | Self::Coordinator | Self::Discovery => {
+                "v1"
+            }
+            Self::Messaging | Self::Scheduling | Self::Documents | Self::Adapter | Self::Render => {
+                "v1alpha1"
+            }
+        };
+        format!(
+            "id.registrystack.org/formats/{}/runtime/{version}",
+            self.name()
+        )
+    }
+
     pub(super) fn manifest(self) -> &'static str {
         match self {
             Self::Breg => "registry.yaml",

@@ -1,5 +1,5 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: reviewed-notice

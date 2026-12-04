@@ -11,7 +11,7 @@ const WARNING: &str = "coordinator.read-in-force.may-be-ambiguous";
 /// A runtime whose only BReg connection delegates to task authority, which a
 /// lookup or an in-force read cannot use.
 const TASK_AUTHORITY_RUNTIME: &str = "\
-apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
 kind: CoordinatorRuntimeConfig
 secretProviders:
   environment: {}

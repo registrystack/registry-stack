@@ -776,7 +776,7 @@ def validate_fixture(errors: list[str]) -> None:
         "asset fixture",
         errors,
     )
-    if document.get("apiVersion") != "id.registrystack.org/formats/breg/project/v1alpha1" or document.get("kind") != "BRegProject":
+    if document.get("apiVersion") != "id.registrystack.org/formats/breg/project/v1" or document.get("kind") != "BRegProject":
         errors.append("asset fixture: must identify the strict Registry Project authoring form")
     registry = as_mapping(document.get("project"), "asset fixture.project", errors)
     exact_keys(

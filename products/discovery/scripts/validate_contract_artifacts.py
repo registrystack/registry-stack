@@ -10,16 +10,16 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = ROOT.parents[1]
-CONTEXT_URL = "https://registrystack.org/discovery/context/v1alpha1"
-PROFILE = "registry-discovery-v1alpha1"
+PROFILE = "registry-discovery-v1"
+HISTORICAL_PROFILE = "registry-discovery-v1alpha1"
+CONTEXT_URL = "https://registrystack.org/discovery/context/v1"
+HISTORICAL_CONTEXT_URL = "https://registrystack.org/discovery/context/v1alpha1"
+VOCABULARY = "https://registrystack.org/discovery/vocab/v1#"
 MATRIX = ROOT / "contracts/security-invariant-matrix.yaml"
 TRACEABILITY = ROOT / "contracts/security-test-traceability.yaml"
-SCHEMA = ROOT / "profile/schema/registry-discovery-v1alpha1.schema.json"
-CONTEXT = ROOT / "profile/context/registry-discovery-v1alpha1.jsonld"
 DEFINITION_OF_DONE = ROOT / "contracts/definition-of-done.yaml"
 STANDARDS = ROOT / "contracts/standards-profile.yaml"
 RDF_PROVENANCE = ROOT / "profile/rdf/provenance.json"
-SHACL = ROOT / "profile/shapes/registry-discovery-v1alpha1.shacl.ttl"
 PRODUCT_SCHEMAS = {
     "origins": ROOT / "schemas/origins.schema.json",
     "evidence-mapping": ROOT / "schemas/evidence-mapping.schema.json",
@@ -78,31 +78,58 @@ def require_executable_test(source: str, name: str, binding: str) -> None:
 
 
 def check_profile() -> None:
-    context = load(CONTEXT)
+    descriptions = ROOT / "fixtures/descriptions"
+    check_profile_resources(PROFILE, CONTEXT_URL, descriptions / "v1")
+    check_profile_resources(HISTORICAL_PROFILE, HISTORICAL_CONTEXT_URL, descriptions)
+
+    context = load(ROOT / f"profile/context/{PROFILE}.jsonld")["@context"]
+    service = load(ROOT / f"profile/schema/{PROFILE}.schema.json")["$defs"]["service"]
+    if context.get("registry") != VOCABULARY:
+        fail("current JSON-LD context must pin the stable vocabulary")
+    if service["properties"]["serviceKind"] != {"const": "evidence"}:
+        fail("current profile must admit only Evidence services")
+    if "evidenceTypeIds" not in service["required"]:
+        fail("current profile must require Evidence capabilities")
+    for member in ("semanticClassIds", "operationFamilyIds"):
+        if member in context or member in service["properties"]:
+            fail(f"current publication resources cannot define {member}")
+
+
+def check_profile_resources(profile: str, context_url: str, descriptions: Path) -> None:
+    context = load(ROOT / f"profile/context/{profile}.jsonld")
     if set(context) != {"@context"} or not isinstance(context["@context"], dict):
         fail("pinned JSON-LD context must contain exactly one local context object")
-    schema = load(SCHEMA)
+    schema = load(ROOT / f"profile/schema/{profile}.schema.json")
     if schema.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
         fail("profile schema must use JSON Schema 2020-12")
-    if schema.get("properties", {}).get("@context", {}).get("const") != CONTEXT_URL:
+    if schema.get("properties", {}).get("@context", {}).get("const") != context_url:
         fail("profile schema must pin the exact context URL")
-    if schema.get("properties", {}).get("profile", {}).get("const") != PROFILE:
+    if schema.get("properties", {}).get("profile", {}).get("const") != profile:
         fail("profile schema must pin the exact profile identifier")
     service = schema.get("$defs", {}).get("service", {})
     if service.get("additionalProperties") is not False:
         fail("profile service schema must be closed")
-    for fixture in sorted((ROOT / "fixtures/descriptions").glob("*.jsonld")):
+    fixtures = sorted(descriptions.glob("*.jsonld"))
+    if not fixtures:
+        fail(f"{profile} requires a description fixture")
+    for fixture in fixtures:
         document = load(fixture)
-        if document.get("@context") != CONTEXT_URL or document.get("profile") != PROFILE:
+        if document.get("@context") != context_url or document.get("profile") != profile:
             fail(f"{fixture.relative_to(ROOT)} is not the pinned profile")
+    shape = (ROOT / f"profile/shapes/{profile}.shacl.ttl").read_text(encoding="utf-8")
+    if "owl:imports" in shape or "sh:select" in shape:
+        fail("selected SHACL resource must not import or execute SPARQL")
+    for required in ("registry:CatalogShape", "registry:DataServiceShape", "sh:targetClass"):
+        if required not in shape:
+            fail("selected SHACL resource is incomplete")
 
 
 def check_product_schemas_and_fixture() -> None:
     expected_ids = {
-        "origins": "https://id.registrystack.org/schemas/discovery/origins/origins.v1alpha1.schema.json",
-        "evidence-mapping": "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1alpha1.schema.json",
-        "runtime": "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1alpha1.schema.json",
-        "index": "https://id.registrystack.org/schemas/discovery/index/index.v1alpha1.schema.json",
+        "origins": "https://id.registrystack.org/schemas/discovery/origins/origins.v1.schema.json",
+        "evidence-mapping": "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1.schema.json",
+        "runtime": "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1.schema.json",
+        "index": "https://id.registrystack.org/schemas/discovery/index/index.v1.schema.json",
     }
     for name, path in PRODUCT_SCHEMAS.items():
         schema = load(path)
@@ -146,8 +173,9 @@ def check_standards_and_offline_rdf() -> None:
     }:
         fail("standards contract must refuse full DCAT-AP and BRegDCAT-AP claims")
     if standards.get("implementationSubset") != {
+        "currentProfile": PROFILE,
         "currentServiceKinds": ["evidence"],
-        "publishedProfileHistory": "The unchanged v1alpha1 context, schema, and SHACL resources also describe Relay for historical validation. Current Rust publication, index, query, and client contracts refuse Relay.",
+        "publishedProfileHistory": "The immutable v1alpha1 context, schema, and SHACL resources cover Evidence and Relay for offline historical validation.",
     }:
         fail("standards contract must distinguish historical profile validation from current Rust support")
     expected_standards = {
@@ -165,6 +193,8 @@ def check_standards_and_offline_rdf() -> None:
     selected = standards.get("selectedTerms", {})
     if selected.get("dcat") != ["dcat:Catalog", "dcat:DataService", "dcat:endpointURL", "dcat:service"]:
         fail("standards contract has an unexpected selected DCAT subset")
+    if selected.get("registryExtensionNamespace") != VOCABULARY:
+        fail("standards contract must name the stable extension vocabulary")
     provenance = load(RDF_PROVENANCE)
     execution = provenance.get("execution", {})
     if (
@@ -195,6 +225,8 @@ def check_standards_and_offline_rdf() -> None:
         fail("RDF provenance resource inventory is incomplete")
     for resource in resources:
         path = ROOT / resource["path"]
+        if path.parent == ROOT / "schemas":
+            path = path.parent / "v1alpha1" / path.name
         if not path.is_file() or resource.get("sha256") != sha256(path.read_bytes()).hexdigest():
             fail(f"RDF provenance digest drift: {resource.get('path')}")
     fixtures = provenance.get("fixtures", [])
@@ -255,12 +287,6 @@ def check_standards_and_offline_rdf() -> None:
         require_executable_test(
             source_path.read_text(encoding="utf-8"), test, path_text
         )
-    shape = SHACL.read_text(encoding="utf-8")
-    if "owl:imports" in shape or "sh:select" in shape:
-        fail("selected SHACL resource must not import or execute SPARQL")
-    for required in ("registry:CatalogShape", "registry:DataServiceShape", "sh:targetClass"):
-        if required not in shape:
-            fail("selected SHACL resource is incomplete")
 
 
 def check_traceability() -> None:

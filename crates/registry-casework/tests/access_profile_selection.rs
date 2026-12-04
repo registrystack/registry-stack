@@ -38,7 +38,7 @@ fn project_yaml(default_profile: Option<&str>) -> String {
         }
     };
     format!(
-        "apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+        "apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: selection-test
@@ -595,7 +595,7 @@ fn issuer_access_profiles_naming_an_unknown_profile_is_refused() {
     let project = CaseworkProject::from_slice(project_yaml(None).as_bytes()).expect("project");
     let root = tempfile::tempdir().expect("tempdir");
     let doc = json!({
-        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
         "kind": "CaseworkRuntimeConfig",
         "identity": {"databaseId": "selection-test"},
         "package": {"root": root.path().join("package")},
@@ -637,7 +637,7 @@ fn producer_fit_project_yaml(idp_issuer: &str, default_profile: Option<&str>) ->
         }
     };
     format!(
-        "apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+        "apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: producer-fit-test

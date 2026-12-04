@@ -879,11 +879,75 @@ fn local_target_preserves_explicit_matching_custom_signing_material() {
         .unwrap()
         .to_json_value();
     assert_eq!(
+        runtime["apiVersion"],
+        "id.registrystack.org/formats/evidence/runtime/v1"
+    );
+    assert_eq!(runtime["kind"], "EvidenceRuntimeConfig");
+    assert_eq!(
         runtime["signer"]["privateKeyRef"],
         "secret:file/custom-signing"
     );
     assert_eq!(runtime["secretProviders"]["file"]["root"], json!(secrets));
     assert!(!target_root.join(".generated").exists());
+}
+
+#[test]
+fn check_refuses_retired_codelist_in_the_authored_asset() {
+    let fixture = Fixture::new();
+    let relative = "codelists/status.yaml";
+    let path = fixture.project.join(relative);
+    fs::create_dir(fixture.project.join("codelists")).unwrap();
+    edit_json(&fixture.project.join("evidence.yaml"), |project| {
+        project["assertionDefinitions"]["answer"]["outputs"]["allowed"] = json!({
+            "concept":"urn:example:concepts:allowed",
+            "type":"controlled-code",
+            "codelist":relative,
+            "codelistVersion":"2026-01"
+        });
+    });
+    fs::write(
+        fixture.project.join("functions/answer.rhai"),
+        "fn derive(facts, selectors, context) { [#{output: \"allowed\", value: \"ACTIVE\"}] }\n",
+    )
+    .unwrap();
+    let body = "kind: EvidenceCodelist\nuri: urn:example:codelist:status\nversion: '2026-01'\ntype: code-list\ncodes: [ACTIVE]\n";
+    fs::write(
+        &path,
+        format!("apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\n{body}"),
+    )
+    .unwrap();
+
+    let refused = fixture.check_production("json");
+    assert_eq!(refused.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let diagnostic = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "config.retired-api-version")
+        .unwrap_or_else(|| panic!("missing codelist migration diagnostic: {report}"));
+    assert_eq!(diagnostic["path"], "/apiVersion");
+    assert_eq!(diagnostic["source"]["line"], 1);
+    assert!(diagnostic["source"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with(relative));
+    assert!(diagnostic["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("apiVersion: id.registrystack.org/formats/evidence/codelist/v1."));
+    assert!(fixture.invocations().is_empty());
+
+    fs::write(
+        &path,
+        format!("apiVersion: id.registrystack.org/formats/evidence/codelist/v1\n{body}"),
+    )
+    .unwrap();
+    assert_success(&fixture.package("json"), "package the stable codelist");
+    assert_eq!(
+        fs::read(fixture.output.join("bundle").join(relative)).unwrap(),
+        fs::read(path).unwrap()
+    );
 }
 
 #[test]

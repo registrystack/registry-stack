@@ -1292,12 +1292,12 @@
       "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
+      "const": "id.registrystack.org/formats/coordinator/runtime/v1",
       "type": "string"
     },
     "connections": {

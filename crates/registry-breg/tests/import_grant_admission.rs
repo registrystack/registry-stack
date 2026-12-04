@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 fn project(loader_operations: &[&str]) -> Value {
     json!({
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
       "project":{"id":"import-admission","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "datasets":{"test-dataset": {}},
       "recordTypes":{"enrollment": {"primaryDataset":"test-dataset","route":"enrollments","mutationMode":"mutable",

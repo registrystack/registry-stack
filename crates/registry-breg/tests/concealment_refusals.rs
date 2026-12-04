@@ -47,7 +47,7 @@ const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 const GOLDEN: &str = "tests/golden/concealment_refusals.json";
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: concealment-recording, version: 0.1.0, defaultLanguage: en, canonicalBaseIri: https://authoring.example.test}
 recordTypes:

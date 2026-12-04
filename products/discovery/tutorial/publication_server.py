@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 MEDIA_TYPE = (
-    'application/ld+json;profile="https://registrystack.org/discovery/profile/v1alpha1"'
+    'application/ld+json;profile="https://registrystack.org/discovery/profile/v1"'
 )
 
 

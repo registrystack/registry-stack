@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use registry_casework_core::{valid_hook_destination_id, CaseworkProject, ConfigLoadError};
+use registry_casework_breg::{BregContextExport, PackageContextExportError};
+use registry_casework_core::{
+    valid_hook_destination_id, CaseworkProject, ConfigLoadError, SEALED_V052_PROJECT_API_VERSION,
+};
 use registry_platform_audit::{
     AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
     MIN_AUDIT_ROTATE_BYTES,
@@ -47,8 +50,7 @@ pub use issuers::{CaseworkAllowedClients, CaseworkIssuer, ISSUERS_POINTER, UNRES
 
 /// The command that builds a Casework package, named in every package refusal.
 pub const PACKAGE_COMMAND: &str = "caseworkctl package";
-pub const RUNTIME_CONFIG_API_VERSION: &str =
-    "id.registrystack.org/formats/casework/runtime/v1alpha1";
+pub const RUNTIME_CONFIG_API_VERSION: &str = "id.registrystack.org/formats/casework/runtime/v1";
 /// The apiVersion an earlier Casework runtime configuration carried.
 pub const RETIRED_RUNTIME_CONFIG_API_VERSION: &str =
     "registry.registrystack.org/casework-runtime/v1alpha1";
@@ -63,11 +65,16 @@ pub const CASEWORK_RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
 
 /// The apiVersions an earlier Casework runtime configuration carried, each
 /// refused with the one that replaced it.
-pub const CASEWORK_RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] =
-    &[RetiredApiVersion {
+pub const CASEWORK_RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: "id.registrystack.org/formats/casework/runtime/v1alpha1",
+        replacement: "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1.",
+    },
+    RetiredApiVersion {
         api_version: RETIRED_RUNTIME_CONFIG_API_VERSION,
-        replacement: "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1.",
-    }];
+        replacement: "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1.",
+    },
+];
 
 /// Keys an earlier Casework runtime configuration accepted, each refused with
 /// the key that replaced it.
@@ -165,10 +172,17 @@ pub fn package_inputs(
     project: &CaseworkProject,
     policy_bytes: &[u8],
 ) -> Result<BTreeSet<String>, RuntimeConfigError> {
+    let schemas = CaseworkProject::schema_references(POLICY_FILE, policy_bytes)
+        .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
+    package_inputs_with_schemas(project, schemas)
+}
+
+fn package_inputs_with_schemas(
+    project: &CaseworkProject,
+    schemas: impl IntoIterator<Item = String>,
+) -> Result<BTreeSet<String>, RuntimeConfigError> {
     let mut inputs = BTreeSet::from([POLICY_FILE.to_owned()]);
-    for reference in CaseworkProject::schema_references(POLICY_FILE, policy_bytes)
-        .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?
-    {
+    for reference in schemas {
         if normalized_relative_path(&reference).is_none() {
             return Err(RuntimeConfigError::ContextExport);
         }
@@ -196,7 +210,9 @@ pub fn verify_casework_package(
 ) -> Result<VerifiedPackage, RuntimeConfigError> {
     let verified = verify_casework_envelope(package)?;
     let policy_bytes = capture_verified_file(&package.root, &verified, POLICY_FILE)?;
-    verify_casework_contents(project, &policy_bytes, &verified)?;
+    let schemas = CaseworkProject::sealed_schema_references(POLICY_FILE, &policy_bytes)
+        .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
+    verify_casework_contents(project, schemas, &verified)?;
     Ok(verified)
 }
 
@@ -217,10 +233,10 @@ fn verify_casework_envelope(
 
 fn verify_casework_contents(
     project: &CaseworkProject,
-    policy_bytes: &[u8],
+    schemas: impl IntoIterator<Item = String>,
     verified: &VerifiedPackage,
 ) -> Result<(), RuntimeConfigError> {
-    let expected = package_inputs(project, policy_bytes)?;
+    let expected = package_inputs_with_schemas(project, schemas)?;
     let found = verified
         .files()
         .filter(|path| !is_envelope_file(path))
@@ -239,7 +255,7 @@ fn verify_casework_contents(
 pub struct LoadedCaseworkPackage {
     digest: String,
     project: CaseworkProject,
-    context_exports: BTreeMap<String, Vec<u8>>,
+    context_exports: BTreeMap<String, BregContextExport>,
 }
 
 impl LoadedCaseworkPackage {
@@ -254,8 +270,8 @@ impl LoadedCaseworkPackage {
     }
 
     #[must_use]
-    pub fn context_export(&self, path: &str) -> Option<&[u8]> {
-        self.context_exports.get(path).map(Vec::as_slice)
+    pub fn context_export(&self, path: &str) -> Option<&BregContextExport> {
+        self.context_exports.get(path)
     }
 }
 
@@ -903,8 +919,9 @@ impl RuntimeConfig {
         after_verification();
 
         let policy_bytes = capture_verified_file(&self.package.root, &verified, POLICY_FILE)?;
-        let schema_references = CaseworkProject::schema_references(POLICY_FILE, &policy_bytes)
-            .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
+        let schema_references =
+            CaseworkProject::sealed_schema_references(POLICY_FILE, &policy_bytes)
+                .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
         let schemas = schema_references
             .into_iter()
             .map(|reference| {
@@ -912,28 +929,38 @@ impl RuntimeConfig {
                 Ok((reference, bytes))
             })
             .collect::<Result<BTreeMap<_, _>, RuntimeConfigError>>()?;
-        let project = CaseworkProject::read_with_schemas(POLICY_FILE, &policy_bytes, &schemas)
-            .map(|decoded| decoded.value)
-            .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
-        verify_casework_contents(&project, &policy_bytes, &verified)?;
+        let project =
+            CaseworkProject::read_sealed_with_schemas(POLICY_FILE, &policy_bytes, &schemas)
+                .map_err(|report| RuntimeConfigError::Project(ConfigLoadError::Refused(report)))?;
+        let predecessor = project.document.envelope().api_version.as_deref()
+            == Some(SEALED_V052_PROJECT_API_VERSION);
+        let project = project.value;
+        verify_casework_contents(&project, schemas.into_keys(), &verified)?;
 
         let mut context_exports = BTreeMap::new();
         for provider in &project.context_providers {
             let Some(path) = &provider.description else {
                 continue;
             };
-            let bytes = capture_verified_file(&self.package.root, &verified, path)?;
-            let export: registry_casework_breg::BregContextExport =
-                serde_json::from_slice(&bytes).map_err(|_| RuntimeConfigError::ContextExport)?;
-            export
-                .check()
-                .map_err(|_| RuntimeConfigError::ContextExport)?;
+            let bytes =
+                read_bounded_file(&self.package.root.join(path), MAXIMUM_PACKAGE_FILE_BYTES)
+                    .ok_or_else(|| RuntimeConfigError::PackageFileChanged { path: path.clone() })?;
+            let export = BregContextExport::read_verified(&bytes, &verified, path, predecessor)
+                .map_err(|error| match error {
+                    PackageContextExportError::FileChanged => {
+                        RuntimeConfigError::PackageFileChanged { path: path.clone() }
+                    }
+                    PackageContextExportError::RetiredVersion => {
+                        RuntimeConfigError::RetiredContextExport { path: path.clone() }
+                    }
+                    PackageContextExportError::Invalid => RuntimeConfigError::ContextExport,
+                })?;
             if export.source_namespace != provider.source_namespace || project.review_policies.iter().any(|policy| {
                 matches!(&policy.context, registry_casework_core::ReviewContextPolicy::CurrentSource { provider: id, contract } if id == &provider.id && contract != &export.contract)
             }) {
                 return Err(RuntimeConfigError::ContextExport);
             }
-            context_exports.insert(path.clone(), bytes);
+            context_exports.insert(path.clone(), export);
         }
 
         Ok(LoadedCaseworkPackage {
@@ -2569,6 +2596,27 @@ mod tests {
         path
     }
 
+    #[test]
+    fn v1_runtime_reads_and_retired_operator_versions_name_v1() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut operator = operator_value(temp.path(), temp.path());
+        let stable = "id.registrystack.org/formats/casework/runtime/v1";
+        assert_eq!(read_operator(&operator, temp.path()).api_version, stable);
+        for retired in [
+            "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "registry.registrystack.org/casework-runtime/v1alpha1",
+        ] {
+            operator["apiVersion"] = json!(retired);
+            let error = RuntimeConfig::loader(TEST_POSTURE)
+                .load::<RuntimeConfig>(&write_operator(&operator, temp.path()))
+                .unwrap_err();
+            let diagnostic = error.deciding_diagnostic();
+            assert_eq!(diagnostic.code, "config.retired-api-version", "{retired}");
+            assert_eq!(diagnostic.path, "/apiVersion");
+            assert!(diagnostic.suggested_action.contains(stable));
+        }
+    }
+
     #[cfg(unix)]
     fn write_ownership_test_runtime(directory: &Path) -> PathBuf {
         let path = directory.join("runtime.yaml");
@@ -4129,6 +4177,135 @@ mod tests {
     }
 
     #[test]
+    fn sealed_v052_context_preserves_contract_and_v1_requires_a_current_export() {
+        // The v0.52 canonical project with its paired description path and
+        // the compiled schema from the release fixture.
+        const PROJECT: &str =
+            include_str!("../tests/fixtures/v0.52.0-canonical-review/casework.yaml");
+        const SCHEMA: &str = include_str!(
+            "../tests/fixtures/v0.52.0-canonical-review/schemas/correct-address.schema.json"
+        );
+        const EXPORT: &str = "context-providers/facility-proposal-context.json";
+        const DIGEST: &str =
+            "sha256:33542e9f3cc7b5e16a6d9e50709d38318040147e0576b151e1fccc0455626869";
+        const REVISION: &str =
+            "sha256:d66f9fa80d136e3f8a9e8c30bf03e5922e7ecfe980854282413f6e4f07694b47";
+        const MISSING_CLAIM: &str =
+            "casework.review-producer.missing-trusted-initiator-principal-claim";
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let predecessor_export = json!({
+            "apiVersion": "id.registrystack.org/formats/casework/breg-context-export/v1alpha1",
+            "kind": "CaseworkBregContextExport",
+            "sourceNamespace": "facility-registry",
+            "actionId": "correct-address",
+            "contextId": "facility-address-context",
+            "contract": {
+                "id": schema["$id"],
+                "revision": REVISION,
+                "schemaDigest": DIGEST,
+            },
+            "schema": schema,
+            "schemaBytes": SCHEMA,
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let schema_path = "schemas/correct-address.schema.json";
+        let load = |name: &str, project: &str, export: &serde_json::Value| {
+            let package = temp.path().join(name);
+            let input = BTreeMap::from([
+                (POLICY_FILE.to_owned(), project.as_bytes().to_vec()),
+                (schema_path.to_owned(), SCHEMA.as_bytes().to_vec()),
+                (
+                    EXPORT.to_owned(),
+                    serde_json::to_vec_pretty(
+                        &serde_json::from_value::<BregContextExport>(export.clone()).unwrap(),
+                    )
+                    .unwrap(),
+                ),
+            ]);
+            let seal =
+                write_package(&package, &input, None, &package_limits(), PACKAGE_COMMAND).unwrap();
+            let mut operator = operator_value(&package, temp.path());
+            operator["package"]["expectedDigest"] = json!(seal.digest());
+            let runtime = read_operator(&operator, temp.path());
+            let loaded = runtime.load_package()?;
+            assert_eq!(loaded.digest(), seal.digest());
+            assert_eq!(
+                std::fs::read(package.join(POLICY_FILE)).unwrap(),
+                input[POLICY_FILE]
+            );
+            assert_eq!(std::fs::read(package.join(EXPORT)).unwrap(), input[EXPORT]);
+            Ok::<_, RuntimeConfigError>(loaded)
+        };
+        let historical = load("v052", PROJECT, &predecessor_export).unwrap();
+        assert_eq!(
+            historical.digest(),
+            "sha256:42e45923e2bb039f8abba66b16fd66f26a00052561ee30341117fafb1676f0eb"
+        );
+        let v1_without_pin = PROJECT.replacen(
+            "id.registrystack.org/formats/casework/project/v1alpha1",
+            "id.registrystack.org/formats/casework/project/v1",
+            1,
+        );
+        let authored_refusal = CaseworkProject::read_with_schemas(
+            POLICY_FILE,
+            v1_without_pin.as_bytes(),
+            &BTreeMap::from([(schema_path.to_owned(), SCHEMA.as_bytes().to_vec())]),
+        )
+        .unwrap_err();
+        assert_eq!(authored_refusal.error_count(), 1, "{authored_refusal:?}");
+        assert_eq!(authored_refusal.diagnostics()[0].code, MISSING_CLAIM);
+
+        let mut v1_export = predecessor_export.clone();
+        v1_export["apiVersion"] =
+            json!("id.registrystack.org/formats/casework/breg-context-export/v1");
+        let RuntimeConfigError::Project(ConfigLoadError::Refused(report)) =
+            load("v1-without-pin", &v1_without_pin, &v1_export).unwrap_err()
+        else {
+            panic!("a sealed v1 project must still require the principal claim");
+        };
+        assert_eq!(report.error_count(), 1, "{report:?}");
+        assert_eq!(report.diagnostics()[0].code, MISSING_CLAIM);
+
+        let v1_project = v1_without_pin.replace(
+            "    trustedInitiatorIssuer: https://identity.example.test\n",
+            "    trustedInitiatorIssuer: https://identity.example.test\n    trustedInitiatorPrincipalClaim: sub\n",
+        );
+        let refusal = load("mixed", &v1_project, &predecessor_export).unwrap_err();
+        assert_eq!(refusal.code(), "casework.package.retired-context-export");
+        assert!(refusal
+            .suggested_action()
+            .contains("caseworkctl provider pair"));
+
+        let current = load("v1", &v1_project, &v1_export).unwrap();
+        let compile_paired_policy = |package: &LoadedCaseworkPackage| {
+            let export = package.context_export(EXPORT).unwrap();
+            assert_eq!(export.schema_bytes, SCHEMA);
+            assert_eq!(export.contract.schema_digest.as_str(), DIGEST);
+            assert_eq!(export.contract.revision.as_str(), REVISION);
+            package
+                .project()
+                .compile_policy("facility-address-review")
+                .unwrap()
+        };
+        let historical = compile_paired_policy(&historical);
+        let current = compile_paired_policy(&current);
+        for (policy, expected_claim) in [(&historical, None), (&current, Some("sub"))] {
+            let [producer] = policy.dependencies.trusted_producers.as_slice() else {
+                panic!("the paired policy must bind the facility producer");
+            };
+            assert!(producer.trusted_initiator_issuer.is_some());
+            assert_eq!(
+                producer.trusted_initiator_principal_claim.as_deref(),
+                expected_claim
+            );
+        }
+        assert_eq!(historical.identity.id, current.identity.id);
+        assert_eq!(historical.identity.version, current.identity.version);
+        assert_eq!(historical.context, current.context);
+        assert_ne!(historical.identity.digest, current.identity.digest);
+    }
+
+    #[test]
     fn package_capture_refuses_a_schema_changed_after_verification() {
         let temp =
             tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
@@ -4681,7 +4858,7 @@ pub enum RuntimeConfigError {
         #[source]
         error: ConfigBlockError,
     },
-    #[error("unsupported Casework runtime apiVersion; expected id.registrystack.org/formats/casework/runtime/v1alpha1")]
+    #[error("unsupported Casework runtime apiVersion; expected id.registrystack.org/formats/casework/runtime/v1")]
     InvalidApiVersion,
     #[error("unsupported Casework runtime kind; expected CaseworkRuntimeConfig")]
     InvalidKind,
@@ -4724,6 +4901,8 @@ pub enum RuntimeConfigError {
     PackageFileChanged { path: String },
     #[error("an imported review-context export does not match its pinned policy contract")]
     ContextExport,
+    #[error("packaged review-context export {path} declares a retired apiVersion")]
+    RetiredContextExport { path: String },
     #[error("the Casework runtime configuration is invalid")]
     Invalid,
     #[error("listener is not valid for its declared TLS termination and network exposure")]
@@ -4856,6 +5035,7 @@ impl RuntimeConfigError {
             | Self::PackageContents { .. }
             | Self::PackageFileChanged { .. }
             | Self::ContextExport
+            | Self::RetiredContextExport { .. }
             | Self::Invalid => "",
         }
     }
@@ -4912,6 +5092,7 @@ impl RuntimeConfigError {
             | Self::Package(_)
             | Self::PackageContents { .. }
             | Self::PackageFileChanged { .. }
+            | Self::RetiredContextExport { .. }
             | Self::ContextExport => "/package/root".to_owned(),
             Self::Invalid => String::new(),
             _ => pointer_to(&self.member().split('.').collect::<Vec<_>>()),
@@ -4945,6 +5126,7 @@ impl RuntimeConfigError {
             Self::PackageContents { .. } => "casework.package.unexpected-contents",
             Self::PackageFileChanged { .. } => "casework.package.file-changed",
             Self::ContextExport => "casework.package.context-export-mismatch",
+            Self::RetiredContextExport { .. } => "casework.package.retired-context-export",
             Self::Invalid => "casework.runtime.invalid",
             Self::InvalidListener => "casework.runtime.invalid-listener",
             Self::InvalidMetricsListener(_) | Self::MetricsListenerSharesSocket(_) => {
@@ -4985,7 +5167,7 @@ impl RuntimeConfigError {
             }
             Self::Block(error) | Self::BindingSecret { error, .. } => block_finding(error).1,
             Self::InvalidApiVersion => {
-                "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1."
+                "Write apiVersion: id.registrystack.org/formats/casework/runtime/v1."
             }
             Self::InvalidKind => "Write kind: CaseworkRuntimeConfig.",
             Self::MissingIdentity => {
@@ -5016,6 +5198,10 @@ impl RuntimeConfigError {
             Self::ContextExport => {
                 "Export and pair the producer's review-context contract again, then rebuild the package with `caseworkctl package`."
             }
+            Self::RetiredContextExport { .. } => return format!(
+                "{} Then rebuild the Casework package with `caseworkctl package`.",
+                registry_casework_breg::CONTEXT_EXPORT_REPLACEMENT
+            ),
             Self::Invalid => "Correct the runtime configuration as the message describes.",
             Self::InvalidListener => {
                 "Bind to a loopback address under loopback-plaintext; under operator-controlled-upstream bind to a loopback or private address, or to the unspecified address only with networkExposure: container-private."
@@ -5094,6 +5280,7 @@ impl RuntimeConfigError {
                 | Self::PackageContents { .. }
                 | Self::PackageFileChanged { .. }
                 | Self::ContextExport
+                | Self::RetiredContextExport { .. }
                 | Self::Invalid
                 | Self::Oidc
                 | Self::OidcJwksSecret { .. }

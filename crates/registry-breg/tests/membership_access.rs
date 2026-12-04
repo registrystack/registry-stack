@@ -178,7 +178,7 @@ fn membership_boundaries_refuse_unenforced_authority_paths() {
 fn module_membership_boundaries_is_refused_with_its_replacement_named() {
     for collection in ["recordTypes", "extendRecordTypes"] {
         let module = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule","id":"membership-core","version":"1",
             collection: {"facility":{"accessProfiles":{"member":{"membershipBoundaries":[]}}}}
         });
@@ -232,7 +232,7 @@ fn a_project_record_profile_refuses_membership_boundaries_with_its_replacement_n
 #[test]
 fn an_extension_cannot_declare_membership() {
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"membership-core","version":"1",
         "extendRecordTypes":{"facility":{"membership":{"key":"organization","principal":"principal","active":"active"}}}
     });

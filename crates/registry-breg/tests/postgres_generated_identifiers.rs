@@ -33,7 +33,7 @@ fn registry_with_limits(
 ) -> registry_breg::model::CompiledRegistry {
     let mut source: Value = serde_json::from_slice(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"generated-identifiers","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://identifiers.example.test"},
           "datasets":{"records": {}},

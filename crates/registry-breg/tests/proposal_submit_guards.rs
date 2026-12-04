@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 fn project() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"attested-filing",

@@ -44,7 +44,7 @@ fn receipt(args) { let message = args.message;  #{ messageId: message.id } }
 "#;
 
 const DECLARED_REFUSAL_WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: synthetic-declared-refusal, version: v1}
 contracts:
@@ -94,7 +94,7 @@ fn keep(args) { let value = args.value;  value }
 "#;
 
 const DECLARED_REFUSAL_THEN_CALL_WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: synthetic-declared-refusal-deadline, version: v1}
 contracts:
@@ -138,7 +138,7 @@ workflow:
     applied: {type: 'null'}
 "#;
 const WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: synthetic-reminder
@@ -1922,7 +1922,7 @@ async fn invalid_dictionary_values_never_disclose_member_names_or_dispatch() {
     std::fs::write(
         h.project.path().join("workflow.yaml"),
         r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: synthetic-dictionary-privacy, version: '1'}
 transforms:
@@ -6058,7 +6058,7 @@ async fn oldest_due_age_ignores_pending_jobs_of_runs_the_worker_cannot_claim() {
     );
 }
 
-const LABELLED_WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+const LABELLED_WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: labelled-steps, version: '1'}
 workflow:

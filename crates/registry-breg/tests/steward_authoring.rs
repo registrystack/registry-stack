@@ -920,7 +920,7 @@ fn module_member(source_grant: Value) -> (Value, registry_breg::contract::Regist
     membership["accessProfiles"] = json!({"member": own});
     let module = parse_module_yaml(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id":"membership-core","version":"1",
             "recordTypes":{"facility":facility,"membership":membership}
         }))

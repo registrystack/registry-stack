@@ -46,7 +46,7 @@ fn warning_fixture() -> tempfile::TempDir {
     let temporary = tempfile::tempdir().unwrap();
     std::fs::write(
         temporary.path().join("registry.yaml"),
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: warning-contract

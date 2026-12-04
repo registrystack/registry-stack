@@ -28,13 +28,13 @@ use crate::project::{
 
 /// The `$id` of the origins schema.
 pub const ORIGINS_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/discovery/origins/origins.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/discovery/origins/origins.v1.schema.json";
 /// The `$id` of the evidence mapping schema.
 pub const MAPPING_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1.schema.json";
 /// The `$id` of the runtime schema.
 pub const RUNTIME_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1.schema.json";
 
 pub const ORIGINS_SCHEMA_FILE: &str = "origins.schema.json";
 pub const MAPPING_SCHEMA_FILE: &str = "evidence-mapping.schema.json";

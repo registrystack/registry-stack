@@ -36,6 +36,7 @@ use super::{
     generated_yaml, guard,
     issuer::Issuer,
     operational,
+    owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
     private_directory,
     sinks::GatewayServer,
@@ -58,8 +59,6 @@ pub(super) const FIELD_KEY: &str = "field-key";
 
 /// The largest tool report the runner reads or retains.
 const MAX_TOOL_REPORT: u64 = 4 * 1024 * 1024;
-/// The `apiVersion` of every `caseworkctl` JSON report.
-const CASEWORK_REPORT_API_VERSION: &str = "id.registrystack.org/formats/casework/report/v1alpha2";
 
 /// The format of the file `bregctl test --credentials` reads. The published
 /// schema is `products/breg/generated/tools/schema-test-credentials.v1.schema.json`.
@@ -1625,9 +1624,7 @@ impl<'a> ProductRunner<'a> {
             urls.map_or(DatabaseTransport::VerifiedTls, |urls| urls.transport),
         );
         config["audit"]["path"] = json!(self.audit_path(name));
-        config["apiVersion"] = json!(format!(
-            "id.registrystack.org/formats/{name}/runtime/v1alpha1"
-        ));
+        config["apiVersion"] = json!(product.runtime_api_version());
         config["listener"] = json!({"bind": bind, "tlsTermination": "loopback-plaintext"});
         match product {
             Product::Scheduling | Product::Documents => {
@@ -1886,7 +1883,7 @@ impl<'a> ProductRunner<'a> {
                     "refreshCooldownSeconds": 30, "maximumDocumentBytes": 65536,
                     "attemptTimeoutMilliseconds": 5000, "outageToleranceSeconds": 0
                 });
-                config["apiVersion"] = json!("id.registrystack.org/formats/breg/runtime/v1alpha1");
+                config["apiVersion"] = json!(product.runtime_api_version());
                 config["kind"] = json!("BRegRuntimeConfig");
                 config["database"]["pool"] = json!({"maximumConnections": 4});
                 config["database"]["roles"] = json!({
@@ -2698,7 +2695,7 @@ fn casework_config(
         &BTreeSet::new(),
         database_transport,
     );
-    config["apiVersion"] = json!("id.registrystack.org/formats/casework/runtime/v1alpha1");
+    config["apiVersion"] = json!(Product::Casework.runtime_api_version());
     config["kind"] = json!("CaseworkRuntimeConfig");
     oidc["maximumTokenLifetimeSeconds"] = json!(super::issuer::TOKEN_LIFETIME_SECONDS);
     config["listener"] = json!({"bind": bind, "tlsTermination": "loopback-plaintext"});
@@ -4828,7 +4825,7 @@ mod tests {
     #[test]
     fn the_casework_cli_report_owns_profile_principals() {
         let mut report = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
             "reviewPolicies": [],
             "accessProfiles": [
@@ -5369,7 +5366,7 @@ mod tests {
     fn casework_binding_ids_use_the_existing_explain_facts() {
         let bindings = product_bindings();
         let mut report = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
             "reviewPolicies": [],
             "accessProfiles": [{"id": "reviewer", "principalClaim": "sub"}],
@@ -5422,7 +5419,7 @@ mod tests {
         let bindings = product_bindings();
         let report = |service_profiles: Value| {
             json!({
-                "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+                "apiVersion": "id.registrystack.org/formats/casework/report/v1",
                 "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
                 "accessProfiles": [], "trustedProducers": [{"id": "review-producer"}],
                 "contextProviders": [{"id": "proposal-context", "serviceProfiles": service_profiles}]
@@ -5447,7 +5444,7 @@ mod tests {
     fn only_a_casework_refusal_at_the_binding_refuses_the_binding() {
         let report = |status: &str, diagnostics: Value| {
             json!({
-                "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+                "apiVersion": "id.registrystack.org/formats/casework/report/v1",
                 "kind": "CaseworkReport", "command": "check", "status": status,
                 "ok": status == "complete", "diagnostics": diagnostics
             })
@@ -5546,7 +5543,7 @@ mod tests {
             );
         }
         let explain = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true
         });
         assert_eq!(
@@ -5786,7 +5783,7 @@ mod tests {
     #[test]
     fn a_report_without_the_access_profile_list_is_refused() {
         let report = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
             "reviewPolicies": [{"dependencies": {"accessProfiles": [
                 {"id": "reviewer", "principalClaim": "sub"}
@@ -5803,7 +5800,7 @@ mod tests {
         use std::io::Write;
         let root = tempfile::tempdir().unwrap();
         let mut output = tempfile::tempfile().unwrap();
-        let bytes=br#"{"ok":true,"command":"package","status":"complete","kind":"CaseworkReport","apiVersion":"id.registrystack.org/formats/casework/report/v1alpha2","packageDigest":"sha256:synthetic"}"#;
+        let bytes=br#"{"ok":true,"command":"package","status":"complete","kind":"CaseworkReport","apiVersion":"id.registrystack.org/formats/casework/report/v1","packageDigest":"sha256:synthetic"}"#;
         output.write_all(bytes).unwrap();
         retain_tool_receipt(&mut output, root.path(), "casework", "package").unwrap();
         assert_eq!(
@@ -6850,6 +6847,17 @@ mod tests {
                     Some(&database),
                 )
                 .unwrap();
+            let version = match product {
+                Product::Coordinator | Product::Discovery => "v1",
+                _ => "v1alpha1",
+            };
+            assert_eq!(
+                config["apiVersion"],
+                format!(
+                    "id.registrystack.org/formats/{}/runtime/{version}",
+                    product.name()
+                )
+            );
             // Every product that verifies tokens reads one issuer set: the
             // run issuer is its only entry, and nothing sits at the flat place.
             let (listener, issuer_set) = match product {

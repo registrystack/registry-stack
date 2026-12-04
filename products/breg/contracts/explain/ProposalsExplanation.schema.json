@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1alpha3.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json",
   "title": "ProposalsExplanation",
   "type": "object",
   "additionalProperties": false,
@@ -46,7 +46,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/proposals-explanation/v1alpha3"
+      "const": "id.registrystack.org/formats/breg/proposals-explanation/v1"
     },
     "kind": {
       "const": "BRegProposalsExplanation"

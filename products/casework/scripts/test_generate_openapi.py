@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT=Path(__file__).with_name("generate_openapi.py")
 SPEC=importlib.util.spec_from_file_location("casework_openapi",SCRIPT)
@@ -19,7 +20,16 @@ SPEC.loader.exec_module(GEN)
 def contract():
     entries=[{"code":"request.invalid","uri":"https://id.registrystack.org/problems/registry-casework/request/invalid","title":"Invalid request","description":"The request is invalid.","httpStatuses":[400]}]
     operations=[{"method":endpoint.method,"path":endpoint.path,"successStatuses":[200],"acceptsJson":endpoint.body is not None,"extractsPath":"{" in endpoint.path,"extractsQuery":endpoint.query is not None,"problems":["request.invalid"]} for endpoint in GEN.ENDPOINTS]
-    return {"entries":entries,"operations":operations,"frameworkProblems":[],"reviewWireExamples":{}}
+    return {"entries":entries,"operations":operations,"frameworkProblems":[],"packageVersion":"1.2.3","reviewWireExamples":{}}
+
+
+class PackageVersionTests(unittest.TestCase):
+    def test_openapi_uses_runtime_package_version(self):
+        wire = {"inputRoots": [], "schemas": {}}
+        with patch.object(GEN, "ENDPOINTS", []):
+            document = GEN.document(contract(), wire)
+        self.assertEqual(document["info"]["version"], "1.2.3")
+
 
 class PublishedReleaseContractTests(unittest.TestCase):
     def test_public_path_names_match_required_parameters(self):

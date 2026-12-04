@@ -16,7 +16,7 @@ fn targets() -> Value {
 /// itself and follows Proposals filed about it.
 fn project() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"party-rule","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://party-rule.example.test"},
         "datasets":{"licences": {}},
         "recordTypes":{
@@ -450,7 +450,7 @@ fn module_writers_can_be_bounded_by_their_own_principal_claim() {
             "readableFields":["holder"], "writableFields":["holder"], "rowBoundaries":rows
         }});
         let mut module = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule", "id":"core", "version":"1"
         });
         module[collection] = json!({"licence":record});

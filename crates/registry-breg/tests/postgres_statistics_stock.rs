@@ -592,7 +592,7 @@ async fn a_stock_counts_a_record_on_its_last_day_whichever_way_the_validity_is_n
 /// same fields.
 fn last_day_registry() -> registry_breg::CompiledRegistry {
     let source = json!({"datasets":{"facility": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"statistics-last-day-registry","version":"1","defaultLanguage":"en",
@@ -652,7 +652,7 @@ fn twelve_dimension_registry() -> registry_breg::CompiledRegistry {
     let mut readable = vec!["valid-from".to_owned()];
     readable.extend(dimension_ids.iter().cloned());
     let source = json!({"datasets":{"facility": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"statistics-twelve-registry","version":"1","defaultLanguage":"en",
@@ -684,7 +684,7 @@ fn twelve_dimension_registry() -> registry_breg::CompiledRegistry {
 
 fn cube_registry() -> registry_breg::CompiledRegistry {
     let source = json!({"datasets":{"facility": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"statistics-cube-registry","version":"1","defaultLanguage":"en",
@@ -720,7 +720,7 @@ fn cube_registry() -> registry_breg::CompiledRegistry {
 
 fn partial_text_registry() -> registry_breg::CompiledRegistry {
     let source = json!({"datasets":{"facility": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"statistics-partial-text-registry","version":"1","defaultLanguage":"en",
