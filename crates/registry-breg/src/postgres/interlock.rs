@@ -1834,34 +1834,42 @@ impl DedicatedApplyConnection {
         Ok(true)
     }
 
-    /// Installs the product-owned mutation tables and every compiler-produced
-    /// initial DDL statement in one bounded transaction. The state and ledger
-    /// control plane has already been committed before this method begins.
+    /// Commits the engine-owned storage, compiler DDL, and runtime privileges
+    /// only after the resulting catalog matches the exact initial target.
+    /// The state and ledger control plane is already committed.
     pub(crate) async fn execute_initial_package_ddl(
         &mut self,
         registry: &CompiledRegistry,
-        package_revision: &str,
         statements: &[PackageDdlStatement<'_>],
-        runtime_role: &SqlIdentifier,
+        target: &ExpectedRegistryIdentity,
+        transition: MaintenanceTransition<'_>,
         statement_timeout: Duration,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
-        let migration_role = self
-            .migration_role
-            .clone()
-            .ok_or(PostgresKernelError::RegistryUnavailable)?;
+        verify_initial_ledger(target, transition.ledger)?;
         let transaction = self.client.transaction().await?;
-        if let Err(error) = execute_initial_package_ddl_in(
-            &transaction,
-            registry,
-            package_revision,
-            statements,
-            &migration_role,
-            runtime_role,
-            statement_timeout,
-        )
-        .await
-        {
+        let verified = async {
+            execute_initial_package_ddl_in(
+                &transaction,
+                registry,
+                &target.activation_id,
+                statements,
+                transition.migration_role,
+                transition.runtime_role,
+                statement_timeout,
+            )
+            .await?;
+            verify_managed_catalog(
+                &transaction,
+                target,
+                transition.expected_catalog,
+                transition.migration_role,
+                transition.runtime_role,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = verified {
             transaction.rollback().await?;
             return Err(error);
         }
