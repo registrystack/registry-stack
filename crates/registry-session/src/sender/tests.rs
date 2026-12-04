@@ -2175,7 +2175,7 @@ async fn no_check_response_on_a_casework_route_carries_the_source_bearer() {
     targets.extend(
         [
             ("GET", "/v1/review-policies".to_owned()),
-            ("HEAD", "/v1/review-tasks".to_owned()),
+            ("HEAD", "/v1/review-policies".to_owned()),
             ("POST", format!("/v1/review-tasks/{TASK}/release")),
             (
                 "GET",

@@ -207,9 +207,10 @@ impl<G: Grants> Checker<G> {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
         };
-        // A call the sender sends is never checked: the gateway routes it to
-        // the sender, and a check reaching for one means a route out of place.
-        let decision = if crate::sender::sender_call(config, method.as_str(), path).is_some() {
+        // An operation the sender sends is never checked: the gateway routes
+        // it to the sender, and a check reaching for one, a HEAD on a sender
+        // read included, means a route out of place.
+        let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
             Decision::Refused
         } else {
             self.decide_route(route, method, stripped, headers, deadline)
@@ -901,6 +902,58 @@ pub(crate) mod tests {
             reply.authorization(),
             Some(paired.bearer(&cookie, CASEWORK))
         );
+    }
+
+    /// A HEAD to a path the sender reads with GET is refused on a module
+    /// with a source pair: the operation has one door, the sender's. Other
+    /// HEAD calls, and every call on a module without a pair, keep the
+    /// ordinary checked route.
+    #[tokio::test]
+    async fn a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair() {
+        let task = "/check/api/casework/v1/review-tasks/00000000-0000-4000-8000-000000000001";
+        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
+        let cookie = paired.sign_in("staff");
+        let cookie_header = paired.cookie_header(&cookie);
+        for path in [
+            "/check/api/casework/v1/review-tasks".to_owned(),
+            "/check/api/casework/v1/review-tasks/supervision?queue=a".to_owned(),
+            task.to_owned(),
+            format!("{task}/draft"),
+        ] {
+            let reply = paired
+                .call("HEAD", &path, &[("cookie", &cookie_header)])
+                .await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
+            assert!(reply.authorization().is_none());
+        }
+        // A HEAD on no GET shape: a POST-only shape's path, and a path outside
+        // the shapes.
+        for path in [
+            format!("{task}/claim"),
+            "/check/api/casework/v1/review-policies".to_owned(),
+        ] {
+            let reply = paired
+                .call("HEAD", &path, &[("cookie", &cookie_header)])
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}");
+            assert_eq!(
+                reply.authorization(),
+                Some(paired.bearer(&cookie, CASEWORK))
+            );
+        }
+
+        let plain = Harness::new();
+        let cookie = plain.sign_in("staff");
+        let reply = plain
+            .call(
+                "HEAD",
+                "/check/api/casework/v1/review-tasks",
+                &[("cookie", &plain.cookie_header(&cookie))],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
     }
 
     #[tokio::test]
