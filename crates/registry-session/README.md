@@ -175,7 +175,7 @@ modules:
 
 | Member | Meaning |
 | --- | --- |
-| `sourcePair` | Only on a module with `product: casework`, and on at most one module. The module must name `signIns` explicitly. |
+| `sourcePair` | Only on a module with `product: casework`, and on at most one module. The module must name `signIns` explicitly, and each kind it names needs its own entry under the top-level `signIns` (`clientId`, `clientSecretRef`, `scopes`). |
 | `sourceAudience` | The audience of the second bearer: `person` for `personAudience`, or an absolute URI. It must differ from the Casework audience and from any module's audience other than a BReg module's. Every kind the Casework module admits fetches it at sign-in, even with no BReg route of its own. |
 | `sourceProfiles` | The source profile sent for each sign-in kind, keyed by kind. Exactly the kinds in the module's `signIns`. A page never chooses it. |
 | `peer` | Casework's origin as the service reaches it, with an optional base path ending in `/`. No user, query or fragment. |
