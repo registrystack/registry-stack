@@ -1018,8 +1018,8 @@ const SENDER_STREAM_TIME_FLAGS: [&str; 3] = ["SI", "DT", "UMSDR"];
 const SENDER_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
 
 /// The policy the sender puts on every answer it gives, repeated on the
-/// gateway's busy answer for a sender call so that answer matches the
-/// sender's own.
+/// gateway's answers for a sender call that the generated mappers write, so
+/// those match the sender's own.
 const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// The local reply mappers. With a source pair, a sender call that finds the
@@ -1031,9 +1031,12 @@ const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestor
 /// sender is `session.unavailable`; one that failed once the sender may have
 /// sent it on, or on a protocol error, is a 502 `session.upstream-unavailable`,
 /// and one Envoy ended for time a 504 `session.upstream-timeout`, which a page
-/// reads as a write that may have landed. Each sender answer carries the
-/// sender's sealing headers. The sender routes' timeouts outlast the sender's deadline,
-/// so those last answers come only from a gateway or sender fault.
+/// reads as a write that may have landed. Each of these answers carries the
+/// sender's sealing headers. A gateway answer on a sender route that no mapper
+/// here matches, such as the CSRF refusal or a request Envoy refuses as
+/// malformed, carries neither. The sender routes' timeouts outlast the
+/// sender's deadline, so the timeout answers come only from a gateway or
+/// sender fault.
 fn local_reply(sender: Option<&Sender>) -> String {
     let order = "local reply configuration, to splice into the host's HTTP connection manager as \
                  its first mappers, in this order: the answer when the check itself fails, then \
@@ -1079,8 +1082,10 @@ fn local_reply(sender: Option<&Sender>) -> String {
                 ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
             ],
         );
-        // Every answer on a sender route carries the sender's own sealing
-        // headers, so a host policy added only where absent never applies.
+        // Each answer these mappers write carries the sender's own sealing
+        // headers, so a host policy added only where absent does not apply
+        // to it. Gateway answers no mapper matches, such as the CSRF
+        // refusal, are not sealed.
         let sealed = [
             ("x-content-type-options", "nosniff"),
             ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),

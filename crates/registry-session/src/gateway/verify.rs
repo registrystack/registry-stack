@@ -2554,7 +2554,10 @@ const SENDER_ANSWER_HEADERS: [&str; 5] = [
 /// sender's value. A policy added beside it only tightens what the browser
 /// allows, as the browser applies every policy it gets, and a browser reads
 /// the first `x-content-type-options` value, so an appended one must be
-/// `nosniff` too.
+/// `nosniff` too. One added only where absent leaves the sender's answers and
+/// the generated mappers' answers alone, as both carry these headers; it does
+/// apply, as written, to a gateway answer on a sender route that no generated
+/// mapper matches, such as the CSRF refusal.
 const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
 
 /// What a header addition does to a header the answer already has.
