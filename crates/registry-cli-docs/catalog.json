@@ -1437,7 +1437,7 @@
                 },
                 {
                   "display": "--print-sql",
-                  "description": "Print the SQL script and connect to nothing",
+                  "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -1469,7 +1469,7 @@
                 },
                 {
                   "display": "-h, --help",
-                  "description": "Print help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -2192,7 +2192,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -2224,7 +2224,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -6200,7 +6200,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -11628,7 +11628,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -11660,7 +11660,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -13342,7 +13342,7 @@
           "name": "serve",
           "invocation": "coordinatorctl serve",
           "about": "Run the production Coordinator service with the selected runtime",
-          "long_about": null,
+          "long_about": "Run the production Coordinator service with the selected runtime. Supply `--runtime-config <FILE>` for the deployment. Omit `--format` to use the service output stream.",
           "usage": "coordinatorctl serve [OPTIONS]",
           "arguments": [],
           "options": [
@@ -13380,7 +13380,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -13591,7 +13591,7 @@
           "name": "check",
           "invocation": "coordinatorctl check",
           "about": "Validate the workflow, Transforms and root YAML companions offline",
-          "long_about": null,
+          "long_about": "Validate the workflow, Transforms and root YAML companions offline. Supply `--project`, `--runtime-config`, or both. `--explain` requires `--project`.",
           "usage": "coordinatorctl check [OPTIONS]",
           "arguments": [],
           "options": [
@@ -13674,7 +13674,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -14180,7 +14180,7 @@
           "name": "provision",
           "invocation": "coordinatorctl provision",
           "about": "Create the database, the migration and runtime roles, and the grants `apply` expects, as a PostgreSQL administrator",
-          "long_about": null,
+          "long_about": "Create the database, the migration and runtime roles, and the grants `apply` expects, as a PostgreSQL administrator. Supply `--runtime-config <FILE>` before or after `provision`.",
           "usage": "coordinatorctl provision [OPTIONS]",
           "arguments": [],
           "options": [
@@ -14204,7 +14204,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -14245,7 +14245,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -17256,7 +17256,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -17288,7 +17288,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -23752,7 +23752,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -23794,7 +23794,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -24921,7 +24921,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -24953,7 +24953,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -27989,9 +27989,9 @@
       "options": [
         {
           "display": "--format <FORMAT>",
-          "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+          "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
           "always_required": false,
-          "repeatable": true,
+          "repeatable": false,
           "default_values": [
             "human"
           ],
@@ -28059,9 +28059,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28120,9 +28120,9 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -28178,7 +28178,7 @@
           "name": "install",
           "invocation": "rstack install",
           "about": "Install one or more components at the selected release",
-          "long_about": null,
+          "long_about": "Install one or more components at the selected release. Select either one or more component names or `--all`.",
           "usage": "rstack install [OPTIONS] [COMPONENT]...",
           "arguments": [
             {
@@ -28203,9 +28203,9 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28244,7 +28244,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -28283,9 +28283,9 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28339,7 +28339,7 @@
           "name": "uninstall",
           "invocation": "rstack uninstall",
           "about": "Remove one or more installed components",
-          "long_about": null,
+          "long_about": "Remove one or more installed components. Select either one or more component names or `--all`.",
           "usage": "rstack uninstall [OPTIONS] [COMPONENT]...",
           "arguments": [
             {
@@ -28364,9 +28364,9 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28405,7 +28405,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -28426,9 +28426,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28488,9 +28488,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28544,8 +28544,8 @@
           "name": "help",
           "invocation": "rstack help",
           "about": "Show offline product help",
-          "long_about": null,
-          "usage": "help [PRODUCT]",
+          "long_about": "Show offline product help. Omit the product for the launcher overview. Use `rstack help dev` for local development help. For a specific product action, run `rstack <product> <action> --help`.",
+          "usage": "rstack help [OPTIONS] [PRODUCT]",
           "arguments": [
             {
               "display": "[PRODUCT]",
@@ -28559,41 +28559,10 @@
           ],
           "options": [
             {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": []
-        },
-        {
-          "name": "completions",
-          "invocation": "rstack completions",
-          "about": "Generate shell completion script",
-          "long_about": null,
-          "usage": "rstack completions [OPTIONS] <SHELL>",
-          "arguments": [
-            {
-              "display": "<SHELL>",
-              "description": "Shell whose completion script to generate",
-              "always_required": true,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "options": [
-            {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28632,7 +28601,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -28653,9 +28622,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -28714,9 +28683,9 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -29135,9 +29104,9 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                      "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                       "always_required": false,
-                      "repeatable": true,
+                      "repeatable": false,
                       "default_values": [
                         "human"
                       ],
@@ -29424,9 +29393,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -29488,9 +29457,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -29549,9 +29518,9 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -29639,9 +29608,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -29747,9 +29716,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -29819,9 +29788,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -29961,9 +29930,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30064,9 +30033,9 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
-              "repeatable": true,
+              "repeatable": false,
               "default_values": [
                 "human"
               ],
@@ -30138,9 +30107,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30250,9 +30219,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30304,9 +30273,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30358,9 +30327,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30403,9 +30372,9 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30457,9 +30426,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30529,9 +30498,9 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
-                  "repeatable": true,
+                  "repeatable": false,
                   "default_values": [
                     "human"
                   ],
@@ -30571,6 +30540,64 @@
               "subcommands": []
             }
           ]
+        },
+        {
+          "name": "completions",
+          "invocation": "rstack completions",
+          "about": "Generate a Zsh completion script",
+          "long_about": "Generate a Zsh completion script. Run `rstack completions zsh` and omit `--format`.",
+          "usage": "rstack completions [OPTIONS] <SHELL>",
+          "arguments": [
+            {
+              "display": "<SHELL>",
+              "description": "Shell whose completion script to generate",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--install-root <INSTALL_ROOT>",
+              "description": "Installation generation storage directory",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--bin-dir <BIN_DIR>",
+              "description": "Directory for the single public rstack executable link",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--asset-dir <ASSET_DIR>",
+              "description": "Directory of already downloaded, verified release assets",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
         }
       ]
     },
@@ -31840,7 +31867,7 @@
             },
             {
               "display": "--print-sql",
-              "description": "Print the SQL script and connect to nothing",
+              "description": "Print the SQL script and connect to nothing. Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -31872,7 +31899,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
