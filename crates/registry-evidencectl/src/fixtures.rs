@@ -225,11 +225,19 @@ pub(crate) fn run_fixtures(
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<ExitCode> {
     let runtime_path = args.project.join("runtime.yaml");
+    let is_deployment = runtime_path.is_file();
+    let project_file = args
+        .project
+        .join(registry_evidence_authoring::project::PROJECT_FILE);
+    if !is_deployment && !project_file.is_file() {
+        return Err(crate::project_snapshot::no_project_report(&args.project).into());
+    }
+
     let evidence_bin = evidence_binary::resolve_matching(args.evidence_bin.as_deref())?;
     let mut editable_lock = None;
     // What the shared reader found in the fixture files, warnings only.
     let reader_warnings;
-    let target = if runtime_path.is_file() {
+    let target = if is_deployment {
         if args.target.is_some() {
             bail!("--target is only used with editable projects, not deployment projects");
         }
@@ -247,13 +255,6 @@ pub(crate) fn run_fixtures(
             fixture_paths,
         }
     } else {
-        if !args
-            .project
-            .join(registry_evidence_authoring::project::PROJECT_FILE)
-            .is_file()
-        {
-            return Err(crate::project_snapshot::no_project_report(&args.project).into());
-        }
         // The shared reader decides what a fixture file is before the project
         // is compiled or any step is delegated, so a file it refuses is
         // reported with its own diagnostics and nothing runs against it.
