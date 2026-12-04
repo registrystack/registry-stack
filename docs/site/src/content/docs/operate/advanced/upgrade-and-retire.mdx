@@ -563,19 +563,32 @@ Derived SQL stays live, and this edit preserves the compiled representation and 
 lock digests for otherwise identical modules and assets.
 
 Use the predecessor release's `bregctl` to run `bregctl verify --runtime-config <original-runtime-file>`.
-The original runtime file points to the retained sealed package and its pin. With the successor
-release's `bregctl`, run `bregctl check` on the edited project, using `--runtime-config` or `--file` to
-check the corresponding standalone files. Pass the original sealed package as `--baseline-package`
-to both `bregctl test` and `bregctl package`.
+Update a copy of that runtime file to `v1` and keep its original `package.root` and `package.expectedDigest`.
+Run the successor release's `bregctl verify` with the edited runtime. If it verifies, start the
+successor release's BReg on the restored deployment with that file. Check `/ready`, confirm the
+original digest and activation in `bregctl status`, and repeat the same authorized reads, including
+any derived values. If those checks pass, you can upgrade with the original sealed package.
 
-Make a separate copy of the edited runtime file for the successor. Set its `package.root` to the
-sealed successor package and its `package.expectedDigest` to the successor digest. Run
-`bregctl verify --runtime-config <successor-runtime-file>` with the successor release's `bregctl`.
+For a new package, run the successor release's `bregctl check` on the edited project. Use
+`--runtime-config` or `--file` to check the corresponding standalone files. Pass the original
+sealed package as `--baseline-package` to both `bregctl test` and `bregctl package`.
 
-Once both packages verify, rehearse `bregctl plan` and `bregctl apply` with the edited runtime file
-that points to the predecessor and holds its pin. Pass the successor with `--package` and its
-verified digest with `--expected-digest`. After activation, restart BReg with the verified successor
-runtime file and repeat the same derived reads. Follow [Plan and apply registry changes](../../breg-changes/).
+Make a separate copy of the edited runtime file with the successor's `package.root` and
+`package.expectedDigest`. Run the successor release's `bregctl verify` against that file.
+Rehearse `bregctl plan` with the edited runtime that still points to the predecessor and holds
+its pin. Select the successor with `--package` and its verified digest with `--expected-digest`.
+
+A rebuild with the same governed model, DDL, and schema fingerprint can yield
+`apply.package.empty-plan` even when its generated OpenAPI differs. If the rehearsal with the retained
+package also fails, keep the previous deployment active until you have an approved change.
+A reviewed edit to `project.display.label` can produce a
+metadata-only successor with the same access rules and schema fingerprint. Keep
+`project.version` for the lifetime of the database.
+
+When the plan shows a pending successor, rehearse `bregctl apply` with the same runtime and
+package arguments. Restart BReg with the verified successor runtime file, check `/ready` and
+the successor digest in `bregctl status`, and repeat the same authorized reads. Use fresh ETags
+for conditional writes after activation. Follow [Plan and apply registry changes](../../breg-changes/).
 
 If the project declares `statisticalDatasets`, rename `unit` to `recordType` and convert each
 `measures` list to a map keyed by measure ID. Keep the population text. A sealed legacy package
@@ -639,6 +652,11 @@ and apply local acceptance before use. Follow [Configure Registry Discovery](../
 {/* Evidence: products/platform/config-formats.yaml;
     products/breg/CHANGELOG.md, Unreleased; products/breg/contracts/event-record-view/EventRecordView.schema.json;
     crates/registry-bregctl/src/package_inspection.rs, inspect_runtime_package() and inspect_baseline_package();
+    crates/registry-bregctl/src/apply_lifecycle.rs;
+    crates/registry-breg/src/package.rs, load_verified_package_for_startup();
+    crates/registry-breg/src/migration.rs, successor_plan_content();
+    crates/registry-breg/src/postgres/read.rs, attach_strong_etag();
+    crates/registry-breg/tests/package_change_plan.rs, display_only_successor_is_not_an_empty_rebuild;
     crates/registry-breg/tests/postgres_statistics_http.rs;
     products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/pinned_work.rs;
     products/coordinator/CHANGELOG.md, Unreleased;

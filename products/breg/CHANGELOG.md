@@ -31,8 +31,10 @@
 - BREAKING: BReg project, module, runtime and PublicSchema model selection
   files move to `v1`. Change their headers and URL-based schema associations.
   Remove `execution: live` from derived declarations in `recordTypes` and
-  `extendRecordTypes`. Run the matching `bregctl check` before building a
-  successor against the original sealed baseline. Rerun
+  `extendRecordTypes`. Rehearse verification and startup with the retained
+  package on a restored deployment. If that pairing fails, plan an approved
+  successor against the original sealed baseline. A format-only rebuild can
+  return `apply.package.empty-plan`. Rerun
   `bregctl --format json explain` and update consumers to use the nine v1
   explanation IDs and schemas.
   See [Upgrade and retire](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx).
