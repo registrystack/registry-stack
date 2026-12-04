@@ -542,7 +542,9 @@ fn runtime_check_and_startup_refuse_the_v052_runtime_header() {
         .unwrap()
         .contains("apiVersion: id.registrystack.org/formats/evidence/runtime/v1."));
 
+    deployment.seal();
     let startup = invoke(&runtime, &["serve"]);
+    deployment.unseal();
     assert!(!startup.status.success());
     let stderr = String::from_utf8_lossy(&startup.stderr);
     assert!(
