@@ -328,7 +328,7 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     let (target_archive, target) =
         metadata_only_successor(&predecessor, current.schema_fingerprint.clone());
     assert_eq!(v051_predecessor_catalog_for_test(target.registry()), legacy);
-    let activation_id = pin_failed_successor(&migration, &database, &predecessor, &target).await;
+    let activation_id = pin_successor(&migration, &database, &predecessor, &target, "failed").await;
 
     let audit = database.activation_audit();
     let reconcile_with_predecessor = |current, archived, audit| {
@@ -493,6 +493,135 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v051_proposal_store_successor_resumes_before_storage_install() {
+    let database = TestDatabase::create(1).await;
+    let (mut migration, task) = database.connect_migration().await;
+    let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+    let registry = fixture.registry().clone();
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .unwrap();
+    let target_catalog = ExpectedManagedCatalog::compiled(&registry);
+    let target_fingerprint =
+        managed_schema_fingerprint(&migration, &database.runtime_role, &target_catalog)
+            .await
+            .unwrap();
+    let (predecessor, current) =
+        install_v051_predecessor(&mut migration, &database, &registry).await;
+    let (_archive, target) =
+        proposal_store_only_successor(&predecessor, target_fingerprint.clone());
+
+    // v0.52 could pin this metadata-only successor before installing Proposal storage.
+    let activation_id = pin_successor(&migration, &database, &predecessor, &target, "applying")
+        .await
+        .to_string();
+    let deployment = ActivationDeployment::new("local", INSTANCE, DATABASE);
+    let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    let history = predecessor.history_schema_descriptor();
+    let status = || {
+        read_activation_status(
+            &database.migration_config,
+            &database.migration_role,
+            timeouts,
+        )
+    };
+    let plan = || {
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                &target,
+                deployment,
+                ApplyPrecondition::Successor { current: &current },
+                roles,
+                timeouts,
+            )
+            .with_verified_predecessor(&predecessor)
+            .with_predecessor_history_descriptor(&history),
+        )
+    };
+    let pinned = status().await.unwrap().unwrap();
+    assert_eq!(pinned.identity, current);
+    assert_eq!(pinned.maintenance_status, "applying");
+    assert_eq!(
+        pinned.maintenance_target_package_digest.as_deref(),
+        Some(target.package_digest()),
+    );
+
+    migration
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_proposal_state ADD COLUMN subject_reference text",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        plan().await,
+        Err(MigrationError::CatalogRefused(_))
+    ));
+    assert_eq!(status().await.unwrap().unwrap(), pinned);
+    migration
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_proposal_state DROP COLUMN subject_reference",
+        )
+        .await
+        .unwrap();
+
+    let resumed = plan().await.unwrap();
+    assert_eq!(resumed.activation, PlannedActivation::Successor);
+    assert_eq!(
+        resumed.resumes_activation_id.as_deref(),
+        Some(activation_id.as_str())
+    );
+    assert_eq!(status().await.unwrap().unwrap(), pinned);
+    assert!(database.activation_audit_entries().is_empty());
+    assert_eq!(
+        managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &v051_predecessor_catalog_for_test(&registry),
+        )
+        .await
+        .unwrap(),
+        current.schema_fingerprint,
+    );
+
+    let activated = apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            &target,
+            deployment,
+            ApplyPrecondition::Successor { current: &current },
+            roles,
+            timeouts,
+            database.activation_audit(),
+        )
+        .with_verified_predecessor(&predecessor)
+        .with_predecessor_history_descriptor(&history),
+    )
+    .await
+    .unwrap();
+    assert_eq!(activated.package_digest, target.package_digest());
+    assert_eq!(activated.activation_id, activation_id);
+    assert_eq!(activated.schema_fingerprint, target_fingerprint);
+    assert_eq!(
+        managed_schema_fingerprint(&migration, &database.runtime_role, &target_catalog)
+            .await
+            .unwrap(),
+        target_fingerprint,
+    );
+    let ready = status().await.unwrap().unwrap();
+    assert_eq!(ready.identity, activated);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.ledger.len(), 2);
+    let applied = ready.active_entry().unwrap();
+    assert_eq!(applied.migration_kind, "metadata-only");
+    assert_eq!(applied.outcome, "applied");
+    task.abort();
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
@@ -510,7 +639,7 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
         install_v051_predecessor(&mut migration, &database, &registry).await;
     let (_archive, target) =
         proposal_store_only_successor(&predecessor, target_fingerprint.clone());
-    let activation_id = pin_failed_successor(&migration, &database, &predecessor, &target).await;
+    let activation_id = pin_successor(&migration, &database, &predecessor, &target, "failed").await;
 
     // Model an interrupted activation after the supported storage upgrade
     // reached the target catalog but before its identity was made active.
@@ -869,15 +998,15 @@ fn historical_proposal_ownership(
     canonicalize_json(&value).unwrap()
 }
 
-async fn pin_failed_successor(
+async fn pin_successor(
     migration: &impl GenericClient,
     database: &TestDatabase,
     predecessor: &VerifiedPredecessorPackage,
     target: &VerifiedPackage,
+    status: &str,
 ) -> Uuid {
     let activation_id = Uuid::new_v4();
-    // Seed a pinned attempt directly so these tests isolate reconciliation
-    // from the successor apply transaction and exercise no unfinished DDL.
+    // Seed the durable state directly so the test controls which DDL has run.
     migration
         .execute(
             "INSERT INTO registry_internal.registry_migrations (
@@ -886,7 +1015,8 @@ async fn pin_failed_successor(
                  artifact_paths, artifact_checksums, outcome, completed_at, role_mode,
                  runtime_role, posture
              ) VALUES ($1, 2, $2, $3, $4, 'successor', 'metadata-only', ARRAY[]::text[],
-                       ARRAY[]::text[], ARRAY[]::text[], 'failed', transaction_timestamp(),
+                       ARRAY[]::text[], ARRAY[]::text[], $6,
+                       CASE WHEN $6 = 'failed' THEN transaction_timestamp() END,
                        'split', $5, 'production')",
             &[
                 &activation_id,
@@ -894,15 +1024,16 @@ async fn pin_failed_successor(
                 &predecessor.package_digest(),
                 &target.registry().revision(),
                 &database.runtime_role.as_str(),
+                &status,
             ],
         )
         .await
         .unwrap();
     migration
         .execute(
-            "UPDATE registry_internal.registry_state SET maintenance_status = 'failed',
+            "UPDATE registry_internal.registry_state SET maintenance_status = $2,
                  maintenance_target_package_digest = $1",
-            &[&target.package_digest()],
+            &[&target.package_digest(), &status],
         )
         .await
         .unwrap();
