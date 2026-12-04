@@ -1022,6 +1022,9 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         if !serves {
             let mut found = Vec::new();
             verify_private_manager(manager, &mut found);
+            if expected.sender_timeout_seconds.is_some() {
+                private_code_filters(expected, manager, &mut found);
+            }
             findings.extend(
                 found
                     .into_iter()
@@ -2240,6 +2243,60 @@ fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
                 }
             }
         }
+    }
+}
+
+/// Beside the sender routes, the code-running filters of a connection manager
+/// that cannot serve the public authority: one in its chain, wrapped or not,
+/// unless it is one of the generated filters as generated, and a per-route
+/// configuration at any level of its routes, whichever filter it names. Envoy
+/// shares one cluster manager across all its listeners, so such code could
+/// call the check or sender cluster without naming it where this check reads.
+fn private_code_filters(expected: &Expected, manager: &Value, findings: &mut Vec<String>) {
+    for filter in array(manager, "http_filters") {
+        if expected.filters.contains(filter) || !runs_code(filter) {
+            continue;
+        }
+        findings.push(format!(
+            "the host filter {} runs code (Lua, Wasm, Go or a dynamic module), which this check \
+             cannot read: beside the sender routes no connection manager may hold one, as it \
+             could call a private cluster unseen",
+            name_of(filter)
+        ));
+    }
+    per_route_code(
+        manager.get("route_config").unwrap_or(&Value::Null),
+        findings,
+    );
+}
+
+/// A finding for every per-route filter configuration under `value` that
+/// runs code.
+fn per_route_code(value: &Value, findings: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "typed_per_filter_config" {
+                    for (name, config) in child.as_object().into_iter().flatten() {
+                        if runs_code(config) {
+                            findings.push(format!(
+                                "a per-route configuration of the filter {name} runs code (Lua, \
+                                 Wasm, Go or a dynamic module), which this check cannot read: \
+                                 beside the sender routes no connection manager may hold one"
+                            ));
+                        }
+                    }
+                } else {
+                    per_route_code(child, findings);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                per_route_code(item, findings);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -4926,6 +4983,88 @@ mod tests {
         let mut document = assembled();
         chain(&mut document)[4]["typed_config"] =
             json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}});
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn beside_the_sender_routes_no_connection_manager_runs_a_host_filter_that_runs_code() {
+        let runtime = paired_text();
+        let lua = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua";
+        let internal_with = |filter: Option<Value>, per_route: Option<(&str, Value)>| {
+            let mut internal = listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "documents"}}]),
+            );
+            let manager = &mut internal["filter_chains"][0]["filters"][0]["typed_config"];
+            if let Some(filter) = filter {
+                manager["http_filters"]
+                    .as_array_mut()
+                    .expect("chain")
+                    .insert(0, filter);
+            }
+            if let Some((pointer, config)) = per_route {
+                manager.pointer_mut(pointer).expect("level")["typed_per_filter_config"] = config;
+            }
+            internal
+        };
+        let refused = |internal: Value, what: &str| {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(internal);
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.starts_with("listener internal")
+                        && finding.contains("runs code")),
+                "{what}: {found:?}"
+            );
+        };
+        // A file-backed script names no cluster, yet can call any of them.
+        for typed in [
+            json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/side.lua"}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm", "config": {}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                   "extension_config": {"name": "inner", "typed_config": {"@type": lua}}}),
+        ] {
+            let filter = json!({"name": "side", "typed_config": typed.clone()});
+            refused(internal_with(Some(filter), None), &typed.to_string());
+        }
+        // Its per-route source, at any level, whichever filter it names.
+        let per_route = |name: &str| {
+            json!({name: {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute",
+                "source_code": {"filename": "/etc/envoy/route.lua"}}})
+        };
+        for pointer in [
+            "/route_config",
+            "/route_config/virtual_hosts/0",
+            "/route_config/virtual_hosts/0/routes/0",
+        ] {
+            for name in ["side", "registry-session.strip-cookies"] {
+                refused(
+                    internal_with(None, Some((pointer, per_route(name)))),
+                    &format!("{pointer} {name}"),
+                );
+            }
+        }
+        // A copy of a generated filter runs the generated code only.
+        let mut document = assembled_from(&runtime);
+        let generated = chain(&mut document)
+            .iter()
+            .find(|filter| filter["name"] == "registry-session.strip-cookies")
+            .expect("the generated cookie strip")
+            .clone();
+        assert!(runs_code(&generated), "the generated cookie strip is Lua");
+        listeners(&mut document).push(internal_with(Some(generated), None));
+        verified_against(&runtime, &document).expect("a generated filter copy passes");
+        // Without a source pair another manager may run the host's code.
+        let mut document = assembled();
+        listeners(&mut document).push(internal_with(
+            Some(json!({"name": "side", "typed_config":
+                {"@type": lua, "default_source_code": {"filename": "/etc/envoy/side.lua"}}})),
+            None,
+        ));
         verified_against(FIXTURE, &document).expect("no sender route");
     }
 
