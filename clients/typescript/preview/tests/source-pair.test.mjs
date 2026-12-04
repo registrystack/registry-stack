@@ -115,7 +115,7 @@ test('a submitted-only Casework inbox keeps the pinned profile and gets no sourc
   assert.equal(seen[0].headers['registry-source-profile'], undefined)
 })
 
-async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' })) {
+async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }), { paired = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
@@ -136,7 +136,7 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
     preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', functionAuthorization: null,
     products: { review: { origin: 'http://127.0.0.1:' + upstream.address().port, profile: 'permit-officer',
       authorization: () => caseworkToken, allows: compileRoutes(routes),
-      sourcePair: { profile: 'permit-reviewer', authorization: () => bregToken } } },
+      ...(paired ? { sourcePair: { profile: 'permit-reviewer', authorization: () => bregToken } } : {}) } },
   })
   t.after(() => gateway.close())
   const call = (method, path, { headers = {}, body } = {}) => fetch(gateway.origin + '/registry/review' + path, {
@@ -481,5 +481,18 @@ test('a shape has one address: HEAD on a read shape and other identifier spellin
     ['GET', '/v1/review-tasks/%FF' + task.slice(1)]]) {
     const answer = await call(method, path)
     assert.equal(answer.headers.get('registry-session-answer'), null, method + ' ' + path)
+  }
+})
+
+test('without a source pair, the draft helper reads Casework\'s empty no-draft answer as no draft, and only one well-formed traceparent passes', async t => {
+  let next = { status: 404, headers: { traceparent }, body: '' }
+  const { origin, call } = await pairedGateway(t, () => next, { paired: false })
+  const reviews = caseworkCommands(new Casework(new Transport({ baseUrl: origin + '/registry/review' })))
+  assert.equal(await reviews.draft(task), null)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  assert.equal((await call('GET', draft)).headers.get('traceparent'), traceparent)
+  for (const value of [[traceparent, traceparent], '00-' + '0'.repeat(32) + '-b7ad6b7169203331-01', traceparent.toUpperCase()]) {
+    next = { status: 404, headers: { traceparent: value }, body: '' }
+    assert.equal((await call('GET', draft)).headers.get('traceparent'), null, String(value))
   }
 })
