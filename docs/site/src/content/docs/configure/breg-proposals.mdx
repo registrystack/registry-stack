@@ -316,7 +316,9 @@ execution:
 ```
 
 Add an `attests` entry to each Proposal grant with `submit`. Give it a source label that describes the
-channel's identity check.
+channel's identity check. A channel is a portal connector, a service desk, or a self-service sign-in.
+
+A portal connector is a service that files for the applicant the portal signed in:
 
 ```yaml
 accessProfiles:
@@ -334,6 +336,44 @@ accessProfiles:
               sourceLabel: Municipal permit portal sign-in
 ```
 
+A service desk is a person who checks the applicant's identity and files for them:
+
+```yaml
+accessProfiles:
+  service-desk:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [permits:desk]
+    permissions:
+      proposals:
+        - action: register-venue
+          party: owner
+          submitsFor: anyone
+          operations: [get, submit]
+          attests:
+            - guard: applicant-identity
+              sourceLabel: Municipal service desk
+```
+
+A self-service profile files only for the person signed in, so it has no `submitsFor`.
+State `actorKind: human` and require a scope that only this channel's sign-in carries:
+
+```yaml
+accessProfiles:
+  applicant:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [permits:apply]
+    permissions:
+      proposals:
+        - action: register-venue
+          party: owner
+          operations: [get, submit]
+          attests:
+            - guard: applicant-identity
+              sourceLabel: National eID sign-in
+```
+
 Use a named client or required scopes to limit each attesting profile to its channel.
 In a deployment with multiple issuers, list each attesting profile in at most one issuer entry, the one that serves its channel.
 Only human or service profiles may attest.
@@ -349,11 +389,14 @@ If you add a guard to an Action with open drafts, rebase those drafts before Sub
 Finish in-flight connector drafts before activation if the connector lacks Rebase.
 
 Read the exact submission to show wording such as **Applicant identity attested by Municipal permit portal sign-in**.
+BReg does not check the applicant's identity.
 The filing channel performs the identity check. BReg records the institution's attestation for that channel.
 [Read one submission](#read-one-submission) explains the receipt.
 
 {/* Evidence: crates/registry-breg/src/contract.rs ProposalPolicySource;
     crates/registry-breg/src/mutation/proposal.rs submit_guard_results, proposal_submission_value;
+    crates/registry-breg/src/immediate_actions.rs attestation grant rules;
+    crates/registry-breg/tests/proposal_submit_guards.rs only_bounded_human_or_service_profiles_without_task_grants_attest;
     crates/registry-breg/tests/postgres_proposal_subject.rs attesting_human_and_service_grants_freeze_their_own_labels. */}
 
 ### Access after a target leaves the row boundary

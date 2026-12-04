@@ -11,7 +11,8 @@
   paired schema if a form generator validates against a pinned schema.
   Generated OpenAPI declares the optional `submitGuards` member of a
   submission read for every package, so a submission keeps a valid receipt
-  after a successor package removes its guard.
+  after a successor package removes its guard. A v0.52 binary cannot read a
+  guarded submission.
 
 - BREAKING: Statistical dataset authoring requires `recordType` in place of
   `unit` and a `measures` map keyed by measure ID in place of a list with
