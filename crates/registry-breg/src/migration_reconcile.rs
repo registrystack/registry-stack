@@ -166,7 +166,8 @@ pub enum ReconcileOutcome {
     /// The pinned target reached no durable step and the live catalog is
     /// exactly the active package's. The target can be abandoned.
     Revertible,
-    /// Neither transition is provably safe. Restore the pre-activation backup.
+    /// Neither transition is provably safe. Consult the refusal reason before
+    /// resuming the pinned attempt or restoring its pre-activation backup.
     Unresolvable,
 }
 
@@ -219,6 +220,14 @@ pub enum ReconcileError {
     /// the refusal so a caller can report what it found without acting.
     #[error("migration reconciliation refuses to execute an unresolved outcome")]
     NotExecutable(ReconcileOutcome),
+    /// Reconciliation assessed the pinned target but cannot safely execute a
+    /// transition. The fixed findings contain no database or package values.
+    #[error("migration reconciliation cannot execute because {reason}")]
+    Unresolvable {
+        reason: &'static str,
+        target_catalog_finding: Option<&'static str>,
+        active_catalog_finding: Option<&'static str>,
+    },
     #[error("{}", crate::migration::posture_mismatch_message(*.recorded))]
     PostureMismatch {
         recorded: registry_platform_config::Posture,
@@ -592,9 +601,18 @@ async fn reconcile_under_lock(
             }
             append_after_commit(audit, entry).await?;
         }
-        outcome @ (ReconcileOutcome::Ready
-        | ReconcileOutcome::InProgress
-        | ReconcileOutcome::Unresolvable) => return Err(ReconcileError::NotExecutable(outcome)),
+        ReconcileOutcome::Unresolvable => {
+            return Err(ReconcileError::Unresolvable {
+                reason: report
+                    .unresolvable_reason
+                    .unwrap_or_else(|| unresolvable_reason(progress)),
+                target_catalog_finding: report.target_catalog_finding,
+                active_catalog_finding: report.active_catalog_finding,
+            });
+        }
+        outcome @ (ReconcileOutcome::Ready | ReconcileOutcome::InProgress) => {
+            return Err(ReconcileError::NotExecutable(outcome));
+        }
     }
     report.executed = true;
     Ok(report)
