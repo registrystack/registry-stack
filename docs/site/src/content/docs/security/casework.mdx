@@ -175,6 +175,8 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A human request to a current-source target without `Registry-Source-Authorization` is refused
   before source I/O with 401 `source-authorization.required` on the `credential-missing` check,
   while preserving 404 concealment for unknown or invisible single targets.
+  A `HEAD` on one of those routes gets the same refusal, because it runs the `GET` handler.
+  A source credential is admitted on the `GET` alone.
   Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{taskId}`
   and terminal history on `GET /v1/review-requests/{requestId}/history`) do not require
   `Registry-Source-Authorization`, though a supplied source header is still validated.
@@ -219,7 +221,8 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       current_source_targets_without_source_token_refuse_before_io_in_both_postures,
       source_pair_refusals_before_policy_lookup_apply_to_submitted_context_targets,
       missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development;
-      crates/registry-casework/src/http/source_credentials.rs, admit,
+      crates/registry-casework/src/http/source_credentials.rs, admit, guarded_target,
+      a_head_is_held_to_source_authorization_as_its_get_is,
       verified_provider_handles_do_not_forward_casework_or_mix_invocations;
       crates/registry-casework/src/http.rs, reject_retired_profile_headers, split_access_profile_query;
       crates/registry-casework/tests/access_profile_selection.rs,
@@ -511,7 +514,8 @@ identifiers.
   `Registry-Source-Profile` without `Registry-Source-Authorization` is refused unconditionally with
   401 `source-authorization.required` before reading rows. In a statically source-only project,
   omitting both headers is also refused unconditionally with 401 `source-authorization.required`
-  before reading rows.)
+  before reading rows. A `HEAD` on the list without a source credential is refused as its `GET`
+  is.)
 - Consequence: the caller receives 401 `source-authorization.required` instead of an empty page,
   which tells it that its queues hold at least one source-backed candidate.
   The problem body names no task, request, subject, count, queue or source.

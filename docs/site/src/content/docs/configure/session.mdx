@@ -619,24 +619,27 @@ If you raise `deadlineSeconds`, raise the page client's `timeoutMs` above it.
 The generated gateway route waits one second longer than the deadline.
 `maximumRequestBytes` (default 256 KiB, at most 1 MiB) bounds the request body.
 `maximumConcurrentSends` (default 32) and `maximumConcurrentSendsPerSession` (default 8) bound sends in flight.
-A send over the per-session cap waits up to 2 seconds, then answers `session.busy`.
-A send over the global cap answers it at once.
+A send over either cap answers 503 `session.busy` with `Retry-After: 1` at once, before any body is read.
 
 {/* Evidence: crates/registry-session/src/config/source_pair.rs DEFAULT_DEADLINE_SECONDS,
     DEFAULT_REQUEST_BYTES, the_caps_are_bounded_and_the_session_cap_stays_under_the_global_one;
-    crates/registry-session/src/sender.rs SESSION_WAIT;
     crates/registry-session/src/sender/tests.rs over_the_global_cap_is_busy_at_once_with_no_body_read,
-    over_the_per_session_cap_waits_briefly_then_is_busy;
+    over_the_per_session_cap_is_busy_at_once_with_no_body_read;
     clients/typescript/core.ts timeoutMs. */}
 
 Every sent call, read or write, needs `Registry-Client: page` and `Sec-Fetch-Site` absent or `same-origin`.
 A write also needs an `Origin` equal to `publicOrigin`.
 The TypeScript page client sends these.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
-Another spelling reaches the ordinary Casework route without the second token, and Casework refuses a current-source read there.
+Casework also reads other spellings as the same call: upper-case hex, 32 hex digits, braces, `urn:uuid:` or a percent-encoded segment.
+The check refuses those with a marked 403 `session.refused`.
+So is a `HEAD` on one of the calls' `GET` paths.
+A path that names none of the 25 calls keeps the ordinary Casework route.
 A query name the call does not define does not change the route: the sender refuses it with a marked 400 `session.refused`.
 
 {/* Evidence: crates/registry-session/src/sender/browser.rs page_rules;
+    crates/registry-session/src/check.rs every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair,
+    a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair;
     crates/registry-session/src/sender/shapes.rs identifier_segment,
     identifiers_are_lower_case_hyphenated_uuids_only. */}
 
@@ -653,7 +656,8 @@ The standalone generator embeds it.
     crates/registry-session/tests/binary.rs envoy_validates_the_generated_standalone_configuration_with_a_source_pair. */}
 
 The sender adds three problems a page can recognise, each with the answer marker.
-It answers 408 `session.request-timeout` when the browser's body does not arrive in time.
+It answers 408 `session.request-timeout` when the browser's body does not arrive in time, or when the deadline passes before the call is sent.
+Nothing reaches Casework then.
 It answers 502 `session.upstream-unavailable` when Casework cannot be reached or answers something the sender does not pass on.
 It answers 504 `session.upstream-timeout` when Casework does not answer in time.
 It also answers `session.refused` with 400 for a malformed request, 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`.

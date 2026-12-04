@@ -98,7 +98,7 @@ code.
 | `session.refused` | 403 | A refused route, origin, kind or browser header. The sender also answers 400 for a malformed request (a repeated header, a query name the call does not define, a body on a call that takes none), 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`. |
 | `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, or the gateway cannot reach the service on a `/session/` route or a sender route. |
 | `session.busy` | 503 | The store is full at sign-in, or the sender has no free slot. Carries `Retry-After: 1`. |
-| `session.request-timeout` | 408 | The browser's body did not reach the sender within `deadlineSeconds`. |
+| `session.request-timeout` | 408 | The browser's body did not reach the sender within `deadlineSeconds`, or the deadline passed before the sender could dispatch the call. Nothing is sent to Casework. |
 | `session.upstream-unavailable` | 502 | The sender could not reach Casework, or Casework answered something the sender does not pass on (see below). |
 | `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
@@ -184,7 +184,7 @@ modules:
 | `deadlineSeconds` | One deadline over each send, from the request's arrival to the end of Casework's answer. 1 to 60, default 9. The generated route waits one second more. |
 | `maximumRequestBytes` | The largest request body the sender reads. Up to 1048576, default 262144. |
 | `maximumConcurrentSends` | Sends in flight across every session. Up to 64, default 32. Over it, `session.busy` at once. |
-| `maximumConcurrentSendsPerSession` | Sends in flight for one session, at most the global cap. Up to 32, default 8. Over it, the send waits up to 2 seconds, then `session.busy`. |
+| `maximumConcurrentSendsPerSession` | Sends in flight for one session, at most the global cap. Up to 32, default 8. Over it, `session.busy` with `Retry-After: 1` at once, before any body byte is read. |
 | `senderListener` (top level) | Required with a `sourcePair`, refused without one. Follows the check listener's exposure rules and differs from both other listeners. |
 | `gateway.service.senderPort` | The port the gateway reaches `senderListener` on. Required with a `sourcePair`, refused without one, and distinct from `publicPort` and `checkPort`. |
 
@@ -203,7 +203,8 @@ For each request the sender:
 1. matches the method and path to one of the 25 calls under the module's
    prefix. Task and request identifiers are lower-case hyphenated UUIDs only,
    the form the generated clients send. Anything else is 403
-   `session.refused`. The check refuses these 25 calls too.
+   `session.refused`. The check refuses these 25 calls too, as described
+   under [Ordinary Casework routes](#ordinary-casework-routes).
 2. refuses a browser `Authorization`, `Registry-Source-Authorization` or
    `Registry-Source-Profile`, a repeated header it reads, and a
    `Content-Encoding`.
@@ -218,13 +219,14 @@ For each request the sender:
 5. reads the session (no live session: 401 before any body byte), requires
    both tokens, and renews either through the check's own renewal when due.
    A send counts as use of the session, as a check does.
-6. takes a slot of the session, then a global slot.
+6. takes a slot of the session, then a global slot, each at once or 503
+   `session.busy` with `Retry-After: 1`, before any body byte is read.
 7. reads a JSON body whole within `maximumRequestBytes`, on the calls that
    take one, without parsing it. The other calls take no body. Then, under
    the same deadline, it reads the session again, renewing a token that has
    fallen due, and uses the pair the session holds at that moment. A session
-   that ended while the sender waited for a slot or the body answers 401
-   `session.expired`, and nothing is sent.
+   that ended while the body arrived answers 401 `session.expired`, and
+   nothing is sent.
 8. builds the request from scratch: the call's method and path under the
    peer's base path, the checked query, the Casework bearer, the source
    bearer, the kind's source profile, `Accept-Encoding: identity`, and only
@@ -497,18 +499,24 @@ kinds allowed to call it. Session attaches only the Casework bearer. Generated g
 `Registry-Source-Profile` to the check listener. Session refuses its presence,
 including an empty value, with `403 session.refused` before session lookup,
 renewal or upstream dispatch. The same rule applies to module routes that
-omit `product`, which can front Casework. With a `sourcePair`, the check
-also refuses the 25 calls the sender sends (403 `session.refused`): a
-generated gateway never asks for them, so such a check means a route out of
-place.
+omit `product`, which can front Casework. On a module with a `sourcePair`,
+the check also refuses, with a marked 403 `session.refused`, every way to
+one of the 25 operations other than the sender: the canonical calls
+themselves, a `HEAD` on one of their `GET` paths, and every other spelling
+Casework reads as one of them. Casework reads an identifier in any hex case,
+as 32 hex digits, braced, after `urn:uuid:`, and in a percent-encoded
+segment. A generated gateway sends only the canonical form to the sender and
+never asks the check for these, so such a check means a route out of place
+or a page using another spelling. A path that names no operation keeps the
+ordinary checked route, and a module without a `sourcePair` is unchanged.
 
 Configure `sourcePair` only for a Casework project with exactly one
 current-source provider. Casework refuses a list call that carries the pair
 when the project has no current-source provider or more than one. A project
 with submitted context only keeps an ordinary module. A task or request
 identifier in another spelling than lower-case hyphenated does not match a
-sender route: it reaches the ordinary route without the pair, and Casework
-refuses a current-source read there.
+sender route, and the check refuses it with a marked 403 `session.refused`
+rather than sending it to Casework without the pair.
 
 For a hand-written gateway, preserve the selector from the original request
 and include it in the authorization request even when empty. In Envoy, add
@@ -585,7 +593,8 @@ it does not try to model the rest of Envoy.
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`), written
   out rather than left to runtime keys, and no `path_normalization_options`. The
   generated routes and the sender match the path as the browser sent it, so a near
-  miss (an empty or dot segment, an escaped slash) reaches the ordinary route. A
+  miss (an empty or dot segment, an escaped slash) reaches the ordinary route, or
+  the check's refusal when Casework would read it as one of the 25 operations. A
   manager that rewrote the path first could hand a near miss to a sender route.
   `--standalone-out` writes these values; regenerate a standalone file written by
   an earlier binary.
