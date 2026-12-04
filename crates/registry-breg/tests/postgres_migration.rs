@@ -50,6 +50,7 @@ use registry_breg::postgres::{
     RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome, RuntimeWriteAuthority,
     SuccessorMigrationRehearsal,
 };
+use registry_breg::proposal_retention::ProposalActivationCompatibilityInventory;
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
@@ -2254,13 +2255,65 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
-    use registry_breg::proposal_retention::prepare_proposal_activation_compatibility;
-    use registry_breg::review_store::{ReviewAuthorityClient, ReviewAuthorityRegistry};
-    use registry_platform_httputil::StaticToken;
-    use registry_review_client::{ReviewClient, ReviewClientConfig};
-    use std::sync::Arc;
+async fn exact_catalog_initial_retry_preserves_final_activation_refusal() {
+    let fixture = ActivePackageFixture::activate().await;
+    let inventory = empty_proposal_compatibility_inventory(
+        &fixture.database,
+        &fixture.active,
+        &fixture.initial,
+    )
+    .await;
+    fixture.database.cleanup().await;
 
+    let PublishedInitialPackage {
+        database,
+        root: _root,
+        initial,
+    } = PublishedInitialPackage::publish().await;
+    let apply_with_successor_inventory = || {
+        apply_verified_package(
+            request(&database, &initial, ApplyPrecondition::InitialActivation)
+                .with_proposal_activation_compatibility(&inventory),
+        )
+    };
+    assert_value_free(
+        apply_with_successor_inventory().await.err(),
+        MigrationError::ApplyFailed,
+    );
+    let activation = activation_at(&database, 1).await;
+    let target = ExpectedRegistryIdentity {
+        activation_id: activation.clone(),
+        ..target_identity(&initial)
+    };
+    assert_non_ready_target(&database, &target, &initial, "failed").await;
+    let (migration, task) = database.connect_migration().await;
+    assert_eq!(
+        managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(initial.registry()),
+        )
+        .await
+        .expect("initial DDL and runtime ACL have reached the exact target"),
+        target.schema_fingerprint
+    );
+    task.abort();
+
+    assert_value_free(
+        apply_with_successor_inventory().await.err(),
+        MigrationError::ApplyFailed,
+    );
+    assert_non_ready_target(&database, &target, &initial, "failed").await;
+    let resumed = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the exact initial target resumes without replaying its compiler DDL");
+    assert_eq!(resumed, target);
+    assert_ready_target(&database, &resumed).await;
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
     let (database, initial) = initial_package_database().await;
     let candidate = compile_variant(Variant::MembershipFields);
     let target_fingerprint = initial_fingerprint(&database, &candidate).await;
@@ -2283,37 +2336,8 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
 
     // Prepare an inventory for the currently active package. Submitting it
     // with the successor is refused at final activation, after the compiled
-    // catalog has committed. The empty fixture needs no remote Review calls.
-    let review = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
-        "http://127.0.0.1:1/".parse().unwrap(),
-    ))
-    .unwrap();
-    let authority = ReviewAuthorityClient::new(
-        "fixture-review".into(),
-        review,
-        Arc::new(StaticToken::new("synthetic-review").unwrap()),
-        "producer".into(),
-        "fixture-producer".into(),
-        1,
-        None,
-        None,
-    )
-    .unwrap();
-    let authorities =
-        ReviewAuthorityRegistry::new([("fixture-review".into(), Arc::new(authority))].into())
-            .unwrap();
-    let pool = database.runtime_config.build_pool().unwrap();
-    let inventory = prepare_proposal_activation_compatibility(
-        &pool,
-        &active,
-        &initial,
-        &authorities,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("the active package's compatibility inventory prepares");
-    assert!(inventory.is_empty());
-    drop(pool);
+    // catalog has committed.
+    let inventory = empty_proposal_compatibility_inventory(&database, &active, &initial).await;
 
     let apply_with_wrong_inventory = || {
         apply_verified_package(
@@ -2359,6 +2383,50 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
     assert_eq!(resumed.activation_id, activation);
     assert_ready_target(&database, &resumed).await;
     database.cleanup().await;
+}
+
+async fn empty_proposal_compatibility_inventory(
+    database: &TestDatabase,
+    active: &ExpectedRegistryIdentity,
+    initial: &VerifiedPackage,
+) -> ProposalActivationCompatibilityInventory {
+    use registry_breg::proposal_retention::prepare_proposal_activation_compatibility;
+    use registry_breg::review_store::{ReviewAuthorityClient, ReviewAuthorityRegistry};
+    use registry_platform_httputil::StaticToken;
+    use registry_review_client::{ReviewClient, ReviewClientConfig};
+    use std::sync::Arc;
+
+    // The empty fixture needs no remote Review calls.
+    let review = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
+        "http://127.0.0.1:1/".parse().unwrap(),
+    ))
+    .unwrap();
+    let authority = ReviewAuthorityClient::new(
+        "fixture-review".into(),
+        review,
+        Arc::new(StaticToken::new("synthetic-review").unwrap()),
+        "producer".into(),
+        "fixture-producer".into(),
+        1,
+        None,
+        None,
+    )
+    .unwrap();
+    let authorities =
+        ReviewAuthorityRegistry::new([("fixture-review".into(), Arc::new(authority))].into())
+            .unwrap();
+    let pool = database.runtime_config.build_pool().unwrap();
+    let inventory = prepare_proposal_activation_compatibility(
+        &pool,
+        active,
+        initial,
+        &authorities,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the active package's compatibility inventory prepares");
+    assert!(inventory.is_empty());
+    inventory
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
