@@ -410,8 +410,8 @@ fn check_reports_action_input_patterns_as_unverified_until_postgres_schema_test(
     let source = fs::read_to_string(fixture.join("registry.yaml"))
         .expect("facility source reads")
         .replace(
-            "{id: postal-code, apiName: postalCode, typeRef: postal-code, required: true,",
-            "{id: postal-code, apiName: postalCode, typeRef: postal-code, pattern: '[action-pattern-expression-canary', required: true,",
+            "        typeRef: postal-code\n        required: true",
+            "        typeRef: postal-code\n        pattern: '[action-pattern-expression-canary'\n        required: true",
         );
     let project = TestProject::from_registry_source(source.as_bytes());
     fs::create_dir(project.path().join("plans")).expect("plans directory is created");
@@ -459,12 +459,12 @@ fn check_places_nested_compiler_diagnostics_at_the_exact_authored_members() {
     let source = fs::read_to_string(fixture.join("registry.yaml"))
         .expect("facility source reads")
         .replace(
-            "- {id: by-operator, fields: [operator]}",
-            "- {id: by-operator, fields: [missing-field]}",
+            "- id: by-operator\n        fields: [operator]",
+            "- id: by-operator\n        fields: [missing-field]",
         )
         .replace(
-            "- {path: operators, readableFields: [operator-code, status, jurisdiction]}",
-            "- {path: operators, readableFields: [operator-code], filterableFields: [status]}",
+            "- path: operators\n              readableFields: [operator-code, status, jurisdiction]",
+            "- path: operators\n              readableFields: [operator-code]\n              filterableFields: [status]",
         )
         .replace(
             "readableFields: [facility, operator, jurisdiction]\n          filterableFields: [facility, operator]",
@@ -1474,10 +1474,13 @@ fn missing_action_script_identifies_action_and_safe_relative_path() {
 
 #[test]
 fn capture_failure_shares_the_registry_warning_budget() {
-    let mut source: Value = serde_json::from_slice(include_bytes!(
-        "../../../products/breg/acceptance/person-registration-rhai/registry.yaml"
-    ))
-    .expect("acceptance project is JSON");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/acceptance/person-registration-rhai/registry.yaml"
+        ))
+        .expect("the acceptance project uses the supported YAML subset")
+        .expect("the acceptance project is nonempty")
+        .to_json_value();
     source["recipients"] = json!({
         "organizations": (0..102)
             .map(|index| json!({

@@ -2201,6 +2201,23 @@ class EndToEndTest(unittest.TestCase):
 
 
 class BregWarningControlTest(unittest.TestCase):
+    def test_warning_locations_follow_the_authored_fields_after_layout_changes(self) -> None:
+        authored = (ROOT / "products/breg/examples/external-views/registry.yaml").read_text(
+            encoding="utf-8"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "registry.yaml"
+            registry.write_text(authored, encoding="utf-8")
+            before = runner.breg_authored_warnings(registry)
+            registry.write_text("# Reader-facing example\n" + authored, encoding="utf-8")
+            after = runner.breg_authored_warnings(registry)
+
+        self.assertEqual(len(before), 6)
+        for original, shifted in zip(before, after, strict=True):
+            self.assertEqual(original["path"], shifted["path"])
+            self.assertEqual(shifted["source"]["line"], original["source"]["line"] + 1)
+            self.assertEqual(shifted["source"]["column"], original["source"]["column"])
+
     def test_exact_warning_and_refusal_control_rejects_an_extra_warning_or_canary(self) -> None:
         for variant in ("expected", "extra warning", "stdout canary", "stderr canary"):
             with self.subTest(variant=variant):

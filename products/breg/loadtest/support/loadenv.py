@@ -86,6 +86,36 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     return value
 
 
+def _replace_package_source_revision(source: str) -> str:
+    lines = source.splitlines(keepends=True)
+    package_lines = [index for index, line in enumerate(lines) if line.rstrip("\r\n") == "package:"]
+    if len(package_lines) != 1:
+        raise LoadtestError("business-establishments fixture must declare one package mapping")
+    start = package_lines[0] + 1
+    end = next(
+        (
+            index
+            for index in range(start, len(lines))
+            if lines[index].strip() and not lines[index].startswith((" ", "\t", "#"))
+        ),
+        len(lines),
+    )
+    revision_lines = [
+        index
+        for index in range(start, end)
+        if lines[index].rstrip("\r\n").startswith("  sourceRevision:")
+    ]
+    if len(revision_lines) != 1:
+        raise LoadtestError("business-establishments fixture must declare package.sourceRevision once")
+    revision = revision_lines[0]
+    body = lines[revision].rstrip("\r\n")
+    if not body.removeprefix("  sourceRevision:").strip():
+        raise LoadtestError("business-establishments fixture package.sourceRevision must be nonempty")
+    ending = lines[revision][len(body) :]
+    lines[revision] = f"  sourceRevision: {SOURCE_REVISION}{ending}"
+    return "".join(lines)
+
+
 def _owner_only_regular(path: Path, label: str) -> Path:
     if path.is_symlink() or not path.is_file():
         raise LoadtestError(f"{label} must be an owner-only regular file")
@@ -131,12 +161,10 @@ def local_project(fixture: Path, project: Path) -> None:
         raise LoadtestError("load-test project output must not already exist")
     shutil.copytree(fixture, project, symlinks=False)
     registry = project / "registry.yaml"
-    model = _read_json_object(registry)
-    package = model.get("package")
-    if not isinstance(package, dict) or not isinstance(package.get("sourceRevision"), str):
-        raise LoadtestError("business-establishments fixture must declare package.sourceRevision")
-    package["sourceRevision"] = SOURCE_REVISION
-    registry.write_text(json.dumps(model, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    registry.write_text(
+        _replace_package_source_revision(registry.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
     journeys = project / "tests/journeys.yaml"
     journeys.write_text(
         _without_nonrepresentative_journey(journeys.read_text(encoding="utf-8")),

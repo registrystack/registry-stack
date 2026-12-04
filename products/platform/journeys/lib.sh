@@ -266,6 +266,24 @@ journey__yaml_json() {
 	printf -v "$2" '%s' "$_jr_json"
 }
 
+# Read an emitted runtime config for the journey's jq assertions.
+journey_runtime_json() {
+	command -v uv >/dev/null 2>&1 || journey_usage_error "this runtime check needs uv on PATH"
+	uv run --no-project --with PyYAML==6.0.2 python3 - "$1" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+try:
+    document = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    print(json.dumps(document))
+except (OSError, TypeError, ValueError, yaml.YAMLError):
+    raise SystemExit("cannot read the generated runtime config as YAML") from None
+PY
+}
+
 # The reader-time model is the readerTimeModel block of the pass rule: one
 # positive integer per line. Every constant must be present.
 _journey_perl_reader_model='

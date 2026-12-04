@@ -553,9 +553,9 @@ fn a_profile_bound_by_different_claims_on_different_record_types_requires_each()
     copy_dir(&fixture(), &project);
     let path = project.join("registry.yaml");
     let text = std::fs::read_to_string(&path).unwrap();
-    let marker = "            - {field: status, claim: registry_record_status, operator: equals}\n";
+    let marker = "            - field: status\n              claim: registry_record_status\n              operator: equals\n";
     assert_eq!(text.matches(marker).count(), 1);
-    let group = "        - recordType: record-group\n          operations: [get]\n          readableFields: [code]\n          rowBoundaries:\n            - {field: code, claim: registry_group_code, operator: equals}\n";
+    let group = "        - recordType: record-group\n          operations: [get]\n          readableFields: [code]\n          rowBoundaries:\n            - field: code\n              claim: registry_group_code\n              operator: equals\n";
     std::fs::write(&path, text.replace(marker, &format!("{marker}{group}"))).unwrap();
     let output = runtime.parent().unwrap().join("facts.yaml");
     let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
@@ -640,9 +640,9 @@ fn a_verified_claim_lookup_requires_its_claim() {
     copy_dir(&fixture(), &project);
     let path = project.join("registry.yaml");
     let text = std::fs::read_to_string(&path).unwrap();
-    let marker = "            - {selector: by-code, valueOrigin: request}\n";
+    let marker = "            - selector: by-code\n              valueOrigin: request\n";
     assert_eq!(text.matches(marker).count(), 1);
-    let verified = "            - {selector: by-code, valueOrigin: verified-claim, claimMapping: {code: registry_record_code}}\n";
+    let verified = "            - selector: by-code\n              valueOrigin: verified-claim\n              claimMapping:\n                code: registry_record_code\n";
     std::fs::write(&path, text.replace(marker, verified)).unwrap();
     let output = runtime.parent().unwrap().join("facts.yaml");
     let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
@@ -667,19 +667,18 @@ fn a_row_boundary_on_a_boolean_or_integer_field_is_refused_and_writes_nothing() 
         copy_dir(&fixture(), &project);
         let path = project.join("registry.yaml");
         let text = std::fs::read_to_string(&path).unwrap();
-        let field_marker = "      - {id: status, type: vocabulary-code, vocabulary: record-status, classification: internal}\n";
-        let boundary_marker =
-            "            - {field: status, claim: registry_record_status, operator: equals}\n";
+        let field_marker = "      - id: status\n        type: vocabulary-code\n        vocabulary: record-status\n        classification: internal\n";
+        let boundary_marker = "            - field: status\n              claim: registry_record_status\n              operator: equals\n";
         assert_eq!(text.matches(field_marker).count(), 1);
         assert_eq!(text.matches(boundary_marker).count(), 1);
         let text = text
             .replace(
                 field_marker,
-                &format!("{field_marker}      - {{id: tier, type: {field_type}, classification: internal}}\n"),
+                &format!("{field_marker}      - id: tier\n        type: {field_type}\n        classification: internal\n"),
             )
             .replace(
                 boundary_marker,
-                &format!("{boundary_marker}            - {{field: tier, claim: registry_record_tier, operator: equals}}\n"),
+                &format!("{boundary_marker}            - field: tier\n              claim: registry_record_tier\n              operator: equals\n"),
             );
         std::fs::write(&path, text).unwrap();
         let output = runtime.parent().unwrap().join("facts.yaml");

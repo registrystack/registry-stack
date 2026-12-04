@@ -34,7 +34,7 @@ fn fixture(logged: bool, post: bool) -> (AdapterPack, PackArtifactBytes) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/evidence/examples/standalone/adapter-packs/synthetic-register");
     let mut value: Value =
-        serde_json::from_slice(&fs::read(root.join("pack.yaml")).unwrap()).unwrap();
+        serde_norway::from_slice(&fs::read(root.join("pack.yaml")).unwrap()).unwrap();
     value.as_object_mut().unwrap().remove("apiVersion");
     value.as_object_mut().unwrap().remove("kind");
     let config = serde_json::to_vec(&json!({

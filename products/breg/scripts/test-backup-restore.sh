@@ -729,15 +729,22 @@ def insert_after(needle, addition):
         raise SystemExit(f"insertion point was not found exactly once: {needle.strip()}")
     source = source.replace(needle, needle + addition, 1)
 
-insert_after("      - {id: record-group-code-unique, type: unique, fields: [code]}\n",
-             "    batch: {maximumItems: 10, maximumBytes: 65536}\n")
-insert_after("      - {id: record-status, fields: [status]}\n",
+insert_after("      - id: record-group-code-unique\n"
+             "        type: unique\n"
+             "        fields: [code]\n",
+             "    batch:\n"
+             "      maximumItems: 10\n"
+             "      maximumBytes: 65536\n")
+insert_after("      - id: record-status\n"
+             "        fields: [status]\n",
              "    hooks:\n"
              "      - id: record-created-v1\n"
              "        phase: after\n"
              "        trigger: created\n"
              "        projection: [code, status]\n"
-             "        handler: {type: url, destinationId: record-events}\n")
+             "        handler:\n"
+             "          type: url\n"
+             "          destinationId: record-events\n")
 operator_record = ("          operations: [create, get, list, patch]\n"
                    "          readableFields: [code, label, group, status]\n"
                    "          writableFields: [code, label, group, status]\n"

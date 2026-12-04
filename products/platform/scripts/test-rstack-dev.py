@@ -1836,7 +1836,7 @@ def verify_restart(root, bin_dir, product):
         first_id = first["run_id"]
         assert first["scenarios"] and all(item["result"] == "skipped" for item in first["scenarios"]), first
         runtime = Path(first["runtimeConfigs"][product])
-        config = json.loads(runtime.read_text())
+        config = yaml.safe_load(runtime.read_text())
         audit = Path(config["audit"]["path"])
         base = first["products"][product]
         person = "editor" if product == "breg" else "reader"
@@ -1932,7 +1932,7 @@ actions:
         authored.write_text(after)
         second = dev(bin_dir, env, checkout, "start", ".")
         new_runtime = Path(second["runtimeConfigs"][product])
-        current = json.loads(new_runtime.read_text())
+        current = yaml.safe_load(new_runtime.read_text())
         assert current["identity"]["databaseId"] == config["identity"]["databaseId"]
         assert current["audit"]["path"] == str(audit)
         if product == "scheduling":
@@ -2004,7 +2004,7 @@ PRODUCTION_STARTERS = {
 
 def verify_package_posture(bin_dir, checkout, runtime, env, product, placeholder):
     if product == "breg":
-        package = Path(json.loads(runtime.read_text())["package"]["root"])
+        package = Path(yaml.safe_load(runtime.read_text())["package"]["root"])
         # Plan checks the target package under production rules before
         # resolving database credentials. Leave the private probe root empty.
         example = (checkout / "runtime.example.yaml").read_text()
@@ -2156,7 +2156,7 @@ def verify_production_refusal(root, bin_dir, product):
         development = command(*args, "--posture", "development", cwd=checkout, env=env)
         assert development.returncode == 0, (product, development.stdout, development.stderr)
         if product == "discovery":
-            package = Path(json.loads(runtime.read_text())["package"]["root"])
+            package = Path(yaml.safe_load(runtime.read_text())["package"]["root"])
             index = package / "discovery-index.json"
             probe = command(
                 bin_dir / tool, "check", "--format", "json", "--index", index,

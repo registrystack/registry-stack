@@ -27,7 +27,9 @@ The own-provider journey supports two identity providers through `--issuer`:
   `own-provider-thunderid`.
 
 The `rstack dev` journey uses the issuer the run starts and does not start an
-identity provider.
+identity provider. Have `uv` on PATH when running this journey or the
+own-provider journey's managed Scheduling proof. These checks use PyYAML to
+read the runtime files that `rstack dev` generates.
 
 ## Files
 

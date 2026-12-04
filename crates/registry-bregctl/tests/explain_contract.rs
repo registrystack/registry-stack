@@ -350,8 +350,8 @@ fn model_source_bindings_cover_proposal_hooks_and_project_inventories() {
     )
     .unwrap()
     .replacen(
-        "        retention: {mode: retain}\n",
-        "        retention: {mode: retain}\n        hooks:\n          - id: proposal-observer\n            handler: {type: url, destinationId: proposal-events}\n",
+        "        retention:\n          mode: retain\n",
+        "        retention:\n          mode: retain\n        hooks:\n          - id: proposal-observer\n            handler:\n              type: url\n              destinationId: proposal-events\n",
         1,
     );
     std::fs::write(project.path().join("registry.yaml"), source).unwrap();

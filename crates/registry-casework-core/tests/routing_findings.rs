@@ -8,12 +8,21 @@ const EXAMPLE: &str = include_str!(concat!(
     "/../../products/casework/examples/multi-stage-routing-clocks/casework.yaml"
 ));
 
+fn authored_line(text: &str, line: &str) -> Option<usize> {
+    Some(
+        text.lines()
+            .position(|source| source == line)
+            .expect("the fixture contains the authored line")
+            + 1,
+    )
+}
+
 #[test]
 fn routing_findings_name_each_authored_rule_member_once() {
     CaseworkProject::read("casework.yaml", EXAMPLE.as_bytes()).unwrap();
     let text = EXAMPLE
         .replace("stage: technical", "stage: nowhere")
-        .replace("fields: {region:", "fields: {zone:")
+        .replace("            region:\n", "            zone:\n")
         .replace("        queue: northern-review", "        queue: missing");
     let report = CaseworkProject::read("casework.yaml", text.as_bytes()).unwrap_err();
     let actual: Vec<_> = report
@@ -33,17 +42,17 @@ fn routing_findings_name_each_authored_rule_member_once() {
             (
                 "casework.routing.unknown-stage",
                 "/reviewPolicies/regional-review/routing/0/when/stage",
-                Some(31),
+                authored_line(&text, "          stage: nowhere"),
             ),
             (
                 "casework.routing.unknown-field",
                 "/reviewPolicies/regional-review/routing/0/when/fields/zone",
-                Some(32),
+                authored_line(&text, "              equals: north"),
             ),
             (
                 "casework.routing.unknown-queue",
                 "/reviewPolicies/regional-review/routing/0/queue",
-                Some(33),
+                authored_line(&text, "        queue: missing"),
             ),
         ],
     );
@@ -51,8 +60,8 @@ fn routing_findings_name_each_authored_rule_member_once() {
 
 fn assert_unknown_field_and_predicate_error(predicate: &str, predicate_code: &str) {
     let text = EXAMPLE.replace(
-        "fields: {region: {equals: north}}",
-        &format!("fields: {{zone: {{{predicate}}}}}"),
+        "          fields:\n            region:\n              equals: north",
+        &format!("          fields:\n            zone:\n              {predicate}"),
     );
     let report = CaseworkProject::read("casework.yaml", text.as_bytes()).unwrap_err();
     let findings = report.diagnostics();
@@ -65,7 +74,10 @@ fn assert_unknown_field_and_predicate_error(predicate: &str, predicate_code: &st
             finding.path,
             "/reviewPolicies/regional-review/routing/0/when/fields/zone"
         );
-        assert_eq!(finding.source.as_ref().unwrap().line, Some(32));
+        assert_eq!(
+            finding.source.as_ref().unwrap().line,
+            authored_line(&text, &format!("              {predicate}"))
+        );
     }
 }
 

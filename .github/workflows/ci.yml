@@ -3796,6 +3796,11 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install uv for journey runtime checks
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+
       # The digest products/platform/journeys/products.yaml pins. No other
       # job pulls from quay.io, so a registry outage fails here, before any
       # product step runs.
@@ -3867,12 +3872,6 @@ jobs:
       # Scheduling runtime is bound to one live Casework task authority. The
       # product script fails unless the run proves all four outcomes and
       # leaves no container behind.
-      - name: Install uv for the managed Scheduling journey
-        if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.scheduling_managed_journey == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.11.16"
-
       - name: Run the managed Scheduling task-authority journey
         if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.scheduling_managed_journey == 'true'
         run: >-

@@ -986,7 +986,7 @@ fn sqlite_extract_build_copies_the_statement_without_http_only_artifacts() {
         .join(&pack_prefix)
         .join("schemas/response.json")
         .is_file());
-    let pack: Value = serde_json::from_slice(
+    let pack: Value = serde_norway::from_slice(
         &fs::read(fixture.output.join(&pack_prefix).join("pack.yaml")).unwrap(),
     )
     .expect("captured SQLite Adapter pack");

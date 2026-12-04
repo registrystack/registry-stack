@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { checkExcerpt } from './excerpt.mjs';
 
@@ -71,6 +75,20 @@ test('an intentional YAML fragment falls back to literal line matching when it c
 test('a literal YAML fragment may show one item of a longer sequence', () => {
   const source = 'routes:\n  - id: read\n    method: GET\n  - id: write\n    method: POST\n';
   assert.equal(checkExcerpt('yaml', '- id: read\n  method: GET', source), null);
+});
+
+test('a literal YAML excerpt needs no installed YAML package', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'tutorial-excerpt-'));
+  try {
+    await Promise.all([
+      copyFile(new URL('./excerpt.mjs', import.meta.url), join(scratch, 'excerpt.mjs')),
+      copyFile(new URL('./expect.mjs', import.meta.url), join(scratch, 'expect.mjs')),
+    ]);
+    const isolated = await import(pathToFileURL(join(scratch, 'excerpt.mjs')).href);
+    assert.equal(isolated.checkExcerpt('yaml', 'name: reader', 'name: reader\n'), null);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });
 
 test('a YAML excerpt preserves full integer precision', () => {

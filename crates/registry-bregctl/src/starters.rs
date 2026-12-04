@@ -86,7 +86,7 @@ const STARTERS: &[Starter] = &[
         replacements: &[
             Replacement {
                 path: "registry.yaml",
-                from: b"          readPaths:\n            - {path: operators, readableFields: [operator-code, status, jurisdiction]}\n",
+                from: b"          readPaths:\n            - path: operators\n              readableFields: [operator-code, status, jurisdiction]\n",
                 to: b"",
             },
             Replacement {

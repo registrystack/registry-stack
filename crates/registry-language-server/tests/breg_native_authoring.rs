@@ -36,20 +36,20 @@ fn facility() -> Project {
             "typeRef: <|value-type|>address-line",
         ),
         (
-            "facility: {fromEffect: facility}",
-            "facility: {fromEffect: <|effect|>facility}",
+            "            facility:\n              fromEffect: facility",
+            "            facility:\n              fromEffect: <|effect|>facility",
         ),
         (
-            "facility-code: {fromInput: facility-code}",
-            "<|set-field|>facility-code: {fromInput: <|input|>facility-code}",
+            "            facility-code:\n              fromInput: facility-code",
+            "            <|set-field|>facility-code:\n              fromInput: <|input|>facility-code",
         ),
         (
-            "field: status, equals: active",
-            "field: <|guard-field|>status, equals: active",
+            "          field: status\n          equals: active",
+            "          field: <|guard-field|>status\n          equals: active",
         ),
         (
-            "field: address-line}",
-            "field: <|context-field|>address-line}",
+            "              field: address-line",
+            "              field: <|context-field|>address-line",
         ),
         ("authority: casework", "authority: <|authority|>casework"),
         (

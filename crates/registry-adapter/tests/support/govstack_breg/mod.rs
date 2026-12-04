@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ISSUER: &str = "http://127.0.0.1:9";
 const AUDIENCE: &str = "registry-adapter-breg-write-test";
@@ -181,40 +181,44 @@ fn required_executable(name: &str) -> PathBuf {
     path
 }
 
-fn replace_once(text: &mut String, from: &str, to: &str) {
-    let replaced = text.replacen(from, to, 1);
-    assert_ne!(*text, replaced, "generated project contains {from:?}");
-    *text = replaced;
-}
-
 fn extend_generated_contact_project(project: &Path) {
     let registry = project.join("registry.yaml");
-    let mut text = std::fs::read_to_string(&registry).expect("read generated registry");
-    replace_once(
-        &mut text,
-        "    mutationMode: mutable\n",
-        "    mutationMode: mutable\n    batch: {maximumItems: 1, maximumBytes: 8192}\n",
-    );
-    replace_once(
-        &mut text,
-        "      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}\n",
-        "      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}\n      - {id: note, type: string, required: false, minimumLength: 1, maximumLength: 240, classification: internal}\n",
-    );
-    replace_once(
-        &mut text,
-        "          operations: [create, get, list, patch]\n",
-        "          operations: [create, get, list, patch, batch]\n",
-    );
-    replace_once(
-        &mut text,
-        "          readableFields: [name, email, jurisdiction]\n",
-        "          readableFields: [name, email, jurisdiction, note]\n",
-    );
-    replace_once(
-        &mut text,
-        "          writableFields: [name, email, jurisdiction]\n",
-        "          writableFields: [name, email, jurisdiction, note]\n",
-    );
+    let mut source: Value =
+        serde_norway::from_slice(&std::fs::read(&registry).expect("read generated registry"))
+            .expect("parse generated registry YAML");
+    let contact = &mut source["recordTypes"]["contact"];
+    assert_eq!(contact["mutationMode"], "mutable");
+    assert!(contact.get("batch").is_none());
+    contact["batch"] = json!({"maximumItems": 1, "maximumBytes": 8192});
+    let fields = contact["fields"].as_array_mut().expect("contact fields");
+    assert!(!fields.iter().any(|field| field["id"] == "note"));
+    fields.push(json!({
+        "id": "note",
+        "type": "string",
+        "required": false,
+        "minimumLength": 1,
+        "maximumLength": 240,
+        "classification": "internal"
+    }));
+
+    let permission = source["accessProfiles"]["directory-editor"]["permissions"]["records"]
+        .as_array_mut()
+        .expect("directory editor record permissions")
+        .iter_mut()
+        .find(|entry| entry["recordType"] == "contact")
+        .expect("directory editor contact permission");
+    for (key, member) in [
+        ("operations", "batch"),
+        ("readableFields", "note"),
+        ("writableFields", "note"),
+    ] {
+        let members = permission[key]
+            .as_array_mut()
+            .expect("contact permission list");
+        assert!(!members.iter().any(|value| value == member));
+        members.push(json!(member));
+    }
+    let text = serde_norway::to_string(&source).expect("serialize extended registry YAML");
     std::fs::write(registry, text).expect("write extended generated registry");
 }
 

@@ -4370,10 +4370,13 @@ mod membership_target_tests {
 
     fn project() -> (crate::contract::RegistryProject, crate::CompiledRegistry) {
         let mut source = crate::proposal_hooks::test_model::source(json!([]));
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
-        ))
-        .unwrap();
+        let fixture = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(include_bytes!(
+                "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
         for id in ["membership", "organization"] {
             source["recordTypes"][id] = fixture["recordTypes"][id].clone();
             source["recordTypes"][id]["primaryDataset"] = json!("directory");

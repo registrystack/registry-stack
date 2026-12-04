@@ -17,11 +17,15 @@
 // one or more of them after a text preamble: each starts on a line that opens
 // with `{` or `[` in its first column.
 
-import { parseDocument } from 'yaml';
+import { createRequire } from 'node:module';
 
 import { describe, firstDifference, lineSource, lines } from './expect.mjs';
 
 const indent = (all) => all.map((line) => `  ${line}`).join('\n');
+// Shell-only tutorial gates install no site dependencies. They can still use
+// literal YAML excerpts; only a structural fallback needs the YAML package.
+const requireFromHere = createRequire(import.meta.url);
+let parseYamlDocument;
 
 function checkText(excerptText, sourceText) {
   const excerpt = lines(excerptText);
@@ -103,8 +107,17 @@ function checkValues(excerpt, documents) {
 }
 
 function yamlDocument(text) {
+  if (parseYamlDocument === undefined) {
+    try {
+      ({ parseDocument: parseYamlDocument } = requireFromHere('yaml'));
+    } catch (error) {
+      if (error?.code !== 'MODULE_NOT_FOUND' || !error.message.includes("'yaml'")) throw error;
+      parseYamlDocument = null;
+    }
+  }
+  if (parseYamlDocument === null) return undefined;
   try {
-    const document = parseDocument(text, { uniqueKeys: true, intAsBigInt: true });
+    const document = parseYamlDocument(text, { uniqueKeys: true, intAsBigInt: true });
     if (document.errors.length > 0) return undefined;
     return document.toJS({ maxAliasCount: 100 });
   } catch {

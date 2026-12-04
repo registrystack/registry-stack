@@ -702,12 +702,12 @@ fn consent_module_fits_an_explicit_manifest_project(flow_module_lock: bool) {
     // names a declared recipient client and a purpose vocabulary code, so this
     // gates the template's read-only `record-reader` profile rather than the
     // mixed-operation `operator` profile.
-    let anchor = "  record-reader:\n    principalClaim: registry_principal\n    requiredScopes: [registry:generic:read]\n    requiredPurposes: [registry-reporting]\n    permissions:\n      records:\n        - recordType: record\n          operations: [get, list]\n          readableFields: [code, label, group, status]\n          filterableFields: [code]\n          rowBoundaries:\n            - {field: status, claim: registry_record_status, operator: equals}\n";
+    let anchor = "  record-reader:\n    principalClaim: registry_principal\n    requiredScopes: [registry:generic:read]\n    requiredPurposes: [registry-reporting]\n    permissions:\n      records:\n        - recordType: record\n          operations: [get, list]\n          readableFields: [code, label, group, status]\n          filterableFields: [code]\n          rowBoundaries:\n            - field: status\n              claim: registry_record_status\n              operator: equals\n";
     let (before, after) = source
         .split_once(anchor)
         .expect("the init template's record-reader profile is present");
     let gated = format!(
-        "{before}  record-reader:\n    principalClaim: registry_principal\n    actorKind: service\n    requesterClients: [food-agency-portal]\n    requiredScopes: [registry:generic:read]\n    requiredPurposes: [food-assistance]\n    permissions:\n      records:\n        - recordType: record\n          operations: [get, list]\n          readableFields: [code, label, group, status]\n          filterableFields: [code]\n          rowBoundaries:\n            - {{field: status, claim: registry_record_status, operator: equals}}\n          requireConsent:\n          - {{record: record-consent-decision, on: id}}\n{after}"
+        "{before}  record-reader:\n    principalClaim: registry_principal\n    actorKind: service\n    requesterClients: [food-agency-portal]\n    requiredScopes: [registry:generic:read]\n    requiredPurposes: [food-assistance]\n    permissions:\n      records:\n        - recordType: record\n          operations: [get, list]\n          readableFields: [code, label, group, status]\n          filterableFields: [code]\n          rowBoundaries:\n            - field: status\n              claim: registry_record_status\n              operator: equals\n          requireConsent:\n          - record: record-consent-decision\n            on: id\n{after}"
     );
     fs::write(destination.join("registry.yaml"), gated).expect("gated project writes");
     // The project check holds the journeys to the profile they call, so they

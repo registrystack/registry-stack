@@ -2912,7 +2912,7 @@ JSON
 		local managed_config
 		managed_config=$(jq -er '.runtimeConfigs.scheduling' "$managed_report") ||
 			journey_harness_failure "the managed Scheduling run did not report its runtime configuration"
-		jq -e --slurpfile plan "$bound_plan" '
+		journey_runtime_json "$managed_config" | jq -e --slurpfile plan "$bound_plan" '
 			$plan[0].externalScheduling.taskGrant as $binding |
 			.authentication.oidc.issuers.main as $issuer |
 			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].audiences.scheduling and
@@ -2922,7 +2922,7 @@ JSON
 			(.taskGrantStatus[0] | .sourceIssuer == $binding.sourceIssuer and .baseUrl == $binding.statusUrl and
 			 .tokenEndpoint == $binding.tokenEndpoint and .clientAssertionAudience == $issuer.issuer and
 			 .clientId == $binding.statusClient and .statusResource == $binding.statusResource and
-			 (.privateKeyRef | startswith("secret:file/")))' "$managed_config" >"$comp/managed-status-binding.json" ||
+			 (.privateKeyRef | startswith("secret:file/")))' >"$comp/managed-status-binding.json" ||
 			journey_harness_failure "managed Scheduling did not project the exact live Casework status binding"
 		journey_http hook --bearer ordinary_agent_token GET "$sched_url/v1/scheduling" ||
 			journey_harness_failure "the managed Scheduling policy metadata request failed"
