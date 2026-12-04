@@ -90,7 +90,7 @@ export interface WireText<Media extends string = string> { text: string; mediaTy
 
 export type ErrorKind = 'refused' | 'unreachable' | 'unexpected'
 export type ErrorReason = 'token' | 'input' | 'network' | 'timeout' | 'aborted'
-  | 'too-large' | 'development-peer' | 'media' | 'schema' | 'unsafe-integer' | 'status' | 'stale' | 'sign-in-expired' | 'configuration'
+  | 'too-large' | 'development-peer' | 'media' | 'schema' | 'unsafe-integer' | 'status' | 'stale' | 'sign-in-expired' | 'configuration' | 'busy'
 
 interface ErrorInfo {
   product?: string
@@ -229,6 +229,9 @@ function baseAddress({ baseUrl, transport, token }: ClientOptions): string {
 }
 
 class InputError extends TypeError {}
+
+// Headers that carry a person's source credential or select their source profile. Only a server client sends them.
+const pageSourceHeaders = ['registry-source-authorization', 'registry-source-profile']
 
 function quoteIdempotencyKey(value: string): string {
   // RFC 8941 Section 3.3.3 String (visible ASCII and SP, bounded to 1..=200 characters and 202 wire bytes).
@@ -557,17 +560,47 @@ const sessionProblemBase = 'https://id.registrystack.org/problems/registry-platf
  * The session service's own answer: the status, the marker header, and a problem whose code,
  * status and type all name the same session answer. A product answer with the code alone is not.
  */
-function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: 'expired' | 'unavailable'): boolean {
-  if (media !== 'application/problem+json' || headers.get(sessionAnswerHeader) !== '1') return false
+/** The session service's own problem for `answer` at `status`: marked, typed and coded as its own. */
+function sessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: string, status: number): Record<string, unknown> | undefined {
+  if (media !== 'application/problem+json' || headers.get(sessionAnswerHeader) !== '1') return undefined
   try {
     const value = JSON.parse(decoder.decode(raw)) as unknown
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
     const problem = value as Record<string, unknown>
-    return problem.code === 'session.' + answer && problem.status === (answer === 'expired' ? 401 : 503)
-      && problem.type === sessionProblemBase + answer
+    return problem.code === 'session.' + answer && problem.status === status
+      && problem.type === sessionProblemBase + answer ? problem : undefined
   } catch {
-    return false
+    return undefined
   }
+}
+
+function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: 'expired' | 'unavailable'): boolean {
+  return sessionProblem(raw, media, headers, answer, answer === 'expired' ? 401 : 503) !== undefined
+}
+
+/**
+ * The answers the session part gives when it sends a call itself and cannot complete it. A page reads
+ * them as a busy or unavailable service. `session.busy` and `session.request-timeout` mean nothing was
+ * sent on; after the other two a write may have landed.
+ */
+const senderAnswers: Readonly<Record<number, { answer: string; notForwarded: boolean }>> = {
+  503: { answer: 'busy', notForwarded: true },
+  408: { answer: 'request-timeout', notForwarded: true },
+  502: { answer: 'upstream-unavailable', notForwarded: false },
+  504: { answer: 'upstream-timeout', notForwarded: false },
+}
+const senderAnswerStatuses = Object.keys(senderAnswers).map(Number)
+// A read answered busy is tried once more, after Retry-After but never later than this.
+const longestBusyWaitMs = 2_000
+
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const aborted = () => new RegistryError({ kind: 'unreachable', reason: 'aborted', outcomeUnknown: false })
+    if (signal?.aborted) { reject(aborted()); return }
+    const onAbort = () => { clearTimeout(timer); reject(aborted()) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** Check the prefix accepted by the register transport and generator. */
@@ -603,8 +636,17 @@ export class Transport {
     return new Transport({ ...this.#options, baseUrl: base, profile })
   }
 
-  call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
-    return this.#call(this.#base, this.profile, operation, values)
+  async call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
+    try {
+      return await this.#call<T>(this.#base, this.profile, operation, values)
+    } catch (error) {
+      // A read the session part answered busy, with a Retry-After, is tried once more. A write is not:
+      // its caller retries under the same idempotency key.
+      if (!(error instanceof RegistryError) || error.reason !== 'busy' || operation.mutating === true
+          || error.retryAfterSeconds === undefined) throw error
+      await pause(Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs), values?.signal)
+      return this.#call<T>(this.#base, this.profile, operation, values)
+    }
   }
 
   async #call<T>(base: string, profile: string | undefined, operation: Operation, values: RequestValues = {}): Promise<Answer<T>> {
@@ -647,7 +689,7 @@ export class Transport {
         product: pageMode && status === 401 && (reason === 'configuration' || reason === 'too-large')
           ? operation.product ?? 'registry' : undefined,
         idempotencyKey: token && idempotencyKey?.includes(token) ? undefined : idempotencyKey,
-        retryAfterSeconds: operation.messaging && status === 429 && problem
+        retryAfterSeconds: operation.messaging && status === 429 && problem || reason === 'busy'
           ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
         outcomeUnknown,
       })
@@ -687,6 +729,10 @@ export class Transport {
       }
       const headers = new Headers()
       for (const [key, value] of Object.entries(values.headers ?? {})) {
+        // A page holds no token. Its session part adds the source credential and source profile.
+        if (this.#options.token === undefined && pageSourceHeaders.includes(key.toLowerCase())) {
+          throw new InputError('A page client cannot send ' + key + ', because the session part adds it')
+        }
         if (['authorization', 'cookie', 'idempotency-key'].includes(key.toLowerCase())) continue
         if (value !== undefined) headers.set(key, String(value))
       }
@@ -732,9 +778,9 @@ export class Transport {
       const size = bodySize(body)
       if (transfer) wait(this.#timeout + uploadAllowanceMs(size))
       const moved = () => { if (transfer) wait(this.#timeout) }
-      // A session answer is small, so a page 401 or 503 is read up to the larger of the call's cap
-      // and the client default.
-      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503)
+      // A session answer is small, so a page 401, 408, 502, 503 or 504 is read up to the larger of the
+      // call's cap and the client default.
+      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || senderAnswerStatuses.includes(head.status))
         ? Math.max(cap ?? 0, this.#limit) : cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       const Xhr = xhrConstructor()
       if (pageMode && progress && body !== undefined && Xhr !== undefined) {
@@ -763,6 +809,12 @@ export class Transport {
       }
       if (pageMode && response.status === 503 && isSessionProblem(raw, media, response.headers, 'unavailable')) {
         throw failure('unreachable', 'status', true)
+      }
+      const sender = pageMode ? senderAnswers[response.status] : undefined
+      const senderProblem = sender && sessionProblem(raw, media, response.headers, sender.answer, response.status)
+      if (sender && senderProblem) {
+        problem = senderProblem
+        throw failure('unreachable', 'busy', sender.notForwarded)
       }
       const { status, headers: responseHeaders } = response
       if ((status === 404 || status === 410) && operation.emptyRefusals?.includes(status)
@@ -1242,6 +1294,7 @@ export function describeError(error: unknown, options: DescribeOptions = {}): st
         ? sentence('client.page-access-refused', options)
         : 'This service is not available from this page right now, so try again later.'
     case 'sign-in-expired': return 'Your sign-in has ended, so sign in again.'
+    case 'busy': return 'The service is busy or unavailable, so try again shortly.'
     case 'stale': return 'The item changed since it was loaded, so reload it and try again.'
     case 'token': return 'Your credentials could not be obtained, so sign in again.'
     case 'input': return notBuilt

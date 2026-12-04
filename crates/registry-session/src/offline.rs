@@ -541,6 +541,32 @@ mod tests {
         assert!(findings[0].message.contains("https://casework.example/apj"));
     }
 
+    /// A kind admitted to a source-pair module reaches the source audience
+    /// even with no BReg route, and the receipt must grant it.
+    #[test]
+    fn the_receipt_holds_the_source_audience_of_a_source_pair_kind() {
+        let config = crate::config::tests::load(
+            &crate::config::source_pair_tests::paired_without_breg_route(),
+        )
+        .expect("config");
+        let mut stated = receipt();
+        stated["sessionApps"]["citizen-app"]["products"] = json!(["breg", "documents"]);
+        stated["sessionApps"]["staff-app"]["products"] = json!(["casework"]);
+        assert!(
+            receipt_findings(&config, &stated).is_empty(),
+            "{:?}",
+            receipt_findings(&config, &stated)
+        );
+        stated["sessionApps"]["staff-app"]["audiences"] = json!(["https://casework.example/api"]);
+        let findings = receipt_findings(&config, &stated);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(
+            findings[0].code,
+            "platform.session-check.audience-set-mismatch"
+        );
+        assert_eq!(findings[0].path, "/signIns/staff");
+    }
+
     #[test]
     fn a_missing_and_an_extra_audience_each_fail() {
         let mut missing = receipt();

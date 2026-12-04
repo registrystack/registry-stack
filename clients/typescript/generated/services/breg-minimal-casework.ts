@@ -4,7 +4,7 @@
 import { assertClientVersion, Transport, type ClientOptions } from '../../core.ts'
 import { Client as Register0, type AccessProfile as Profile0, type ProposalActions as Actions0 } from "../breg-minimal.ts"
 import { Client as CaseworkClient } from "../casework.ts"
-import { proposalCommands, type TypedProposalCommands } from '../../tasks/index.ts'
+import { proposalCommands, type TypedProposalCommands, caseworkCommands } from '../../tasks/index.ts'
 
 export type { ProposalStatus, AttachmentView } from '../../tasks/index.ts'
 export interface RegisterProposalActions {
@@ -29,9 +29,13 @@ export type PageClientOptions = ServiceClientOptions
 /** The options a server client takes. `token` runs on each call for a bearer credential. */
 export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }
 
+function withReviews(casework: CaseworkClient) {
+  return Object.assign(casework, { reviews: caseworkCommands(casework) })
+}
+
 function pageProducts(transport: Transport) {
   return {
-    casework: new CaseworkClient(transport),
+    casework: withReviews(new CaseworkClient(transport)),
   }
 }
 

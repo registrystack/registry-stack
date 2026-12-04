@@ -454,25 +454,7 @@ journey_seconds=$((SECONDS - started - setup_seconds))
 
 phase 'check logs and audit files carry no token'
 "${compose[@]}" logs --no-color --no-log-prefix >"$scratch/services.log" 2>&1
-node --input-type=module - "$scratch/services.log" "$REFERENCE_CONFIG" <<'JS'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-const [logs, config] = process.argv.slice(2)
-const files = [logs]
-for (const product of ['breg', 'casework', 'coordinator', 'messaging', 'session']) {
-  const directory = join(config, product, 'audit')
-  for (const name of readdirSync(directory)) {
-    if (statSync(join(directory, name)).isFile()) files.push(join(directory, name))
-  }
-}
-const jwt = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
-const bearer = /Bearer\s+[A-Za-z0-9._~+\/-]{16,}/
-for (const file of files) {
-  const text = readFileSync(file, 'utf8')
-  if (jwt.test(text) || bearer.test(text)) throw new Error('A token value appears in ' + file.slice(config.length))
-}
-if (files.length < 6) throw new Error('Expected service logs and audit files from every product.')
-JS
+node "$recipe/tests/token-scan.mjs" "$scratch/services.log" "$REFERENCE_CONFIG" breg casework coordinator messaging session
 
 phase 'back up, destroy and restore the instance'
 if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" "$REFERENCE_ISSUER_PORT" \

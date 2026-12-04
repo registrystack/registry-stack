@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use crate::config::{ModuleConfig, ModuleProduct, Route, RuntimeConfig, SESSION_COOKIE};
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, Journal, Outcome};
-use crate::store::{well_formed_token, CheckedAccess, Live, Store};
+use crate::store::{well_formed_token, Access, CheckedAccess, Live, Store};
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CLIENT_HEADER,
     FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
@@ -183,6 +183,11 @@ impl<G: Grants> Checker<G> {
         self
     }
 
+    /// The session store the check reads.
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
     /// Decide the request the gateway forwarded: `target` is the path with
     /// query as the gateway sent it, `/check` prefix included.
     pub async fn decide(&self, method: &Method, target: &str, headers: &HeaderMap) -> Decision {
@@ -202,9 +207,14 @@ impl<G: Grants> Checker<G> {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
         };
-        let decision = self
-            .decide_route(route, method, stripped, headers, deadline)
-            .await;
+        // A call the sender sends is never checked: the gateway routes it to
+        // the sender, and a check reaching for one means a route out of place.
+        let decision = if crate::sender::sender_call(config, method.as_str(), path).is_some() {
+            Decision::Refused
+        } else {
+            self.decide_route(route, method, stripped, headers, deadline)
+                .await
+        };
         tracing::info!(
             outcome = decision.outcome(),
             module = label,
@@ -289,26 +299,49 @@ impl<G: Grants> Checker<G> {
             CheckedAccess::Gone => return Decision::Expired,
             CheckedAccess::Missing => return Decision::Refused,
         };
-        if now < access.renew_at(renew_before(&inner.config)) {
-            return Decision::allow(Some(access.token));
+        match self
+            .freshen(cookie, live, audience, &access, now, deadline)
+            .await
+        {
+            Freshness::Current => Decision::allow(Some(access.token)),
+            Freshness::Failed => Decision::Unavailable,
+            Freshness::Reread => single_decision(&inner.store, cookie, audience),
         }
-        // A check never waits on the issuer while its token is still valid:
-        // it allows with that token while the issuer is being avoided after a
-        // failure, or another check is already renewing this session.
+    }
+
+    /// The renewal every caller that sends a session's token shares: the
+    /// check, and the sender for each audience of its pair. `access` is the
+    /// token read for `audience` at `now`. It is renewed when due, in its own
+    /// task under the session's renewal lock and one of the shared permits,
+    /// waiting no later than `deadline`.
+    pub(crate) async fn freshen(
+        &self,
+        cookie: &str,
+        live: &Live,
+        audience: &str,
+        access: &Access,
+        now: std::time::Instant,
+        deadline: Instant,
+    ) -> Freshness {
+        let inner = &self.inner;
+        if now < access.renew_at(renew_before(&inner.config)) {
+            return Freshness::Current;
+        }
+        // A caller never waits on the issuer while its token is still valid:
+        // it uses that token while the issuer is being avoided after a
+        // failure, or another caller is already renewing this session.
         let valid = access.expires_at > now;
         let held = if valid && access.retry_after.is_some_and(|after| after > now) {
-            return Decision::allow(Some(access.token));
+            return Freshness::Current;
         } else {
             match live.renewal.clone().try_lock_owned() {
                 Ok(guard) => Some(guard),
-                Err(_) if valid => {
-                    return Decision::allow(Some(access.token));
-                }
+                Err(_) if valid => return Freshness::Current,
                 Err(_) => None,
             }
         };
-        // The renewal runs in its own task: if the gateway times the check out
-        // and this handler is dropped, the rotated refresh token is still
+        // The renewal runs in its own task: if the gateway times the caller
+        // out and its handler is dropped, the rotated refresh token is still
         // stored.
         let task = tokio::spawn(renew(
             inner.clone(),
@@ -322,11 +355,23 @@ impl<G: Grants> Checker<G> {
         match timeout_at(deadline, task).await {
             Ok(Err(error)) => {
                 tracing::error!(panicked = error.is_panic(), "a session renewal task failed");
-                Decision::Unavailable
+                Freshness::Failed
             }
-            Ok(Ok(())) | Err(_) => single_decision(&inner.store, cookie, audience),
+            Ok(Ok(())) | Err(_) => Freshness::Reread,
         }
     }
+}
+
+/// What the shared renewal found for one audience's token.
+#[derive(Debug)]
+pub(crate) enum Freshness {
+    /// The token read is the one to use.
+    Current,
+    /// A renewal ran, or the deadline passed while it ran: read the session's
+    /// tokens again.
+    Reread,
+    /// The renewal task failed.
+    Failed,
 }
 
 fn single_decision(store: &Store, cookie: &str, audience: &str) -> Decision {
@@ -597,7 +642,7 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use axum::body::Body;
@@ -814,6 +859,47 @@ mod tests {
         assert_eq!(
             reply.header("x-envoy-auth-headers-to-remove"),
             Some("cookie,registry-source-authorization")
+        );
+    }
+
+    /// The check refuses a sender shape only on a module that has a source
+    /// pair. A Casework module without one keeps its ordinary checked route
+    /// on the same path.
+    #[tokio::test]
+    async fn only_a_module_with_a_source_pair_refuses_its_sender_shapes_at_the_check() {
+        let path = "/check/api/casework/v1/review-tasks";
+        let plain = Harness::new();
+        let cookie = plain.sign_in("staff");
+        let reply = plain
+            .call("GET", path, &[("cookie", &plain.cookie_header(&cookie))])
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+            1
+        );
+        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
+
+        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
+        let cookie = paired.sign_in("staff");
+        let reply = paired
+            .call("GET", path, &[("cookie", &paired.cookie_header(&cookie))])
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
+        assert!(reply.authorization().is_none());
+        // A Casework path outside the shapes is still checked on the paired module.
+        let reply = paired
+            .call(
+                "GET",
+                "/check/api/casework/v1/review-policies",
+                &[("cookie", &paired.cookie_header(&cookie))],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.authorization(),
+            Some(paired.bearer(&cookie, CASEWORK))
         );
     }
 
@@ -1796,7 +1882,7 @@ mod tests {
     /// keeps every callsite enabled, so what a test asserts on does not depend on
     /// which tests ran beside it. The values a test asserts the logs lack are
     /// random per test, so other tests' lines cannot match them.
-    fn captured_logs() -> String {
+    pub(crate) fn captured_logs() -> String {
         static BUFFER: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
             std::sync::OnceLock::new();
         #[derive(Clone)]
@@ -2109,6 +2195,61 @@ mod tests {
             let reply = harness.call("GET", target, &[]).await;
             assert_eq!(reply.status, StatusCode::OK);
         }
+    }
+
+    /// The renewal the check runs is shared: another caller holding a live
+    /// session renews a due token through it, under the same permits.
+    #[tokio::test]
+    async fn the_shared_renewal_renews_a_due_token_for_another_caller() {
+        let harness = Harness::new();
+        let cookie = harness.sign_in("citizen");
+        let old = harness.bearer(&cookie, PERSON);
+        let live = harness.store.live(&cookie).expect("live");
+        let read = |harness: &Harness| match harness.store.checked_access(&cookie, [PERSON]) {
+            CheckedAccess::Present {
+                now,
+                grants: [access],
+            } => (now, access),
+            _ => panic!("the session holds the audience"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (now, access) = read(&harness);
+        let fresh = harness
+            .checker
+            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .await;
+        assert!(matches!(fresh, Freshness::Current));
+        assert_eq!(harness.issuer.refresh_calls(), 0);
+
+        harness.clock.advance(Duration::from_secs(250));
+        let (now, access) = read(&harness);
+        let fresh = harness
+            .checker
+            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .await;
+        assert!(matches!(fresh, Freshness::Reread));
+        assert_eq!(harness.issuer.refresh_calls(), 1);
+        assert_ne!(harness.bearer(&cookie, PERSON), old);
+
+        // With no permit free, a due token is not renewed: the caller reads
+        // the session again and finds the token it had.
+        let limited = Harness::with_refresh_limit(0);
+        let cookie = limited.sign_in("citizen");
+        let live = limited.store.live(&cookie).expect("live");
+        limited.clock.advance(Duration::from_secs(250));
+        let (now, access) = match limited.store.checked_access(&cookie, [PERSON]) {
+            CheckedAccess::Present {
+                now,
+                grants: [access],
+            } => (now, access),
+            _ => panic!("the session holds the audience"),
+        };
+        let fresh = limited
+            .checker
+            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .await;
+        assert!(matches!(fresh, Freshness::Reread));
+        assert_eq!(limited.issuer.refresh_calls(), 0);
     }
 
     #[tokio::test]

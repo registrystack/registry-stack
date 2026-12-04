@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use crate::config::{
     Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ModuleProduct,
-    ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
+    ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile, RUNTIME_API_VERSION,
+    RUNTIME_KIND,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -47,8 +48,23 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                 "required": ["product"],
                 "properties": {"product": {"enum": ["breg", "documents"]}}
             }
+        },
+        {
+            "if": {"required": ["sourcePair"]},
+            "then": {
+                "required": ["product", "signIns"],
+                "properties": {"product": {"const": "casework"}}
+            }
         }
     ]);
+    // A module with a source pair needs the sender listener; without one the
+    // listener is refused.
+    runtime["if"] = json!({
+        "required": ["modules"],
+        "properties": {"modules": {"contains": {"required": ["sourcePair"]}}}
+    });
+    runtime["then"] = json!({"required": ["senderListener"]});
+    runtime["else"] = json!({"not": {"required": ["senderListener"]}});
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
@@ -73,7 +89,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary.",
+        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -106,6 +122,20 @@ fn route_inventory_schema() -> Value {
                     "properties": {
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
                         "signIn": id
+                    }
+                }
+            },
+            "senderRoutes": {
+                "description": "Present only with a source pair: each Casework call the session service sends itself, with the source pair, instead of the module's upstream. The path is Casework's template under the module prefix; an identifier is a lower-case hyphenated UUID.",
+                "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["module", "operation", "method", "path"],
+                    "properties": {
+                        "module": id,
+                        "operation": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$"},
+                        "method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]},
+                        "path": {"type": "string", "maxLength": 512, "pattern": "^(?:/(?:[A-Za-z0-9._:~-]+|\\{[a-z][A-Za-z0-9]{0,63}\\}))+$"}
                     }
                 }
             }
@@ -161,6 +191,17 @@ pub(crate) fn scopes_schema(generator: &mut SchemaGenerator) -> Schema {
     })
 }
 
+/// The source profile of each sign-in kind a source-pair module admits, keyed
+/// by kind.
+pub(crate) fn source_profiles_schema(generator: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": generator.subschema_for::<LocalId>(),
+        "additionalProperties": generator.subschema_for::<SourceProfile>(),
+    })
+}
+
 /// String wrappers have custom readers, so their schemas state the same
 /// lexical rules instead of describing the Rust newtype's storage.
 macro_rules! text_schema {
@@ -197,6 +238,7 @@ text_schema!(HostName, 253, "^[A-Za-z0-9._-]+$");
 text_schema!(Authority, 260, "^[a-z0-9._:\\[\\]-]+$");
 text_schema!(ClusterName, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(FilterName, 128, "^[A-Za-z0-9._:-]+$");
+text_schema!(SourceProfile, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(RewritePrefix, 256, "^/(?!.*[%\\\\?#])[!-~]*$");
 
 impl JsonSchema for ModuleAudience {
@@ -401,6 +443,60 @@ mod tests {
                 "schema: {to}"
             );
         }
+    }
+
+    #[test]
+    fn a_source_pair_is_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let paired = crate::config::source_pair_tests::paired();
+        assert!(reader_accepts(&paired));
+        assert!(validator.is_valid(&as_json(&paired)));
+        for (from, to, accepted) in [
+            ("product: casework\n", "product: messaging\n", false),
+            ("    signIns: [staff]\n    sourcePair", "    sourcePair", false),
+            ("staff: proposal-reviewer", "staff: 'proposal reviewer'", false),
+            ("staff: proposal-reviewer", "Staff: proposal-reviewer", false),
+            ("sourceAudience: person", "sourceAudience: urn:registry", true),
+            ("sourceAudience: person", "sourceAudience: 'urn:a b'", false),
+            (
+                "      caBundleRef: secret:file/casework-ca.pem\n",
+                "      caBundleRef: secret:file/casework-ca.pem\n      deadlineSeconds: 61\n",
+                false,
+            ),
+            (
+                "      caBundleRef: secret:file/casework-ca.pem\n",
+                "      caBundleRef: secret:file/casework-ca.pem\n      maximumRequestBytes: 1048576\n",
+                true,
+            ),
+            (
+                "      caBundleRef: secret:file/casework-ca.pem\n",
+                "      caBundleRef: secret:file/casework-ca.pem\n      peerTransport: tls\n",
+                false,
+            ),
+            (
+                "      caBundleRef: secret:file/casework-ca.pem\n",
+                "      caBundleRef: secret:file/casework-ca.pem\n      unknownMember: 1\n",
+                false,
+            ),
+            ("caBundleRef: secret:file/casework-ca.pem", "caBundleRef: inline", false),
+            ("senderListener: 10.0.0.5:8122\n", "", false),
+        ] {
+            let text = paired.replacen(from, to, 1);
+            assert_ne!(text, paired, "{to}");
+            assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {to}"
+            );
+        }
+        let lone = document().replacen(
+            "checkListener: 10.0.0.5:8121\n",
+            "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
+            1,
+        );
+        assert!(!reader_accepts(&lone));
+        assert!(!validator.is_valid(&as_json(&lone)));
     }
 
     #[test]

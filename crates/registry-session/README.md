@@ -3,7 +3,11 @@
 A small session service beside a gateway. A person signs in once through the
 service. It keeps their tokens on the server and gives the browser one opaque
 cookie. The gateway asks the service, on every call to a signed-in route, which
-bearer token to attach. The service checks. It never proxies.
+bearer token to attach. The service checks every such call. For one closed
+set of Casework staff calls, the ones that carry a second token for the
+source a review reads, it also sends the call to Casework itself (see
+[Sending Casework staff calls](#sending-casework-staff-calls)). It forwards
+nothing else.
 
 This is not an identity provider or a token issuer. It uses the configured
 identity provider's authorization-code and refresh-token flows. Sessions and
@@ -23,14 +27,16 @@ starts two listeners. `listener.bind` serves the browser-facing
 `/session/signed-out` and `/session/me` routes behind the gateway.
 `checkListener` serves the gateway's per-call check under `/check/`, plus
 `/healthz` and `/readyz`. Keep that second listener private to the gateway.
-The process stops both listeners on SIGINT or SIGTERM and lets requests in
-flight finish.
+A file whose Casework module has a `sourcePair` also names `senderListener`,
+a third listener that serves only the sender's calls. Keep it private to the
+gateway too. The process stops every listener on SIGINT or SIGTERM and lets
+requests in flight finish.
 
 The process defaults to production. Declare development with
 `--posture development` or `REGISTRY_STACK_POSTURE=development`. If both are
 set, they must agree. Production refuses development-only runtime settings.
 Development logs them at startup and warns during offline checks and gateway generation.
-Both listeners mark development responses with `Registry-Posture: development`.
+Every listener marks development responses with `Registry-Posture: development`.
 Audit records carry the process posture.
 
 The runtime file is a closed YAML document with
@@ -56,7 +62,8 @@ also checks the person audience, member product ids and each sign-in's
 derived audience set against the identity generator's receipt.
 
 `registry-session --runtime-config /absolute/path/session-runtime.yaml gateway envoy --out /absolute/path/fragments`
-writes the four Envoy fragments. `--check /absolute/path/fragments` compares
+writes the four Envoy fragments, and a fifth, `runtime-layer.yaml`, when a
+module has a `sourcePair`. `--check /absolute/path/fragments` compares
 them byte for byte. `--verify-assembled /absolute/path/envoy.yaml` checks the
 assembled static gateway configuration against the runtime file.
 Regenerate, splice and verify after every runtime change.
@@ -79,23 +86,32 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 
 ## Answers a page can recognise
 
-A module call without a live session gets 401 `session.expired`.
-A refused route or origin gets 403 `session.refused`.
-An unavailable check gets 503 `session.unavailable`, and so does a call to one
-of the service's own `/session/` routes when the gateway cannot reach the
-service.
 A page request without the required kind of session redirects to sign-in.
+Every other answer of the service's own is a problem. Problem `type` URIs
+start with `https://id.registrystack.org/problems/registry-platform/session/`
+and end with the suffix below. Each problem carries the matching `session.*`
+code.
 
-Problem `type` URIs start with
-`https://id.registrystack.org/problems/registry-platform/session/`.
-The remaining problem suffixes are `return-refused` (400),
-`rate-limited` (429), `busy` (503), `not-found` (404),
-`method-not-allowed` (405) and `internal` (500).
-Each problem carries its matching `session.*` code.
+| Code | Status | When |
+| --- | --- | --- |
+| `session.expired` | 401 | A module or sender call without a live session. |
+| `session.refused` | 403 | A refused route, origin, kind or browser header. The sender also answers 400 for a malformed request (a repeated header, a query name the call does not define, a body on a call that takes none), 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`. |
+| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, or the gateway cannot reach the service on a `/session/` route or a sender route. |
+| `session.busy` | 503 | The store is full at sign-in, or the sender has no free slot. Carries `Retry-After: 1`. |
+| `session.request-timeout` | 408 | The browser's body did not reach the sender within `deadlineSeconds`. |
+| `session.upstream-unavailable` | 502 | The sender could not reach Casework, or Casework answered something the sender does not pass on (see below). |
+| `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
+| `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
+| `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |
+| `session.not-found` | 404 | No such public session route. |
+| `session.method-not-allowed` | 405 | The public session route does not take that method. |
+| `session.internal` | 500 | The service cannot complete the request. |
+
 A page recognises a session problem by both its type URI and
 `registry-session-answer: 1`. The gateway removes that marker from product
-responses. The gateway's reserved `/session/` catch-all answers an unmarked
-404.
+responses, and the sender drops it from every Casework answer, so a Casework
+problem with the same status is still Casework's. The gateway's reserved
+`/session/` catch-all answers an unmarked 404.
 
 The generated `registry-session.csrf` filter answers Envoy's plain 403, with no
 marker and no problem body, to a write whose `Origin` is another site, the
@@ -120,6 +136,118 @@ refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
 | --- | --- |
 | `platform.session-runtime.route-name-collision` | Two prefixes derive the same gateway route name. The finding points at the second prefix and names both. Change one prefix so the names differ. |
 
+## Sending Casework staff calls
+
+A Casework project whose review policy reads its source live needs, on a
+reviewer's call, a second bearer for the source (`Registry-Source-Authorization`)
+and the source access profile (`Registry-Source-Profile`) beside the Casework
+bearer. The check never attaches those. Instead, for the 25 Casework calls
+that take them, the service sends the call itself. Casework owns that list in
+`products/casework/contracts/source-pair-routes.json`, generated from its
+OpenAPI document. The service keeps its own copy in code, tested equal to the
+file, so an operator cannot widen it. The members, in an excerpt of a runtime
+file:
+
+```yaml
+senderListener: 127.0.0.1:8122
+gateway:
+  service:
+    host: 127.0.0.1
+    publicPort: 8120
+    checkPort: 8121
+    senderPort: 8122
+modules:
+  - id: casework
+    product: casework
+    prefix: /casework/
+    audience: https://casework.example.org/api
+    signIns: [reviewer]
+    upstream:
+      cluster: casework
+      prefixRewrite: /
+    sourcePair:
+      sourceAudience: person
+      sourceProfiles:
+        reviewer: proposal-reviewer
+      peer: https://casework-edge.example.org:8543/
+      caBundleRef: secret:file/casework-edge-ca.pem
+```
+
+| Member | Meaning |
+| --- | --- |
+| `sourcePair` | Only on a module with `product: casework`, and on at most one module. The module must name `signIns` explicitly, and each kind it names needs its own entry under the top-level `signIns` (`clientId`, `clientSecretRef`, `scopes`). |
+| `sourceAudience` | The audience of the second bearer: `person` for `personAudience`, or an absolute URI. It must differ from the Casework audience and from any module's audience other than a BReg module's. Every kind the Casework module admits fetches it at sign-in, even with no BReg route of its own. |
+| `sourceProfiles` | The source profile sent for each sign-in kind, keyed by kind. Exactly the kinds in the module's `signIns`. A page never chooses it. |
+| `peer` | Casework's origin as the service reaches it, with an optional base path ending in `/`. No user, query or fragment. |
+| `caBundleRef` | Secret reference to the PEM roots that verify an `https` peer. Required for `https`, refused otherwise. The system roots are never used. |
+| `peerTransport` | `verified-tls` (default) or `controlled-loopback`: plain `http` to a numeric loopback address such as `127.0.0.1` or `[::1]`, never a name. |
+| `deadlineSeconds` | One deadline over each send, from the request's arrival to the end of Casework's answer. 1 to 60, default 9. The generated route waits one second more. |
+| `maximumRequestBytes` | The largest request body the sender reads. Up to 1048576, default 262144. |
+| `maximumConcurrentSends` | Sends in flight across every session. Up to 64, default 32. Over it, `session.busy` at once. |
+| `maximumConcurrentSendsPerSession` | Sends in flight for one session, at most the global cap. Up to 32, default 8. Over it, the send waits up to 2 seconds, then `session.busy`. |
+| `senderListener` (top level) | Required with a `sourcePair`, refused without one. Follows the check listener's exposure rules and differs from both other listeners. |
+| `gateway.service.senderPort` | The port the gateway reaches `senderListener` on. Required with a `sourcePair`, refused without one, and distinct from `publicPort` and `checkPort`. |
+
+`peerTransport: controlled-loopback` is an explicit production setting. Its
+meaning: every process that can bind or read that loopback hop is trusted
+with reviewers' tokens. Production accepts a plain HTTP peer only when the
+file states it. The process prints the setting at startup, and `check` lists
+it under `explicitProductionSettings` as
+`platform.posture.session-sender-controlled-loopback`. It raises no warning,
+so `check --deny-warnings` still passes. A module or page prefix under the
+Casework prefix that would take one of the 25 calls away from the sender is
+refused (`platform.session-runtime.source-pair-shape-shadowed`).
+
+For each request the sender:
+
+1. matches the method and path to one of the 25 calls under the module's
+   prefix. Task and request identifiers are lower-case hyphenated UUIDs only,
+   the form the generated clients send. Anything else is 403
+   `session.refused`. The check refuses these 25 calls too.
+2. refuses a browser `Authorization`, `Registry-Source-Authorization` or
+   `Registry-Source-Profile`, a repeated header it reads, and a
+   `Content-Encoding`.
+3. requires `Registry-Client: page` and `Sec-Fetch-Site` absent or
+   `same-origin` on reads as well as writes, and on a write an `Origin`
+   equal to `publicOrigin`.
+4. passes only the query names Casework defines for that call, each once,
+   each value at most 512 bytes and the whole query at most 2 KiB.
+5. reads the session (no live session: 401 before any body byte), requires
+   both tokens, and renews either through the check's own renewal when due.
+   A send counts as use of the session, as a check does.
+6. takes a slot of the session, then a global slot.
+7. reads a JSON body whole within `maximumRequestBytes`, on the calls that
+   take one, without parsing it. The other calls take no body.
+8. builds the request from scratch: the call's method and path under the
+   peer's base path, the checked query, the Casework bearer, the source
+   bearer, the kind's source profile, `Accept-Encoding: identity`, and only
+   `Accept`, `Accept-Language` and `traceparent`, `Content-Type` on a call
+   with a body, and `Idempotency-Key` and `If-Match` where the call defines
+   them, each after a syntax check. No cookie, forwarded header or `Host`
+   from the browser. No redirect, proxy or retry. The connection must open
+   within 2 seconds.
+9. passes Casework's status and body on only when the answer is not a
+   redirect, has no `Content-Encoding`, is at most 4 MiB, is empty or
+   `application/json` or `application/problem+json`, contains neither token,
+   and in production is not marked `Registry-Posture: development`.
+   Otherwise the browser gets 502 `session.upstream-unavailable`. Only
+   `Content-Type`, `ETag`, `Retry-After`, `Content-Language` and
+   `Registry-Posture` are passed on.
+
+Every sender answer, Casework's and its own, carries `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, and
+no `Set-Cookie`.
+
+Each send writes one `session sender` log line with the outcome, module id,
+Casework operation id, status class and duration. It names no path, query,
+header value, body or token. An answer refused because it contained a token
+also logs the warning `sender.token-echo`, with no value. The service counts
+sends, refusals, busy answers, request timeouts, peer failures, peer timeouts
+and token echoes in process only. It has no metrics endpoint. Casework
+audits the action with the reviewer as actor. The service writes no audit
+record per send.
+
 ## Build and test
 
 Run from the workspace root:
@@ -131,8 +259,9 @@ cargo clippy --locked -p registry-session --all-targets --all-features -- -D war
 ```
 
 The tests exercise the public and check listeners over loopback HTTP with a
-test issuer, token renewal and revocation, offline checks and deterministic
-gateway generation and verification.
+test issuer, the sender against a fake Casework over loopback HTTP and TLS,
+token renewal and revocation, offline checks and deterministic gateway
+generation and verification.
 
 ## Operator obligations and trade-offs
 
@@ -147,6 +276,68 @@ With `networkExposure: container-private`, the runtime file may bind the check
 listener to the unspecified address. `registry-session check` reports that as the
 warning `platform.session-runtime.check-listener-unspecified`. Restrict the check
 port to the gateway with a network policy or an equivalent control.
+
+### The sender listener must be reachable only by the gateway
+
+The sender listener receives the browser's cookie and request body over
+cleartext HTTP from the gateway, and sends Casework calls with a reviewer's
+two tokens for anyone holding a session cookie. It trusts the browser
+headers the gateway forwards. Keep it on a loopback or private address only
+the gateway reaches. On a container network, binding it to the unspecified
+address is the warning `platform.session-runtime.sender-listener-unspecified`.
+
+The separate listener gives the gateway a separate cluster,
+`registry-session-sender`, whose circuit breaker equals
+`maximumConcurrentSends`, so sender load cannot queue in front of the
+`/session/` routes at the gateway. Inside the process the sender shares the
+session store, the renewal permits and the runtime with the check.
+
+### The Casework peer and its roots
+
+The service reads the PEM file `caBundleRef` names once, at start, and keeps
+sessions in memory only. Replacing the CA therefore needs a restart, and a
+restart signs everyone out. Give the Casework edge a long-lived CA and rotate
+its leaf certificate instead.
+
+`peer` and the gateway's `casework` cluster are two statements of where
+Casework is, in two files, and nothing compares them: the sender's calls do
+not go through Envoy. Keep them pointing at the same Casework.
+
+### The sender's memory bound
+
+Each send in flight can hold its request body and Casework's answer: at most
+`maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB). That is about
+136 MiB at the defaults, and about 320 MiB at the largest values the file
+accepts (64 sends of 1 MiB bodies). Set the container's memory limit above
+the figure for your values, with room for the session store.
+
+### A Casework call can end the session
+
+A sender call renews either token when due, as a check does. When the issuer
+refuses either renewal, the whole session ends, not only the Casework call.
+
+### What the source bearer can do at Casework
+
+The sender attaches the reviewer's source bearer to every one of the 25
+calls, including inbox polls and submitted-context tasks that never read the
+source. That token is the reviewer's ordinary BReg token: it can also write
+the register under the reviewer's own BReg grant. Casework sends it to the
+source only for a current-source read. On a submitted-context task it
+neither verifies nor forwards it.
+
+### The source audience joins sign-in
+
+Every kind the Casework module admits gets `sourceAudience` in its audience
+set, so sign-in takes one more audience hop for it. Every hop must complete
+before a session opens: a staff member whom the issuer will not give a token
+for that audience cannot sign in at all, administrators included.
+`check --identity-receipt` compares the source audience with the receipt. It
+does not require a BReg role for the kind, because BReg refuses a read
+without one.
+
+Casework requires one audience per token. The service checks only that a
+token's `aud` contains the requested resource, so an issuer that returns two
+audiences passes here and is refused by Casework.
 
 ### The session store is bounded
 
@@ -288,7 +479,18 @@ kinds allowed to call it. Session attaches only the Casework bearer. Generated g
 `Registry-Source-Profile` to the check listener. Session refuses its presence,
 including an empty value, with `403 session.refused` before session lookup,
 renewal or upstream dispatch. The same rule applies to module routes that
-omit `product`, which can front Casework.
+omit `product`, which can front Casework. With a `sourcePair`, the check
+also refuses the 25 calls the sender sends (403 `session.refused`): a
+generated gateway never asks for them, so such a check means a route out of
+place.
+
+Configure `sourcePair` only for a Casework project with exactly one
+current-source provider. Casework refuses a list call that carries the pair
+when the project has no current-source provider or more than one. A project
+with submitted context only keeps an ordinary module. A task or request
+identifier in another spelling than lower-case hyphenated does not match a
+sender route: it reaches the ordinary route without the pair, and Casework
+refuses a current-source read there.
 
 For a hand-written gateway, preserve the selector from the original request
 and include it in the authorization request even when empty. In Envoy, add
@@ -310,6 +512,28 @@ scheme and host, no default port, no path, no trailing slash. Under
 `registry-session gateway envoy` writes four fragments from the runtime file.
 Splice them in as their header comments say, and check the result with
 `registry-session --runtime-config <file> gateway envoy --verify-assembled <envoy.yaml>`.
+
+With a `sourcePair`, the routes fragment starts with 25 sender routes, named
+`registry-session.sender.<operationId>`, just before the Casework module's
+route. Each matches one call's method and exact path pattern and goes to the
+`registry-session-sender` cluster with the CSRF filter on, the check off, the
+cookie kept, `Registry-Source-Authorization` removed in both directions,
+`Cache-Control: no-store`, every host filter off, no retry and
+a timeout of `deadlineSeconds` plus one second. A sender route keeps the
+answer marker. Casework's answers lose theirs at the sender. The local reply
+fragment gains a third mapper: when the gateway cannot reach the sender, or
+the sender cluster's circuit breaker overflows, the browser gets a marked 503
+`session.unavailable`. It matches the 25 calls by method and path, so a
+failure of the ordinary Casework route keeps its own answer.
+
+The fifth fragment, `runtime-layer.yaml`, is a static runtime layer named
+`registry-session` that sets `re2.max_program_size.error_level` to 1024. The
+sender routes' exact path patterns compile larger than Envoy's default limit
+on a regular expression, and without the layer Envoy refuses the whole
+configuration. Add it to the bootstrap's `layered_runtime.layers`. A host
+that already has a `layered_runtime` appends it after its own layers, and no
+later layer may set that key lower. Otherwise Envoy refuses to start rather
+than route differently. `--standalone-out` embeds it.
 
 `--verify-assembled` is an allow-list. It passes only a file it reads exactly as
 Envoy reads it and whose every path to a request for the public authority it can
@@ -341,10 +565,11 @@ it does not try to model the rest of Envoy.
   host's HTTP filter chain, ahead of the host's own filters, in that order, and
   appear once. The router ends the chain. An upgrade (`upgrade_configs`) may not
   bring its own filter list: upgrades use the main chain.
-- **Local reply.** The two generated mappers must be the first mappers of the
+- **Local reply.** The generated mappers must be the first mappers of the
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
-  path under `/session/`. Envoy uses the first mapper that matches. A host route's
+  path under `/session/`, then, with a `sourcePair`, a 503 with an upstream failure
+  flag on a sender call. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
   the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a

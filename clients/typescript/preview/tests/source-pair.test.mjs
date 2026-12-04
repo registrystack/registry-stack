@@ -1,0 +1,267 @@
+import { strict as assert } from 'node:assert'
+import { createServer } from 'node:http'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
+import { sourcePairShapes } from '../source-pair.mjs'
+
+// For a Casework product, the preview sends the review calls that need the
+// reviewer's source credential the way the session service does in a deployment.
+const shapeFile = fileURLToPath(new URL('../../../../products/casework/contracts/source-pair-routes.json', import.meta.url))
+const task = '00000000-0000-4000-8000-00000000000a'
+const caseworkToken = 'Bearer officer.casework'
+const bregToken = 'Bearer officer.breg'
+const security = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
+
+const expand = path => path.replace(/\{[^{}]+\}/gu, task)
+const routesOf = shapes => {
+  const routes = {}
+  for (const { method, path } of shapes) (routes[method.toLowerCase()] ??= []).push(path)
+  return routes
+}
+
+test('the preview sends exactly the Casework shapes that take a source credential', async () => {
+  const { shapes } = JSON.parse(await readFile(shapeFile, 'utf8'))
+  const key = ({ method, path, query, jsonBody }) => method + ' ' + path + ' ' + [...query].sort().join(',') + ' ' + jsonBody
+  assert.equal(shapes.length, 25)
+  assert.deepEqual(sourcePairShapes.map(key).sort(), shapes.map(key).sort())
+})
+
+test('routes compile PUT and DELETE and the review request placeholder', () => {
+  const allows = compileRoutes({ put: ['/v1/review-tasks/{taskId}/draft'], delete: ['/v1/review-tasks/{taskId}/draft'],
+    get: ['/v1/review-requests/{requestId}/clocks'] })
+  assert.equal(allows('PUT', '/v1/review-tasks/' + task + '/draft'), true)
+  assert.equal(allows('DELETE', '/v1/review-tasks/' + task + '/draft'), true)
+  assert.equal(allows('GET', '/v1/review-requests/' + task + '/clocks'), true)
+  assert.equal(allows('POST', '/v1/review-tasks/' + task + '/draft'), false)
+})
+
+test('an actor gateway pairs a current-source Casework product with its own BReg credential and profile', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
+  t.after(() => rm(root, { recursive: true }))
+  const file = async name => {
+    const path = join(root, name)
+    await writeFile(path, 'Authorization: Bearer ' + name + '\n', { mode: 0o600 })
+    return path
+  }
+  const product = async (name, profile) => ({ baseUrl: 'http://127.0.0.1:9', profile, authorizationFile: await file(name) })
+  const options = async sourcePair => actorGatewayOptions({
+    product: { id: 'permits' },
+    // The run marks a Casework product whose context provider reads current
+    // source data with the reviewer's own BReg credential.
+    routeProducts: [{ id: 'review', kind: 'casework', ...sourcePair }, { id: 'flow', kind: 'coordinator', sourcePair: true }],
+    preview: { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks'] } }, clerk: {} } },
+  }, [
+    { name: 'officer', port: 0, products: { permits: await product('officer.breg', 'permit-reviewer'),
+      review: await product('officer.casework', 'permit-officer'), flow: await product('officer.flow', null) } },
+    { name: 'clerk', port: 0, products: { review: await product('clerk.casework', 'permit-officer') } },
+  ])
+  const [officer, clerk] = await options({ sourcePair: true })
+  assert.equal(officer.products.review.sourcePair.profile, 'permit-reviewer')
+  assert.equal(await officer.products.review.sourcePair.authorization(), 'Bearer officer.breg')
+  assert.equal(officer.products.permits.sourcePair, undefined)
+  assert.equal(officer.products.flow.sourcePair, undefined)
+  // Without a BReg credential there is nothing to pair.
+  assert.equal(clerk.products.review.sourcePair, undefined)
+  // A submitted-only Casework project gets no pair, even for an actor with a BReg grant.
+  for (const submittedOnly of [{}, { sourcePair: false }]) {
+    const [plain] = await options(submittedOnly)
+    assert.equal(plain.products.review.sourcePair, undefined, JSON.stringify(submittedOnly))
+  }
+})
+
+test('a submitted-only Casework inbox keeps the pinned profile and gets no source credential', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const seen = []
+  const upstream = createServer((request, response) => {
+    seen.push(request)
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{"items":[]}')
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const credential = async name => {
+    const path = join(root, name)
+    await writeFile(path, 'Authorization: Bearer ' + name + '\n', { mode: 0o600 })
+    return path
+  }
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port
+  const preview = { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks'] } } } }
+  const [options] = actorGatewayOptions({ product: { id: 'permits' }, routeProducts: [{ id: 'review', kind: 'casework' }], preview }, [
+    { name: 'officer', port: 0, products: {
+      permits: { baseUrl, profile: 'permit-reviewer', authorizationFile: await credential('officer.breg') },
+      review: { baseUrl, profile: 'permit-officer', authorizationFile: await credential('officer.casework') } } },
+  ])
+  const gateway = await startPreviewGateway({ ...options, origin: null, application: 'http://127.0.0.1:1', publicDirectory: root, preview })
+  t.after(() => gateway.close())
+  const answer = await fetch(gateway.origin + '/registry/review/v1/review-tasks', { headers: { 'registry-client': 'page' } })
+  assert.equal(answer.status, 200)
+  assert.equal(await answer.text(), '{"items":[]}')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].url, '/v1/review-tasks?accessProfile=permit-officer')
+  assert.equal(seen[0].headers.authorization, 'Bearer officer.casework')
+  assert.equal(seen[0].headers['registry-source-authorization'], undefined)
+  assert.equal(seen[0].headers['registry-source-profile'], undefined)
+})
+
+async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' })) {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const seen = []
+  const upstream = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    seen.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks).toString() })
+    const { status, headers, body } = answer(request)
+    response.writeHead(status, headers).end(body)
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const routes = routesOf(sourcePairShapes)
+  routes.post.push('/v1/review-tasks/{taskId}/release')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
+    preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', functionAuthorization: null,
+    products: { review: { origin: 'http://127.0.0.1:' + upstream.address().port, profile: 'permit-officer',
+      authorization: () => caseworkToken, allows: compileRoutes(routes),
+      sourcePair: { profile: 'permit-reviewer', authorization: () => bregToken } } },
+  })
+  t.after(() => gateway.close())
+  const call = (method, path, { headers = {}, body } = {}) => fetch(gateway.origin + '/registry/review' + path, {
+    method, body,
+    headers: { origin: gateway.origin, 'registry-client': 'page',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+  })
+  return { call, seen, origin: gateway.origin }
+}
+
+test('each shape is sent with both credentials and the page\'s own access profile', async t => {
+  const { call, seen } = await pairedGateway(t)
+  for (const shape of sourcePairShapes) {
+    const write = shape.jsonBody
+    const answer = await call(shape.method, expand(shape.path) + '?accessProfile=permit-supervisor',
+      { body: write ? '{"a":1}' : undefined, headers: { 'idempotency-key': 'k1', 'if-match': '"3"', traceparent: 't', 'accept-language': 'en' } })
+    const label = shape.method + ' ' + shape.path
+    assert.equal(answer.status, 200, label)
+    await answer.text()
+    const sent = seen.pop()
+    assert.equal(sent.method, shape.method, label)
+    // The page chooses the access profile, as it does behind the session service.
+    assert.equal(sent.url, expand(shape.path) + '?accessProfile=permit-supervisor', label)
+    assert.equal(sent.headers.authorization, caseworkToken, label)
+    assert.equal(sent.headers['registry-source-authorization'], bregToken, label)
+    assert.equal(sent.headers['registry-source-profile'], 'permit-reviewer', label)
+    assert.deepEqual([sent.headers['idempotency-key'], sent.headers['if-match'], sent.headers.traceparent, sent.headers['accept-language']],
+      ['k1', '"3"', 't', 'en'], label)
+    assert.equal(sent.body, write ? '{"a":1}' : '', label)
+  }
+  // Without a query, none is added.
+  await (await call('GET', '/v1/review-tasks')).text()
+  assert.equal(seen.pop().url, '/v1/review-tasks')
+})
+
+test('a Casework route outside the shapes keeps the pinned profile and gets no source credential', async t => {
+  const { call, seen } = await pairedGateway(t)
+  assert.equal((await call('POST', '/v1/review-tasks/' + task + '/release', { body: '{}' })).status, 200)
+  const sent = seen.pop()
+  assert.equal(sent.url, '/v1/review-tasks/' + task + '/release?accessProfile=permit-officer')
+  assert.equal(sent.headers['registry-source-authorization'], undefined)
+  assert.equal(sent.headers['registry-source-profile'], undefined)
+  // An upper-case task ID is not a shape either.
+  assert.equal((await call('GET', '/v1/review-tasks/' + task.toUpperCase())).status, 200)
+  assert.equal(seen.pop().headers['registry-source-authorization'], undefined)
+})
+
+test('the page cannot send a source credential, a source profile or an authorization', async t => {
+  const { call, seen } = await pairedGateway(t)
+  for (const headers of [{ 'Registry-Source-Authorization': 'Bearer page' }, { 'registry-source-profile': 'other' },
+    { authorization: 'Bearer page' }]) {
+    assert.equal((await call('GET', '/v1/review-tasks', { headers })).status, 403, JSON.stringify(headers))
+  }
+  // The source headers are refused on any other route as well.
+  assert.equal((await call('POST', '/v1/review-tasks/' + task + '/release',
+    { body: '{}', headers: { 'registry-source-profile': 'other' } })).status, 403)
+  assert.equal(seen.length, 0)
+})
+
+test('every write needs the page origin, and reads keep the page rules', async t => {
+  const { call, seen, origin } = await pairedGateway(t)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  for (const [method, body] of [['PUT', '{}'], ['DELETE', undefined], ['POST', '{}']]) {
+    const path = method === 'POST' ? '/v1/review-tasks/' + task + '/claim' : draft
+    assert.equal((await call(method, path, { body, headers: { origin: 'http://127.0.0.1:1' } })).status, 403, method)
+  }
+  const bare = await fetch(origin + '/registry/review' + draft, { method: 'DELETE', headers: { 'registry-client': 'page' } })
+  assert.equal(bare.status, 403)
+  assert.equal((await call('GET', '/v1/review-tasks', { headers: { 'registry-client': 'other' } })).status, 403)
+  assert.equal((await call('GET', '/v1/review-tasks', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
+  assert.equal(seen.length, 0)
+})
+
+test('a shape takes only its own query names within the size bounds', async t => {
+  const { call, seen } = await pairedGateway(t)
+  for (const query of ['other=1', 'limit=1&limit=2', '%6Cimit=1', 'cursor=' + 'a'.repeat(513), 'limit=1&&cursor=2',
+    Array.from({ length: 5 }, (_, index) => ['queue', 'reference', 'marker', 'subjectId', 'cursor'][index] + '=' + 'a'.repeat(450)).join('&')]) {
+    assert.equal((await call('GET', '/v1/review-tasks?' + query)).status, 400, query.slice(0, 40))
+  }
+  assert.equal(seen.length, 0)
+  assert.equal((await call('GET', '/v1/review-tasks?')).status, 200)
+  assert.equal(seen.pop().url, '/v1/review-tasks')
+  assert.equal((await call('GET', '/v1/review-tasks?limit=5&cursor=a%2Bb')).status, 200)
+  assert.equal(seen.pop().url, '/v1/review-tasks?limit=5&cursor=a%2Bb')
+})
+
+test('a shape\'s body follows its jsonBody: JSON and bounded, or none at all', async t => {
+  const { call, seen } = await pairedGateway(t)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  const claim = '/v1/review-tasks/' + task + '/claim'
+  // A claim takes no body and names no content type, as the claim helper sends it.
+  assert.equal((await call('POST', claim)).status, 200)
+  assert.equal(seen.pop().body, '')
+  assert.equal((await call('DELETE', draft)).status, 200)
+  assert.equal(seen.pop().body, '')
+  assert.equal((await call('POST', claim, { body: '{}' })).status, 400)
+  assert.equal((await call('POST', '/v1/review-tasks/' + task + '/decisions')).status, 415)
+  assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': 'text/plain' } })).status, 415)
+  assert.equal((await call('PUT', draft, { body: '{}', headers: { 'content-type': 'application/json; charset=utf-8' } })).status, 200)
+  seen.pop()
+  assert.equal((await call('DELETE', draft, { body: '{}' })).status, 400)
+  assert.equal((await call('PUT', draft, { body: '{"a":"' + 'a'.repeat(256 * 1024) + '"}' })).status, 413)
+  assert.equal(seen.length, 0)
+})
+
+test('a shape\'s answer passes only JSON and its allowed headers, with the sender\'s security headers', async t => {
+  let next
+  const { call } = await pairedGateway(t, () => next)
+  next = { status: 409, body: '{"code":"casework.stale"}', headers: { 'content-type': 'application/problem+json', etag: '"4"',
+    'retry-after': '1', 'content-language': 'en', 'registry-posture': 'development', 'set-cookie': 'a=b', 'x-other': '1',
+    'registry-session-answer': '1' } }
+  const answer = await call('GET', '/v1/review-tasks')
+  assert.equal(answer.status, 409)
+  assert.equal(await answer.text(), '{"code":"casework.stale"}')
+  const headers = Object.fromEntries([...answer.headers].filter(([name]) => !['date', 'connection', 'keep-alive', 'transfer-encoding', 'content-length'].includes(name)))
+  assert.deepEqual(headers, { ...security, 'content-type': 'application/problem+json', etag: '"4"', 'retry-after': '1',
+    'content-language': 'en', 'registry-posture': 'development' })
+  next = { status: 204, headers: {}, body: '' }
+  assert.equal((await call('DELETE', '/v1/review-tasks/' + task + '/draft')).status, 204)
+  for (const [label, refused] of [
+    ['html', { status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }],
+    ['no type', { status: 200, headers: {}, body: '{}' }],
+    ['redirect', { status: 302, headers: { location: 'http://127.0.0.1:1/' }, body: '' }],
+    ['casework token echo', { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ a: caseworkToken.slice(7) }) }],
+    ['source token echo', { status: 200, headers: { 'content-type': 'application/json', 'x-echo': bregToken.slice(7) }, body: '{}' }],
+  ]) {
+    next = refused
+    const failed = await call('GET', '/v1/review-tasks')
+    assert.equal(failed.status, 502, label)
+    assert.equal(failed.headers.get('content-security-policy'), security['content-security-policy'], label)
+    assert.equal(failed.headers.get('set-cookie'), null, label)
+    await failed.text()
+  }
+})

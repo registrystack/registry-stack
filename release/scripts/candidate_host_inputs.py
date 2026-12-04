@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = "deploy/examples/business-registration"
 PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
-PROFILES = ("breg", "casework", "coordinator", "workflow")
+PROFILES = ("breg", "casework", "coordinator", "workflow", "source")
 MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
 RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (
@@ -47,6 +47,7 @@ SOURCE_PATHS = (
     "products/coordinator/examples/reviewed-notice",
     "products/coordinator/examples/reviewed-notice-service",
     "release/scripts/candidate-host-workflow.compose.yaml",
+    "products/breg/acceptance/reviewed-evidence-journey",
     "release/scripts/candidate-host-smoke.sh",
 )
 
@@ -57,7 +58,7 @@ def host_inputs(manifest, profile):
     version = manifest["release"]["version"]
     binaries = ("rstack", "breg", "bregctl", "registry-session")
     image_names = ("breg", "registry-session")
-    if profile in ("casework", "workflow"):
+    if profile in ("casework", "workflow", "source"):
         binaries += ("casework", "caseworkctl")
         image_names += ("casework",)
     if profile == "coordinator":
@@ -67,8 +68,9 @@ def host_inputs(manifest, profile):
         binaries += ("coordinator", "coordinatorctl", "messaging", "messagingctl")
         image_names += ("coordinator", "messaging")
     paths = {binary: f"{binary}-v{version}-linux-amd64" for binary in binaries}
-    # The workflow journey drives no browser, so only the page profiles stage the web client.
-    if profile != "workflow":
+    # The workflow and source journeys drive no browser, so only the page
+    # profiles stage the web client.
+    if profile not in ("workflow", "source"):
         web_client = web_npm_tarball(version)
         if web_client is None:
             raise CandidateError("candidate host requires the packaged web client")

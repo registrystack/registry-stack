@@ -331,6 +331,9 @@ and select `Registry-Source-Profile: proposal-reviewer`.
 Casework forwards the BReg bearer for current disclosure. The `casework-review-status` service
 credential checks reviewability. The starter's standalone `decision` policy uses submitted
 context and needs only the Casework credential.
+A reviewer page behind the session service sends neither source header.
+The session service attaches both tokens and the profile itself
+([Reviewer pages behind the session service](../../configure/casework/#reviewer-pages-behind-the-session-service)).
 In a development run, `rstack dev token RUN --as staff` reports the `casework` and
 `casework-source` header files to use with the generated `approve-task.sh` procedure.
 For a decided task, that procedure reads the reviewer's retained receipt with the Casework

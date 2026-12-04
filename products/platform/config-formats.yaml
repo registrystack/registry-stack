@@ -232,6 +232,8 @@ formats:
         whenOmitted: closed
       - pointer: /checkListener
         whenOmitted: refused
+      - pointer: /senderListener
+        whenOmitted: closed
       - pointer: /publicOrigin
         whenOmitted: refused
       - pointer: /secretProviders
@@ -256,6 +258,22 @@ formats:
         whenOmitted: closed
       - pointer: /modules/*/signIns
         whenOmitted: open
+      - pointer: /modules/*/sourcePair/sourceAudience
+        whenOmitted: refused
+      - pointer: /modules/*/sourcePair/sourceProfiles
+        whenOmitted: refused
+      - pointer: /modules/*/sourcePair/peer
+        whenOmitted: refused
+      - pointer: /modules/*/sourcePair/caBundleRef
+        whenOmitted: refused
+      - pointer: /modules/*/sourcePair/peerTransport
+        whenOmitted: closed
+      - pointer: /modules/*/sourcePair/maximumRequestBytes
+        whenOmitted: closed
+      - pointer: /modules/*/sourcePair/maximumConcurrentSends
+        whenOmitted: closed
+      - pointer: /modules/*/sourcePair/maximumConcurrentSendsPerSession
+        whenOmitted: closed
       - pointer: /pages/*/signIn
         whenOmitted: refused
       - pointer: /signIns/*/clientId

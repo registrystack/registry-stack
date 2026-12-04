@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::config::ModuleProduct;
-use crate::wire::SOURCE_PROFILE_HEADER;
+use crate::wire::{CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER};
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
 const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
@@ -117,8 +117,17 @@ struct Expected {
     routes: Vec<Value>,
     /// The generated local reply mappers, which come first and in order.
     mappers: Vec<Value>,
-    /// The two Session clusters, in generation order.
+    /// The generated static runtime layer, with a source pair.
+    runtime_layer: Option<Value>,
+    /// The Session clusters, in generation order; for a standalone file, the
+    /// upstream clusters after them.
     clusters: Vec<Value>,
+    /// The generated Session clusters alone: two, or three with a source pair.
+    session_clusters: Vec<Value>,
+    /// Every address and port a Session listener is reached at, as the
+    /// gateway block and the runtime listeners write them, normalised by
+    /// [`endpoint_host`].
+    session_endpoints: Vec<(String, u64)>,
     /// The host's own filters the generated routes switch off.
     host_filters: Vec<String>,
     /// The host filters some generated route keeps on.
@@ -126,7 +135,7 @@ struct Expected {
     /// The path prefixes the generated routes serve, `/session/` included.
     prefixes: Vec<String>,
     /// The clusters only generated routes may reach: every module and page
-    /// upstream and the service's own two.
+    /// upstream and the service's own.
     protected: Vec<String>,
 }
 
@@ -169,9 +178,18 @@ impl Expected {
                     .iter()
                     .map(|page| (page.prefix.as_str(), page.upstream.as_ref())),
             );
+        let clusters = items(fragment("clusters.yaml")?);
+        let runtime_layer = files
+            .iter()
+            .find(|file| file.name == "runtime-layer.yaml")
+            .map(parse_fragment)
+            .transpose()?;
         let mut kept = Vec::new();
         let mut prefixes = vec![SESSION_PREFIX.to_owned()];
-        let mut protected = vec![PUBLIC_CLUSTER.to_owned(), CHECK_CLUSTER.to_owned()];
+        let mut protected: Vec<String> = clusters
+            .iter()
+            .map(|cluster| name_of(cluster).to_owned())
+            .collect();
         for (prefix, upstream) in upstreams {
             prefixes.push(prefix.to_owned());
             if let Some(upstream) = upstream {
@@ -184,7 +202,6 @@ impl Expected {
                 );
             }
         }
-        let clusters = items(fragment("clusters.yaml")?);
         Ok(Self {
             authority: config
                 .gateway_authority()
@@ -192,6 +209,9 @@ impl Expected {
             filters: items(fragment("http-filters.yaml")?),
             routes: items(fragment("routes.yaml")?),
             mappers,
+            runtime_layer,
+            session_clusters: clusters.clone(),
+            session_endpoints: session_endpoints(config),
             clusters,
             host_filters: config
                 .gateway
@@ -205,9 +225,51 @@ impl Expected {
         })
     }
 
-    fn public_routes(&self) -> &[Value] {
-        &self.routes[..PUBLIC_PATHS.len().min(self.routes.len())]
+    fn is_session_cluster(&self, name: &str) -> bool {
+        self.session_clusters
+            .iter()
+            .any(|cluster| name_of(cluster) == name)
     }
+}
+
+/// An endpoint address as compared with a Session listener's: an IP address
+/// in its canonical form, a name in lower case without a trailing dot.
+fn endpoint_host(address: &str) -> String {
+    address.parse::<IpAddr>().map_or_else(
+        |_| address.trim_end_matches('.').to_ascii_lowercase(),
+        |ip| ip.to_string(),
+    )
+}
+
+/// Where a Session listener is reached: the gateway block's host at each of
+/// its ports, and each runtime listener's own address.
+fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
+    let mut endpoints = Vec::new();
+    if let Some(gateway) = &config.gateway {
+        let service = &gateway.service;
+        let host = endpoint_host(service.host.as_str());
+        for port in [
+            Some(service.public_port.get()),
+            Some(service.check_port.get()),
+            service.sender_port.map(|port| port.get()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            endpoints.push((host.clone(), u64::from(port)));
+        }
+    }
+    for socket in [
+        Some(config.listener.bind.0),
+        Some(config.check_listener.0),
+        config.sender_listener.map(|bind| bind.0),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        endpoints.push((socket.ip().to_string(), u64::from(socket.port())));
+    }
+    endpoints
 }
 
 /// Write a static Envoy configuration for a loopback deployment. The same
@@ -283,7 +345,7 @@ fn standalone_clusters(expected: &Expected) -> BTreeSet<&str> {
         .protected
         .iter()
         .map(String::as_str)
-        .filter(|name| !matches!(*name, PUBLIC_CLUSTER | CHECK_CLUSTER))
+        .filter(|name| !expected.is_session_cluster(name))
         .collect()
 }
 
@@ -357,6 +419,9 @@ fn standalone_document(
             "clusters": &expected.clusters,
         },
     });
+    if let Some(layer) = &expected.runtime_layer {
+        document["layered_runtime"] = json!({"layers": [layer]});
+    }
     if let Some(tls) = tls {
         let certificate = checked_tls_path(tls.certificate)?;
         let key = checked_tls_path(tls.key)?;
@@ -452,13 +517,24 @@ fn validate_checked_transport(
         })?;
     let public = SocketAddr::from((host, gateway.service.public_port.get() as u16));
     let check = SocketAddr::from((host, gateway.service.check_port.get() as u16));
-    if public != config.listener.bind.0 || check != config.check_listener.0 {
+    let sender = gateway
+        .service
+        .sender_port
+        .map(|port| SocketAddr::from((host, port.get() as u16)));
+    if public != config.listener.bind.0
+        || check != config.check_listener.0
+        || sender != config.sender_listener.map(|bind| bind.0)
+    {
         return Err(standalone_refusal(
             "Match the gateway's Session sockets to the runtime listeners.",
         ));
     }
     let mut sockets = BTreeSet::new();
-    for socket in [ingress, public, check].into_iter().chain(upstreams) {
+    for socket in [ingress, public, check]
+        .into_iter()
+        .chain(sender)
+        .chain(upstreams)
+    {
         if !socket.is_ipv4() || !loopback_socket(socket) || !sockets.insert(socket) {
             return Err(standalone_refusal("Use a distinct numeric IPv4 loopback socket for each gateway listener and upstream."));
         }
@@ -468,7 +544,7 @@ fn validate_checked_transport(
         .iter()
         .map(|module| module.upstream.as_ref())
         .chain(config.pages.iter().map(|page| page.upstream.as_ref()));
-    let mut clusters = BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER]);
+    let mut clusters = BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER, SENDER_CLUSTER]);
     if !gateway.host_filters.is_empty()
         || routes.into_iter().any(|upstream| {
             upstream.is_none_or(|upstream| {
@@ -742,7 +818,7 @@ pub fn write_verified_route_inventory(
         .collect();
     let projection = serde_json::to_vec(&json!({"modules": modules, "pages": pages}))
         .map_err(|_| standalone_refusal("Could not serialize the sign-in projection."))?;
-    let inventory = json!({
+    let mut inventory = json!({
         "apiVersion": ROUTE_INVENTORY_API_VERSION,
         "kind": ROUTE_INVENTORY_KIND,
         "publicOrigin": config.public_origin.as_str().trim_end_matches('/'),
@@ -752,6 +828,24 @@ pub fn write_verified_route_inventory(
         "modules": modules,
         "pages": pages,
     });
+    // The sender routes go to the session service, not to the module's
+    // upstream: a client reading the inventory sees which calls the service
+    // sends itself.
+    if let Some(sender) = super::sender_of(config)? {
+        let routes: Vec<_> = sender
+            .routes
+            .iter()
+            .map(|route| {
+                json!({
+                    "module": sender.module,
+                    "operation": route.shape.operation,
+                    "method": route.shape.method,
+                    "path": route.template,
+                })
+            })
+            .collect();
+        inventory["senderRoutes"] = json!(routes);
+    }
     let bytes = serde_json::to_vec_pretty(&inventory)
         .map_err(|_| standalone_refusal("Could not serialize the verified route inventory."))?;
     write_output(output, &bytes)?;
@@ -815,7 +909,15 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
                 ));
             }
         }
+        if dynamic.get("cds_config").is_some() {
+            findings.push(
+                "dynamic_resources has cds_config, which delivers clusters this check cannot \
+                 see: write them under static_resources"
+                    .to_owned(),
+            );
+        }
     }
+    verify_clusters(expected, document, &mut findings);
     runtime_layers(document, &mut findings);
     credential_logs(document, &mut findings);
     let managers = listener_managers(document, &mut findings);
@@ -848,6 +950,109 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         Ok(())
     } else {
         Err(GatewayError::Assembled(findings))
+    }
+}
+
+/// The cluster rules. Routes name clusters, so a route rule alone cannot see a
+/// second cluster pointed at a Session listener; the sender's receives session
+/// cookies. The Session clusters are as generated, and no other cluster has an
+/// endpoint at a Session listener's address and port or picks its endpoints
+/// where this check cannot see them. A host name that resolves to a Session
+/// listener's address is not seen: the endpoint is compared as written.
+fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<String>) {
+    let clusters = document
+        .get("static_resources")
+        .map_or(&[][..], |resources| array(resources, "clusters"));
+    for want in &expected.session_clusters {
+        let name = name_of(want);
+        let found: Vec<&Value> = clusters
+            .iter()
+            .filter(|cluster| text(cluster, "name") == Some(name))
+            .collect();
+        match found.as_slice() {
+            [] => findings.push(format!(
+                "the generated cluster {name} is missing from static_resources.clusters"
+            )),
+            [one] if *one == want => {}
+            [_] => findings.push(format!(
+                "the cluster {name} differs from the generated one: its address, port, timeout \
+                 or bounds"
+            )),
+            _ => findings.push(format!("the cluster {name} is defined more than once")),
+        }
+    }
+    for cluster in clusters {
+        let name = name_of(cluster);
+        if expected.is_session_cluster(name) {
+            continue;
+        }
+        if let Some(how) = unseen_endpoints(cluster) {
+            findings.push(format!(
+                "cluster {name} {how}, so this check cannot see whether it reaches a Session \
+                 listener"
+            ));
+        }
+        let mut addresses = Vec::new();
+        socket_addresses(
+            cluster.get("load_assignment").unwrap_or(&Value::Null),
+            &mut addresses,
+        );
+        if addresses.iter().any(|address| {
+            let host = text(address, "address").map(endpoint_host);
+            let port = address.get("port_value").and_then(status_value);
+            host.zip(port)
+                .is_some_and(|endpoint| expected.session_endpoints.contains(&endpoint))
+        }) {
+            findings.push(format!(
+                "cluster {name} has an endpoint at a Session listener's address and port, which \
+                 only the generated Session clusters may reach"
+            ));
+        }
+    }
+}
+
+/// How a cluster picks endpoints outside the file, if it does: from EDS, from
+/// the request's own destination, or through a cluster extension such as a
+/// dynamic forward proxy. Envoy reads the type's name in any case, or its
+/// number.
+fn unseen_endpoints(cluster: &Value) -> Option<&'static str> {
+    if cluster.get("cluster_type").is_some() {
+        return Some("is a cluster extension (cluster_type)");
+    }
+    let kind = match cluster.get("type") {
+        Some(Value::String(kind)) => kind.to_ascii_uppercase(),
+        Some(Value::Number(kind)) => match kind.as_u64() {
+            Some(3) => "EDS".to_owned(),
+            Some(4) => "ORIGINAL_DST".to_owned(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    match kind.as_str() {
+        "EDS" => Some("takes its endpoints from EDS"),
+        "ORIGINAL_DST" => Some("sends to the request's original destination (ORIGINAL_DST)"),
+        _ => None,
+    }
+}
+
+/// Every `socket_address` in `value`.
+fn socket_addresses<'a>(value: &'a Value, out: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "socket_address" {
+                    out.push(child);
+                } else {
+                    socket_addresses(child, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                socket_addresses(item, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1574,6 +1779,20 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
                 ));
             }
         }
+        // The check reads these inside the filter chain, before any route
+        // change; the sender reads them after the router, as the route
+        // configuration leaves them.
+        let added = added_headers(value, "request_headers_to_add");
+        for header in [ORIGIN_HEADER, FETCH_SITE_HEADER, CLIENT_HEADER] {
+            if names_header(value.get("request_headers_to_remove"), header)
+                || added.iter().any(|added| added == header)
+            {
+                findings.push(format!(
+                    "{place} adds or removes the {header} request header above the generated \
+                     routes, which the sender reads as the browser sent it"
+                ));
+            }
+        }
         if names_header(
             value.get("request_headers_to_remove"),
             SOURCE_PROFILE_HEADER,
@@ -1665,10 +1884,21 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         let mut first_host_route = 0;
         if generated {
             if above_removes {
-                for route in expected.public_routes() {
+                // The public routes and the sender routes keep the marker on
+                // the service's own answers.
+                for route in expected
+                    .routes
+                    .iter()
+                    .filter(|route| !names_marker(route.get("response_headers_to_remove")))
+                {
+                    let kind = if route.pointer("/route/cluster") == Some(&json!(SENDER_CLUSTER)) {
+                        "a sender route"
+                    } else {
+                        "a public session route"
+                    };
                     findings.push(format!(
-                        "route {} is a public session route and loses the answer marker to a \
-                         removal on virtual host {host_name} or its route configuration",
+                        "route {} is {kind} and loses the answer marker to a removal on virtual \
+                         host {host_name} or its route configuration",
                         name_of(route)
                     ));
                 }
@@ -1910,15 +2140,17 @@ mod tests {
             "response_headers_to_remove": ["registry-session-answer"],
         }));
         let reply = fragment_of(&generated, "local-reply.yaml");
-        let clusters: Vec<_> = config
-            .modules
-            .iter()
-            .filter_map(|module| module.upstream.as_ref())
-            .map(|upstream| upstream.cluster.as_str())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(|name| json!({"name": name, "type": "STATIC"}))
-            .collect();
+        let mut clusters = sequence(fragment_of(&generated, "clusters.yaml"));
+        clusters.extend(
+            config
+                .modules
+                .iter()
+                .filter_map(|module| module.upstream.as_ref())
+                .map(|upstream| upstream.cluster.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|name| json!({"name": name, "type": "STATIC"})),
+        );
         json!({"static_resources": {"clusters": clusters, "listeners": [{"name": "main", "filter_chains": [{"filters": [{
             "name": "envoy.filters.network.http_connection_manager",
             "typed_config": {
@@ -2296,6 +2528,253 @@ mod tests {
     #[test]
     fn a_complete_assembled_configuration_passes() {
         verified_against(FIXTURE, &assembled()).expect("passes");
+    }
+
+    // Test 17: what `--verify-assembled` refuses around the source pair.
+
+    fn paired_text() -> String {
+        crate::gateway::tests::paired_fixture_text()
+    }
+
+    fn paired_findings(document: &Value) -> Vec<String> {
+        match verified_against(&paired_text(), document) {
+            Err(GatewayError::Assembled(findings)) => findings,
+            other => panic!("expected findings, got {other:?}"),
+        }
+    }
+
+    fn paired_refuses(document: &Value, needle: &str) {
+        let found = paired_findings(document);
+        assert!(
+            found.iter().any(|finding| finding.contains(needle)),
+            "no finding mentions {needle:?}: {found:?}"
+        );
+    }
+
+    fn clusters_of(document: &mut Value) -> &mut Vec<Value> {
+        document["static_resources"]["clusters"]
+            .as_array_mut()
+            .expect("clusters")
+    }
+
+    fn endpoint_cluster(name: &str, address: &str, port: u64) -> Value {
+        json!({"name": name, "type": "STRICT_DNS", "load_assignment": {
+            "cluster_name": name,
+            "endpoints": [{"lb_endpoints": [{"endpoint": {"address": {"socket_address": {
+                "address": address, "port_value": port,
+            }}}}]}],
+        }})
+    }
+
+    const LIST: &str = "registry-session.sender.listReviewTasks";
+
+    #[test]
+    fn a_complete_assembly_with_a_source_pair_passes() {
+        let document = assembled_from(&paired_text());
+        verified_against(&paired_text(), &document).expect("passes");
+        let clusters = document["static_resources"]["clusters"]
+            .as_array()
+            .expect("clusters");
+        assert!(clusters
+            .iter()
+            .any(|cluster| cluster["name"] == "registry-session-sender"));
+    }
+
+    #[test]
+    fn a_sender_route_changed_in_any_way_is_refused() {
+        /// One change to a sender route.
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 7] = [
+            ("the check on", |route| {
+                route["typed_per_filter_config"]["registry-session.check"] = json!({
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+                    "check_settings": {},
+                });
+            }),
+            ("CSRF off", |route| {
+                route["typed_per_filter_config"]
+                    .as_object_mut()
+                    .expect("switches")
+                    .remove("registry-session.csrf");
+            }),
+            ("the cookie strip on", |route| {
+                route["typed_per_filter_config"]
+                    .as_object_mut()
+                    .expect("switches")
+                    .remove("registry-session.strip-cookies");
+            }),
+            ("the cookie removed", |route| {
+                route["request_headers_to_remove"] =
+                    json!(["cookie", "registry-source-authorization"]);
+            }),
+            ("a host filter kept", |route| {
+                route["typed_per_filter_config"]
+                    .as_object_mut()
+                    .expect("switches")
+                    .remove("envoy.filters.http.rbac");
+            }),
+            ("retries on", |route| {
+                route["route"]["retry_policy"]["num_retries"] = json!(2)
+            }),
+            ("the marker removed", |route| {
+                route["response_headers_to_remove"] =
+                    json!(["registry-session-answer", "registry-source-authorization"]);
+            }),
+        ];
+        for (change, apply) in changes {
+            let mut document = assembled_from(&paired_text());
+            apply(route(&mut document, LIST));
+            let found = paired_findings(&document);
+            assert!(
+                found.iter().any(|finding| finding.contains(LIST)
+                    && finding.contains("differs from the generated one")),
+                "{change}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_or_reordered_sender_route_is_refused() {
+        let mut document = assembled_from(&paired_text());
+        host_routes(&mut document).retain(|route| route["name"] != LIST);
+        paired_refuses(&document, LIST);
+
+        let mut document = assembled_from(&paired_text());
+        let routes = host_routes(&mut document);
+        let first = routes
+            .iter()
+            .position(|route| route["name"] == LIST)
+            .expect("the task list route");
+        routes.swap(first, first + 1);
+        paired_refuses(&document, "is not at position");
+    }
+
+    #[test]
+    fn a_marker_removal_above_the_routes_strips_the_sender_routes_and_fails() {
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            let mut document = assembled_from(&paired_text());
+            manager(&mut document).pointer_mut(pointer).expect("level")
+                ["response_headers_to_remove"] = json!(["registry-session-answer"]);
+            let found = paired_findings(&document);
+            assert_eq!(found.len(), 5 + 25, "{pointer}: {found:?}");
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains(LIST) && finding.contains("answer marker")),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_host_route_reaches_the_sender_cluster() {
+        let mut document = assembled_from(&paired_text());
+        route(&mut document, "host-api")["route"]["cluster"] = json!("registry-session-sender");
+        paired_refuses(&document, "reaches the cluster registry-session-sender");
+    }
+
+    #[test]
+    fn no_level_above_the_generated_routes_changes_a_header_the_sender_reads() {
+        for runtime in [FIXTURE.to_owned(), paired_text()] {
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for header in ["Origin", "sec-fetch-site", "Registry-Client"] {
+                    for (member, value) in [
+                        (
+                            "request_headers_to_add",
+                            json!([{"header": {"key": header, "value": "same-origin"}}]),
+                        ),
+                        ("request_headers_to_remove", json!([header])),
+                    ] {
+                        let mut document = assembled_from(&runtime);
+                        manager(&mut document).pointer_mut(pointer).expect("level")[member] = value;
+                        let Err(GatewayError::Assembled(found)) =
+                            verified_against(&runtime, &document)
+                        else {
+                            panic!("{pointer} {member} {header} passed");
+                        };
+                        let lower = header.to_ascii_lowercase();
+                        assert!(
+                            found.iter().any(|finding| finding.contains(&lower)),
+                            "{pointer} {member} {header}: {found:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_cluster_whose_endpoint_is_a_session_listener_is_refused() {
+        for (runtime, address, port) in [
+            (FIXTURE.to_owned(), "registry-session", 8120),
+            (FIXTURE.to_owned(), "Registry-Session.", 8121),
+            (FIXTURE.to_owned(), "10.0.0.5", 8121),
+            (paired_text(), "registry-session", 8122),
+            (paired_text(), "10.0.0.5", 8122),
+        ] {
+            let mut document = assembled_from(&runtime);
+            clusters_of(&mut document).push(endpoint_cluster("side", address, port));
+            let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document) else {
+                panic!("{address}:{port} passed");
+            };
+            assert!(
+                found.iter().any(|finding| finding.contains("cluster side")
+                    && finding.contains("Session listener")),
+                "{address}:{port}: {found:?}"
+            );
+        }
+        let mut document = assembled_from(&paired_text());
+        clusters_of(&mut document).push(endpoint_cluster("side", "registry-session", 9000));
+        clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8122));
+        verified_against(&paired_text(), &document).expect("other endpoints pass");
+    }
+
+    #[test]
+    fn the_session_clusters_are_the_generated_ones() {
+        let mut document = assembled_from(&paired_text());
+        let sender = clusters_of(&mut document)
+            .iter_mut()
+            .find(|cluster| cluster["name"] == "registry-session-sender")
+            .expect("the sender cluster");
+        sender["circuit_breakers"]["thresholds"][0]["max_requests"] = json!(1024);
+        paired_refuses(&document, "cluster registry-session-sender differs");
+
+        let mut document = assembled_from(&paired_text());
+        clusters_of(&mut document).retain(|cluster| cluster["name"] != "registry-session-sender");
+        paired_refuses(&document, "cluster registry-session-sender is missing");
+
+        let mut document = assembled();
+        let check = clusters_of(&mut document)
+            .iter_mut()
+            .find(|cluster| cluster["name"] == "registry-session-check")
+            .expect("the check cluster");
+        check["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+            ["socket_address"]["address"] = json!("elsewhere");
+        refuses(&document, "cluster registry-session-check differs");
+    }
+
+    #[test]
+    fn clusters_whose_endpoints_this_check_cannot_see_are_refused() {
+        let mut document = assembled();
+        document["dynamic_resources"] = json!({"cds_config": {"ads": {}}});
+        refuses(&document, "cds_config");
+        for (member, value) in [
+            ("type", json!("ORIGINAL_DST")),
+            ("type", json!("original_dst")),
+            ("type", json!(4)),
+            ("type", json!("EDS")),
+            ("type", json!(3)),
+            (
+                "cluster_type",
+                json!({"name": "envoy.clusters.dynamic_forward_proxy"}),
+            ),
+        ] {
+            let mut document = assembled();
+            let mut cluster = endpoint_cluster("side", "192.0.2.1", 80);
+            cluster[member] = value.clone();
+            clusters_of(&mut document).push(cluster);
+            refuses(&document, "cluster side");
+        }
     }
 
     #[test]

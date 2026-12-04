@@ -158,6 +158,44 @@ test('the generator is deterministic and attaches the helpers when installed', (
   assert.doesNotMatch(generateService({ ...service, products: ['casework'] }), /documentCommands/u)
 })
 
+test('a page client attaches the review task commands to Casework, and a server client does not', async () => {
+  const { seen, fetch } = recording()
+  const page = createThree({ baseUrl, fetch })
+  assert.ok(page.casework instanceof Casework)
+  assert.equal(typeof page.casework.reviews.inbox, 'function')
+  await page.casework.reviews.get('task-1').catch(ignore)
+  assert.equal(new URL(seen[0]!.url).pathname, '/v1/review-tasks/task-1')
+  assert.equal(seen[0]!.authorization, null)
+  assert.equal(seen[0]!.page, registryClientHeader.value)
+  const server = createThreeServer({ baseUrl, token: () => 'fixture' })
+  assert.ok(server.casework instanceof Casework)
+  assert.ok(!('reviews' in server.casework))
+  // @ts-expect-error the review task commands are page helpers
+  void server.casework.reviews
+  assert.match(generateService(description('breg-facility', ['casework'], ['facility-correction-author'])), /caseworkCommands/u)
+  assert.doesNotMatch(generateService(description('breg-facility', ['documents'], ['facility-correction-author'])), /caseworkCommands/u)
+})
+
+test('a page client refuses a source credential or source profile header before sending, and a server client sends it', async () => {
+  const { seen, fetch } = recording()
+  const page = createThree({ baseUrl, fetch })
+  const read = { path: { taskId: 'task-1' } }
+  for (const name of ['Registry-Source-Authorization', 'registry-source-profile', 'REGISTRY-SOURCE-PROFILE', 'registry-Source-authorization']) {
+    const headers = { [name]: 'value' } as Record<string, string>
+    await assert.rejects(page.casework.call('getReviewTask', { ...read, headers }), (error: unknown) =>
+      error instanceof TypeError && /session part/u.test(error.message), name)
+  }
+  assert.equal(seen.length, 0)
+  const sent: Headers[] = []
+  const server = createThreeServer({ baseUrl, token: () => 'fixture', fetch: async (_url, init) => {
+    sent.push(new Headers(init?.headers))
+    return Response.json({})
+  } })
+  await server.casework.call('getReviewTask', { ...read, headers: { 'registry-source-authorization': 'Bearer source', 'registry-source-profile': 'reviewer' } }).catch(ignore)
+  assert.equal(sent[0]?.get('registry-source-authorization'), 'Bearer source')
+  assert.equal(sent[0]?.get('registry-source-profile'), 'reviewer')
+})
+
 test('a register that uses Proposals needs an author profile', () => {
   for (const register of ['breg-facility', 'breg-minimal']) {
     assert.throws(() => generateService(description(register)), error =>
@@ -410,7 +448,8 @@ test('both service entries supply the default profile only on routes that declar
 
 for (const withAdapter of [false, true]) {
   test('both service entries scope the single BReg profile with ' + (withAdapter ? 'an Adapter member' : 'only a BReg member'), async t => {
-    type ProfileMembers = Pick<ReturnType<typeof createAll>, 'facility' | 'casework' | 'scheduling'>
+    // The page client's Casework member also carries `reviews`, so the server's members are the shared shape.
+    type ProfileMembers = Pick<ReturnType<typeof createAllServer>, 'facility' | 'casework' | 'scheduling'>
     let page: (options: Parameters<typeof createAll>[0]) => ProfileMembers = createAll
     let server: (options: Parameters<typeof createAllServer>[0]) => ProfileMembers = createAllServer
     if (withAdapter) {

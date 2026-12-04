@@ -1,6 +1,6 @@
-// Task helpers over the generated clients: Proposals as plain data with commands, and
-// files in the Document Store. The generated service file attaches them as
-// `registry.proposals` and `registry.documents`.
+// Task helpers over the generated clients: Proposals as plain data with commands, files in
+// the Document Store, and review tasks in Casework. The generated service file attaches them
+// as `registry.proposals`, `registry.documents` and, in a page client, `registry.casework.reviews`.
 
 export {
   availabilityMessages,
@@ -39,3 +39,23 @@ export type {
   DocumentStatus,
   DocumentView,
 } from './files.ts'
+
+export { caseworkCommands, reviewTaskStatus } from './casework.ts'
+export type {
+  CaseworkClient,
+  CaseworkCommands,
+  NextReviewTaskFilter,
+  OwnReviewDecision,
+  ReviewDecision,
+  ReviewPage,
+  ReviewPrincipal,
+  ReviewTask,
+  ReviewTaskAskRequest,
+  ReviewTaskAsked,
+  ReviewTaskContext,
+  ReviewTaskDraft,
+  ReviewTaskFilter,
+  ReviewTaskRef,
+  ReviewTaskStatus,
+  SupervisoryReviewTask,
+} from './casework.ts'

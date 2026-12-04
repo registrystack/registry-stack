@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- `registry-session` sends the 25 Casework staff calls that take a source
+  credential itself, so a reviewer page behind it handles no second token.
+  A Casework module's optional `sourcePair` names `sourceAudience`,
+  `sourceProfiles` keyed by sign-in kind, the Casework `peer`, and
+  `caBundleRef` for an `https` peer (the system roots are never used), or
+  `peerTransport: controlled-loopback` for plain HTTP to a numeric loopback
+  address, an explicit production setting
+  (`platform.posture.session-sender-controlled-loopback`). `deadlineSeconds`
+  (default 9), `maximumRequestBytes` (default 262144),
+  `maximumConcurrentSends` (default 32) and
+  `maximumConcurrentSendsPerSession` (default 8) bound each send. The calls
+  arrive on a third private listener, `senderListener`, which the gateway
+  reaches at `gateway.service.senderPort`. Every kind the module admits
+  fetches the source audience at sign-in. The check refuses those 25 calls,
+  and no check response carries the source credential.
+- The sender answers its own failures with three marked problems:
+  `session.request-timeout` (408), `session.upstream-unavailable` (502) and
+  `session.upstream-timeout` (504). `session.refused` also answers 400, 413
+  and 415 on the sender, and `session.busy` carries `Retry-After: 1`. Each
+  send writes one value-free `session sender` log line; an answer that
+  contains a token is refused and logged as `sender.token-echo`.
+- With a `sourcePair`, `registry-session gateway envoy` writes 25 sender
+  routes before the Casework route, a `registry-session-sender` cluster
+  bounded by `maximumConcurrentSends`, a local reply mapper for an
+  unreachable sender, and a fifth fragment, `runtime-layer.yaml`, that raises
+  Envoy's `re2.max_program_size.error_level` for the sender routes' path
+  patterns. A host with its own `layered_runtime` appends that layer last.
+  `--verify-assembled` checks the sender routes. In every assembly it
+  requires the generated Session clusters and refuses a host route or
+  cluster that reaches a Session listener, a change above the generated
+  routes to a header the sender reads, CDS, and clusters whose endpoints it
+  cannot read. The checked route inventory lists the
+  sender's calls under `senderRoutes`.
+
 ## 0.52.0
 
 - In `dev.yaml`, `preview.coordinatorFunctions` selects functions callable only by Coordinator.

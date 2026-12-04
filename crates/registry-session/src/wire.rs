@@ -60,11 +60,14 @@ pub enum ProblemKind {
     NotFound,
     MethodNotAllowed,
     Internal,
+    UpstreamUnavailable,
+    UpstreamTimeout,
+    RequestTimeout,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -74,6 +77,9 @@ impl ProblemKind {
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Internal,
+        Self::UpstreamUnavailable,
+        Self::UpstreamTimeout,
+        Self::RequestTimeout,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
@@ -88,6 +94,30 @@ impl ProblemKind {
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Internal => 500,
+            Self::UpstreamUnavailable => 502,
+            Self::UpstreamTimeout => 504,
+            Self::RequestTimeout => 408,
+        }
+    }
+
+    /// Every HTTP status the service answers this problem with, for the
+    /// catalog: the sender also answers `session.refused` with 400 for a
+    /// malformed request, 413 for a body over its bound and 415 for a body
+    /// that is not declared JSON.
+    #[must_use]
+    pub const fn http_statuses(self) -> &'static [u16] {
+        match self {
+            Self::Refused => &[403, 400, 413, 415],
+            Self::Expired => &[401],
+            Self::Unavailable | Self::Busy => &[503],
+            Self::ReturnRefused => &[400],
+            Self::RateLimited => &[429],
+            Self::NotFound => &[404],
+            Self::MethodNotAllowed => &[405],
+            Self::Internal => &[500],
+            Self::UpstreamUnavailable => &[502],
+            Self::UpstreamTimeout => &[504],
+            Self::RequestTimeout => &[408],
         }
     }
 
@@ -100,10 +130,20 @@ impl ProblemKind {
             Self::Unavailable => "The session check cannot complete. Retry later.",
             Self::ReturnRefused => "The return path is not an allowed local page route.",
             Self::RateLimited => "The session service's request limit has been reached.",
-            Self::Busy => "The session service has no capacity for another sign-in.",
+            Self::Busy => {
+                "The session service has no capacity for another sign-in or send. Retry after the \
+                 seconds Retry-After gives."
+            }
             Self::NotFound => "The requested session route does not exist.",
             Self::MethodNotAllowed => "The session route does not accept this HTTP method.",
             Self::Internal => "The session service cannot complete the request.",
+            Self::UpstreamUnavailable => {
+                "The session service could not get a usable answer from the product it sends the call to."
+            }
+            Self::UpstreamTimeout => {
+                "The product the session service sends the call to did not answer in time."
+            }
+            Self::RequestTimeout => "The request body did not arrive in time.",
         }
     }
 
@@ -120,6 +160,9 @@ impl ProblemKind {
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Internal => "internal",
+            Self::UpstreamUnavailable => "upstream-unavailable",
+            Self::UpstreamTimeout => "upstream-timeout",
+            Self::RequestTimeout => "request-timeout",
         }
     }
 
@@ -148,12 +191,15 @@ impl ProblemKind {
             Self::NotFound => "Not found",
             Self::MethodNotAllowed => "Method not allowed",
             Self::Internal => "Something went wrong",
+            Self::UpstreamUnavailable => "Upstream unavailable",
+            Self::UpstreamTimeout => "Upstream timeout",
+            Self::RequestTimeout => "Request timeout",
         }
     }
 }
 
 /// A no-store problem answer for `kind` with the answer marker. Nothing from
-/// the request is echoed.
+/// the request is echoed. A busy answer says to retry after one second.
 #[must_use]
 pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::response::Response {
     use axum::http::{header, HeaderName, HeaderValue};
@@ -167,6 +213,9 @@ pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::respo
         HeaderName::from_static(ANSWER_MARKER_HEADER),
         HeaderValue::from_static(ANSWER_MARKER_VALUE),
     );
+    if kind == ProblemKind::Busy {
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    }
     response
 }
 
@@ -208,10 +257,18 @@ mod tests {
             (ProblemKind::NotFound, "not-found", 404),
             (ProblemKind::MethodNotAllowed, "method-not-allowed", 405),
             (ProblemKind::Internal, "internal", 500),
+            (
+                ProblemKind::UpstreamUnavailable,
+                "upstream-unavailable",
+                502,
+            ),
+            (ProblemKind::UpstreamTimeout, "upstream-timeout", 504),
+            (ProblemKind::RequestTimeout, "request-timeout", 408),
         ] {
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
             assert_eq!(kind.http_status(), status);
+            assert_eq!(kind.http_statuses()[0], status);
             assert!(!kind.description().is_empty());
         }
     }
@@ -236,6 +293,24 @@ mod tests {
             assert_eq!(body["code"], kind.code());
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
+        }
+        assert_eq!(seen.len(), 12);
+    }
+
+    /// A busy answer says when to try again; no other answer does.
+    #[test]
+    fn only_a_busy_answer_carries_retry_after() {
+        for kind in ProblemKind::ALL {
+            let response = problem(kind, StatusCode::SERVICE_UNAVAILABLE);
+            let retry = response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .map(|value| value.to_str().expect("ascii"));
+            if kind == ProblemKind::Busy {
+                assert_eq!(retry, Some("1"));
+            } else {
+                assert_eq!(retry, None, "{kind:?}");
+            }
         }
     }
 }
