@@ -191,20 +191,34 @@ The selection records what came from PublicSchema, but the derived project is th
 Add an optional note to the `person` Record type for a local registration reference:
 
 ```diff lang="yaml" title="household-registry/registry.yaml" test-edit
-       - {id: phone-number, type: string, maximumLength: 255, classification: internal}
-       - {id: marital-status, type: vocabulary-code, vocabulary: marital-status, classification: restricted}
-+      - {id: registration-note, type: string, maximumLength: 120, classification: internal}
+       - id: marital-status
+         type: vocabulary-code
+         vocabulary: marital-status
+         classification: restricted
++      - id: registration-note
++        type: string
++        maximumLength: 120
++        classification: internal
      constraints:
 ```
 
-Give the operator permission to read and write the field:
+Add the field to `readableFields` and `writableFields` on the operator's `person` grant.
 
 ```diff lang="yaml" title="household-registry/registry.yaml" test-edit
--        readableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, marital-status]
--        writableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, marital-status]
-+        readableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, marital-status, registration-note]
-+        writableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, marital-status, registration-note]
-         filterableFields: [person-code, given-name, family-name, sex, preferred-language, phone-number, marital-status]
+             - phone-number
+             - marital-status
++            - registration-note
+           writableFields:
+             - person-code
+             - given-name
+             - family-name
+             - date-of-birth
+             - sex
+             - preferred-language
+             - phone-number
+             - marital-status
++            - registration-note
+           filterableFields:
 ```
 
 Check after an ordinary source edit, before the local runtime packages it:
@@ -465,19 +479,33 @@ policy that you added to the project.
 Reconcile those decisions manually. Add the field to the candidate:
 
 ```diff lang="yaml" title="household-registry-2/registry.yaml" test-edit
-       - {id: phone-number, type: string, maximumLength: 255, classification: internal}
-+      - {id: registration-note, type: string, maximumLength: 120, classification: internal}
+       - id: phone-number
+         type: string
+         maximumLength: 255
+         classification: internal
++      - id: registration-note
++        type: string
++        maximumLength: 120
++        classification: internal
      constraints:
 ```
 
-Restore only the operator grants:
+Restore the field in `readableFields` and `writableFields` on the operator's `person` grant.
 
 ```diff lang="yaml" title="household-registry-2/registry.yaml" test-edit
--        readableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number]
--        writableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number]
-+        readableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, registration-note]
-+        writableFields: [person-code, given-name, family-name, date-of-birth, sex, preferred-language, phone-number, registration-note]
-         filterableFields: [person-code, given-name, family-name, sex, preferred-language, phone-number]
+             - preferred-language
+             - phone-number
++            - registration-note
+           writableFields:
+             - person-code
+             - given-name
+             - family-name
+             - date-of-birth
+             - sex
+             - preferred-language
+             - phone-number
++            - registration-note
+           filterableFields:
 ```
 
 Do not use an automatic merge tool for this step. Generated source and governed local source have

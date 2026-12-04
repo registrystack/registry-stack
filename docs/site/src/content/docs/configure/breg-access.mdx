@@ -282,7 +282,14 @@ and the facility grant has no `readPaths` entry:
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
         - recordType: facility
           operations: [get, list]
-          readableFields: [facility-code, name, address-line, city, postal-code, status, jurisdiction]
+          readableFields:
+            - facility-code
+            - name
+            - address-line
+            - city
+            - postal-code
+            - status
+            - jurisdiction
           rowBoundaries:
             rowBoundarySet: same-jurisdiction
 ```
@@ -291,11 +298,17 @@ Direct operator reads apply the operator permission's jurisdiction boundary. A r
 the facility permission's authority instead. Add the optional path grant to see that distinction:
 
 ```diff lang="yaml" title="facility/registry.yaml" test-edit
-           operations: [get, list]
-           readableFields: [facility-code, name, address-line, city, postal-code, status, jurisdiction]
+             - postal-code
+             - status
+             - jurisdiction
 +          readPaths:
-+            - {path: operators, readableFields: [operator-code, status, jurisdiction]}
-           rowBoundaries: {rowBoundarySet: same-jurisdiction}
++            - path: operators
++              readableFields:
++                - operator-code
++                - status
++                - jurisdiction
+           rowBoundaries:
+             rowBoundarySet: same-jurisdiction
 ```
 
 Check the edited project:
@@ -305,7 +318,7 @@ bregctl check facility
 ```
 
 ```text test-excerpt
-warning[breg.access.profile-related-disclosure] <project-dir>/registry.yaml:241:15 /accessProfiles/facility-reader/permissions/records/1/readPaths/0
+warning[breg.access.profile-related-disclosure] <project-dir>/registry.yaml:446:15 /accessProfiles/facility-reader/permissions/records/1/readPaths/0
   profile `facility-reader` can read `operator` records linked to `facility` through `facility-assignment` on read path `operators`; it sees fields jurisdiction, operator-code, status under its own `facility` row boundaries, and access profiles declared for `operator` do not apply
   next: Remove fields that these readers should not see from this read path's readableFields, or remove the read path; use a direct permission on the related record type when its own row boundaries should apply.
 0 errors, 1 warning in 2 files
@@ -355,12 +368,23 @@ entry is an alternative set of fields, and a list must pin every field of at lea
 
 ```diff lang="yaml" title="facility/registry.yaml" test-edit
            readPaths:
-             - {path: operators, readableFields: [operator-code, status, jurisdiction]}
-+          filterableFields: [facility-code, city, status]
+             - path: operators
+               readableFields:
+                 - operator-code
+                 - status
+                 - jurisdiction
++          filterableFields:
++            - facility-code
++            - city
++            - status
 +          requiredFilters:
-+            - fields: [facility-code]
-+            - fields: [city, status]
-           rowBoundaries: {rowBoundarySet: same-jurisdiction}
++            - fields:
++                - facility-code
++            - fields:
++                - city
++                - status
+           rowBoundaries:
+             rowBoundarySet: same-jurisdiction
 ```
 
 With this grant, `GET /v1/records/facilities?$filter=facilityCode eq 'F-001'` runs, and so does
