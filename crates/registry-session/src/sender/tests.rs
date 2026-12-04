@@ -1334,6 +1334,26 @@ async fn a_send_over_its_session_cap_is_busy_without_waiting_on_the_sessions_ren
 }
 
 #[tokio::test]
+async fn a_deadline_that_passes_during_a_renewal_is_a_request_timeout() {
+    let harness = Harness::with(Options {
+        deadline: Duration::from_millis(500),
+        ..Options::default()
+    })
+    .await;
+    let cookie = harness.sign_in("staff");
+    harness.clock.advance(Duration::from_secs(301));
+    harness.issuer.close_gate();
+    let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+    assert_problem(
+        &reply,
+        StatusCode::REQUEST_TIMEOUT,
+        "session.request-timeout",
+    );
+    assert_eq!(harness.casework.arrived(), 0);
+    harness.issuer.open_gate();
+}
+
+#[tokio::test]
 async fn an_expired_token_while_the_issuer_is_unreachable_answers_503() {
     let harness = Harness::new().await;
     let cookie = harness.sign_in("staff");

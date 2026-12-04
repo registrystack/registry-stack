@@ -433,15 +433,28 @@ impl<G: Grants> Sender<G> {
         let query = browser::query(shape, parts.uri.query())?;
         let key = self.admitted(call, headers)?;
         let _slots = self.slots(key)?;
+        // A wait below that ends past the deadline answers as out of time,
+        // whatever else it found: nothing has been sent.
+        let in_time = |failure| {
+            if Instant::now() >= deadline {
+                Failure::RequestTimeout
+            } else {
+                failure
+            }
+        };
         // Renew a token now due, and refuse a session without both grants,
         // before any body byte is read.
-        self.session(call, headers, deadline).await?;
+        self.session(call, headers, deadline)
+            .await
+            .map_err(in_time)?;
         let body = if shape.json_body {
             let content_type = headers
                 .get(header::CONTENT_TYPE)
                 .cloned()
                 .ok_or(Failure::NotJson)?;
-            let bytes = browser::read_body(body, inner.request_bytes, deadline).await?;
+            let bytes = browser::read_body(body, inner.request_bytes, deadline)
+                .await
+                .map_err(in_time)?;
             Some((content_type, bytes))
         } else {
             None
@@ -449,7 +462,10 @@ impl<G: Grants> Sender<G> {
         // The wait for the body may outlast the session or its tokens: read
         // the session again, renewing a token now due, and send the pair it
         // holds at this moment.
-        let granted = self.session(call, headers, deadline).await?;
+        let granted = self
+            .session(call, headers, deadline)
+            .await
+            .map_err(in_time)?;
         let profile = call
             .pair
             .source_profile(&granted.kind)
