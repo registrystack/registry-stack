@@ -147,6 +147,10 @@ to build the service and operator binaries, `rstack`, and the two journey helper
 features. Those contributor checks do not replace the deployment guide or imply
 production credentials are needed to author a project.
 
+Use a disposable Coordinator database administrator that can create roles and
+set session statement-logging parameters. The native-service fixture sets those
+parameters on the `psql` connection that creates the password-bearing role.
+
 Run the generated TypeScript and Python client proofs with one owned disposable PostgreSQL 17+
 database. The identity must create and drop the fixtures' unique schemas and roles. The helper
 prepares the current Coordinator bindings and their FIPS/module paths; it needs the Cargo native
@@ -200,10 +204,7 @@ Existing output is never overwritten.
 python3 products/coordinator/scripts/test-real-services.py --prepare /absolute/private/native-build
 ```
 
-Then configure the two disposable database URLs described earlier. Use a disposable Coordinator
-database administrator that can create roles and set session statement-logging parameters. The
-fixture sets those parameters on the `psql` connection that creates the password-bearing role.
-Run the composition with the prepared binaries.
+Then configure the two disposable database URLs described earlier and run the composition:
 
 ```sh
 python3 products/coordinator/scripts/test-real-services.py \
