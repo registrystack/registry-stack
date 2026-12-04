@@ -5,6 +5,8 @@
 #![cfg(feature = "tooling")]
 
 use super::*;
+use crate::diagnostics::DiagnosticSeverity;
+use crate::model::{CompiledAccessInventory, CompiledEventDeliveryInventory};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -136,6 +138,55 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
         change.change.code == CompiledRegistryChangeCode::EventChanged
             && change.change.target.member_id.as_deref() == Some("entry-created")
     }));
+}
+
+#[test]
+fn predecessor_sources_rehearse_a_v052_notification_with_an_undeclared_hook_profile() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.52.0-notification-predecessor/package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let archived_source = fs::read(root.join("source/registry.yaml")).unwrap();
+    let project = parse_project_yaml(&archived_source).expect("archived source parses");
+    for profile in [CompileProfile::Authoring, CompileProfile::Production] {
+        let failure = crate::compiler::compile_project(&project, &[], profile)
+            .expect_err("current compilation requires a declared hook profile");
+        let errors = failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(errors, ["breg.event.hook-authority-unknown"]);
+    }
+    assert_eq!(
+        load_package(&root, &context).err(),
+        Some(PackageError::Derivation)
+    );
+
+    let verified = load_predecessor_package(&root, &context)
+        .expect("the v0.52.0 notification package is eligible for predecessor planning");
+    let (predecessor, reconstructed) = load_predecessor_rehearsal_baseline(&root, &context)
+        .expect("the verified v0.52.0 notification package reconstructs for rehearsal");
+    assert_eq!(predecessor.package_digest(), verified.package_digest());
+    assert_eq!(
+        predecessor.schema_fingerprint(),
+        verified.schema_fingerprint()
+    );
+
+    let events: CompiledEventDeliveryInventory =
+        parse_canonical(&fs::read(root.join("inventories/events.json")).unwrap()).unwrap();
+    assert_eq!(events.deliveries.len(), 1);
+    assert_eq!(
+        events.deliveries[0].principal.as_deref(),
+        Some("retired-observer")
+    );
+    assert_eq!(reconstructed.event_deliveries(), &events);
+    let access: CompiledAccessInventory =
+        parse_canonical(&fs::read(root.join("inventories/access.json")).unwrap()).unwrap();
+    assert_eq!(reconstructed.access(), &access);
+    assert!(reconstructed.actions().actions.is_empty());
 }
 
 #[test]

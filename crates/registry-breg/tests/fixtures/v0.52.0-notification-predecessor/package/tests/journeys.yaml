@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: empty-entries
+    steps:
+      - id: list-entries
+        actor: reader
+        recordType: entry
+        accessProfile: reader
+        claims:
+          principal: synthetic-reader
+          scopes: [records:read]
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}

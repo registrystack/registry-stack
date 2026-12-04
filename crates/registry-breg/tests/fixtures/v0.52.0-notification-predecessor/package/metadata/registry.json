@@ -1,0 +1,1 @@
+{"recordTypes":[{"entries":[{"accessProfile":"reader","operation":"list","readableFields":["name"],"responseRecordType":"entry","routeId":"records.entry.list"}],"id":"entry","route":"entries","schemaPath":"/v1/schemas/entry"}],"registryId":"notification-rehearsal","version":"1"}

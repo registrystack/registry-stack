@@ -1,0 +1,1 @@
+{"routes":[{"accessProfiles":["reader"],"defaultAccessProfile":"reader","id":"records.entry.list","method":"GET","operation":"list","path":"/v1/records/entries","queryKind":"list","recordType":"entry"}]}
