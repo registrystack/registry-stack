@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "taskId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+      "requestId": "1e2d3c4b-5a69-4788-9a0b-c1d2e3f4a5b6",
+      "queue": "licensing",
+      "requesterReference": "breg:licensing:renew-licence:7a1b2c3d-0000-4000-8000-000000000007:1",
+      "decisionReceipt": {
+        "decidedAt": "2026-12-02T10:00:00Z",
+        "decision": "approve",
+        "outcome": "renewed",
+        "policy": {
+          "id": "licence-renewal",
+          "version": "1",
+          "digest": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+        }
+      }
+    }
+  ],
+  "status": "complete"
+}

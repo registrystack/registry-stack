@@ -1,5 +1,5 @@
 import { RegistryError, availabilityMessages, sentence, type DescribeOptions, type JsonValue } from '../core.ts'
-import { clientError, downloadedBlob, refusal as refuse, resolveFileType, sha256Hex, type ProgressCallback } from './shared.ts'
+import { canonical, clientError, derivedKey, downloadedBlob, refusal as refuse, resolveFileType, sha256Hex, type ProgressCallback } from './shared.ts'
 
 export type JsonObject = Record<string, JsonValue>
 export type ProposalState = 'draft' | 'submitted' | 'applied' | 'cancelled' | 'rejected'
@@ -226,20 +226,6 @@ export function proposalStatus(served: ServedProposal): ProposalStatus {
       return served.turn === 'official' && (application === undefined || application === 'awaiting-review') ? 'in-review' : 'processing'
     }
   }
-}
-
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
-  if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}'
-  }
-  return JSON.stringify(value) ?? 'null'
-}
-
-/** `rc1-` and the SHA-256 of the canonical JSON of the parts: 68 bytes, the same for the same request. */
-async function derivedKey(parts: unknown[]): Promise<string> {
-  return 'rc1-' + await sha256Hex(new TextEncoder().encode(canonical(parts)))
 }
 
 function digestOf(value: string): string {

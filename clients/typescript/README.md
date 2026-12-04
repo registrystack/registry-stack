@@ -80,6 +80,13 @@ Proposals on at least one Action and names the granted profiles if a check fails
 When you install Document Store, `registry.documents` adds the document commands
 and keeps the typed `call` and page methods.
 
+When you install Casework, a page client adds `registry.casework.reviews`, the review task
+commands for a staff page: the inbox, the next task, holdings, own decisions and supervision,
+one task and its context, claim, delegate, assign, decide, ask, and the private draft. The
+commands send no credential: the session part adds the reviewer's tokens and source profile.
+`registry.casework.call` stays as it was. A server client has no `reviews` member.
+See [tasks/README.md](tasks/README.md).
+
 ### Evidence OpenID4VP
 
 Use the applicant credential to start a presentation session and read its

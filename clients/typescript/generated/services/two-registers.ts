@@ -7,7 +7,7 @@ import { Client as Register1, type AccessProfile as Profile1, type ProposalActio
 import { Client as CaseworkClient } from "../casework.ts"
 import { Client as DocumentsClient } from "../documents.ts"
 import { Client as EvidenceClient } from "../evidence.ts"
-import { proposalCommands, type TypedProposalCommands, documentCommands } from '../../tasks/index.ts'
+import { proposalCommands, type TypedProposalCommands, documentCommands, caseworkCommands } from '../../tasks/index.ts'
 
 export type { ProposalStatus, AttachmentView } from '../../tasks/index.ts'
 export interface RegisterProposalActions {
@@ -31,9 +31,13 @@ export type PageClientOptions = ServiceClientOptions
 /** The options a server client takes. `token` runs on each call for a bearer credential. */
 export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }
 
+function withReviews(casework: CaseworkClient) {
+  return Object.assign(casework, { reviews: caseworkCommands(casework) })
+}
+
 function pageProducts(transport: Transport) {
   return {
-    casework: new CaseworkClient(transport),
+    casework: withReviews(new CaseworkClient(transport)),
     documents: documentCommands(new DocumentsClient(transport)),
     evidence: new EvidenceClient(transport),
   }

@@ -1,0 +1,64 @@
+{
+  "taskId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  "requestId": "1e2d3c4b-5a69-4788-9a0b-c1d2e3f4a5b6",
+  "requesterReference": "breg:licensing:renew-licence:7a1b2c3d-0000-4000-8000-000000000007:1",
+  "policy": {
+    "id": "licence-renewal",
+    "version": "1",
+    "digest": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+  },
+  "subject": {
+    "source": "licence-register",
+    "type": "proposal",
+    "id": "7a1b2c3d-0000-4000-8000-000000000007",
+    "version": "1",
+    "digest": "sha256:9cf80a7de69b290284614c1e3d72cca9fd5acbafa0859e3033fbde652999dc1a"
+  },
+  "context": {
+    "mode": "current-source",
+    "reference": "proposal-ref",
+    "bindingStatus": "current"
+  },
+  "policyClosure": {
+    "identity": {
+      "id": "licence-renewal",
+      "version": "1",
+      "digest": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+    },
+    "purpose": "approval",
+    "stages": [],
+    "displaySchema": {
+      "type": "object"
+    },
+    "context": {
+      "mode": "current-source",
+      "provider": "registry",
+      "contract": {
+        "id": "context",
+        "revision": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812",
+        "schemaDigest": "sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812"
+      }
+    },
+    "retention": {
+      "terminalRetentionDays": 30,
+      "accountabilityRetentionDays": 30
+    },
+    "dependencies": {
+      "accessProfiles": [],
+      "queues": [],
+      "teams": [],
+      "clocks": [],
+      "calendars": [],
+      "contextProvider": null,
+      "taskTemplates": [],
+      "trustedProducers": [],
+      "inbox": {
+        "defaultPageSize": 25,
+        "maximumCandidateScan": 100,
+        "maximumSourceReads": 25,
+        "maximumConcurrentSourceReads": 4,
+        "pageDeadlineMilliseconds": 2000
+      }
+    }
+  }
+}
