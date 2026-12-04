@@ -386,6 +386,15 @@ Token signing-key rotation preserves the registered downstream client identity, 
     crates/registry-platform-config/src/blocks.rs DevelopmentLoopback;
     crates/registry-coordinator/src/runtime.rs RuntimeConfig. */}
 
+A `breg` connection's `baseUrl` path must equal the path BReg publishes.
+BReg names that path in each record's profile link, and Coordinator refuses a record whose link names another path, failing the step with `invalid-response`.
+A gateway may serve BReg under a prefix such as `/registry/applications/`.
+Then point the connection at a private address that serves the same prefix, such as `http://127.0.0.1:8110/registry/applications`, not at the bare listener.
+
+{/* Evidence: crates/registry-breg-client/src/client.rs validate_profile_link;
+    crates/registry-coordinator/src/adapters.rs read_failure;
+    deploy/examples/business-registration/reviewed-notice/prepare-inputs.mjs applications_private. */}
+
 ### Expose the metrics listener
 
 `deployment.metricsListener` is optional.
@@ -1479,6 +1488,20 @@ Your institution still needs its own backup custody, complete history recovery, 
 
 {/* Evidence: products/coordinator/scripts/test-restore.sh COORDINATOR_TEST_DATABASE_URL,
     COORDINATOR_MESSAGING_TEST_DATABASE_URL, COORDINATOR_PG_DUMP, COORDINATOR_PSQL. */}
+
+## Rehearse a whole service on one host
+
+The repository's [reviewed-notice reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration/reviewed-notice) runs BReg, Registry Casework, Coordinator, and Registry Messaging in production posture.
+They sit behind one Envoy gateway, Registry Session, and a ThunderID issuer.
+It generates the issuer from the service's own `service.yaml`, so each person and machine client exists because the service declares its role.
+A disposable run starts a workflow run with the intake client's own token.
+A reviewer signs in and approves the review through the gateway, and the run checks that Messaging accepted exactly one notice.
+Use it to check a release before you deploy, not as your production layout.
+Its README lists what the run checks and what it leaves out, including backup, restore, and upgrade of the composition.
+
+{/* Evidence: deploy/examples/business-registration/tests/run-reviewed-notice.sh;
+    deploy/examples/business-registration/tests/reviewed-notice-journey.mjs;
+    products/coordinator/examples/reviewed-notice-service/service.yaml. */}
 
 ## Next
 
