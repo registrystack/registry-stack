@@ -873,9 +873,11 @@ async fn attendance_commit_captures_one_minimized_signed_after_event() {
 /// attendance state is refused with the same 403 as any other attendance
 /// refusal. The check the operator's log line names is `visibility`: the
 /// target is the caller's own, so it is not an `ownership` refusal.
-/// Replaying the same attempt keeps that check under either posture.
+/// A replay keeps that check for the development response and records no
+/// further refusal telemetry. Every answer still has its own audit entries.
 #[tokio::test]
 async fn attendance_on_the_callers_own_closed_booking_is_not_counted_as_ownership() {
+    use registry_platform_authcommon::FailedCheck;
     use registry_platform_config::Posture;
     use registry_platform_testing::CapturedDiagnosticLogs;
     use tracing::instrument::WithSubscriber;
@@ -893,14 +895,15 @@ async fn attendance_on_the_callers_own_closed_booking_is_not_counted_as_ownershi
         .expect("the booking leaves its attendance states");
     commit_current_test_writer(&fx.admin).await;
     let recorder = attendance_token("principal-agent", &["attendance.record"], pinned_now());
-    let captured = CapturedDiagnosticLogs::default();
-    for (posture, expected_check) in [
-        (Posture::Production, None),
-        (Posture::Production, None),
-        (Posture::Development, Some("visibility")),
+    let counter = fx.authenticator.refusals().counter();
+    for (posture, expected_check, expected_logs) in [
+        (Posture::Production, None, 1),
+        (Posture::Production, None, 0),
+        (Posture::Development, Some("visibility"), 0),
     ] {
         fx.http = fx.http_declared(posture);
         let before = fx.capture.entries().len();
+        let captured = CapturedDiagnosticLogs::default();
         let (status, refusal) = put_attendance(
             &fx,
             &appointment_id,
@@ -924,15 +927,22 @@ async fn attendance_on_the_callers_own_closed_booking_is_not_counted_as_ownershi
         assert_eq!(response["outcome"], "denied");
         assert_eq!(response["reason"], "authorization.refused");
         assert_eq!(claims_and_receipts(&fx).await, (1, 2));
-    }
-    let lines: Vec<Value> = captured
-        .text()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("JSON diagnostic"))
-        .filter(|event| event["fields"]["message"] == "request refused")
-        .collect();
-    assert_eq!(lines.len(), 3);
-    for line in lines {
-        assert_eq!(line["fields"]["failed_check"], "visibility");
+        for check in FailedCheck::shared() {
+            assert_eq!(
+                counter.get(&[check.as_str()]),
+                Some(u64::from(check == FailedCheck::Visibility)),
+                "{posture:?}: {check:?}",
+            );
+        }
+        let lines: Vec<Value> = captured
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("JSON diagnostic"))
+            .filter(|event| event["fields"]["message"] == "request refused")
+            .collect();
+        assert_eq!(lines.len(), expected_logs, "{posture:?}");
+        for line in lines {
+            assert_eq!(line["fields"]["failed_check"], "visibility");
+        }
     }
 }
