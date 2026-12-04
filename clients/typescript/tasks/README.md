@@ -156,6 +156,8 @@ const mine = await reviews.holdings()
 const decided = await reviews.ownDecisions({ queue: 'licensing' })
 
 let held = await reviews.claim(task!)
+await reviews.release(held)                                // gives it back to the queue
+held = await reviews.claim(await reviews.get(held.taskId))
 const context = await reviews.context(held.taskId)
 const saved = await reviews.draft(held.taskId)          // null when none is saved
 ;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note }))
@@ -195,8 +197,11 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
   cannot build is `client.unknown-operation`.
 - **The profile.** With no `accessProfile`, Casework chooses the sole profile that admits the route,
   or the default. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })`.
-- **Not covered:** release, history, notes, clocks, task grants and the accountability read. Use
-  `registry.casework.call` for those.
+- **`release`** gives a claimed or assigned task back. It goes on Casework's ordinary route,
+  which takes no source credential, and returns the task Casework answers.
+- **Not covered:** history, notes, clocks, task grants and the accountability read. Use
+  `registry.casework.call` for those. In a page, `call` refuses `Registry-Source-Authorization`
+  and `Registry-Source-Profile` with a `TypeError` before sending.
 
 ## Progress
 

@@ -176,6 +176,26 @@ test('a page client attaches the review task commands to Casework, and a server 
   assert.doesNotMatch(generateService(description('breg-facility', ['documents'], ['facility-correction-author'])), /caseworkCommands/u)
 })
 
+test('a page client refuses a source credential or source profile header before sending, and a server client sends it', async () => {
+  const { seen, fetch } = recording()
+  const page = createThree({ baseUrl, fetch })
+  const read = { path: { taskId: 'task-1' } }
+  for (const name of ['Registry-Source-Authorization', 'registry-source-profile', 'REGISTRY-SOURCE-PROFILE', 'registry-Source-authorization']) {
+    const headers = { [name]: 'value' } as Record<string, string>
+    await assert.rejects(page.casework.call('getReviewTask', { ...read, headers }), (error: unknown) =>
+      error instanceof TypeError && /session part/u.test(error.message), name)
+  }
+  assert.equal(seen.length, 0)
+  const sent: Headers[] = []
+  const server = createThreeServer({ baseUrl, token: () => 'fixture', fetch: async (_url, init) => {
+    sent.push(new Headers(init?.headers))
+    return Response.json({})
+  } })
+  await server.casework.call('getReviewTask', { ...read, headers: { 'registry-source-authorization': 'Bearer source', 'registry-source-profile': 'reviewer' } }).catch(ignore)
+  assert.equal(sent[0]?.get('registry-source-authorization'), 'Bearer source')
+  assert.equal(sent[0]?.get('registry-source-profile'), 'reviewer')
+})
+
 test('a register that uses Proposals needs an author profile', () => {
   for (const register of ['breg-facility', 'breg-minimal']) {
     assert.throws(() => generateService(description(register)), error =>

@@ -187,6 +187,23 @@ test('assign takes a supervision row as the task', async () => {
   assert.equal(seen[0]!.headers.get('if-match'), `"${row.revision}"`)
 })
 
+test('release gives the task back under its revision and returns the task Casework answers', async () => {
+  // Release moves the revision on, and the next write sends the revision release answered.
+  const released = { ...open, revision: held.revision + 1 }
+  const { commands, seen } = server({
+    [`POST ${taskPath}/release`]: json(released),
+    [`POST ${taskPath}/claim`]: json(held),
+  })
+  assert.deepEqual(await commands.release(held), released)
+  await commands.claim(held)
+  assert.deepEqual(seen.map(({ method, path, headers, body }) => [method, path, headers.get('if-match'), body]), [
+    ['POST', `${taskPath}/release`, `"${held.revision}"`, ''],
+    ['POST', `${taskPath}/claim`, `"${released.revision}"`, ''],
+  ])
+  assert.match(keyOf(seen[0]!) ?? '', /^rc1-[0-9a-f]{64}$/u)
+  assert.notEqual(keyOf(seen[0]!), keyOf(seen[1]!))
+})
+
 test('decide sends the decision and answers nothing', async () => {
   const { commands, seen } = server({ [`POST ${taskPath}/decisions`]: empty(204) })
   const decision = { type: 'approve', outcome: 'renewed', publicReason: 'All documents are in order.' } as const
@@ -332,6 +349,7 @@ test('no helper sends a credential or source profile header, and none can be pas
     [`PUT ${taskPath}/draft`]: json(draft),
     [`DELETE ${taskPath}/draft`]: empty(204),
     [`POST ${taskPath}/decisions`]: empty(204),
+    [`POST ${taskPath}/release`]: json(open),
   }
   const { commands, seen } = server(routes, { accessProfile: 'licensing-officer' })
   // A page that tries to smuggle headers through the options gets nothing sent.
@@ -355,6 +373,7 @@ test('no helper sends a credential or source profile header, and none can be pas
   await commands.saveDraft(held, { note: 'x' }, { ...extra })
   await commands.deleteDraft(held, { ...extra })
   await commands.decide(held, { type: 'approve', outcome: 'renewed' }, { ...extra })
+  await commands.release(held, { ...extra })
   noCredentials(seen)
   for (const request of seen) {
     assert.deepEqual(Object.keys(request.query).filter(name => !['accessProfile', 'limit', 'cursor'].includes(name)), [])

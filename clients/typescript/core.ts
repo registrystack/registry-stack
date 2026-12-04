@@ -230,6 +230,9 @@ function baseAddress({ baseUrl, transport, token }: ClientOptions): string {
 
 class InputError extends TypeError {}
 
+// Headers that carry a person's source credential or select their source profile. Only a server client sends them.
+const pageSourceHeaders = ['registry-source-authorization', 'registry-source-profile']
+
 function quoteIdempotencyKey(value: string): string {
   // RFC 8941 Section 3.3.3 String (visible ASCII and SP, bounded to 1..=200 characters and 202 wire bytes).
   if (value.length < 1 || value.length > 200 || /[^\x20-\x7e]/u.test(value)) {
@@ -687,6 +690,10 @@ export class Transport {
       }
       const headers = new Headers()
       for (const [key, value] of Object.entries(values.headers ?? {})) {
+        // A page holds no token. Its session part adds the source credential and source profile.
+        if (this.#options.token === undefined && pageSourceHeaders.includes(key.toLowerCase())) {
+          throw new InputError('A page client cannot send ' + key + ', because the session part adds it')
+        }
         if (['authorization', 'cookie', 'idempotency-key'].includes(key.toLowerCase())) continue
         if (value !== undefined) headers.set(key, String(value))
       }

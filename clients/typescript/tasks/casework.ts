@@ -81,6 +81,8 @@ export interface CaseworkCommands {
   /** Records the holder's decision. Casework answers nothing: read the task again to show it decided. */
   decide(task: ReviewTaskRef, decision: ReviewDecision, opts?: Signal & Keyed): Promise<void>
   ask(task: ReviewTaskRef, request: ReviewTaskAskRequest, opts?: Signal & Keyed): Promise<ReviewTaskAsked>
+  /** Gives a claimed or assigned task back to its queue. */
+  release(task: ReviewTaskRef, opts?: Signal & Keyed): Promise<ReviewTask>
   /** The holder's private draft, or null when none is saved. */
   draft(taskId: string, opts?: Signal): Promise<ReviewTaskDraft | null>
   /** Saves the private draft. A save moves the task's revision on, so the task is read again and returned. */
@@ -255,6 +257,11 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
       const { data } = await guarded('askApplicant', client.call('askApplicant', { ...values, body }))
       remember(data.task)
       return data
+    }),
+
+    release: (task, opts = {}) => serial(task.taskId, async () => {
+      const values = await sent('release', task, undefined, opts)
+      return remember((await guarded('releaseReviewTask', client.call('releaseReviewTask', values))).data)
     }),
 
     async draft(taskId, opts = {}) {
