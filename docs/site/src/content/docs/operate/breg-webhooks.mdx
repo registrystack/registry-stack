@@ -88,6 +88,7 @@ An event has at most one handler.
 If you need fanout, put an external event gateway behind one destination.
 Production compilation refuses an event without a handler (`breg.event.delivery-required`), because
 there is no supported outbox consumer API.
+A Record hook that declares `principal` also needs a handler during authoring.
 A Proposal lifecycle hook is declared on the Action under `execution.proposal.hooks`, selects native
 transitions, and uses its own value-free event schema; it is separate from Record field
 projections.
@@ -105,6 +106,7 @@ owns.
 
 {/* Evidence: crates/registry-breg/tests/compiler_webhook.rs
     outbox_only_event_is_authoring_only_and_production_requires_delivery,
+    proposal_hook_authority_requires_a_handler_in_authoring,
     additive_modules_add_nonconflicting_subscriptions_deterministically_and_refuse_conflicts;
     crates/registry-breg/src/compiler.rs breg.event.delivery-required. */}
 
@@ -204,6 +206,38 @@ input.
     webhook_projection_is_closed_and_classification_is_derived;
     crates/registry-breg/tests/postgres_ingestion_runs.rs
     event_inventory_faults_are_unavailable_for_direct_and_ingestion_writes. */}
+
+### Authorize a proposing hook
+
+A receiver can return a canonical proposal answer only when the Record hook declares `principal`.
+That value names the project access profile whose Action grant limits the proposal. It is an
+authored authority binding, not a token subject or a claim value supplied by the receiver.
+
+Every access profile still declares `principalClaim`, because the same profile contract describes
+authenticated HTTP callers. A hook does not manufacture that claim, a token, or other caller
+context. Its profile must therefore use `requiredScopes: unrestricted` and omit
+`requiredPurposes`, `actorKind`, `requesterClients` and `taskGrant`. The Action grant must allow
+`invoke`, name the permitted results and use unrestricted target row boundaries. The compiler
+refuses an unknown or caller-dependent hook profile. The delivery worker checks the compiled grant
+again before applying an answer.
+
+A profile selected by a proposing hook is also internal-only. BReg removes it from every issuer's
+HTTP reach when `accessProfiles` is omitted, and a runtime file that lists it explicitly is refused
+with `breg.runtime.hook-profile-http-reachable`. Use a separate profile for ordinary HTTP access.
+
+Omit `principal` for a notification-only webhook. It can still deliver and acknowledge events, but
+any proposal answer is dead-lettered rather than applied.
+
+{/* Evidence: crates/registry-breg/tests/compiler_webhook.rs,
+    proposal_hook_authority_requires_a_caller_independent_profile,
+    proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding,
+    notification_only_hook_does_not_constrain_unrelated_caller_profiles;
+    crates/registry-breg/tests/http_auth.rs,
+    an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes,
+    an_issuer_entry_cannot_explicitly_reach_a_proposing_hook_profile;
+    crates/registry-breg/tests/postgres_hook_changes.rs,
+    real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation,
+    real_postgres_a_hook_without_a_principal_compiles_and_delivers. */}
 
 ## Bind each destination
 

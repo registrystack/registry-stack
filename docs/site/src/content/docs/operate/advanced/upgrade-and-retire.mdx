@@ -78,6 +78,30 @@ database forward in place when you run `messagingctl apply`.
     crates/registry-bregctl/src/doctor.rs, startup.database.pre-1-0-schema;
     crates/registry-messaging/migrations/0101_dispatch_lease_expiry.sql (forward migration). */}
 
+## Upgrade workflows that submit reviews
+
+When a release introduces `initiator.principalClaim`, pause new Review
+submissions and let the previous matching release settle outstanding BReg
+Proposal reviews. Finish or cancel Coordinator runs that submit reviews on
+that release. BReg names unfinished requests using the earlier initiator
+format at startup, plan and apply. Coordinator holds runs sealed with the
+earlier Review operation binding before dispatch.
+Record any needed BReg review status for older reviews with a named initiator
+before upgrading. Reading this status afterward requires a pre-upgrade backup
+and its matching release.
+
+Update the Casework producer pin and any authored initiator mapping, then
+recheck and package with the target release. Follow the Casework release notes
+for its retained-state requirements before restarting the paired runtimes and
+clients on the same release.
+
+{/* Evidence: crates/registry-breg/src/review_store.rs, check_review_initiator_upgrade;
+    crates/registry-breg/src/startup.rs, review_binding_startup_error;
+    crates/registry-breg/src/migration.rs, activate;
+    crates/registry-coordinator/src/operations.rs, submit_review;
+    crates/registry-coordinator/src/store/recovery.rs, check_runtime_bindings;
+    products/casework/CHANGELOG.md. */}
+
 ## Upgrade in this order
 
 BReg goes first, because Casework and Evidence both read it. Pair Casework with the resulting

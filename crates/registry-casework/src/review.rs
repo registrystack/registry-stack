@@ -2869,11 +2869,18 @@ impl PostgresStore {
         let initiator = match (
             request.initiator.as_ref(),
             producer.trusted_initiator_issuer.as_deref(),
+            producer.trusted_initiator_principal_claim.as_deref(),
         ) {
-            (Some(initiator), Some(issuer)) if initiator.issuer == issuer => Some(initiator),
-            (Some(_), None) if !requires_initiator => None,
-            (None, _) if requires_initiator => return Err(ReviewRuntimeError::InitiatorRequired),
-            (None, _) => None,
+            (Some(initiator), Some(issuer), Some(principal_claim))
+                if initiator.issuer == issuer && initiator.principal_claim == principal_claim =>
+            {
+                Some(initiator)
+            }
+            (Some(_), None, None) if !requires_initiator => None,
+            (None, _, _) if requires_initiator => {
+                return Err(ReviewRuntimeError::InitiatorRequired)
+            }
+            (None, _, _) => None,
             _ => return Err(ReviewRuntimeError::Invalid),
         };
         match (&snapshot.context, &request.context) {

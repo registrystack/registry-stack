@@ -87,6 +87,54 @@
       ],
       "type": "object"
     },
+    "ReportingRecordSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "readableFields": {
+          "description": "Exact generated field ids to grant.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The generated Record type id, including any selected id override."
+        }
+      },
+      "required": [
+        "recordType",
+        "readableFields"
+      ],
+      "type": "object"
+    },
+    "ReportingSelection": {
+      "additionalProperties": false,
+      "description": "The exact grant for the optional, whole-collection reporting profile.",
+      "properties": {
+        "purpose": {
+          "description": "The purpose a verified reader token must carry.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[\\x21-\\x7E]+$",
+          "type": "string"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/ReportingRecordSelection"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "purpose",
+        "records"
+      ],
+      "type": "object"
+    },
     "VocabularyMode": {
       "oneOf": [
         {
@@ -154,6 +202,9 @@
     },
     "registry": {
       "$ref": "#/$defs/RegistrySelection"
+    },
+    "reporting": {
+      "$ref": "#/$defs/ReportingSelection"
     },
     "vocabularies": {
       "items": {

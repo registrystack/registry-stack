@@ -85,6 +85,45 @@ pub(crate) const REVIEW_SUBMISSION_CLAIMABLE: &str = "next_attempt_at <= transac
         AND (state<>'cancelling' OR lease_until IS NULL
              OR lease_until < transaction_timestamp())";
 
+const RETAINED_REVIEW_SUBMISSION: &str =
+    "s.state IN ('pending','submitting','uncertain','cancelling')
+    OR (s.state='accepted' AND EXISTS (
+        SELECT 1 FROM registry_internal.registry_proposal_state w
+         WHERE (w.action_id,w.proposal_id,w.submission_version)=
+               (s.action_id,s.proposal_id,s.submission_version)
+           AND w.state='submitted'))";
+
+pub(crate) const REVIEW_INITIATOR_UPGRADE_ADVICE: &str = "retained Review requests use the previous release's initiator format. Use the previous matching Registry Stack release to finish or cancel the affected work before retrying";
+
+/// Inspect resumable Review work without claiming a job or rewriting a request.
+pub(crate) async fn review_initiator_upgrade_required(
+    client: &impl GenericClient,
+) -> Result<bool, tokio_postgres::Error> {
+    let has_review_store: bool = client
+        .query_one(
+            "SELECT to_regclass('registry_internal.registry_proposal_review_submissions') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if !has_review_store {
+        return Ok(false);
+    }
+    let row = client
+        .query_one(
+            &format!(
+                "SELECT EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions s
+                     WHERE ({RETAINED_REVIEW_SUBMISSION})
+                       AND jsonb_typeof(s.create_request->'initiator') = 'object'
+                       AND NULLIF(s.create_request#>>'{{initiator,principalClaim}}','') IS NULL)"
+            ),
+            &[],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 fn outbound_lease_seconds(request_timeout: Duration) -> i64 {
     // The claim lease must outlive the outbound call it guards: an expiry
     // inside the request timeout lets another instance treat the job as
@@ -123,6 +162,7 @@ pub enum RetainedReviewBindingError {
         authority: String,
         retained_submissions: u64,
     },
+    ReviewInitiatorUpgrade,
     Refused,
     Unavailable,
 }
@@ -137,6 +177,7 @@ impl std::fmt::Display for RetainedReviewBindingError {
                 formatter,
                 "review authority {authority} is required by {retained_submissions} retained submissions"
             ),
+            Self::ReviewInitiatorUpgrade => formatter.write_str(REVIEW_INITIATOR_UPGRADE_ADVICE),
             Self::Refused => formatter.write_str("retained review bindings were refused"),
             Self::Unavailable => {
                 formatter.write_str("retained review bindings could not be inspected")
@@ -146,6 +187,24 @@ impl std::fmt::Display for RetainedReviewBindingError {
 }
 
 impl std::error::Error for RetainedReviewBindingError {}
+
+/// Refuse an upgrade before activation contacts a Review authority.
+pub async fn check_review_initiator_upgrade(
+    pool: &crate::postgres::RuntimePool,
+) -> Result<(), crate::migration::MigrationError> {
+    use crate::migration::MigrationError;
+    let client = pool
+        .get()
+        .await
+        .map_err(|_| MigrationError::DatabaseUnavailable)?;
+    if review_initiator_upgrade_required(&**client)
+        .await
+        .map_err(|_| MigrationError::ApplyFailed)?
+    {
+        return Err(MigrationError::ReviewInitiatorUpgrade);
+    }
+    Ok(())
+}
 
 /// Configured bindings must retain the producer identity of accepted work.
 /// Missing bindings leave that immutable work pending and inspectable until
@@ -159,20 +218,23 @@ pub async fn verify_retained_bindings(
         .get()
         .await
         .map_err(|_| RetainedReviewBindingError::Unavailable)?;
+    if review_initiator_upgrade_required(&**client)
+        .await
+        .map_err(|_| RetainedReviewBindingError::Unavailable)?
+    {
+        return Err(RetainedReviewBindingError::ReviewInitiatorUpgrade);
+    }
     let authority_rows = client
         .query(
-            "SELECT authority,
+            &format!(
+                "SELECT authority,
                         array_agg(DISTINCT producer_id ORDER BY producer_id),
                         count(*)::bigint
                FROM registry_internal.registry_proposal_review_submissions s
-              WHERE state IN ('pending','submitting','uncertain','cancelling')
-                 OR (s.state='accepted' AND EXISTS (
-                         SELECT 1 FROM registry_internal.registry_proposal_state w
-                          WHERE (w.action_id,w.proposal_id,w.submission_version)=
-                                (s.action_id,s.proposal_id,s.submission_version)
-                            AND w.state='submitted'))
+              WHERE {RETAINED_REVIEW_SUBMISSION}
               GROUP BY authority
-              ORDER BY authority",
+              ORDER BY authority"
+            ),
             &[],
         )
         .await

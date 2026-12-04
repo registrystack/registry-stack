@@ -1,6 +1,6 @@
 import './ask-timing.test-d'
 import { CaseworkClient, CaseworkClientError, submissionDigest, type ContentDigest, type SubjectBinding,
-  type PolicyBinding, type ReviewCreateRequest, type ReviewRequestAccepted,
+  type HumanIdentity, type PolicyBinding, type ReviewCreateRequest, type ReviewRequestAccepted,
   type ReviewTask, type SupervisoryReviewTask, type StaffingDiagnostic, type ReviewTaskDecisionRequest, type ReviewStaffingQuery, type ReviewTaskMarker,
   type ReviewCaseloadMoveRequest, type ReviewClockRecomputeRequest, type ReviewPolicyClosure,
   type ReviewStagePolicy, type RoutingRule } from '../client'
@@ -29,6 +29,12 @@ const stageOutcomes: ReadonlyArray<string> | undefined = explainedStage.outcomes
 const ruleLabel: string | undefined = explainedRule.label
 void policyLabel; void stageLabel; void stagePublicProgressCode; void stageOutcomes; void ruleLabel
 const submitted: ReviewCreateRequest = { policy, subject, requesterReference: 'proposal-1', context: { mode: 'submitted', snapshot: { reference: 'proposal-1' } } }
+const initiator: HumanIdentity = { issuer: 'https://issuer.example.test', principalClaim: 'sub', subject: 'person-1' }
+const initiated: ReviewCreateRequest = { ...submitted, initiator }
+void initiated
+// @ts-expect-error a human identity must carry the claim that gives its value meaning
+const unboundInitiator: HumanIdentity = { issuer: 'https://issuer.example.test', subject: 'person-1' }
+void unboundInitiator
 const current: ReviewCreateRequest = { ...submitted, context: { mode: 'current-source', binding: { reference: 'proposal-1' } } }
 void client.createOrRecoverReviewRequest(token, 'requester', 'submit-1', current, digest)
 const computed: ContentDigest = submissionDigest('producer', subject.source, submitted)

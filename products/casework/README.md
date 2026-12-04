@@ -91,7 +91,10 @@ client, rather than inventing a digest. A request to
 `source`, `type`, `id`, `version`, and a real content `digest`, an opaque
 `requesterReference`, and `context: {"mode":"submitted","snapshot":{...}}`
 that validates against the pinned display schema. An optional qualified
-`initiator` supports reviewer exclusion. Send `Idempotency-Key`; a retry with
+`initiator` carries its issuer, principal claim name, and value. A producer
+whose policy excludes its initiator pins the same issuer and claim name under
+`trustedProducers`; that claim must also be the one every human Casework
+profile reads. Send `Idempotency-Key`; a retry with
 the same key and original body recovers the accepted request before consulting
 current policy, even after policy updates. Acceptance, polling and results retain
 the concrete accepted policy; never fill that binding into the original selector

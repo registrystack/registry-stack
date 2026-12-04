@@ -8477,6 +8477,14 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 DiagnosticArtifact::DataOperation,
                 SuggestedAction::CorrectDataBinding,
             ),
+            error @ registry_breg::migration::MigrationError::ReviewInitiatorUpgrade => {
+                return source_failure(
+                    command,
+                    diagnostic("apply.review.initiator-upgrade", "database", &error.to_string()),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::RestoreActiveProposalRecovery,
+                );
+            }
             registry_breg::migration::MigrationError::ActiveProposalRecoveryUnavailable => (
                 "apply.proposals.recovery-required",
                 "proposal",

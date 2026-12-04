@@ -350,3 +350,4 @@ traceability:
   - {"id": "BREG-SEC-288", "state": "enforced", "negativeId": "BREG-NEG-288", "negativeTest": {"path": "crates/registry-breg/tests/postgres_proposal_messages.rs", "name": "thread_activity_during_automatic_application_does_not_strand_the_request"}}
   - {"id": "BREG-SEC-289", "state": "enforced", "negativeId": "BREG-NEG-289", "negativeTest": {"path": "crates/registry-breg/tests/postgres_proposal_messages.rs", "name": "bounded_office_staff_get_the_same_answer_for_a_hidden_proposal_and_an_unknown_one"}}
   - {"id": "BREG-SEC-290", "state": "enforced", "negativeId": "BREG-NEG-290", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_direct_write_names_only_records_the_writer_can_read"}}
+  - {id: BREG-SEC-291, state: enforced, negativeId: BREG-NEG-291, negativeTest: {path: crates/registry-breg/tests/http_auth.rs, name: an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes}}

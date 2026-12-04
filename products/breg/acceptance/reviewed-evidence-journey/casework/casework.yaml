@@ -5,22 +5,22 @@ project:
   version: '1'
 accessProfiles:
   staff:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes:
     - casework:staff
     actsAs: staff
   administrator:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes:
     - casework:admin
     actsAs: administrator
   requester:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes:
     - casework:request
     actsAs: requester
   supervisor:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes:
     - casework:supervisor
     actsAs: supervisor
@@ -79,6 +79,7 @@ trustedProducers:
     issuer: https://issuer.example.test
     subject: producer
     trustedInitiatorIssuer: https://issuer.example.test
+    trustedInitiatorPrincipalClaim: registry_principal
     sourceNamespaces:
     - registry
     reviewPolicies:

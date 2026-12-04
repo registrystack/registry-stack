@@ -748,7 +748,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Release manifest validation",
-        "uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current",
+        "uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release validate-current-ci",
     ),
     (
         "Release docset validation",

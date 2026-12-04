@@ -12,12 +12,16 @@
         "issuer": {
           "type": "string"
         },
+        "principalClaim": {
+          "type": "string"
+        },
         "subject": {
           "type": "string"
         }
       },
       "required": [
         "issuer",
+        "principalClaim",
         "subject"
       ],
       "type": "object"

@@ -523,6 +523,12 @@ async fn prepare_proposal_compatibility(
     let pool = connection
         .build_pool()
         .map_err(|_| ApplyLifecycleError::DatabaseConfiguration)?;
+    registry_breg::review_store::check_review_initiator_upgrade(&pool)
+        .await
+        .map_err(|error| match error {
+            MigrationError::ReviewInitiatorUpgrade => ApplyLifecycleError::Apply(error),
+            _ => ApplyLifecycleError::ProposalCompatibility,
+        })?;
     match registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
         &pool,
         current,

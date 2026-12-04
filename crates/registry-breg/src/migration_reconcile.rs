@@ -288,6 +288,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::DatabaseMismatch
             | MigrationError::HistoryCoverage
             | MigrationError::RetainedLocalHooks(_)
+            | MigrationError::ReviewInitiatorUpgrade
             | MigrationError::ConflictingImportRuns
             | MigrationError::DatabaseUnavailable
             | MigrationError::FieldPatternSyntax { .. }

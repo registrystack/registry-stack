@@ -35,7 +35,7 @@ use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionSe
 use registry_breg::hooks::{
     HookDeliveryError, HookDeliveryService, HookRetainedBindingError, HookWorkOutcome,
 };
-use registry_breg::model::CompiledRegistry;
+use registry_breg::model::{CompiledActionPermission, CompiledRegistry};
 use registry_breg::mutation::{MutationBody, MutationPlan, MutationRequest, MutationTransaction};
 use registry_breg::postgres::{
     initialize_compiled_registry_state_with_posture_for_test, install_compiled_schema,
@@ -261,6 +261,21 @@ fn proposal_registry() -> CompiledRegistry {
         "[]",
         &[rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT)],
     )
+}
+
+/// Models a loaded compiled package whose action grant no longer matches the
+/// caller-independent hook authority the authoring compiler accepted. The
+/// live apply path must independently refuse it before any Record mutation.
+fn proposal_registry_with_substituted_grant(
+    constrain: fn(&mut CompiledActionPermission),
+) -> CompiledRegistry {
+    let mut compiled = proposal_registry();
+    constrain(
+        compiled
+            .action_grant_mut_for_test("open-followup", "case-hook")
+            .expect("the compiled hook grant exists"),
+    );
+    compiled
 }
 
 /// The standard proposal registry with the action's `origin` target sealed
@@ -2606,6 +2621,72 @@ async fn real_postgres_a_proposal_without_a_declared_principal_is_dead_lettered_
 
     setup.teardown().await;
     receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation() {
+    type Constraint = fn(&mut CompiledActionPermission);
+    let constraints: [(&str, Constraint); 4] = [
+        ("scope", |grant| {
+            assert!(grant.required_scopes.insert("registry.write".to_owned()));
+        }),
+        ("actor kind", |grant| {
+            assert!(grant.actor_kind.is_none());
+            grant.actor_kind = Some(registry_breg::contract::ActorKindSource::Service);
+        }),
+        ("purpose", |grant| {
+            assert!(grant.required_purposes.insert("case-management".to_owned()));
+        }),
+        ("requester client", |grant| {
+            assert!(grant.requester_clients.insert("hook-client".to_owned()));
+        }),
+    ];
+    for (case, constrain) in constraints {
+        let receiver = HttpsReceiver::start().await;
+        let setup = setup(
+            proposal_registry_with_substituted_grant(constrain),
+            &receiver,
+            false,
+        )
+        .await;
+        let mut mutation_client = setup
+            .pool
+            .get_for_test()
+            .await
+            .expect("runtime mutation connection is available");
+        let event = create_case(&setup, &mut mutation_client, case).await;
+        let delivery_id = single_delivery(&event).to_owned();
+        drop(mutation_client);
+
+        assert_eq!(
+            setup.service.deliver_once().await,
+            Ok(HookWorkOutcome::Delivered),
+            "{case}: the incompatible proposal settles as a refusal"
+        );
+        let row = delivery_row(&setup, event.event_id, &delivery_id).await;
+        assert_eq!(row.state, "delivered", "{case}");
+        assert_eq!(row.disposition.as_deref(), Some("refused"), "{case}");
+        assert_eq!(row.resulting_revision, None, "{case}");
+        assert_eq!(
+            row.code.as_deref(),
+            Some("hook.proposal.unauthorized"),
+            "{case}"
+        );
+        assert_eq!(
+            row.summary.as_deref(),
+            Some("The declared principal's grant requires caller context a hook does not carry."),
+            "{case}: the live hook-authority guard produced the refusal"
+        );
+        assert_eq!(
+            record_count(&setup, "followup").await,
+            0,
+            "{case}: a caller-dependent hook grant applies no Record mutation"
+        );
+        assert_eq!(record_count(&setup, "case").await, 1, "{case}");
+
+        setup.teardown().await;
+        receiver.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

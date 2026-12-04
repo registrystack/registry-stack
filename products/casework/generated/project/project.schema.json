@@ -1403,6 +1403,10 @@
           },
           "trustedInitiatorIssuer": {
             "$ref": "#/$defs/Url"
+          },
+          "trustedInitiatorPrincipalClaim": {
+            "description": "The claim the trusted initiator issuer uses to name the person. It must\nmatch the one human Casework profiles read.",
+            "type": "string"
           }
         },
         "required": [

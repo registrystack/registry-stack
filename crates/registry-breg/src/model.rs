@@ -948,6 +948,21 @@ pub struct CompiledActionTargetPermission {
 }
 
 impl CompiledActionPermission {
+    /// Whether a Record hook can use this grant without inventing caller
+    /// context. The principal claim remains mandatory profile metadata, while
+    /// the hook's authored principal binding selects the profile directly.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn is_caller_independent_hook_authority(&self) -> bool {
+        self.principal_claim
+            .as_ref()
+            .is_some_and(|claim| !claim.is_empty())
+            && self.actor_kind.is_none()
+            && self.task_grant.is_none()
+            && self.requester_clients.is_empty()
+            && self.required_scopes.is_empty()
+            && self.required_purposes.is_empty()
+    }
+
     /// Returns each entity-level authority lock once. Permission targets are
     /// discriminated by action use for authoring and explanation, but runtime
     /// row authority remains one lock per entity.
@@ -963,6 +978,51 @@ impl CompiledActionPermission {
                     .any(|prior| prior.entity_id == target.entity_id)
             })
             .map(|(_, target)| target)
+    }
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod hook_authority_tests {
+    use super::*;
+
+    fn caller_independent_grant() -> CompiledActionPermission {
+        CompiledActionPermission {
+            profile_id: "hook-worker".to_owned(),
+            default: false,
+            actor_kind: None,
+            task_grant: None,
+            requester_clients: BTreeSet::new(),
+            principal_claim: Some("registry_principal".to_owned()),
+            required_scopes: BTreeSet::new(),
+            required_purposes: BTreeSet::new(),
+            operations: BTreeSet::from([Operation::Invoke]),
+            targets: Vec::new(),
+            results: BTreeSet::from(["followup".to_owned()]),
+        }
+    }
+
+    #[test]
+    fn hook_apply_predicate_refuses_actor_purpose_and_requester_context() {
+        let grant = caller_independent_grant();
+        assert!(grant.is_caller_independent_hook_authority());
+
+        let mut actor = grant.clone();
+        actor.actor_kind = Some(crate::contract::ActorKindSource::Service);
+        let mut purpose = grant.clone();
+        purpose.required_purposes.insert("hook-response".to_owned());
+        let mut requester = grant;
+        requester.requester_clients.insert("hook-client".to_owned());
+
+        for (case, grant) in [
+            ("actor kind", actor),
+            ("purpose", purpose),
+            ("requester client", requester),
+        ] {
+            assert!(
+                !grant.is_caller_independent_hook_authority(),
+                "{case} requires caller context"
+            );
+        }
     }
 }
 
@@ -2140,6 +2200,25 @@ pub struct CompiledRegistry {
 }
 
 impl CompiledRegistry {
+    /// Access a compiled Action grant in a disposable PostgreSQL test fixture.
+    #[cfg(feature = "postgres-test")]
+    pub fn action_grant_mut_for_test(
+        &mut self,
+        action_id: &str,
+        profile_id: &str,
+    ) -> Option<&mut CompiledActionPermission> {
+        self.action_inventory
+            .actions
+            .iter_mut()
+            .find(|action| action.id == action_id)
+            .and_then(|action| {
+                action
+                    .permissions
+                    .iter_mut()
+                    .find(|grant| grant.profile_id == profile_id)
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         registry_id: String,

@@ -18,7 +18,7 @@ pub struct StrandedWork {
 impl StrandedWork {
     pub fn describe(&self) -> String {
         format!(
-            "{} open review(s) of policy {} version {}: {}",
+            "{} review(s) of policy {} version {}: {}",
             self.reviews, self.policy, self.version, self.reason
         )
     }
@@ -43,7 +43,10 @@ pub fn pinned_work_verdict(items: &[StrandedWork], _digest: &str) -> PinnedWorkV
     }
 }
 pub fn stranded_work_refusal(items: &[StrandedWork], _digest: &str) -> String {
-    format!("the package would orphan pinned reviews: {}. Keep the prior package until these reviews finish, or cancel them through their bound producer before activation",describe_stranded_work(items))
+    format!(
+        "the package would orphan pinned reviews: {}. Keep the previous compatible release and package running. Finish active reviews or have their bound producer cancel them. Let settled reviews reach the end of accountability retention, or start this release with a fresh database",
+        describe_stranded_work(items)
+    )
 }
 #[derive(Clone, Debug)]
 pub(crate) struct PinnedReviewGroup {
@@ -53,9 +56,16 @@ pub(crate) struct PinnedReviewGroup {
     pub active_stage_index: usize,
     pub reviews: u64,
 }
+#[derive(Clone, Debug)]
+pub(crate) struct RetainedInitiatorGroup {
+    pub policy: ReviewPolicyClosure,
+    pub producer_id: String,
+    pub reviews: u64,
+}
 #[derive(Default)]
 pub(crate) struct PinnedWorkInventory {
     pub reviews: Vec<PinnedReviewGroup>,
+    pub retained_initiators: Vec<RetainedInitiatorGroup>,
 }
 pub async fn stranded_pinned_work(
     store: &PostgresStore,
@@ -194,7 +204,47 @@ pub(crate) fn compare_pinned_work(
             });
         }
     }
+    let active_human_claim = human_principal_claim(
+        &project.access_profiles,
+        project
+            .trusted_producers
+            .iter()
+            .map(|producer| producer.profile.as_str()),
+    );
+    for group in &inventory.retained_initiators {
+        let retained_claim = group
+            .policy
+            .dependencies
+            .trusted_producers
+            .iter()
+            .find(|producer| producer.id == group.producer_id)
+            .and_then(|producer| producer.trusted_initiator_principal_claim.as_deref());
+        let reason = match (retained_claim, active_human_claim) {
+            (Some(retained), Some(active)) if retained == active => continue,
+            (Some(_), Some(_)) => "the retained initiator principal claim changed",
+            _ => "the retained initiator principal claim cannot be established",
+        };
+        conflicts.push(StrandedWork {
+            policy: group.policy.identity.id.clone(),
+            version: group.policy.identity.version.clone(),
+            reviews: group.reviews,
+            reason: reason.to_owned(),
+        });
+    }
     conflicts
+}
+
+fn human_principal_claim<'a>(
+    profiles: &'a [registry_casework_core::AccessProfile],
+    producer_profiles: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let producer_profiles: BTreeSet<_> = producer_profiles.collect();
+    let claims: BTreeSet<_> = profiles
+        .iter()
+        .filter(|profile| !producer_profiles.contains(profile.id.as_str()))
+        .map(|profile| profile.principal_claim.as_str())
+        .collect();
+    (claims.len() == 1).then(|| *claims.first().expect("one human principal claim"))
 }
 
 fn profile_preserved(project: &CaseworkProject, policy: &ReviewPolicyClosure, id: &str) -> bool {
@@ -216,5 +266,25 @@ fn profile_preserved(project: &CaseworkProject, policy: &ReviewPolicyClosure, id
                     == pinned.required_scopes.iter().collect::<BTreeSet<_>>()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_work_refusal_names_active_and_settled_recovery_paths() {
+        let items = vec![StrandedWork {
+            policy: "licence-review".into(),
+            version: "2".into(),
+            reviews: 3,
+            reason: "the retained initiator principal claim changed".into(),
+        }];
+
+        assert_eq!(
+            stranded_work_refusal(&items, "unused-package-digest"),
+            "the package would orphan pinned reviews: 3 review(s) of policy licence-review version 2: the retained initiator principal claim changed. Keep the previous compatible release and package running. Finish active reviews or have their bound producer cancel them. Let settled reviews reach the end of accountability retention, or start this release with a fresh database"
+        );
     }
 }

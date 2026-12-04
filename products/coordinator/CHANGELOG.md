@@ -7,6 +7,13 @@
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
   the URL to keep the configured plaintext transport.
 
+- BREAKING: Workflows that submit Casework reviews use a new retained
+  execution binding for `casework.submit-review-request/v1`. Requests with
+  an initiator now carry `initiator.principalClaim`. Let runs using the
+  previous binding finish, or cancel them using the previous matching
+  release. Recheck, package and apply the workflows with the new release.
+  Coordinator holds older runs at definition restore before they can dispatch.
+
 - BREAKING: Generated Coordinator clients use `workflowId`, `triggerId`, and `runId` in
   `path` arguments. Replace `workflow`, `trigger`, and `run` when calling the generated
   methods. Operation names and concrete HTTP URLs stay the same.

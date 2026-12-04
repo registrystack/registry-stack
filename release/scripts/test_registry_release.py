@@ -5471,13 +5471,129 @@ class RegistryReleaseTest(TestCase):
         self.assertNotIn("external.thunderid", result.stderr)
 
     def test_validate_accepts_every_historical_manifest(self) -> None:
+        registry_release = load_registry_release()
         for manifest in sorted((ROOT / "release/manifests").glob("registry-stack-*.yaml")):
-            version = yaml.safe_load(manifest.read_text(encoding="utf-8"))["stack"]["version"]
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            version = data["stack"]["version"]
             if tuple(int(part) for part in str(version).split(".")) < (0, 19, 0):
                 continue  # validate refuses pre-v0.19 manifests by design
             with self.subTest(manifest=manifest.name):
-                result = run_tool("validate", str(manifest))
-                self.assertEqual(0, result.returncode, result.stderr)
+                source_tag = data["stack"]["source_tag"]
+                tag_target = subprocess.run(
+                    [
+                        "git",
+                        "rev-parse",
+                        "--verify",
+                        f"refs/tags/{source_tag}^{{}}",
+                    ],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                if "source_ref" in data["stack"] or tag_target.returncode == 0:
+                    result = run_tool("validate", str(manifest))
+                    self.assertEqual(0, result.returncode, result.stderr)
+                else:
+                    errors = io.StringIO()
+                    with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                        result = registry_release.validate_manifest_ci(manifest, None)
+                    self.assertEqual(0, result, errors.getvalue())
+
+    def test_validate_current_ci_uses_inherited_source_and_refuses_proposed_drift(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = init_repo(Path(tmp))
+            catalog_path = root / "products/identifiers/generated/catalog.v1.json"
+            catalog_path.parent.mkdir(parents=True)
+            catalog_path.write_text(
+                json.dumps({"version": 1, "entries": [{"status": "active"}]})
+                + "\n",
+                encoding="utf-8",
+            )
+            git(root, "add", str(catalog_path.relative_to(root)))
+            git(root, "commit", "-m", "record release catalog")
+            catalog_ref = git(root, "rev-parse", "HEAD")
+            manifest = write_manifest(
+                root,
+                version="0.19.1",
+                source_ref=catalog_ref,
+            )
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            del data["stack"]["source_ref"]
+            del data["stack"]["status"]
+            manifest_dir = root / "release/manifests"
+            manifest_dir.mkdir(parents=True)
+            manifest = manifest_dir / "registry-stack-beta-6.yaml"
+            manifest.write_text(
+                yaml.safe_dump(data, sort_keys=False), encoding="utf-8"
+            )
+            prepared_manifest = manifest.read_bytes()
+            git(root, "add", str(manifest.relative_to(root)))
+            git(root, "commit", "-m", "prepare release manifest")
+            baseline_ref = git(root, "rev-parse", "HEAD")
+
+            catalog_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "entries": [
+                            {"status": "active"},
+                            {"status": "active"},
+                        ],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            git(root, "add", str(catalog_path.relative_to(root)))
+            git(root, "commit", "-m", "advance current catalog")
+            manifest.write_bytes(prepared_manifest + b"# transient manifest touch\n")
+            git(root, "add", str(manifest.relative_to(root)))
+            git(root, "commit", "-m", "touch inherited manifest")
+            manifest.write_bytes(prepared_manifest)
+            git(root, "add", str(manifest.relative_to(root)))
+            git(root, "commit", "-m", "restore inherited manifest")
+
+            inherited = run_tool(
+                "validate-current-ci",
+                "--manifest-dir",
+                str(manifest_dir),
+                "--base-ref",
+                baseline_ref,
+            )
+            strict = run_tool(
+                "validate-current",
+                "--manifest-dir",
+                str(manifest_dir),
+            )
+
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8") + "# proposed manifest update\n",
+                encoding="utf-8",
+            )
+            git(root, "add", str(manifest.relative_to(root)))
+            git(root, "commit", "-m", "change proposed release manifest")
+            proposed = run_tool(
+                "validate-current-ci",
+                "--manifest-dir",
+                str(manifest_dir),
+                "--base-ref",
+                baseline_ref,
+            )
+
+        self.assertEqual(0, inherited.returncode, inherited.stderr)
+        self.assertNotEqual(0, strict.returncode)
+        self.assertIn(
+            "identifier_catalog.sha256 does not match the committed catalog bytes",
+            strict.stderr,
+        )
+        self.assertNotEqual(0, proposed.returncode)
+        self.assertIn(
+            "identifier_catalog.sha256 does not match the committed catalog bytes",
+            proposed.stderr,
+        )
 
     def test_validate_docsets_skips_external_pins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5721,6 +5837,39 @@ class RegistryReleaseTest(TestCase):
         self.assertEqual(0, accepted.returncode, accepted.stderr)
         self.assertNotEqual(0, mismatched.returncode)
         self.assertIn("does not match the committed catalog bytes", mismatched.stderr)
+
+    def test_validate_refuses_missing_recorded_catalog_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = init_repo(Path(tmp))
+            catalog_path = root / "products/identifiers/generated/catalog.v1.json"
+            catalog_path.parent.mkdir(parents=True)
+            catalog_path.write_text(
+                json.dumps({"version": 1, "entries": [{"status": "active"}]})
+                + "\n",
+                encoding="utf-8",
+            )
+            git(root, "add", str(catalog_path.relative_to(root)))
+            git(root, "commit", "-m", "record release catalog")
+            source_ref = git(root, "rev-parse", "HEAD")
+            manifest = write_manifest(
+                root,
+                version="0.19.1",
+                source_ref=source_ref,
+                status="released",
+            )
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            data["stack"]["source_ref"] = "f" * 40
+            manifest.write_text(
+                yaml.safe_dump(data, sort_keys=False), encoding="utf-8"
+            )
+
+            result = run_tool("validate", str(manifest))
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn(
+            "the identifier catalog is missing from the recorded stack.source_ref",
+            result.stderr,
+        )
 
     def test_validate_uses_identifier_catalog_from_existing_source_tag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

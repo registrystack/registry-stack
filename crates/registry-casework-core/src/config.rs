@@ -1415,9 +1415,60 @@ impl CaseworkProject {
                 "Declare the review policies they submit under reviewPolicies, or remove trustedProducers.",
             );
         }
+        let producer_profiles: BTreeSet<&str> = self
+            .trusted_producers
+            .iter()
+            .map(|producer| producer.profile.as_str())
+            .collect();
+        let human_claims: BTreeSet<&str> = self
+            .access_profiles
+            .iter()
+            .filter(|profile| !producer_profiles.contains(profile.id.as_str()))
+            .map(|profile| profile.principal_claim.as_str())
+            .collect();
+        let human_principal_claim = if human_claims.len() == 1 {
+            human_claims.first().copied()
+        } else {
+            None
+        };
         for producer in &self.trusted_producers {
             let at = keyed("trustedProducers", &producer.id);
             producer.findings(findings, &at);
+            match (
+                producer.trusted_initiator_issuer.as_ref(),
+                producer.trusted_initiator_principal_claim.as_ref(),
+            ) {
+                (Some(_), None) => findings.push(
+                    "casework.review-producer.missing-trusted-initiator-principal-claim",
+                    format!("{at}/trustedInitiatorPrincipalClaim"),
+                    "trustedInitiatorIssuer needs the principal claim that names the same person to BReg and Casework",
+                    "Add trustedInitiatorPrincipalClaim matching the principalClaim used by every human Casework access profile.",
+                ),
+                (None, Some(_)) => findings.push(
+                    "casework.review-producer.missing-trusted-initiator-issuer",
+                    format!("{at}/trustedInitiatorIssuer"),
+                    "trustedInitiatorPrincipalClaim needs the issuer that authenticates initiators",
+                    "Add trustedInitiatorIssuer, or remove trustedInitiatorPrincipalClaim.",
+                ),
+                _ => {}
+            }
+            if let (Some(expected), Some(actual)) = (
+                human_principal_claim,
+                producer.trusted_initiator_principal_claim.as_deref(),
+            ) {
+                if actual != expected {
+                    findings.push(
+                        "casework.review-producer.incompatible-trusted-initiator-principal-claim",
+                        format!("{at}/trustedInitiatorPrincipalClaim"),
+                        format!(
+                            "trusted initiators use principal claim \"{actual}\", but human Casework profiles use \"{expected}\""
+                        ),
+                        format!(
+                            "Set trustedInitiatorPrincipalClaim to \"{expected}\", and configure the producer to send that claim."
+                        ),
+                    );
+                }
+            }
             if self
                 .access_profiles
                 .iter()
@@ -1459,7 +1510,8 @@ impl CaseworkProject {
                     );
                 }
             }
-            let mut exclusion_reported = producer.trusted_initiator_issuer.is_some();
+            let mut exclusion_reported = producer.trusted_initiator_issuer.is_some()
+                || producer.trusted_initiator_principal_claim.is_some();
             let mut asks_reported = producer.reads_asks;
             for (policy_index, policy_id) in producer.review_policies.iter().enumerate() {
                 let Some(policy) = self
@@ -1989,6 +2041,10 @@ pub struct ReviewProducerPolicy {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub trusted_initiator_issuer: Option<String>,
+    /// The claim the trusted initiator issuer uses to name the person. It must
+    /// match the one human Casework profiles read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_initiator_principal_claim: Option<String>,
     /// The requester profile a person named as this producer's initiator
     /// authenticates with to read the requester-visible history of their own
     /// requests. Absent, no initiator reads anything.
@@ -2060,6 +2116,12 @@ impl ReviewProducerPolicy {
                 self.trusted_initiator_issuer.as_ref(),
                 256,
                 "casework.review-producer.invalid-trusted-initiator-issuer",
+            ),
+            (
+                "trustedInitiatorPrincipalClaim",
+                self.trusted_initiator_principal_claim.as_ref(),
+                128,
+                "casework.review-producer.invalid-trusted-initiator-principal-claim",
             ),
         ] {
             if value.is_some_and(|value| !bounded_config_text(value, maximum)) {

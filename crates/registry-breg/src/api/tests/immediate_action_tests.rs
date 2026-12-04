@@ -14,6 +14,7 @@ use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{ClaimNames, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use std::time::{Duration, Instant};
+use tower::ServiceExt;
 use zeroize::Zeroizing;
 
 const PROJECT: &str = r#"
@@ -97,6 +98,101 @@ fn compiled() -> Arc<CompiledRegistry> {
     Arc::new(
         compile_project(&project, &[], CompileProfile::Authoring).expect("action fixture compiles"),
     )
+}
+
+#[tokio::test]
+async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
+    let mut project = parse_project_yaml(PROJECT.as_bytes()).expect("action fixture parses");
+    project.entities[0].hooks.push(
+        serde_json::from_value(json!({
+            "id": "case-created",
+            "phase": "after",
+            "trigger": "created",
+            "principal": "hook-worker",
+            "projection": ["label"],
+            "handler": {"type": "url", "destinationId": "case-events"}
+        }))
+        .expect("hook declaration parses"),
+    );
+    project.access_profiles.push(
+        serde_json::from_value(json!({
+            "id": "hook-worker",
+            "principalClaim": "registry_principal",
+            "requiredScopes": "unrestricted",
+            "permissions": {"actions": [{
+                "action": "rename-case",
+                "operations": ["invoke"],
+                "targets": [{"recordType": "case", "rowBoundaries": "unrestricted"}],
+                "results": ["renamed"]
+            }]}
+        }))
+        .expect("hook profile parses"),
+    );
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("hook project compiles"),
+    );
+    let service = Arc::new(service_for(Arc::clone(&registry), true));
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|route| route.kind == ActionRouteKind::Invoke)
+        .expect("Invoke route compiles");
+    let idp = MockIdp::start().await;
+    let audience = "urn:example:breg";
+    let mut verifier = oidc_verifier_config(idp.issuer(), vec![audience.to_owned()]);
+    verifier.allowed_clients = vec!["agent-client".to_owned()];
+    let authenticator = Arc::new(
+        RegistryAuthenticator::new(
+            &registry,
+            verifier,
+            Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                idp.jwks_uri(),
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+            AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".to_owned())),
+        )
+        .expect("omitted issuer profile list is valid"),
+    );
+    let app = crate::api::authenticated_router(service, authenticator);
+    let send = |token: String, profile: &str| {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}?accessProfile={profile}", route.path))
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("Action request builds");
+        app.clone().oneshot(request)
+    };
+
+    let ordinary = idp.mint_token(json!({
+        "aud": audience,
+        "sub": "ordinary-registrar",
+        "azp": "agent-client",
+        "registry_principal": "ordinary-registrar",
+        "registry_purpose": "case-management",
+        "regions": ["north"],
+        "scope": "case.rename"
+    }));
+    // An admitted caller reaches input validation before any mutation.
+    let admitted = send(ordinary, "registrar").await.expect("router responds");
+    assert_eq!(admitted.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let hook = idp.mint_token(json!({
+        "aud": audience,
+        "sub": "hook-caller",
+        "azp": "agent-client",
+        "registry_principal": "hook-caller",
+        "scope": "hook.invoke"
+    }));
+    let denied = send(hook, "hook-worker").await.expect("router responds");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let body = to_bytes(denied.into_body(), 4096)
+        .await
+        .expect("read refusal");
+    let problem: Value = serde_json::from_slice(&body).expect("problem response");
+    assert_eq!(problem["code"], "profile.not-authorized");
 }
 
 fn task_action_registry() -> Arc<CompiledRegistry> {

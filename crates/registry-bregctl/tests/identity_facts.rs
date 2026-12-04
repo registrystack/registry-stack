@@ -123,6 +123,122 @@ fn generate_with(
     )
 }
 
+/// A valid project with one ordinary HTTP profile and one caller-independent
+/// profile reserved for a proposing Record hook.
+fn project_with_internal_hook(root: &Path) -> PathBuf {
+    let project = root.join("hook-project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(
+        project.join("registry.yaml"),
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: identity-facts-hook
+  version: 0.1.0
+  defaultLanguage: en
+  canonicalBaseIri: https://identity-facts.example.invalid
+datasets:
+  records: {}
+recordTypes:
+  record:
+    primaryDataset: records
+    route: records
+    mutationMode: mutable
+    fields:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+    hooks:
+      - id: record-created
+        phase: after
+        trigger: created
+        principal: hook-worker
+        projection: [label]
+        handler: {type: url, destinationId: record-events}
+  followup:
+    primaryDataset: records
+    route: followups
+    mutationMode: create-only
+    fields:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+actions:
+  open-followup:
+    execution: {mode: immediate}
+    inputs:
+      - {id: label, type: string, required: true, maximumLength: 100, classification: public}
+    plan:
+      type: fixed
+      effects:
+        - id: followup
+          target: {recordType: followup}
+          operation: create
+          set: {label: {fromInput: label}}
+accessProfiles:
+  ordinary-reader:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [registry:generic:read]
+    requiredPurposes: [registry-operations]
+    permissions:
+      records:
+        - recordType: record
+          operations: [get]
+          readableFields: [label]
+          rowBoundaries: unrestricted
+  hook-worker:
+    principalClaim: registry_principal
+    requiredScopes: unrestricted
+    permissions:
+      actions:
+        - action: open-followup
+          operations: [invoke]
+          targets:
+            - {recordType: followup, rowBoundaries: unrestricted}
+          results: [followup]
+"#,
+    )
+    .unwrap();
+    project
+}
+
+#[test]
+fn omitted_issuer_profiles_generate_ordinary_facts_with_an_internal_hook() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    let project = project_with_internal_hook(scratch.path());
+    let output = scratch.path().join("facts.yaml");
+
+    let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
+    assert!(ok, "{stdout}\n{stderr}");
+    let facts = read_facts(&output);
+    assert_eq!(
+        facts
+            .access_profiles
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ordinary-reader"]
+    );
+}
+
+#[test]
+fn an_explicit_internal_hook_profile_is_refused_for_identity_facts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    edit_runtime(
+        &runtime,
+        "        allowedClients: [generic-registry-client]\n",
+        "        allowedClients: [generic-registry-client]\n        accessProfiles: [hook-worker]\n",
+    );
+    let project = project_with_internal_hook(scratch.path());
+    let output = scratch.path().join("facts.yaml");
+
+    let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
+    assert!(!ok, "{stdout}\n{stderr}");
+    assert!(!output.exists());
+    let report = format!("{stdout}{stderr}");
+    assert!(report.contains("identity-facts.unstatable"), "{report}");
+    assert!(report.contains("internal access profile"), "{report}");
+}
+
 #[test]
 fn the_maintained_fixture_states_golden_facts_without_paths_or_secrets() {
     let scratch = tempfile::tempdir().unwrap();

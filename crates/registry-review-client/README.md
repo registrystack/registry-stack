@@ -19,6 +19,9 @@ subject and original submission digest. Result lookup
 requires the accepted request binding and refuses a response unless its
 request, subject, policy, and submission digest all match exactly. A producer
 must persist that accepted binding before consuming a terminal result.
+An initiator identity includes the claim name that supplied its value. The
+client validates that member as part of the request and submission digest; the
+provider decides whether it matches the producer's trusted binding.
 
 `request_progress` performs one `GET` with `include=progress` and returns the
 optional bounded `ReviewProgressCode`. It refuses a response unless the full

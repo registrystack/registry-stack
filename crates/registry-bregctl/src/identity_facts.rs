@@ -313,6 +313,16 @@ pub(crate) fn facts(
 ) -> Result<Stated, FactsError> {
     let entry = selected(config, issuer)?;
     let several_issuers = config.authentication().oidc().issuers().count() > 1;
+    let hook_profiles = registry_breg::auth::proposing_hook_profiles(compiled);
+    if entry
+        .access_profiles()
+        .is_some_and(|listed| listed.iter().any(|profile| hook_profiles.contains(profile)))
+    {
+        return Err(unstatable(format!(
+            "authentication.oidc.issuers.{}.accessProfiles explicitly reaches an internal access profile selected by a proposing Record hook. Remove that profile from the issuer entry",
+            entry.id()
+        )));
+    }
     let verifier = entry.token_verifier_config();
     let [audience] = verifier.audiences.as_slice() else {
         return Err(unstatable(format!(
@@ -366,6 +376,9 @@ pub(crate) fn facts(
     let mut profiles: BTreeMap<String, FactsProfile> = BTreeMap::new();
     let mut omitted_agent_profiles = BTreeSet::new();
     for grant in compiled_grants(compiled) {
+        if hook_profiles.contains(grant.id) {
+            continue;
+        }
         if !entry.reaches_profile(grant.id) {
             continue;
         }

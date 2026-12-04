@@ -30,6 +30,29 @@
   row-boundary `403` when the compiled Plan admits a valid request-only Create and a target row
   predicate can fail on that Create before any effect runs. Update clients that handled the early
   refusal as `412` to handle `403 write.outside-boundary`.
+
+- BREAKING: A Record hook that declares a proposal `principal` makes that
+  project access profile internal-only. It must use unrestricted scopes and
+  have no live caller requirements. BReg automatically excludes it from
+  issuer HTTP reach when `accessProfiles` is omitted and refuses a runtime
+  issuer that lists it explicitly. Keep ordinary HTTP access on another
+  profile, and omit `principal` for a notification-only hook.
+- PublicSchema derivation classifies application and decision subject
+  references as restricted in their respective Record types. Review the
+  access profiles of existing derived projects before redeploying.
+- BREAKING: PublicSchema reporting is opt-in. A selection without
+  `reporting` creates only `operator`. To generate `reader`, add a non-empty
+  `reporting.purpose` and list each derived `recordType` with its exact
+  `readableFields`. The generated profile grants only `get` and `list`,
+  excludes restricted Record types and fields, and receives its matching role
+  in `service.yaml`. If an existing project uses the reporting grant, add it
+  to the selection before regenerating.
+- BREAKING: Before upgrading BReg, settle or cancel outstanding Proposal
+  reviews with a named initiator using the previous matching release.
+  Startup, plan and apply refuse retained work that lacks the initiator's
+  claim binding. Export any needed historical review status before upgrading
+  because older named-initiator status reads require the previous release.
+
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require
   explicit fields.

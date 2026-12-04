@@ -5543,6 +5543,133 @@ recordTypes:
 }
 
 #[test]
+fn init_from_publicschema_reporting_uses_only_authored_grants() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let selection = root.join("selection.yaml");
+    let model = r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+kind: BRegModelSelection
+model: publicschema
+registry:
+  id: civil-directory
+  title: Civil directory
+recordTypes:
+  - concept: Person
+    properties:
+      - name: given_name
+      - name: date_of_birth
+"#;
+    let reporting = r#"reporting:
+  purpose: directory-statistics
+  records:
+    - recordType: person
+      readableFields: [given-name]
+"#;
+    for (name, options) in [("operator-only", ""), ("with-reporting", reporting)] {
+        let project = root.join(name);
+        fs::write(&selection, format!("{model}{options}")).unwrap();
+        let initialized = bregctl(&[
+            "init",
+            path(&project),
+            "--from",
+            "publicschema",
+            "--selection",
+            path(&selection),
+        ]);
+        assert!(initialized.status.success(), "{initialized:?}");
+        let checked = bregctl(&["check", path(&project)]);
+        assert!(checked.status.success(), "{checked:?}");
+        let check_development = || {
+            Command::new(env!("CARGO_BIN_EXE_bregctl"))
+                .args(["rstack-dev", "check", "--json", "--", path(&project)])
+                .env("REGISTRY_STACK_POSTURE", "development")
+                .env("RSTACK_BREGCTL_BIN", env!("CARGO_BIN_EXE_bregctl"))
+                .output()
+                .unwrap()
+        };
+        let checked = check_development();
+        assert!(checked.status.success(), "{checked:?}");
+        let yaml = |file: &str| -> Value {
+            serde_norway::from_slice(&fs::read(project.join(file)).unwrap()).unwrap()
+        };
+        let registry = yaml("registry.yaml");
+        let service = yaml("service.yaml");
+        let development = yaml("dev.yaml");
+        assert!(registry["accessProfiles"].get("operator").is_some());
+        assert_eq!(
+            service["roles"]["operator"]["accessProfiles"]["breg"],
+            json!(["operator"])
+        );
+        assert_eq!(
+            development["people"]["operator"]["roles"],
+            json!(["operator"])
+        );
+        let reader = registry["accessProfiles"].get("reader");
+        let role = service["roles"].get("reader");
+        let actor = development["people"].get("reader");
+        if options.is_empty() {
+            assert!(reader.is_none() && role.is_none() && actor.is_none());
+        } else {
+            let reader = reader.expect("reporting profile");
+            assert_eq!(reader["requiredPurposes"], json!(["directory-statistics"]));
+            assert_eq!(
+                reader["permissions"]["records"],
+                json!([{
+                    "recordType": "person",
+                    "operations": ["get", "list"],
+                    "readableFields": ["given-name"],
+                    "rowBoundaries": "unrestricted"
+                }])
+            );
+            assert_eq!(role.unwrap()["accessProfiles"]["breg"], json!(["reader"]));
+            assert_eq!(actor.unwrap()["roles"], json!(["reader"]));
+            assert_eq!(
+                yaml("model/selection.yaml")["reporting"],
+                serde_norway::from_str::<Value>(reporting).unwrap()["reporting"]
+            );
+
+            let mut service = service;
+            service["roles"].as_object_mut().unwrap().remove("reader");
+            fs::write(
+                project.join("service.yaml"),
+                serde_norway::to_string(&service).unwrap(),
+            )
+            .unwrap();
+            let refused = check_development();
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            let diagnostic = &json_stdout(&refused)["diagnostics"][0];
+            assert_eq!(diagnostic["path"], "/people/reader/roles");
+            assert_eq!(
+                diagnostic["message"],
+                "A role is missing from service.yaml."
+            );
+        }
+    }
+
+    let invalid = reporting.replace("given-name", "unknown-field");
+    fs::write(&selection, format!("{model}{invalid}")).unwrap();
+    let destination = root.join("refused");
+    let refused = bregctl(&[
+        "--format",
+        "json",
+        "init",
+        path(&destination),
+        "--from",
+        "publicschema",
+        "--selection",
+        path(&selection),
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report = json_stdout(&refused);
+    assert_eq!(report["diagnostics"][0]["code"], "init.selection.reporting");
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/reporting/records/0/readableFields/0"
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
 fn init_from_publicschema_reports_the_derived_project_in_the_report_shape() {
     let project = TestProject::asset_fixture();
     let destination = project.path().join("derived");

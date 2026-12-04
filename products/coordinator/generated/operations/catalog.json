@@ -1619,7 +1619,7 @@
         "readReceipt": false,
         "recovery": "same-command",
         "requiresPreparation": false,
-        "version": 1
+        "version": 2
       },
       "limits": {
         "attemptTimeoutSeconds": 10,
@@ -1658,12 +1658,16 @@
             "issuer": {
               "type": "string"
             },
+            "principalClaim": {
+              "type": "string"
+            },
             "subject": {
               "type": "string"
             }
           },
           "required": [
             "issuer",
+            "principalClaim",
             "subject"
           ],
           "type": "object"

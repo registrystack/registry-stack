@@ -59,7 +59,7 @@ async fn plan_and_apply_name_the_v0_43_0_attachment_verification_shape() {
         .await
         .expect("a fresh database plans the initial activation");
     assert_eq!(fresh_plan.activation, PlannedActivation::Initial);
-    apply_package(
+    let active = apply_package(
         &database,
         &package,
         ApplyPrecondition::InitialActivation,
@@ -68,6 +68,50 @@ async fn plan_and_apply_name_the_v0_43_0_attachment_verification_shape() {
     )
     .await
     .expect("a fresh database applies the initial activation");
+
+    let unchanged = || plan(ApplyPrecondition::RoleChange { current: &active });
+    assert_eq!(
+        unchanged().await.unwrap().activation,
+        PlannedActivation::AlreadyActive,
+    );
+    database.admin.batch_execute(
+        r#"WITH proposal AS (
+             INSERT INTO registry_internal.registry_proposal_state
+                 (action_id,proposal_id,owner_reference,state,submission_version,workflow_revision)
+             VALUES ('correction',gen_random_uuid(),'test-owner','submitted',1,1)
+             RETURNING action_id,proposal_id
+         ), submission AS (
+             INSERT INTO registry_internal.registry_proposal_submissions
+                 (action_id,proposal_id,submission_version,input_revision,contract_fingerprint,effect_digest,snapshot)
+             SELECT action_id,proposal_id,1,1,'sha256:' || repeat('1',64),'sha256:' || repeat('2',64),'{}'
+             FROM proposal RETURNING action_id,proposal_id,submission_version,effect_digest
+         )
+         INSERT INTO registry_internal.registry_proposal_review_submissions
+             (action_id,proposal_id,submission_version,proposal_digest,job_id,authority,producer_id,
+              policy_id,expected_policy,idempotency_key,create_request,expected_submission_digest,on_approved_mode,state)
+         SELECT action_id,proposal_id,submission_version,effect_digest,gen_random_uuid(),'test-review',
+             'test-producer','approval','{}','older-review','{"initiator":{"issuer":"https://example.test","subject":"person-1"}}',
+             'sha256:' || repeat('3',64),'manual','pending'
+         FROM submission"#,
+    ).await.unwrap();
+    assert_eq!(
+        unchanged().await.err(),
+        Some(MigrationError::ReviewInitiatorUpgrade),
+        "same-package plan names retained work that needs the previous release",
+    );
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions SET state='cancelled'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unchanged().await.unwrap().activation,
+        PlannedActivation::AlreadyActive,
+        "settled retained work does not block an unchanged package",
+    );
 
     install_v0_43_0_attachment_verification(&database.admin).await;
     let before = (
