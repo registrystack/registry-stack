@@ -5,7 +5,7 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -159,11 +159,11 @@ async function signOut(page) {
   // Capture what the Playwright observer had seen when the real logout progressed.
   const onRequest = request => {
     if (request.method() === 'POST' && request.url() === issuer + '/oauth2/logout/callback'
-      && request.frame() === mainFrame) {
+      && requestFrameForDiagnostics(request) === mainFrame) {
       authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.callbackRequest)
     }
     if (request.method() === 'GET' && request.url() === signedOutUrl
-      && request.isNavigationRequest() && request.frame() === mainFrame) {
+      && request.isNavigationRequest() && requestFrameForDiagnostics(request) === mainFrame) {
       authorizationEvidence.observeLogoutCheckpoint(mainFrame, logoutCheckpoints.signedOutRequest)
     }
   }

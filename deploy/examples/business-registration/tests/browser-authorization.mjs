@@ -30,6 +30,8 @@ const issuerTextPath = /^\/i18n\/languages(?:\/[^/]+\/translations(?:\/ns\/[^/]+
 const methods = new Set(['GET', 'POST', 'HEAD', 'OPTIONS', 'other'])
 const routes = new Set(['other', 'issuer-text', ...appRoutes.values(), ...issuerRoutes.values()])
 const edgeEvents = new Set(['upstreamHeaders', 'downstreamFinished', 'downstreamClosed'])
+// Retain the ledger's order for failure diagnostics without serializing it in the receipt.
+const edgeEventOrder = new WeakMap()
 export const logoutCheckpoints = Object.freeze({
   callbackRequest: 'issuer logout callback request',
   signedOutRequest: 'signed-out document request',
@@ -50,15 +52,13 @@ export function isBrowserEdgeEvent(event) {
   return edgeEvents.has(event)
 }
 
-function validEdgeEvents(events) {
-  if (!Array.isArray(events) || events.length > edgeEvents.size) return false
-  const seen = new Set()
-  for (const event of events) {
-    if (!isBrowserEdgeEvent(event) || seen.has(event)
-      || (event === 'downstreamFinished' && !seen.has('upstreamHeaders'))) return false
-    seen.add(event)
+export function requestFrameForDiagnostics(request) {
+  try {
+    return request.frame?.()
+  } catch {
+    // Playwright may report a request before its frame is available.
+    return undefined
   }
-  return true
 }
 
 export const browserStages = Object.freeze({
@@ -114,15 +114,18 @@ export async function readBrowserAuthorizationRecords(path, maxRows) {
       if (line.length >= maxRequestLine) throw new Error()
       const { id, event, ...request } = JSON.parse(line)
       if (typeof id !== 'string' || !requestId.test(id)) throw new Error()
-      const row = recorded.get(id)
       if (event === undefined) {
-        if (row || recorded.size >= maxRows || !validRequestFields(request)) throw new Error()
-        recorded.set(id, { id, ...request, events: [] })
+        if (recorded.has(id) || recorded.size >= maxRows || !validRequestFields(request)) throw new Error()
+        const row = { id, ...request, upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false }
+        recorded.set(id, row)
+        edgeEventOrder.set(row, [])
         continue
       }
-      if (!row || line.length >= maxEventLine || Object.keys(request).length !== 0) throw new Error()
-      row.events.push(event)
-      if (!validEdgeEvents(row.events)) throw new Error()
+      const row = recorded.get(id)
+      if (!row || line.length >= maxEventLine || Object.keys(request).length !== 0 || !isBrowserEdgeEvent(event)
+        || row[event] || (event === 'downstreamFinished' && !row.upstreamHeaders)) throw new Error()
+      row[event] = true
+      edgeEventOrder.get(row).push(event)
     }
     return [...recorded.values()]
   } catch {
@@ -145,9 +148,11 @@ function checkedRecordedRequests(recordedRequests) {
   const counts = { app: 0, issuer: 0 }
   const present = []
   for (const row of recordedRequests) {
-    const { id, events, ...request } = row ?? {}
+    const { id, upstreamHeaders, downstreamFinished, downstreamClosed, ...request } = row ?? {}
     if (typeof id !== 'string' || !requestId.test(id) || recorded.has(id)
-      || !validRequestFields(request) || !validEdgeEvents(events)) {
+      || !validRequestFields(request) || typeof upstreamHeaders !== 'boolean'
+      || typeof downstreamFinished !== 'boolean' || typeof downstreamClosed !== 'boolean'
+      || (downstreamFinished && !upstreamHeaders)) {
       throw new BrowserAuthorizationError('Browser edge record is invalid or duplicated.')
     }
     const scope = id.slice(0, id.indexOf('-'))
@@ -184,10 +189,14 @@ function unmatchedRecordedRows(recordedRequests, observations) {
   const counts = { app: 0, issuer: 0 }
   for (const id of recorded.keys()) counts[id.slice(0, id.indexOf('-'))] += 1
   const lines = [`Unmatched recorded edge rows: app=${counts.app} issuer=${counts.issuer}.`]
+  const yesNo = value => value ? 'yes' : 'no'
   for (const row of recorded.values()) {
     if (lines.length > maxReportedRequests) break
+    const events = edgeEventOrder.get(row)
     lines.push(`edge ${row.id}: route-class=${row.route} method=${row.method}`
-      + ` event-order=${row.events.join(',') || 'none'}`)
+      + ` upstream-headers=${yesNo(row.upstreamHeaders)} downstream-finished=${yesNo(row.downstreamFinished)}`
+      + ` downstream-closed=${yesNo(row.downstreamClosed)}`
+      + (events?.length ? ` event-order=${events.join(',')}` : ''))
   }
   const remaining = recorded.size - (lines.length - 1)
   if (remaining > 0) lines.push(`${remaining} more unmatched recorded edge rows.`)
@@ -259,10 +268,10 @@ export class BrowserAuthorizationEvidence {
     if (!knownLogoutCheckpoints.includes(checkpoint)) {
       throw new BrowserAuthorizationError('Browser logout checkpoint is invalid.')
     }
-    if (this.#logoutCheckpoints.has(checkpoint)) return
+    if (!frame || this.#logoutCheckpoints.has(checkpoint)) return
     const observed = new Map()
     for (const [request, entry] of this.#requests) {
-      if (isLogoutMetadata(request, entry) && request.frame() === frame) {
+      if (isLogoutMetadata(request, entry) && requestFrameForDiagnostics(request) === frame) {
         observed.set(request, formatRequestState(responseMarkerState(entry), entry.outcome))
       }
     }
@@ -271,9 +280,11 @@ export class BrowserAuthorizationEvidence {
 
   #describeLogoutCheckpoints(request, entry) {
     if (!this.#logoutCheckpoints.size || !isLogoutMetadata(request, entry)) return ''
+    const requestFrame = requestFrameForDiagnostics(request)
+    if (!requestFrame) return ''
     const details = []
     for (const [name, { frame, observed }] of this.#logoutCheckpoints) {
-      if (request.frame() === frame) details.push(` at ${name}: ${observed.get(request) ?? 'not yet observed'},`)
+      if (requestFrame === frame) details.push(` at ${name}: ${observed.get(request) ?? 'not yet observed'},`)
     }
     return details.join('')
   }
