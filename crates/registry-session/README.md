@@ -550,8 +550,9 @@ sender routes' exact path patterns compile larger than Envoy's default limit
 on a regular expression, and without the layer Envoy refuses the whole
 configuration. Add it to the bootstrap's `layered_runtime.layers`. A host
 that already has a `layered_runtime` appends it after its own layers, and no
-later layer may set that key lower. Otherwise Envoy refuses to start rather
-than route differently. `--standalone-out` embeds it.
+later layer may set that key lower. `--verify-assembled` refuses a paired
+assembly whose last static layer setting that key sets it below 1024, or
+that sets it nowhere. `--standalone-out` embeds it.
 
 `--verify-assembled` is an allow-list. It passes only a file it reads exactly as
 Envoy reads it and whose every path to a request for the public authority it can
@@ -576,7 +577,26 @@ it does not try to model the rest of Envoy.
   virtual hosts has a wildcard domain or names the authority's host (in any case,
   with any port or a trailing dot). Every public manager gets the full check, HTTP/3
   listeners included. An internal manager must name exact internal domains, none of
-  them the authority's host; it is not checked further.
+  them the authority's host. It may route to module and page clusters, but it may
+  not name the check or sender cluster, or pick its cluster at request time, since
+  either listener answers a session cookie with credentials.
+- **Path as sent.** Every connection manager whose routes name one of the service's
+  clusters sets `normalize_path: false`, `merge_slashes: false` and
+  `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`), written
+  out rather than left to runtime keys, and no `path_normalization_options`. The
+  generated routes and the sender match the path as the browser sent it, so a near
+  miss (an empty or dot segment, an escaped slash) reaches the ordinary route. A
+  manager that rewrote the path first could hand a near miss to a sender route.
+  `--standalone-out` writes these values; regenerate a standalone file written by
+  an earlier binary.
+- **Answer headers.** No response header added at the route configuration or
+  virtual host level, no later local reply mapper and no local reply body format
+  may copy `authorization`, `registry-source-authorization`, `cookie` or
+  `set-cookie` into the answer, or hold a value the check cannot read (a
+  `raw_value`, a format read from a file). With a `sourcePair`, those levels may
+  add only the literal headers `strict-transport-security`,
+  `x-content-type-options`, `x-frame-options`, `referrer-policy` and
+  `content-security-policy` to the sender's answers, and remove none.
 - **Filter order.** The four filters (`registry-session.strip-source-authorization`,
   `registry-session.csrf`, `registry-session.check`,
   `registry-session.strip-cookies`) go at the head of the
