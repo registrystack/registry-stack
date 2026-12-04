@@ -64,8 +64,8 @@
   `nosniff` and content security policy. The generated routes and mappers
   do not seal other gateway answers on a sender route, such as the
   cross-site 403 or a codec 400, which carry no data from Casework. A
-  literal security header the host adds where absent may still apply to
-  them. Sender routes carry an `idle_timeout` equal to
+  literal security header the host adds on the route configuration or
+  virtual host may still apply to them once Envoy has matched the route. Sender routes carry an `idle_timeout` equal to
   their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
@@ -105,8 +105,13 @@
   host mapper, no `body_format`). Anywhere in the file, no typed
   configuration may be a Lua, Wasm, Go or dynamic-module extension, in any
   category (HTTP, network and listener filters, access logs, bootstrap
-  extensions, stat sinks, cluster specifiers), wrapped or not. The generated
-  filters and a per-route `disabled: true` are exempt.
+  extensions, stat sinks, cluster specifiers), wrapped or not, nor an HTTP
+  tap filter or tap transport socket. The generated filters and a per-route
+  `disabled: true` are exempt.
+- Tightened: in every assembly, `--verify-assembled` reads a CEL format
+  (`%CEL(...)%` or the CEL formatter) in a log or reply format, header value
+  or host filter configuration as copying a credential, and refuses it. The
+  CEL access-log filter stays allowed.
   A host that set a refused member on that virtual host must move it to a
   separate virtual host. A refused route configuration, manager or router
   member, a host local reply mapper or a `body_format` must move to
