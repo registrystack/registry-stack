@@ -18,6 +18,25 @@ const STATISTICS_PROJECT: &str = include_str!(concat!(
 ));
 
 #[test]
+fn historical_proposal_ownership_comparison_refuses_other_spellings() {
+    for grant in [
+        json!({"ownership": "caller", "party": "owner"}),
+        json!({"ownership": "owner"}),
+        json!({"ownership": "subject"}),
+        json!({"ownership": true}),
+    ] {
+        let model = json!({"actionInventory": {"actions": [
+            {"execution": {"mode": "proposal", "proposal": {
+                "permissions": [{"ownership": null}, grant]
+            }}}
+        ]}});
+        assert!(translate_historical_proposal_ownership(model)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
 fn statistical_reader_grant_direction_survives_a_historical_spelling_upgrade() {
     use crate::tooling::{classify_registry_diff, DiffClassification};
 

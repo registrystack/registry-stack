@@ -7069,26 +7069,30 @@ fn normalize_sealed_proposal_parties(
                 continue;
             };
             if rename_sealed_key(grant, "ownership", "party", &path, document)? {
-                match &grant["party"] {
-                    Value::Null => {}
-                    Value::String(party) if party == "caller" => {
-                        grant.insert("party".to_owned(), Value::String("owner".to_owned()));
-                    }
-                    _ => {
-                        return Err(document.report_with([document.diagnostic_at_value(
-                            Severity::Error,
-                            "config.invalid-value",
-                            &format!("{path}/ownership"),
-                            "A historical Proposal ownership grant must be caller or null.",
-                            "Use a package sealed by the previous release.",
-                        )]));
-                    }
-                }
+                let Some(party) = current_party_from_legacy_ownership(&grant["party"]) else {
+                    return Err(document.report_with([document.diagnostic_at_value(
+                        Severity::Error,
+                        "config.invalid-value",
+                        &format!("{path}/ownership"),
+                        "A historical Proposal ownership grant must be caller or null.",
+                        "Use a package sealed by the previous release.",
+                    )]));
+                };
+                grant.insert("party".to_owned(), party);
                 translated = true;
             }
         }
     }
     Ok(translated)
+}
+
+/// The two ownership values written before Proposal grants used `party`.
+pub(crate) fn current_party_from_legacy_ownership(ownership: &Value) -> Option<Value> {
+    match ownership {
+        Value::Null => Some(Value::Null),
+        Value::String(party) if party == "caller" => Some(Value::String("owner".to_owned())),
+        _ => None,
+    }
 }
 
 // Statistical datasets live in the project document. Check for one spelling

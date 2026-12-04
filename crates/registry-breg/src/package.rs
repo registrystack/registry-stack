@@ -35,10 +35,10 @@ use crate::artifacts::REGISTRY_METADATA_ARTIFACT_PATH;
 use crate::compiler::module_source_digest;
 use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{
-    parse_module_yaml, parse_predecessor_module_yaml, parse_predecessor_project_yaml,
-    parse_project_yaml, parse_sealed_module_yaml, parse_sealed_project_yaml, FieldTypeSource,
-    MembershipBoundarySource, ModuleAssetSource, PredecessorMemberships, RegistryModule,
-    RegistryProject,
+    current_party_from_legacy_ownership, parse_module_yaml, parse_predecessor_module_yaml,
+    parse_predecessor_project_yaml, parse_project_yaml, parse_sealed_module_yaml,
+    parse_sealed_project_yaml, FieldTypeSource, MembershipBoundarySource, ModuleAssetSource,
+    PredecessorMemberships, RegistryModule, RegistryProject,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -689,6 +689,7 @@ pub struct VerifiedPredecessorPackage {
     manifest: PackageManifest,
     package_digest: String,
     migration_baseline: CompiledRegistryMigrationBaseline,
+    translated_proposal_ownership_revision: Option<String>,
     history_schema_descriptor: HistorySchemaDescriptor,
 }
 
@@ -721,7 +722,9 @@ impl VerifiedPredecessorPackage {
             && self.manifest.engine_features == manifest.engine_features
             && manifest.files.iter().any(|file| {
                 file.role == PackageFileRole::GovernedModel
-                    && file.sha256 == self.migration_baseline.registry_revision
+                    && (file.sha256 == self.migration_baseline.registry_revision
+                        || Some(file.sha256.as_str())
+                            == self.translated_proposal_ownership_revision.as_deref())
             })
             && manifest.files.iter().any(|file| {
                 file.role == PackageFileRole::GeneratedDdl
@@ -4530,6 +4533,7 @@ fn load_predecessor_closure(
             manifest,
             package_digest,
             migration_baseline,
+            translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
             history_schema_descriptor,
         },
         loaded,
@@ -4670,6 +4674,7 @@ struct PredecessorGovernedModel {
     registry_id: String,
     version: String,
     model_revision: String,
+    translated_proposal_ownership_revision: Option<String>,
     entities: BTreeMap<String, CompiledEntity>,
     statistical_datasets: BTreeMap<String, CompiledStatisticalDataset>,
     external_views: crate::external_views::CompiledExternalViews,
@@ -4822,6 +4827,7 @@ fn package_predecessor_governed_model(
         registry_id,
         version,
         model_revision: entry.sha256.clone(),
+        translated_proposal_ownership_revision: translate_historical_proposal_ownership(value)?,
         entities,
         statistical_datasets,
         external_views,
@@ -4832,6 +4838,51 @@ fn package_predecessor_governed_model(
         actions,
         recipients,
     })
+}
+
+/// Compare the whole governed model across the v0.51 Proposal grant spelling
+/// change. The archived bytes and their manifest digest still bind the baseline.
+fn translate_historical_proposal_ownership(mut model: Value) -> Result<Option<String>> {
+    let Some(actions) = model
+        .pointer_mut("/actionInventory/actions")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(None);
+    };
+    let mut translated = false;
+    for action in actions {
+        let Some(permissions) = action
+            .pointer_mut("/execution/proposal/permissions")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for permission in permissions {
+            let Some(grant) = permission.as_object_mut() else {
+                continue;
+            };
+            let Some(ownership) = grant.remove("ownership") else {
+                continue;
+            };
+            if grant.contains_key("party") {
+                return Ok(None);
+            }
+            // The compiled grant reader also accepts current party names via
+            // the alias. Only the two values actually written by v0.51 qualify.
+            let Some(party) = current_party_from_legacy_ownership(&ownership) else {
+                return Ok(None);
+            };
+            if !party.is_null() {
+                grant.insert("party".to_owned(), party);
+            }
+            translated = true;
+        }
+    }
+    if !translated {
+        return Ok(None);
+    }
+    let canonical = canonicalize_json(&model).map_err(|_| PackageError::CanonicalJson)?;
+    Ok(Some(digest(&canonical)))
 }
 
 fn packaged_manifest_json<T: for<'de> Deserialize<'de>>(

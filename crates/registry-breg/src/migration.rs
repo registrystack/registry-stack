@@ -279,28 +279,50 @@ pub fn successor_plan_is_empty_with_predecessor(
     package: &VerifiedPackage,
     predecessor: &VerifiedPredecessorPackage,
 ) -> bool {
-    successor_plan_is_empty(package) && !may_upgrade_v051_proposal_store(package, Some(predecessor))
+    successor_plan_content(package, Some(predecessor)) == SuccessorPlanContent::Empty
 }
 
 /// Whether the verified package alone describes any governed changes or
 /// engine-store installation.
 pub fn successor_plan_is_empty(package: &VerifiedPackage) -> bool {
-    let plan = &package.manifest().migration_plan;
-    plan.statements.is_empty()
-        && package.reviewed_migration_plan().is_none()
-        && !verified_metadata_only_plan(package)
-        && !installs_record_timer_store(package)
+    successor_plan_content(package, None) == SuccessorPlanContent::Empty
 }
 
-fn may_upgrade_v051_proposal_store(
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SuccessorPlanContent {
+    Empty,
+    MetadataOnly,
+    V051ProposalStoreUpgrade,
+    Other,
+}
+
+fn successor_plan_content(
     package: &VerifiedPackage,
     predecessor: Option<&VerifiedPredecessorPackage>,
-) -> bool {
-    successor_plan_is_empty(package)
-        && predecessor.is_some_and(|predecessor| {
-            predecessor.schema_fingerprint() != package.manifest().schema_fingerprint
-                && predecessor.matches_engine_only_successor(package)
-        })
+) -> SuccessorPlanContent {
+    let plan = &package.manifest().migration_plan;
+    if !plan.statements.is_empty()
+        || package.reviewed_migration_plan().is_some()
+        || installs_record_timer_store(package)
+    {
+        return SuccessorPlanContent::Other;
+    }
+    // Historical Proposal grant spelling can change the raw digest without
+    // producing a governed change. Check the bound archive before that fallback.
+    if let Some(archive) = predecessor
+        .filter(|archive| plan.changes.is_empty() && archive.matches_engine_only_successor(package))
+    {
+        return if archive.schema_fingerprint() != package.manifest().schema_fingerprint {
+            SuccessorPlanContent::V051ProposalStoreUpgrade
+        } else {
+            SuccessorPlanContent::Empty
+        };
+    }
+    if verified_metadata_only_plan(package) {
+        SuccessorPlanContent::MetadataOnly
+    } else {
+        SuccessorPlanContent::Empty
+    }
 }
 
 fn verified_metadata_only_plan(package: &VerifiedPackage) -> bool {
@@ -500,9 +522,10 @@ pub(crate) fn package_ledger_entry(
         // and fingerprint bound while the platform-owned catalog installer
         // runs under the same metadata-only ledger shape as ACL reconciliation.
         migration_kind: if current.is_some()
-            && (verified_metadata_only_plan(package)
-                || (installs_record_timer_store(package) && compiler_checksums.is_empty())
-                || may_upgrade_v051_proposal_store(package, predecessor))
+            && (matches!(
+                successor_plan_content(package, predecessor),
+                SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::V051ProposalStoreUpgrade
+            ) || (installs_record_timer_store(package) && compiler_checksums.is_empty()))
         {
             MigrationKind::MetadataOnly
         } else {
@@ -1363,16 +1386,15 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     } else {
         None
     };
-    let upgrades_proposal_store = current.is_some()
-        && !role_change
-        && may_upgrade_v051_proposal_store(request.package, request.verified_predecessor);
-    if current.is_some()
-        && !role_change
-        && successor_plan_is_empty(request.package)
-        && !upgrades_proposal_store
-    {
-        return Err(MigrationError::EmptyPlan);
-    }
+    let upgrades_proposal_store = if current.is_some() && !role_change {
+        match successor_plan_content(request.package, request.verified_predecessor) {
+            SuccessorPlanContent::Empty => return Err(MigrationError::EmptyPlan),
+            SuccessorPlanContent::V051ProposalStoreUpgrade => true,
+            SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::Other => false,
+        }
+    } else {
+        false
+    };
 
     let compiler_checksums = compiler_statement_checksums(compiler_statements);
     let mut ledger = match current {
