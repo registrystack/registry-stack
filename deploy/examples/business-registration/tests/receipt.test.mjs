@@ -587,6 +587,59 @@ test('HTTPS ingress records upstream headers and downstream finish and close for
   }
 })
 
+test('issuer flow metadata exposes its edge marker while the upstream body is pending', { timeout: 5_000 }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-metadata-'))
+  try {
+    const { key, certificate } = prepareEdgeTls(scratch)
+    const releaseBody = Promise.withResolvers()
+    const upstream = createHttpsServer({ key: readFileSync(key), cert: certificate }, (_, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.flushHeaders()
+      void releaseBody.promise.then(() => response.end('{}'))
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    try {
+      const path = join(scratch, 'browser-authorization.jsonl')
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 })
+      const port = upstream.address().port
+      const edge = await startBrowserEdge(scratch, [port, port], [0, 0], assert.fail)
+      let beforeBody
+      try {
+        const headers = new Promise((resolve, reject) => {
+          httpsGet({ hostname: '127.0.0.1', port: edge.servers[1].address().port, ca: certificate,
+            path: '/flow/meta?type=synthetic' }, resolve).on('error', reject)
+        })
+        let timer
+        const deadline = new Promise(resolve => { timer = setTimeout(resolve, 1_000) })
+        beforeBody = await Promise.race([headers, deadline]).finally(() => clearTimeout(timer))
+        assert.deepEqual(await readBrowserAuthorizationRecords(path, 1), [
+          edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', upstreamHeaders: true }),
+        ])
+        releaseBody.resolve()
+        const response = await headers
+        assert.equal(response.statusCode, 200)
+        assert.equal(response.headers[browserEvidenceHeader], 'issuer-1')
+        let body = ''
+        for await (const chunk of response) body += chunk
+        assert.equal(body, '{}')
+      } finally {
+        releaseBody.resolve()
+        await edge.close()
+      }
+      assert.deepEqual(await readBrowserAuthorizationRecords(path, 1), [
+        edgeRow('issuer-1', { route: 'flow-meta', method: 'GET', upstreamHeaders: true,
+          downstreamFinished: true, downstreamClosed: true }),
+      ])
+      assert.ok(beforeBody, 'Issuer marker did not arrive before the body was released.')
+    } finally {
+      upstream.closeAllConnections()
+      await new Promise(resolve => upstream.close(resolve))
+    }
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
 test('each HTTPS ingress uses a byte bound without truncating the header list', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-limits-'))
   try {
