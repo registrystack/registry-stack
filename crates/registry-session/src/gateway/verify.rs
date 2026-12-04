@@ -2212,6 +2212,47 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
     }
 }
 
+/// The request headers the sender reads, checks or copies to Casework, as
+/// the router hands the request on: the credentials and source selection it
+/// refuses, the page rules, the body's description, the write preconditions,
+/// and the headers it copies. A test holds this list to the sender's own.
+const SENDER_REQUEST_HEADERS: [&str; 16] = [
+    AUTHORIZATION_HEADER,
+    SOURCE_AUTHORIZATION_HEADER,
+    SOURCE_PROFILE_HEADER,
+    COOKIE_HEADER,
+    ORIGIN_HEADER,
+    CLIENT_HEADER,
+    FETCH_SITE_HEADER,
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+    "accept",
+    "accept-language",
+    "idempotency-key",
+    "if-match",
+    "traceparent",
+];
+
+/// Above the sender routes, no member adds or removes a request header the
+/// sender reads: the router applies the change before the sender sees the
+/// request, so a fixed `If-Match` or a dropped `Idempotency-Key` would reach
+/// Casework as the reviewer's own.
+fn sender_request_rules(value: &Value, place: &str, findings: &mut Vec<String>) {
+    let added = added_headers(value, "request_headers_to_add");
+    for header in SENDER_REQUEST_HEADERS {
+        if added.iter().any(|added| added == header)
+            || names_header(value.get("request_headers_to_remove"), header)
+        {
+            findings.push(format!(
+                "{place} adds or removes the {header} request header above the sender routes, \
+                 which the sender reads as the browser sent it"
+            ));
+        }
+    }
+}
+
 /// The response headers added above the sender routes that may change their
 /// answers: each only tightens what a browser does with the answer, so none
 /// can carry a credential, make the answer cacheable, change its type, or
@@ -2343,6 +2384,13 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         sender,
         findings,
     );
+    if sender {
+        sender_request_rules(
+            configuration,
+            &format!("route configuration {configuration_name}"),
+            findings,
+        );
+    }
     let configuration_removes = names_marker(configuration.get("response_headers_to_remove"));
     let hosts = array(configuration, "virtual_hosts");
     let owning: Vec<usize> = hosts
@@ -2398,6 +2446,9 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         );
         if generated {
             answer_rules(host, &format!("virtual host {host_name}"), sender, findings);
+            if sender {
+                sender_request_rules(host, &format!("virtual host {host_name}"), findings);
+            }
         }
         let above_removes =
             configuration_removes || names_marker(host.get("response_headers_to_remove"));
@@ -4745,6 +4796,131 @@ mod tests {
         virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
             json!([{"header": {"key": "x-request", "value": "%REQ(x-request-id)%"}}]);
         verified_against(FIXTURE, &document).expect("another header passes");
+    }
+
+    #[test]
+    fn inherited_changes_to_a_header_the_sender_reads_are_refused() {
+        let runtime = paired_text();
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (header, member, change) in [
+                (
+                    "if-match",
+                    "request_headers_to_add",
+                    json!([{"header": {"key": "If-Match", "value": "\"7\""},
+                         "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}]),
+                ),
+                (
+                    "idempotency-key",
+                    "request_headers_to_add",
+                    json!([{"header": {"key": "idempotency-key", "value": "fixed"}}]),
+                ),
+                (
+                    "content-type",
+                    "request_headers_to_add",
+                    json!([{"header": {"key": "content-type", "value": "application/json"},
+                         "append_action": "ADD_IF_ABSENT"}]),
+                ),
+                (
+                    "content-length",
+                    "request_headers_to_remove",
+                    json!(["Content-Length"]),
+                ),
+                (
+                    "traceparent",
+                    "request_headers_to_remove",
+                    json!(["traceparent"]),
+                ),
+                (
+                    "accept-language",
+                    "request_headers_to_add",
+                    json!([{"header": {"key": "accept-language", "value": "en"}}]),
+                ),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")[member] = change;
+                let found = paired_findings(&document);
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains(header)
+                            && finding.contains("the sender reads")),
+                    "{pointer} {header}: {found:?}"
+                );
+            }
+            // Headers the sender does not read stay the host's.
+            let mut document = assembled_from(&runtime);
+            let level = manager(&mut document).pointer_mut(pointer).expect("level");
+            level["request_headers_to_add"] =
+                json!([{"header": {"key": "x-site", "value": "main"}}]);
+            level["request_headers_to_remove"] = json!(["x-debug"]);
+            verified_against(&runtime, &document).expect(pointer);
+        }
+        // Without a source pair nothing reads them after the router.
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
+            json!([{"header": {"key": "if-match", "value": "\"7\""}}]);
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    /// Every request header the sender's browser checks name is in
+    /// [`SENDER_REQUEST_HEADERS`], so the verifier's list follows the
+    /// sender's.
+    #[test]
+    fn the_sender_request_headers_cover_what_the_sender_reads() {
+        let source = include_str!("../sender/browser.rs");
+        let constants = [
+            ("ORIGIN_HEADER", ORIGIN_HEADER),
+            ("CLIENT_HEADER", CLIENT_HEADER),
+            ("FETCH_SITE_HEADER", FETCH_SITE_HEADER),
+            ("SOURCE_AUTHORIZATION_HEADER", SOURCE_AUTHORIZATION_HEADER),
+            ("SOURCE_PROFILE_HEADER", SOURCE_PROFILE_HEADER),
+        ];
+        let mut read = Vec::new();
+        for list in [
+            "CREDENTIAL_HEADERS",
+            "SINGLE_VALUE_HEADERS",
+            "COPIED_ALWAYS",
+            "COPIED_WHEN_NAMED",
+        ] {
+            let start = source
+                .find(&format!("const {list}: ["))
+                .unwrap_or_else(|| panic!("{list} in sender/browser.rs"));
+            let body = &source[start..];
+            let body = &body[body.find("= [").expect("array") + 3..body.find("];").expect("end")];
+            for item in body
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+            {
+                let name = item
+                    .strip_prefix('"')
+                    .and_then(|item| item.strip_suffix('"'));
+                read.push(name.map(str::to_owned).unwrap_or_else(|| {
+                    constants
+                        .iter()
+                        .find(|(constant, _)| *constant == item)
+                        .unwrap_or_else(|| panic!("{item} in {list}: map it here"))
+                        .1
+                        .to_owned()
+                }));
+            }
+        }
+        for (at, _) in source.match_indices("header::") {
+            let constant: String = source[at + 8..]
+                .chars()
+                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                .collect();
+            if !constant.is_empty() {
+                read.push(constant.to_ascii_lowercase().replace('_', "-"));
+            }
+        }
+        assert!(read.len() > 15, "{read:?}");
+        for name in read {
+            assert!(
+                SENDER_REQUEST_HEADERS.contains(&name.as_str()),
+                "the sender reads {name}, which SENDER_REQUEST_HEADERS leaves out"
+            );
+        }
     }
 
     #[test]
