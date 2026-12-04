@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: issuer-read
+admittedAt: '2026-10-10T09:00:00Z'
+input: {}
+replies:
+  read:
+    - type: success
+      value:
+        status: 200
+        body: {issuer: 'https://identity.reference.test:9443'}
+expect:
+  path: [read, checked]
+  state: completed
+  outcome: {type: named, value: issuer-checked}
+  output: {issuer: 'https://identity.reference.test:9443'}

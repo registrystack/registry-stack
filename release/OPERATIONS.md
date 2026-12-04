@@ -1143,6 +1143,13 @@ deployments** in that run. Add `--verbose-wait` to retain the raw `gh run watch`
 display when detailed live job output is useful.
 Omit either flag when another operator or monitor owns the corresponding wait.
 
+Add `--coordinator-reference-host` to request the Coordinator proof alongside
+the BReg and Casework reference host jobs. This option requires a Stack
+candidate that ships both the Session and Coordinator images. The request sends
+a JSON boolean and follows the same protected source, request ID, and run
+correlation as an ordinary candidate. Use `--print-request` to inspect the
+resolved dispatch command before submitting it.
+
 The request is accepted only when `source_sha` is the exact protected-main
 workflow revision. Before dispatch, the CLI also requires that exact commit to
 have a conventional subject and a Git-parseable `Signed-off-by` trailer matching
@@ -1201,8 +1208,12 @@ workflow then:
   package sealed from a separate production-posture schema test. The Casework
   browser checks that the same reviewer reads both products with one Session
   sign-in, verifies the two role refusals, and checks for browser Authorization
-  headers. Each job retains its checked receipt for two days. Promotion
-  requires a successful candidate workflow run.
+  headers. When requested, the Coordinator profile runs `coordinator.test.mjs`
+  from the exact staged source and uses the same attempt's sealed
+  `coordinatorctl` and private Coordinator image. It runs the BReg browser
+  journey and reads a synthetic Coordinator completion from the private
+  runtime with a fixture producer token. Each job retains its checked receipt
+  for two days. Promotion requires a successful candidate workflow run.
 
 ### Replay the candidate reference host locally
 
@@ -1211,8 +1222,9 @@ from the exact successful run attempt, and an authenticated GitHub CLI with
 read access to its attestations. On a disposable Linux amd64 Docker host with
 Node.js 24 and noninteractive sudo, choose a new absolute staging directory.
 The host needs the Compose v2 plugin, Chromium's system libraries and unused
-loopback ports 8443 and 9443. Set `PROFILE` to `breg` or `casework`. To replay
-both, run one profile at a time with a fresh stage and receipt path for each.
+loopback ports 8443 and 9443. Set `PROFILE` to `breg`, `casework`, or
+`coordinator`. Run one profile at a time with a fresh stage and receipt path
+for each.
 
 ```sh
 python3 release/scripts/candidate_host_inputs.py verify \
@@ -1228,7 +1240,11 @@ python3 release/scripts/candidate_host_inputs.py verify \
 With read access to the private candidate packages, pull the exact
 references from `jq -er '.images[]' "$STAGE/inputs.json"` for
 `linux/amd64`. Then run the staged driver with no GitHub credentials in its
-environment.
+environment. For `coordinator`, first run the staged fixture test.
+
+```sh
+node --test "$STAGE/source/deploy/examples/business-registration/tests/coordinator.test.mjs"
+```
 
 ```sh
 bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
@@ -1242,6 +1258,25 @@ teardown succeeds. The receipt binds the candidate, preview bundle, checked
 BReg package and gateway configuration to the selected profile's browser
 result. The Casework receipt also binds the Casework image and both Casework
 executables to the same manifest and candidate attempt.
+
+For `coordinator`, verify the completed receipt against the authenticated stage.
+
+```sh
+python3 release/scripts/candidate_host_inputs.py verify-coordinator-receipt \
+  --stage "$STAGE" --receipt "$RECEIPT"
+```
+
+The verifier checks the staged `coordinatorctl` hash and uses its offline
+`check --project` report to derive the workflow ID and semantic revision from
+the staged source. The receipt's `coordinator` object records `workflow_id`,
+`workflow_revision`, `run_id`, and `state`. They must agree with the
+authenticated GET projection in `coordinator_runtime`, which records
+`workflow`, `workflowRevision`, `runId`, `state`, `outcome`, `output`,
+`uncertain`, and `restoreReviewRequired`. The expected completion is `finished`
+with outcome `issuer-checked`, the fixture issuer as the only output field,
+and both flags false. The top-level `package_digest` continues to identify the
+BReg browser package. The receipt records the protected job's checks against
+the attested candidate inputs.
 
 ### Renew an image advisory fingerprint
 

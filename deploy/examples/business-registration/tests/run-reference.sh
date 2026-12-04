@@ -29,7 +29,7 @@ if [[ ${1:-} == --candidate ]]; then
   unset REFERENCE_TEST_CHROMIUM
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 else
-  profile=${1:?Pass breg or casework}
+  profile=${1:?Pass breg, casework or coordinator}
   export REFERENCE_ARTIFACTS=${2:?Pass the absolute directory containing the CI-profile or release-profile binaries}
   playwright=${3:?Pass the absolute Playwright module path}
   yaml=${4:?Pass the absolute YAML module path}
@@ -37,14 +37,18 @@ else
   [[ "$playwright" == /* && "$yaml" == /* ]] || refuse 'Pass absolute module paths.'
 fi
 case "$profile" in
-  breg | casework) ;;
-  *) refuse 'Choose breg or casework.' ;;
+  breg | casework | coordinator) ;;
+  *) refuse 'Choose breg, casework or coordinator.' ;;
 esac
 [[ "$REFERENCE_ARTIFACTS" == /* && "$receipt" == /* && ! -e "$receipt" && ! -L "$receipt" ]] ||
   refuse 'Use an absolute input directory and a new absolute receipt path.'
 
 binaries=(rstack breg bregctl registry-session)
 if [[ "$profile" == casework ]]; then binaries+=(casework caseworkctl); fi
+if [[ "$profile" == coordinator ]]; then
+  binaries+=(coordinatorctl)
+  if ! "$candidate"; then binaries+=(coordinator); fi
+fi
 for bin in "${binaries[@]}"; do
   [[ -x "$REFERENCE_ARTIFACTS/$bin" ]] || refuse "Missing executable $bin."
 done
@@ -74,6 +78,7 @@ image_id() {
 }
 
 declare -A verified_images=()
+candidate_coordinator_image=
 export REFERENCE_SESSION_DIGEST
 if "$candidate"; then
   version=$(jq -er '.release.version' "$binding")
@@ -84,6 +89,7 @@ if "$candidate"; then
   done
   image_names=(breg registry-session)
   if [[ "$profile" == casework ]]; then image_names+=(casework); fi
+  if [[ "$profile" == coordinator ]]; then image_names+=(coordinator); fi
   for name in "${image_names[@]}"; do
     ref=$(jq -er --arg name "$name" '.images[$name]' "$binding")
     verified_images[$name]=$(image_id "$name" "$ref") ||
@@ -92,12 +98,20 @@ if "$candidate"; then
       breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
       registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
       casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+      coordinator)
+        candidate_coordinator_image=$ref
+        export REFERENCE_COORDINATOR_REPOSITORY="${ref%@*}"
+        export REFERENCE_COORDINATOR_DIGEST="${ref##*@}"
+        ;;
     esac
   done
   REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
 else
   # The local overlay runs the same shared CI-profile Session executable.
   REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
+  if [[ "$profile" == coordinator ]]; then
+    export REFERENCE_COORDINATOR_DIGEST="$REFERENCE_SESSION_DIGEST"
+  fi
 fi
 
 scratch=$(realpath -- "$(mktemp -d)")
@@ -115,6 +129,10 @@ rstack="$REFERENCE_ARTIFACTS/rstack"
 compose_files=("$recipe/compose.yaml")
 if ! "$candidate"; then compose_files+=("$recipe/compose.local.yaml"); fi
 if [[ "$profile" == casework ]]; then compose_files+=("$recipe/casework/compose.yaml"); fi
+if [[ "$profile" == coordinator ]]; then
+  compose_files+=("$recipe/coordinator/compose.yaml")
+  if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
+fi
 if "$candidate"; then
   export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"
   export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
@@ -201,18 +219,22 @@ if "$candidate"; then
   # model may add only public, digest-pinned support images.
   model=$("${compose[@]}" --profile setup config --format json)
   jq -e --arg breg "$CANDIDATE_BREG_IMAGE" --arg session "$CANDIDATE_SESSION_IMAGE" \
-    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" '
+    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" \
+    --arg coordinator "$candidate_coordinator_image" '
     .services.breg.image == $breg and .services["breg-admin"].image == $breg and
     .services.session.image == $session and
     (if $profile == "casework" then
       .services.casework.image == $casework and .services["casework-admin"].image == $casework
      else (.services | has("casework") | not) end) and
+    (if $profile == "coordinator" then
+      .services.coordinator.image == $coordinator and .services["coordinator-admin"].image == $coordinator
+     else (.services | has("coordinator") | not) end) and
     ([.services[] | has("build") | not] | all) and
     ([.services[].image | test("@sha256:[a-f0-9]{64}$")] | all)' <<<"$model" >/dev/null
   image_refs=$(jq -er '.services[].image' <<<"$model" | sort -u)
   while IFS= read -r image; do
     if [[ "$image" != "$CANDIDATE_BREG_IMAGE" && "$image" != "$CANDIDATE_SESSION_IMAGE" &&
-      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" ]]; then
+      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" && "$image" != "$candidate_coordinator_image" ]]; then
       docker pull --platform linux/amd64 "$image"
     fi
   done <<<"$image_refs"
@@ -378,6 +400,19 @@ fi
 "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
 bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
+if [[ "$profile" == coordinator ]]; then
+  phase 'package and activate the synthetic Coordinator workflow'
+  install -d "$REFERENCE_CONFIG/coordinator"
+  "$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
+    --project "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
+  coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
+  node "$recipe/coordinator/prepare.mjs" "$REFERENCE_CONFIG" "$coordinator_digest"
+  coordinator_admin=("${run[@]}" coordinator-admin --runtime-config /run/coordinator/runtime.yaml --posture production)
+  "${coordinator_admin[@]}" check --deny-warnings
+  "${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
+  "${coordinator_admin[@]}" apply
+  "${coordinator_admin[@]}" deployment-status
+fi
 if ! "${up[@]}"; then
   "${compose[@]}" ps --all
   "${compose[@]}" logs --no-log-prefix issuer-ready gateway-check
@@ -394,6 +429,16 @@ if "$candidate"; then
   done
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
+if [[ "$profile" == coordinator ]]; then
+  phase 'read back an authenticated Coordinator completion'
+  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"
+  jq -es 'select(length == 1) | .[0] |
+    select(.workflow == "reference-coordinator" and .state == "finished"
+      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
+      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
+    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
+    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
+fi
 
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
@@ -461,7 +506,7 @@ JS
 phase 'run browser proof'
 browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
   "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
-if [[ "$profile" == breg ]] && ! "$candidate"; then
+if [[ "$profile" != casework ]] && ! "$candidate"; then
   # Bound the browser phase within the reference-host step's 15-minute budget.
   browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
 fi
@@ -475,14 +520,27 @@ fi
 stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 phase 'browser receipt validated'
+coordinator_receipt=()
+if [[ "$profile" == coordinator ]]; then
+  coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")
+fi
 if "$candidate"; then
+  if [[ "$profile" == coordinator ]]; then
+    coordinator_receipt+=(--slurpfile coordinator_runtime "$scratch/coordinator-runtime.json")
+  fi
   phase 'assemble candidate receipt'
   gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
   jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
-    --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" '
+    --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
     . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
-         gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}' \
+         gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}
+    | if .profile == "coordinator" then
+        . + {coordinator:$ARGS.named.coordinator[0], coordinator_runtime:$ARGS.named.coordinator_runtime[0]}
+      else . end' \
     "$binding" >"$proof_path"
+elif [[ "$profile" == coordinator ]]; then
+  proof_path="$scratch/proof.json"
+  jq "${coordinator_receipt[@]}" '. + {coordinator:$coordinator[0]}' "$scratch/browser-receipt.json" >"$proof_path"
 fi

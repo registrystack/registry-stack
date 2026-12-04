@@ -61,6 +61,7 @@ use crate::auth::{AuthenticationError, AuthenticationFailure, SchedulingAuthenti
 use crate::metrics::{serve_metrics, Metrics, MetricsState, METRICS_PATH};
 use crate::service::{
     Caller, CommitmentAnswer, DetailAdmission, RefusalCode, SchedulingService, ServiceError,
+    RECEIPT_FAILED_CHECK,
 };
 use crate::source_busy::{
     validate_busy_reconciliation_request, BusyReconciliationRequest, BusyRequestError,
@@ -1095,11 +1096,15 @@ fn idempotency_key(headers: &HeaderMap) -> Result<&str, HttpError> {
 #[derive(Clone)]
 struct DevelopmentGrantPeer;
 
+/// A stored refusal whose note is carried forward for rendering.
+#[derive(Clone)]
+struct ReplayedRefusal;
+
 /// One answer from the closed vocabulary, as an HTTP answer: every product
 /// decision and every request-edge rejection renders through the same pinned
 /// document. A refusal of authority also carries the check it failed, which
-/// reaches the operator's counter and log line through the response
-/// extensions and never the caller's body.
+/// reaches the recorder and the development renderer through the response
+/// extensions.
 #[derive(Debug, Clone)]
 pub struct HttpError {
     development_grant_peer: bool,
@@ -1225,15 +1230,17 @@ where
     routes.layer(middleware::from_fn_with_state(recorder, record_refusals))
 }
 
-/// Count and log every refusal an answer carries, once, after the route has
-/// answered. The note rides in the response extensions, which are never
-/// serialized, so recording cannot change a byte of the answer.
+/// Count and log each fresh refusal once after the route has answered.
+/// A replay carries its original note for development projection.
 async fn record_refusals(
     State(recorder): State<Arc<RefusalRecorder>>,
     request: Request,
     next: Next,
 ) -> Response {
     let response = next.run(request).await;
+    if response.extensions().get::<ReplayedRefusal>().is_some() {
+        return response;
+    }
     if let Some(note) = response.extensions().get::<RefusalNote>().copied() {
         let trace = current_trace();
         let declared = response.extensions().get::<DeclaredScope>();
@@ -1347,8 +1354,10 @@ fn finish_problem<T: serde::Serialize>(status: u16, body: T, trace: &TraceContex
 /// answered. A release's empty receipt answers as an empty 204 again. A
 /// refusal receipt carries its problem without a trace id, so it re-renders
 /// from its pinned code under the answering request's trace: the first
-/// answer's words, this answer's correlation. A receipt in no known shape is
-/// corrupt stored state: the caller learns nothing from it.
+/// answer's words, this answer's correlation. A stored check is restored
+/// through the same refusal note the first answer used, with a marker that
+/// skips recording. A receipt in no known shape is corrupt stored state:
+/// the caller learns nothing from it.
 fn replay_response(status_code: u16, receipt: Value) -> Response {
     if receipt.is_null() {
         return StatusCode::NO_CONTENT.into_response();
@@ -1369,6 +1378,19 @@ fn replay_response(status_code: u16, receipt: Value) -> Response {
                     pinned = problem.http_status(),
                     "a stored attempt receipt disagrees with its pinned status"
                 );
+            }
+            if let Some(value) = receipt.get(RECEIPT_FAILED_CHECK) {
+                let check = value.as_str().and_then(|label| {
+                    FailedCheck::ALL
+                        .into_iter()
+                        .find(|check| check.as_str() == label)
+                });
+                if let (Some(code), Some(check)) = (RefusalCode::of(problem), check) {
+                    let mut response = HttpError::refused(code, check).into_response();
+                    response.extensions_mut().insert(ReplayedRefusal);
+                    return response;
+                }
+                tracing::error!("a stored attempt receipt carries an invalid failed check");
             }
             problem_response(problem)
         }
@@ -2133,6 +2155,74 @@ mod tests {
             body["traceId"],
             serde_json::to_value(&trace.trace_id).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_replayed_authority_refusal_projects_only_a_stored_check() {
+        async fn project(receipt: Value, posture: Posture, check: Option<FailedCheck>) -> Value {
+            use tracing::instrument::WithSubscriber as _;
+
+            let recorder = Arc::new(RefusalRecorder::new("scheduling").unwrap());
+            let before = refusal_exposition(&recorder);
+            let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let app = http_edge(
+                with_refusal_recording(
+                    Router::new().route(
+                        "/replay",
+                        get(move || {
+                            let receipt = receipt.clone();
+                            async move { replay_response(403, receipt) }
+                        }),
+                    ),
+                    Arc::clone(&recorder),
+                )
+                .layer(name_failed_check(posture)),
+                posture,
+            );
+            let response = send(app, traced_request("GET", "/replay"))
+                .with_subscriber(captured.subscriber())
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                response
+                    .extensions()
+                    .get::<RefusalNote>()
+                    .map(|note| note.check),
+                check
+            );
+            let body = body_json(response).await;
+            assert_eq!(body["code"], "operation.not-authorized");
+            assert_eq!(body["traceId"], TRACE_ID);
+            assert_eq!(refusal_exposition(&recorder), before, "{posture:?}");
+            assert!(refusal_lines(&captured).is_empty(), "{posture:?}");
+            body
+        }
+
+        let legacy = stored_refusal(ProblemCode::OperationNotAuthorized);
+        let production = project(legacy.clone(), Posture::Production, None).await;
+        assert!(production.get("failedCheck").is_none());
+        assert_eq!(
+            project(legacy.clone(), Posture::Development, None).await,
+            production
+        );
+        for (check, label) in [
+            (FailedCheck::Ownership, "ownership"),
+            (FailedCheck::Visibility, "visibility"),
+            (FailedCheck::TaskGrantExpired, "task-grant-expired"),
+        ] {
+            let mut receipt = legacy.clone();
+            receipt["failedCheck"] = Value::from(label);
+            assert_eq!(
+                project(receipt.clone(), Posture::Production, Some(check)).await,
+                production
+            );
+            let mut expected = production.clone();
+            expected["failedCheck"] = Value::from(label);
+            assert_eq!(
+                project(receipt, Posture::Development, Some(check)).await,
+                expected
+            );
+        }
     }
 
     #[tokio::test]

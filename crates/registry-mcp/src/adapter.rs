@@ -8,13 +8,16 @@ use registry_mcp_edge::{
 };
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_httputil::{
-    client::{
-        build_client, read_failure_kind, OutboundOptions, ServiceBaseUrl, TokenProvider,
-        TransportKind,
-    },
+    client::{read_failure_kind, ServiceBaseUrl, TokenProvider, TransportKind},
     read_bounded,
+    select::{select_credential_destination, SelectedDestination},
+    DestinationClient, OutboundClientBuilder,
 };
 use registry_platform_yaml::Reader;
+use reqwest::{
+    header::{self, HeaderValue},
+    Method, Request,
+};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -974,8 +977,20 @@ fn adapter_failure(
     }
 }
 
+pub(crate) fn adapter_destination(
+    url: Url,
+) -> Result<(ServiceBaseUrl, SelectedDestination), InvalidAdapterContract> {
+    let selected =
+        select_credential_destination(&url, None, &[]).map_err(|_| InvalidAdapterContract)?;
+    let base = ServiceBaseUrl::selected(url, &selected).map_err(|_| InvalidAdapterContract)?;
+    selected
+        .validate_literal_host()
+        .map_err(|_| InvalidAdapterContract)?;
+    Ok((base, selected))
+}
+
 pub struct AdapterProvider {
-    client: reqwest::Client,
+    client: DestinationClient,
     base: ServiceBaseUrl,
     contract: AdapterContract,
     bindings: BTreeMap<String, AdapterToolBinding>,
@@ -1013,14 +1028,13 @@ impl AdapterProvider {
         if !(1..=1024 * 1024).contains(&maximum_response_bytes) {
             return Err(InvalidAdapterContract);
         }
-        let base = ServiceBaseUrl::new(base_url).map_err(|_| InvalidAdapterContract)?;
-        let client = build_client(OutboundOptions {
-            request_timeout: Duration::from_secs(10),
-            connect_timeout: Duration::from_secs(5),
-            user_agent: None,
-            trusted_root_certificates: None,
-        })
-        .map_err(|_| InvalidAdapterContract)?;
+        let (base, selected) = adapter_destination(base_url)?;
+        let client = OutboundClientBuilder::new()
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .destination(&selected)
+            .try_build()
+            .map_err(|_| InvalidAdapterContract)?;
         Ok(Self {
             client,
             base,
@@ -1031,26 +1045,38 @@ impl AdapterProvider {
         })
     }
 
-    async fn current_contract(
+    async fn send(
         &self,
         authorization: &ProviderAuthorization,
-    ) -> Result<(), ProviderFailure> {
+        mut request: Request,
+    ) -> Result<reqwest::Response, ProviderFailure> {
         let token = authorization
             .bearer_token()
             .await
             .map_err(|_| adapter_failure(AdapterFailureClass::AccessRefused, None, None))?;
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, token.authorization_header_value());
+        request
+            .headers_mut()
+            .insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        self.client
+            .execute(request)
+            .await
+            .map_err(|_| adapter_failure(AdapterFailureClass::Unavailable, None, None))
+    }
+
+    async fn current_contract(
+        &self,
+        authorization: &ProviderAuthorization,
+    ) -> Result<(), ProviderFailure> {
         let url = self
             .base
             .join(CONTRACT_PATH)
             .map_err(|_| adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None))?;
         let response = self
-            .client
-            .get(url)
-            .header("authorization", token.authorization_header_value())
-            .header("accept", "application/json")
-            .send()
-            .await
-            .map_err(|_| adapter_failure(AdapterFailureClass::Unavailable, None, None))?;
+            .send(authorization, Request::new(Method::GET, url))
+            .await?;
         let request_id = adapter_request_id(response.headers());
         let (_, bytes) = response_bytes(
             response,
@@ -1109,30 +1135,33 @@ impl AdapterProvider {
             })?;
         let url = operation_url(&self.base, operation, &arguments)
             .map_err(|_| adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None))?;
-        let body = arguments.get("body");
-        if let Some(maximum) = operation.request_maximum_bytes {
-            if body
-                .map(serde_json::to_vec)
-                .transpose()
-                .map_err(|_| adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None))?
-                .is_some_and(|bytes| bytes.len() as u64 > maximum)
-            {
-                return Err(adapter_failure(
-                    AdapterFailureClass::InvalidRequest,
-                    None,
-                    None,
-                ));
+        let mut request = match operation.method.as_str() {
+            "GET" => Request::new(Method::GET, url),
+            "POST" => {
+                let body = arguments.get("body").ok_or_else(|| {
+                    adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None)
+                })?;
+                let bytes = serde_json::to_vec(body).map_err(|_| {
+                    adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None)
+                })?;
+                if operation
+                    .request_maximum_bytes
+                    .is_some_and(|maximum| bytes.len() as u64 > maximum)
+                {
+                    return Err(adapter_failure(
+                        AdapterFailureClass::InvalidRequest,
+                        None,
+                        None,
+                    ));
+                }
+                let mut request = Request::new(Method::POST, url);
+                request.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                *request.body_mut() = Some(bytes.into());
+                request
             }
-        }
-        let token = authorization
-            .bearer_token()
-            .await
-            .map_err(|_| adapter_failure(AdapterFailureClass::AccessRefused, None, None))?;
-        let request = match operation.method.as_str() {
-            "GET" => self.client.get(url),
-            "POST" => self.client.post(url).json(body.ok_or_else(|| {
-                adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None)
-            })?),
             _ => {
                 return Err(adapter_failure(
                     AdapterFailureClass::ProtocolInvalid,
@@ -1141,16 +1170,12 @@ impl AdapterProvider {
                 ))
             }
         };
-        let response = request
-            .header(
-                "x-registry-adapter-contract",
-                &self.contract.document.digest,
-            )
-            .header("authorization", token.authorization_header_value())
-            .header("accept", "application/json")
-            .send()
-            .await
-            .map_err(|_| adapter_failure(AdapterFailureClass::Unavailable, None, None))?;
+        let digest = HeaderValue::from_str(&self.contract.document.digest)
+            .map_err(|_| adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None))?;
+        request
+            .headers_mut()
+            .insert("x-registry-adapter-contract", digest);
+        let response = self.send(&authorization, request).await?;
         let status = response.status();
         let trace = adapter_request_id(response.headers()).ok_or_else(|| {
             adapter_failure(AdapterFailureClass::ProtocolInvalid, Some(status), None)

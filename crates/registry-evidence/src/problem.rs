@@ -1,6 +1,7 @@
 //! Closed public problem details for the Evidence HTTP boundary.
 
 use http::StatusCode;
+use registry_platform_authcommon::RefusalNote;
 use registry_platform_httpsec::{ProblemBody, TraceId};
 
 const PROBLEM_BASE: &str = "https://id.registrystack.org/problems/registry-evidence/";
@@ -23,6 +24,83 @@ pub enum ProblemCode {
     DependencyUnavailable,
     ServiceUnavailable,
     ResourceNotFound,
+}
+
+/// Problems that can be returned without a failed caller check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlainCode {
+    MalformedRequest,
+    InvalidRequestNonce,
+    InvalidSelector,
+    ResponseFormatNotAcceptable,
+    EvidenceNotAvailable,
+    DependencyUnavailable,
+    ServiceUnavailable,
+    ResourceNotFound,
+}
+
+impl PlainCode {
+    const fn problem(self) -> ProblemCode {
+        match self {
+            Self::MalformedRequest => ProblemCode::MalformedRequest,
+            Self::InvalidRequestNonce => ProblemCode::InvalidRequestNonce,
+            Self::InvalidSelector => ProblemCode::InvalidSelector,
+            Self::ResponseFormatNotAcceptable => ProblemCode::ResponseFormatNotAcceptable,
+            Self::EvidenceNotAvailable => ProblemCode::EvidenceNotAvailable,
+            Self::DependencyUnavailable => ProblemCode::DependencyUnavailable,
+            Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
+            Self::ResourceNotFound => ProblemCode::ResourceNotFound,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusalCode {
+    AuthenticationFailed,
+    DevelopmentAssertion,
+    NotAuthorized,
+    RateLimited,
+    KeySourceUnavailable,
+}
+
+impl RefusalCode {
+    pub(crate) const fn problem(self) -> ProblemCode {
+        match self {
+            Self::AuthenticationFailed => ProblemCode::AuthenticationFailed,
+            Self::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
+            Self::NotAuthorized => ProblemCode::NotAuthorized,
+            Self::RateLimited => ProblemCode::RateLimited,
+            Self::KeySourceUnavailable => ProblemCode::ServiceUnavailable,
+        }
+    }
+}
+
+/// The internal classification used to build a response. The public catalog
+/// supplies the wire representation, and a refusal carries its note for the
+/// observation layer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureProblem {
+    Plain(PlainCode),
+    Refused {
+        code: RefusalCode,
+        note: RefusalNote,
+    },
+}
+
+impl FailureProblem {
+    pub(crate) const fn code(self) -> ProblemCode {
+        match self {
+            Self::Plain(code) => code.problem(),
+            Self::Refused { code, .. } => code.problem(),
+        }
+    }
+
+    pub(crate) const fn note(self) -> Option<RefusalNote> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Refused { note, .. } => Some(note),
+        }
+    }
 }
 
 impl ProblemCode {

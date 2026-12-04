@@ -1,0 +1,12 @@
+# Add after compose.yaml and coordinator/compose.yaml for local development.
+services:
+  coordinator:
+    image: ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+    entrypoint: [/opt/native/coordinator]
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/coordinator:/opt/native/coordinator:ro
+  coordinator-admin:
+    image: ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+    entrypoint: [/opt/native/coordinatorctl]
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/coordinatorctl:/opt/native/coordinatorctl:ro

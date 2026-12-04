@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,9 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = "deploy/examples/business-registration"
 PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
-PROFILES = ("breg", "casework", "workflow")
+PROFILES = ("breg", "casework", "coordinator", "workflow")
+MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
+RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (
     RECIPE,
     PREVIEW,
@@ -57,6 +60,9 @@ def host_inputs(manifest, profile):
     if profile in ("casework", "workflow"):
         binaries += ("casework", "caseworkctl")
         image_names += ("casework",)
+    if profile == "coordinator":
+        binaries += ("coordinatorctl",)
+        image_names += ("coordinator",)
     if profile == "workflow":
         binaries += ("coordinator", "coordinatorctl", "messaging", "messagingctl")
         image_names += ("coordinator", "messaging")
@@ -85,6 +91,113 @@ def require_digest_match(path, expected):
     require_sha256(expected, "staged asset SHA-256")
     if sha256_file(path) != expected:
         raise CandidateError(f"candidate host input sha256 mismatch: {path.name}")
+
+
+def check_coordinator_tool_abi(path):
+    with path.open("rb") as binary:
+        header = binary.read(20)
+    # ELF64, little-endian, current ELF version, and EM_X86_64.
+    if header[:7] != b"\x7fELF\x02\x01\x01" or header[18:20] != b"\x3e\x00":
+        raise CandidateError("candidate host requires a Linux amd64 coordinatorctl executable")
+    subprocess.run(
+        [str(ROOT / "release/scripts/check-glibc-floor.sh"), str(path)],
+        check=True, timeout=30,
+    )
+
+
+def receipt_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise CandidateError("candidate Coordinator receipt has duplicate fields")
+    return result
+
+
+def expected_coordinator_workflow(stage, binding):
+    tool = stage / "coordinatorctl"
+    tool_digest = binding.get("assets", {}).get("coordinatorctl", {}).get("sha256")
+    require_digest_match(tool, tool_digest)
+    # The stage comes from git archive at the authenticated candidate source.
+    # Coordinator uses the same checked definition at authoring and at runtime.
+    project = stage / "source" / RECIPE / "coordinator/workflow"
+    report = json.loads(subprocess.check_output([
+        str(tool), "--format", "json", "check", "--project", str(project), "--deny-warnings",
+    ], text=True, timeout=30, env={"LC_ALL": "C"}), object_pairs_hook=receipt_object)
+    if (
+        not isinstance(report, dict)
+        or report.get("ok") is not True
+        or report.get("command") != "check"
+        or report.get("status") != "valid"
+        or not isinstance(report.get("workflow"), str)
+        or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", report["workflow"])
+    ):
+        raise CandidateError("sealed coordinatorctl did not report a valid reference workflow")
+    revision = require_digest(report.get("workflowRevision"), "expected Coordinator workflow revision")
+    return report["workflow"], revision
+
+
+def verify_coordinator_receipt(stage, receipt):
+    """Check the bounded, recipe-validated proof before retaining it."""
+    binding = read_json(stage / "inputs.json")
+    if not isinstance(binding, dict) or binding.get("profile") != "coordinator":
+        raise CandidateError("candidate Coordinator receipt requires a verified Coordinator stage")
+    if receipt.is_symlink() or not receipt.is_file():
+        raise CandidateError("candidate Coordinator receipt must be a regular file")
+    with receipt.open("rb") as file:
+        data = file.read(MAX_COORDINATOR_RECEIPT_BYTES + 1)
+    if not data or len(data) > MAX_COORDINATOR_RECEIPT_BYTES:
+        raise CandidateError("candidate Coordinator receipt is empty or exceeds its size bound")
+    try:
+        proof = json.loads(data, object_pairs_hook=receipt_object)
+    except (ValueError, RecursionError) as exc:
+        raise CandidateError("candidate Coordinator receipt is invalid JSON") from exc
+
+    fields = binding.keys() | RECEIPT_SHA256_FIELDS | {
+        "package_digest", "browser", "coordinator", "coordinator_runtime",
+    }
+    if not isinstance(proof, dict) or proof.keys() != fields:
+        raise CandidateError("candidate Coordinator receipt has unexpected fields")
+    # Keep JSON types exact, including the numeric run ID and attempt.
+    reported_binding = {key: proof[key] for key in binding}
+    if json.dumps(reported_binding, sort_keys=True) != json.dumps(binding, sort_keys=True):
+        raise CandidateError("candidate Coordinator receipt differs from the verified stage")
+    for field in sorted(RECEIPT_SHA256_FIELDS):
+        require_sha256(proof[field], field)
+    require_digest(proof["package_digest"], "package_digest")
+    browser = proof["browser"]
+    if not isinstance(browser, dict) or browser.get("noBrowserAuthorizationHeader") is not True:
+        raise CandidateError("candidate Coordinator receipt lacks checked browser evidence")
+
+    result = proof["coordinator"]
+    result_fields = {"workflow_id", "workflow_revision", "run_id", "state"}
+    if not isinstance(result, dict) or result.keys() != result_fields:
+        raise CandidateError("candidate Coordinator receipt has unexpected workflow result fields")
+    run_id = result["run_id"]
+    if not isinstance(run_id, str) or re.fullmatch(
+        r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", run_id
+    ) is None:
+        raise CandidateError("candidate Coordinator receipt has an invalid run identifier")
+    if result["state"] != "finished":
+        raise CandidateError("candidate Coordinator receipt requires a finished run")
+    workflow_id, workflow_revision = expected_coordinator_workflow(stage, binding)
+    if (result["workflow_id"], result["workflow_revision"]) != (workflow_id, workflow_revision):
+        raise CandidateError("candidate receipt differs from the expected Coordinator workflow identity or revision")
+    runtime = proof["coordinator_runtime"]
+    expected_runtime = {
+        "workflow": workflow_id,
+        "workflowRevision": workflow_revision,
+        "runId": run_id,
+        "state": "finished",
+        "outcome": "issuer-checked",
+        "output": {"issuer": "https://identity.reference.test:9443"},
+        "uncertain": False,
+        "restoreReviewRequired": False,
+    }
+    if (
+        runtime != expected_runtime
+        or runtime["uncertain"] is not False
+        or runtime["restoreReviewRequired"] is not False
+    ):
+        raise CandidateError("candidate Coordinator receipt differs from the expected authenticated runtime completion")
 
 
 def verify_and_stage(args):
@@ -157,6 +270,8 @@ def verify_and_stage(args):
             require_digest_match(destination, record["sha256"])
             destination.chmod(0o400 if name == "client.tgz" else 0o500)
             staged[name] = {"asset": asset, "sha256": record["sha256"]}
+        if args.profile == "coordinator":
+            check_coordinator_tool_abi(args.output / "coordinatorctl")
         tree = args.output / "source"
         tree.mkdir()
         archive = Path(work) / "source.tar"
@@ -187,10 +302,16 @@ def main():
         verify.add_argument(f"--{option}", type=int, required=True)
     verify.add_argument("--profile", choices=PROFILES, required=True)
     verify.add_argument("--current-run", action="store_true")
+    receipt = commands.add_parser("verify-coordinator-receipt")
+    receipt.add_argument("--stage", type=Path, required=True)
+    receipt.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     try:
-        verify_and_stage(args)
-    except (CandidateError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        if args.command == "verify":
+            verify_and_stage(args)
+        else:
+            verify_coordinator_receipt(args.stage, args.receipt)
+    except (CandidateError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         print(f"Candidate host verification failed: {exc}", file=sys.stderr)
         return 1
     return 0

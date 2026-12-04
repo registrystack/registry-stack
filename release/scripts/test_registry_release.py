@@ -389,6 +389,7 @@ class RegistryReleaseTest(TestCase):
         self.assertTrue(
             any(part.startswith("client_payload[request_id]=") for part in request)
         )
+        self.assertNotIn("coordinator_reference_host", " ".join(request))
 
         stale_source = "b" * 40
 
@@ -430,6 +431,49 @@ class RegistryReleaseTest(TestCase):
         self.assertEqual(1, rejected)
         no_dispatch.assert_not_called()
         no_run_lookup.assert_not_called()
+
+    def test_candidate_request_opts_in_with_a_typed_field_and_keeps_run_identity(self) -> None:
+        registry_release = load_registry_release()
+        source = "a" * 40
+        request_id = "b" * 32
+        context = {"repo": ROOT, "selected": {"data": {"stack": {}}}}
+        repository = "registrystack/registry-stack"
+        with (
+            mock.patch.object(registry_release, "prepare_selected_context", return_value=context),
+            mock.patch.object(registry_release, "refresh_protected_main", return_value=source),
+            mock.patch.object(registry_release, "resolve_commit", return_value=source),
+            mock.patch.object(registry_release, "validate_candidate_source_commit"),
+            mock.patch.object(registry_release.secrets, "token_hex", return_value=request_id),
+            mock.patch.object(registry_release, "run_checked") as dispatch,
+            mock.patch.object(registry_release, "wait_for_dispatched_run", return_value={
+                "id": 42, "html_url": f"https://github.com/{repository}/actions/runs/42",
+            }) as lookup,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(0, registry_release.request_release_candidate(
+                ROOT, "0.53.0", "beta-example", source, "origin/main", repository,
+                print_request=False, coordinator_reference_host=True,
+            ))
+            command = dispatch.call_args.args[0]
+            self.assertEqual(command[-2:], ["-F", "client_payload[coordinator_reference_host]=true"])
+            self.assertNotIn("client_payload[release_unit]=stack", command)
+            self.assertIn(f"client_payload[request_id]={request_id}", command)
+            lookup.assert_called_once_with(
+                repository, source_sha=source, request_id=request_id,
+                display_title=f"Release candidate beta-example v0.53.0 ({request_id})",
+            )
+            for unit, version in (("discovery", "0.53.0"), ("stack", "0.51.0")):
+                with self.subTest(unit=unit, version=version):
+                    dispatch.reset_mock()
+                    lookup.reset_mock()
+                    self.assertEqual(1, registry_release.request_release_candidate(
+                        ROOT, version, "beta-example", source, "origin/main", repository,
+                        print_request=False, unit=unit, coordinator_reference_host=True,
+                    ))
+                    dispatch.assert_not_called()
+                    lookup.assert_not_called()
+                    self.assertIn("requires a Stack candidate with Session and Coordinator images", errors.getvalue())
 
     def test_candidate_run_lookup_uses_unique_display_title(self) -> None:
         registry_release = load_registry_release()

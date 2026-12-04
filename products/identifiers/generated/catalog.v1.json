@@ -3899,7 +3899,7 @@
       "description": "bearer access token validation failed",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "auth.invalid-credential",
@@ -3918,7 +3918,7 @@
       "description": "the Evidence request is not permitted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "evidence.denied",
@@ -3937,7 +3937,7 @@
       "description": "the Evidence request is invalid",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "evidence.invalid-request",
@@ -3956,7 +3956,7 @@
       "description": "the Evidence request rate is exhausted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "evidence.rate-limited",
@@ -3975,7 +3975,7 @@
       "description": "evidence could not be produced for this request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "evidence.unavailable",
@@ -3994,7 +3994,7 @@
       "description": "the requested format is not supported",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "format.unsupported",
@@ -4013,7 +4013,7 @@
       "description": "task grant was issued in the development posture",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -4032,7 +4032,7 @@
       "description": "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "request.nonce-invalid",
@@ -4051,7 +4051,7 @@
       "description": "selector does not match an available request profile",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "request.selector-invalid",
@@ -4070,7 +4070,7 @@
       "description": "the requested resource was not found",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "resource.not-found",
@@ -4089,7 +4089,7 @@
       "description": "the request could not be served",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "service.unavailable",
@@ -4108,7 +4108,7 @@
       "description": "the authoritative source is unavailable",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "c95e87472e6428a09564985db50a73340ef5fc54109d1e31387826fc5e89e905"
+        "sha256": "3fd7e1ec46253b069029c0dfab71b796c2fcb7d964fcfa88a59cf21edc79ef9c"
       },
       "problem": {
         "code": "source.unavailable",

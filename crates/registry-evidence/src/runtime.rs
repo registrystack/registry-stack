@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{SubsecRound as _, Utc};
 use registry_adapter_engine::route::EvidenceHttpDiagnostic;
 use registry_platform_audit::{AuditDestination, AuditError, AuditProfile};
-use registry_platform_authcommon::{DeclaredScope, FailedCheck};
+use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 use registry_platform_crypto::{
     LocalJwkSigner, PrivateJwk, SigningProvider, TransitInitializationError, TransitSigner,
     TransitSignerConfig,
@@ -55,7 +55,7 @@ use crate::{
     observability::SourceDiagnostics,
     pack_source::{PackSourceError, PackSourceExecutor, PackSourceFailure, SubjectInputsError},
     presented::{construction_channel, PresentedFacts},
-    problem::ProblemCode,
+    problem::{FailureProblem, PlainCode, ProblemCode, RefusalCode},
     public_check::{stored_code_matches, PublicCheckAnswer, PublicCheckRequest},
     rate_limit::{EvidenceRateLimiter, RateLimitConfig, RateLimitError},
     sdjwt_vc,
@@ -413,18 +413,14 @@ pub async fn validate_verification_material(
 /// One safe failure classification for the public HTTP boundary.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeFailure {
-    problem: ProblemCode,
+    pub(crate) kind: FailureProblem,
     category: &'static str,
-    /// The check a refusal failed. Present exactly when the problem is one of
-    /// the refusal codes, which only [`refusal`] builds.
-    check: Option<FailedCheck>,
-    pub(crate) remedy: Option<&'static str>,
     pub(crate) declared_scope: Option<DeclaredScope>,
 }
 
 impl RuntimeFailure {
     pub fn problem(&self) -> ProblemCode {
-        self.problem
+        self.kind.code()
     }
 
     pub fn category(&self) -> &'static str {
@@ -434,7 +430,7 @@ impl RuntimeFailure {
     /// The check a refusal failed, for the operator's count and log line. It is
     /// written to no response.
     pub fn check(&self) -> Option<FailedCheck> {
-        self.check
+        self.kind.note().map(|note| note.check)
     }
 }
 
@@ -442,9 +438,9 @@ impl std::fmt::Debug for RuntimeFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RuntimeFailure")
-            .field("problem", &self.problem)
+            .field("problem", &self.problem())
             .field("category", &self.category)
-            .field("check", &self.check.map(FailedCheck::as_str))
+            .field("check", &self.check().map(FailedCheck::as_str))
             .finish()
     }
 }
@@ -1045,7 +1041,7 @@ impl EvidenceRuntime {
         let request_limit_key = self
             .audit
             .pseudonym("request-rate", &rate_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         self.rate_limiter
             .check_request(&request_limit_key)
             .await
@@ -1095,7 +1091,7 @@ impl EvidenceRuntime {
             let acquisition = &self
                 .kernel
                 .requirement(&request.requirement)
-                .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-requirement"))?
+                .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-requirement"))?
                 .acquisition;
             // A grant whose subjects select no single channel is one the
             // runtime would deny, so it is not published.
@@ -1115,14 +1111,11 @@ impl EvidenceRuntime {
             definitions,
         };
         let contract_value = serde_json::to_value(&response)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "discovery-contract"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "discovery-contract"))?;
         if !definitions_contract_accepts(&contract_value)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "discovery-contract"))?
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "discovery-contract"))?
         {
-            return Err(failure(
-                ProblemCode::ServiceUnavailable,
-                "discovery-contract",
-            ));
+            return Err(failure(PlainCode::ServiceUnavailable, "discovery-contract"));
         }
         Ok(response)
     }
@@ -1136,7 +1129,7 @@ impl EvidenceRuntime {
         let requirement = self
             .kernel
             .requirement(&request.requirement)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-requirement"))?;
         let subjects = requirement
             .subject_roles
             .iter()
@@ -1145,15 +1138,13 @@ impl EvidenceRuntime {
                     .subjects()
                     .iter()
                     .find(|subject| subject.role == role.role)
-                    .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-subject"))?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-subject"))?;
                 let profile = self
                     .bundle()
                     .config
                     .selector_profiles
                     .get(&granted.selector_profile)
-                    .ok_or_else(|| {
-                        failure(ProblemCode::ServiceUnavailable, "discovery-selector")
-                    })?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-selector"))?;
                 let fields = profile
                     .fields
                     .iter()
@@ -1179,7 +1170,7 @@ impl EvidenceRuntime {
         let configuration_revision = self
             .bundle()
             .configuration_revision(&requirement.id)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-requirement"))?
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-requirement"))?
             .to_owned();
 
         // The vocabulary carries no default: absence means audience-scoped, so
@@ -1246,17 +1237,17 @@ impl EvidenceRuntime {
                     .constraints
                     .get("minimumItems")
                     .and_then(serde_norway::Value::as_u64)
-                    .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-concept"))?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-concept"))?;
                 let maximum_items = concept
                     .constraints
                     .get("maximumItems")
                     .and_then(serde_norway::Value::as_u64)
-                    .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-concept"))?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-concept"))?;
                 let unique = concept
                     .constraints
                     .get("unique")
                     .and_then(serde_norway::Value::as_bool)
-                    .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "discovery-concept"))?;
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-concept"))?;
                 let items = if concept.form == ConceptForm::ControlledCodeList {
                     EvidenceDefinitionListItemForm::String
                 } else {
@@ -1311,9 +1302,10 @@ impl EvidenceRuntime {
                 codelist_version,
                 maximum_bytes,
             } => {
-                let list = self.bundle().codelist(codelist).ok_or_else(|| {
-                    failure(ProblemCode::ServiceUnavailable, "discovery-codelist")
-                })?;
+                let list = self
+                    .bundle()
+                    .codelist(codelist)
+                    .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "discovery-codelist"))?;
                 EvidenceSelectorField::ControlledCode {
                     name: name.to_owned(),
                     scheme: list.id().to_owned(),
@@ -1380,15 +1372,15 @@ impl EvidenceRuntime {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
         {
             return Err(failure(
-                ProblemCode::MalformedRequest,
+                PlainCode::MalformedRequest,
                 "configuration-revision",
             ));
         }
         if self.bundle().configuration_revision(requirement) != Some(expected) {
             return Err(refusal(
-                ProblemCode::NotAuthorized,
+                RefusalCode::NotAuthorized,
                 "configuration-revision",
-                FailedCheck::RevisionPin,
+                RefusalNote::new(FailedCheck::RevisionPin),
             ));
         }
         Ok(())
@@ -1405,17 +1397,17 @@ impl EvidenceRuntime {
             || operation.len() > MAX_OPERATION_BYTES
             || operation.bytes().any(|byte| byte.is_ascii_whitespace())
         {
-            return Err(failure(ProblemCode::ServiceUnavailable, "operation-id"));
+            return Err(failure(PlainCode::ServiceUnavailable, "operation-id"));
         }
         if !(1..=EVIDENCE_REQUEST_BATCH_MAX_ITEMS).contains(&batch.items.len()) {
-            return Err(failure(ProblemCode::MalformedRequest, "request-batch-size"));
+            return Err(failure(PlainCode::MalformedRequest, "request-batch-size"));
         }
         let mut nonces = BTreeSet::new();
         if batch.items.iter().any(|item| {
             !request_nonce_is_canonical(&item.request_nonce)
                 || !nonces.insert(item.request_nonce.as_str())
         }) {
-            return Err(failure(ProblemCode::InvalidRequestNonce, "request-nonce"));
+            return Err(failure(PlainCode::InvalidRequestNonce, "request-nonce"));
         }
 
         self.validate_expected_configuration_revision(
@@ -1437,9 +1429,9 @@ impl EvidenceRuntime {
         let request_limit_key = self
             .audit
             .pseudonym("request-rate", &rate_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let request_cost = u32::try_from(batch.items.len())
-            .map_err(|_| failure(ProblemCode::MalformedRequest, "request-batch-size"))?;
+            .map_err(|_| failure(PlainCode::MalformedRequest, "request-batch-size"))?;
         self.rate_limiter
             .check_request_cost(&request_limit_key, request_cost)
             .await
@@ -1453,7 +1445,7 @@ impl EvidenceRuntime {
         let refusal_requester_pseudonym = self
             .audit
             .pseudonym("requester", &refusal_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_actor_pseudonym = context
             .audit_actor()
             .map(|actor| {
@@ -1461,7 +1453,7 @@ impl EvidenceRuntime {
                     .pseudonym("actor", &refusal_scope, actor.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_client_pseudonym = context
             .audit_client()
             .map(|client| {
@@ -1469,7 +1461,7 @@ impl EvidenceRuntime {
                     .pseudonym("client", &refusal_scope, client.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_grant_pseudonym = context
             .audit_grant_id()
             .map(|grant| {
@@ -1477,7 +1469,7 @@ impl EvidenceRuntime {
                     .pseudonym("grant", &refusal_scope, grant.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
 
         let binding_mode = self
             .bundle()
@@ -1496,7 +1488,7 @@ impl EvidenceRuntime {
         let requester_pseudonym = self
             .audit
             .pseudonym("requester", &issuance_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let actor_pseudonym = context
             .audit_actor()
             .map(|actor| {
@@ -1504,7 +1496,7 @@ impl EvidenceRuntime {
                     .pseudonym("actor", &issuance_scope, actor.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let client_pseudonym = context
             .audit_client()
             .map(|client| {
@@ -1512,7 +1504,7 @@ impl EvidenceRuntime {
                     .pseudonym("client", &issuance_scope, client.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
 
         // Resolve every authorization and selector set before constructing the
         // first source future. A refused later item therefore cannot make an
@@ -1575,9 +1567,9 @@ impl EvidenceRuntime {
                 )
                 .await?;
                 return Err(refusal(
-                    ProblemCode::NotAuthorized,
+                    RefusalCode::NotAuthorized,
                     "response-format",
-                    FailedCheck::Disclosure,
+                    RefusalNote::new(FailedCheck::Disclosure),
                 ));
             }
 
@@ -1585,11 +1577,11 @@ impl EvidenceRuntime {
                 context.principal().as_bytes(),
                 matched.authority_profile().as_bytes(),
             )
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "selector-rate-key"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "selector-rate-key"))?;
             let selector_limit_key = self
                 .audit
                 .pseudonym("selector-failure-rate", &rate_scope, &selector_limit_input)
-                .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+                .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
             self.rate_limiter
                 .check_selector_failure_budget(&selector_limit_key)
                 .await
@@ -1664,7 +1656,7 @@ impl EvidenceRuntime {
         // Authorization of every item completes before any source is called.
         for (index, item) in authorized.iter().enumerate() {
             let item_index = u8::try_from(index)
-                .map_err(|_| failure(ProblemCode::ServiceUnavailable, "request-batch-size"))?;
+                .map_err(|_| failure(PlainCode::ServiceUnavailable, "request-batch-size"))?;
             let evaluated = self
                 .evaluate_request_batch_item(
                     &audit_material,
@@ -1731,7 +1723,7 @@ impl EvidenceRuntime {
                         &audit_material,
                         operation,
                         started,
-                        failure(ProblemCode::ServiceUnavailable, "release-serialization"),
+                        failure(PlainCode::ServiceUnavailable, "release-serialization"),
                     )
                     .await;
             }
@@ -1739,7 +1731,7 @@ impl EvidenceRuntime {
 
         let release_deadline = release_deadline.ok_or_else(|| {
             failure(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "request-batch-acquisition-deadline",
             )
         })?;
@@ -1781,7 +1773,7 @@ impl EvidenceRuntime {
                     &audit_material,
                     operation,
                     started,
-                    failure(ProblemCode::ServiceUnavailable, "release-audit"),
+                    failure(PlainCode::ServiceUnavailable, "release-audit"),
                 )
                 .await;
         }
@@ -1814,7 +1806,7 @@ impl EvidenceRuntime {
             )
             .await?;
         serde_json::from_slice(released.bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "release-serialization"))
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-serialization"))
     }
 
     /// Run the fixed authenticated path for one explicitly resolved response
@@ -1861,12 +1853,12 @@ impl EvidenceRuntime {
             || operation.len() > MAX_OPERATION_BYTES
             || operation.bytes().any(|byte| byte.is_ascii_whitespace())
         {
-            return Err(failure(ProblemCode::ServiceUnavailable, "operation-id"));
+            return Err(failure(PlainCode::ServiceUnavailable, "operation-id"));
         }
         // The nonce is validated before authentication and never used again
         // until evidence construction echoes it.
         if !request_nonce_is_canonical(&request.request_nonce) {
-            return Err(failure(ProblemCode::InvalidRequestNonce, "request-nonce"));
+            return Err(failure(PlainCode::InvalidRequestNonce, "request-nonce"));
         }
         self.validate_expected_configuration_revision(
             &request.requirement,
@@ -1882,17 +1874,17 @@ impl EvidenceRuntime {
         // carries it into authorization and selector resolution. Neither the
         // keys nor their thumbprints reach Rhai, sources, or audit.
         if request.holder_keys.len() > usize::from(MAXIMUM_HOLDER_BOUND_BATCH_SIZE) {
-            return Err(failure(ProblemCode::MalformedRequest, "holder-keys"));
+            return Err(failure(PlainCode::MalformedRequest, "holder-keys"));
         }
         let mut presented_thumbprints = Vec::with_capacity(request.holder_keys.len());
         for key in &request.holder_keys {
             if !key.is_acceptable() {
-                return Err(failure(ProblemCode::MalformedRequest, "holder-keys"));
+                return Err(failure(PlainCode::MalformedRequest, "holder-keys"));
             }
             let thumbprint = sdjwt_vc::holder_thumbprint(key)
-                .map_err(|_| failure(ProblemCode::MalformedRequest, "holder-keys"))?;
+                .map_err(|_| failure(PlainCode::MalformedRequest, "holder-keys"))?;
             if presented_thumbprints.contains(&thumbprint) {
-                return Err(failure(ProblemCode::MalformedRequest, "holder-keys"));
+                return Err(failure(PlainCode::MalformedRequest, "holder-keys"));
             }
             presented_thumbprints.push(thumbprint);
         }
@@ -1920,12 +1912,12 @@ impl EvidenceRuntime {
         let request_limit_key = self
             .audit
             .pseudonym("request-rate", &rate_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         // A batch release costs what the single-credential requests it replaces
         // would have cost, so one request for many keys buys no rate advantage
         // over many requests for one key each.
         let request_cost = u32::try_from(request.holder_keys.len().max(1))
-            .map_err(|_| failure(ProblemCode::MalformedRequest, "holder-keys"))?;
+            .map_err(|_| failure(PlainCode::MalformedRequest, "holder-keys"))?;
         self.rate_limiter
             .check_request_cost(&request_limit_key, request_cost)
             .await
@@ -1957,7 +1949,7 @@ impl EvidenceRuntime {
         let refusal_requester_pseudonym = self
             .audit
             .pseudonym("requester", &refusal_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_actor_pseudonym = context
             .audit_actor()
             .map(|actor| {
@@ -1965,7 +1957,7 @@ impl EvidenceRuntime {
                     .pseudonym("actor", &refusal_scope, actor.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_client_pseudonym = context
             .audit_client()
             .map(|client| {
@@ -1973,7 +1965,7 @@ impl EvidenceRuntime {
                     .pseudonym("client", &refusal_scope, client.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let refusal_grant_pseudonym = context
             .audit_grant_id()
             .map(|grant| {
@@ -1981,7 +1973,7 @@ impl EvidenceRuntime {
                     .pseudonym("grant", &refusal_scope, grant.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
 
         let matched = match match_entitlement(self.bundle(), request, &context) {
             Ok(matched) => matched,
@@ -2029,9 +2021,9 @@ impl EvidenceRuntime {
             )
             .await?;
             return Err(refusal(
-                ProblemCode::NotAuthorized,
+                RefusalCode::NotAuthorized,
                 "response-format",
-                FailedCheck::Disclosure,
+                RefusalNote::new(FailedCheck::Disclosure),
             ));
         }
         // Only the batch container carries more than one credential, so every
@@ -2053,23 +2045,23 @@ impl EvidenceRuntime {
         // mode each one carries, and how large a batch the deployment serves.
         let presented = request.holder_keys.len();
         if format != ResponseFormat::SdJwtVcBatch && presented > 1 {
-            return Err(failure(ProblemCode::MalformedRequest, "holder-keys"));
+            return Err(failure(PlainCode::MalformedRequest, "holder-keys"));
         }
         if binding_mode == SubjectBindingMode::HolderBound
             && (presented == 0
                 || presented > usize::from(self.bundle().config.holder_bound_batch_ceiling()))
         {
-            return Err(failure(ProblemCode::MalformedRequest, "holder-keys"));
+            return Err(failure(PlainCode::MalformedRequest, "holder-keys"));
         }
         let selector_limit_input = canonical_pair(
             context.principal().as_bytes(),
             matched.authority_profile().as_bytes(),
         )
-        .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "selector-rate-key"))?;
+        .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "selector-rate-key"))?;
         let selector_limit_key = self
             .audit
             .pseudonym("selector-failure-rate", &rate_scope, &selector_limit_input)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         self.rate_limiter
             .check_selector_failure_budget(&selector_limit_key)
             .await
@@ -2127,7 +2119,7 @@ impl EvidenceRuntime {
         let requester_pseudonym = self
             .audit
             .pseudonym("requester", &issuance_scope, context.principal().as_bytes())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let actor_pseudonym = context
             .audit_actor()
             .map(|actor| {
@@ -2135,7 +2127,7 @@ impl EvidenceRuntime {
                     .pseudonym("actor", &issuance_scope, actor.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let client_pseudonym = context
             .audit_client()
             .map(|client| {
@@ -2143,7 +2135,7 @@ impl EvidenceRuntime {
                     .pseudonym("client", &issuance_scope, client.as_bytes())
             })
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let material = self.audit_material(
             &issuance_scope,
             AuditCaller {
@@ -2163,7 +2155,7 @@ impl EvidenceRuntime {
         let requirement = self
             .kernel
             .requirement(&request.requirement)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "requirement"))?;
         let stage = self
             .execute_source_stage(
                 SourceStageRequest {
@@ -2310,7 +2302,7 @@ impl EvidenceRuntime {
                     )
                     .await?;
                     return Err(failure(
-                        ProblemCode::ServiceUnavailable,
+                        PlainCode::ServiceUnavailable,
                         "evidence-construction",
                     ));
                 }
@@ -2337,7 +2329,7 @@ impl EvidenceRuntime {
             )
             .await?;
             return Err(failure(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "release-cardinality",
             ));
         }
@@ -2368,11 +2360,11 @@ impl EvidenceRuntime {
                             started,
                         )
                         .await?;
-                        return Err(failure(ProblemCode::ServiceUnavailable, "signing"));
+                        return Err(failure(PlainCode::ServiceUnavailable, "signing"));
                     }
                 };
                 let bytes = serde_json::to_vec(&signed)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "release-serialization"));
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-serialization"));
                 let bytes = match bytes {
                     Ok(bytes) => bytes,
                     Err(error) => {
@@ -2420,10 +2412,7 @@ impl EvidenceRuntime {
                             started,
                         )
                         .await?;
-                        return Err(failure(
-                            ProblemCode::ServiceUnavailable,
-                            "sd-jwt-vc-mapping",
-                        ));
+                        return Err(failure(PlainCode::ServiceUnavailable, "sd-jwt-vc-mapping"));
                     }
                 };
                 // A signing failure is a safe 503. It never falls back to the
@@ -2441,7 +2430,7 @@ impl EvidenceRuntime {
                             started,
                         )
                         .await?;
-                        return Err(failure(ProblemCode::ServiceUnavailable, "signing"));
+                        return Err(failure(PlainCode::ServiceUnavailable, "signing"));
                     }
                 };
                 (
@@ -2477,7 +2466,7 @@ impl EvidenceRuntime {
                             )
                             .await?;
                             return Err(failure(
-                                ProblemCode::ServiceUnavailable,
+                                PlainCode::ServiceUnavailable,
                                 "sd-jwt-vc-mapping",
                             ));
                         }
@@ -2495,7 +2484,7 @@ impl EvidenceRuntime {
                                 started,
                             )
                             .await?;
-                            return Err(failure(ProblemCode::ServiceUnavailable, "signing"));
+                            return Err(failure(PlainCode::ServiceUnavailable, "signing"));
                         }
                     }
                 }
@@ -2522,7 +2511,7 @@ impl EvidenceRuntime {
                     )
                     .await?;
                     return Err(failure(
-                        ProblemCode::ServiceUnavailable,
+                        PlainCode::ServiceUnavailable,
                         "release-serialization",
                     ));
                 };
@@ -2547,7 +2536,7 @@ impl EvidenceRuntime {
                         started,
                     )
                     .await?;
-                    return Err(failure(ProblemCode::ServiceUnavailable, "signing"));
+                    return Err(failure(PlainCode::ServiceUnavailable, "signing"));
                 }
                 let envelope = UnsignedEvidenceEnvelope {
                     schema: EVIDENCE_UNSIGNED_ENVELOPE_SCHEMA_V1.to_owned(),
@@ -2557,7 +2546,7 @@ impl EvidenceRuntime {
                     evidence: members.swap_remove(0),
                 };
                 let bytes = serde_json::to_vec(&envelope)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "release-serialization"));
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-serialization"));
                 let bytes = match bytes {
                     Ok(bytes) => bytes,
                     Err(error) => {
@@ -2624,7 +2613,7 @@ impl EvidenceRuntime {
         self.audit
             .append(release)
             .await
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "release-audit"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-audit"))?;
         Ok(ReleasedEvidence {
             format,
             media_type,
@@ -2672,24 +2661,24 @@ impl EvidenceRuntime {
             || operation.len() > MAX_OPERATION_BYTES
             || operation.bytes().any(|byte| byte.is_ascii_whitespace())
         {
-            return Err(failure(ProblemCode::ServiceUnavailable, "operation-id"));
+            return Err(failure(PlainCode::ServiceUnavailable, "operation-id"));
         }
         // The server registers the route only for an activated check, so a
         // runtime without one answers exactly as an unknown route would.
         let activation = self
             .bundle()
             .public_check_activation()
-            .ok_or_else(|| failure(ProblemCode::ResourceNotFound, "unknown-route"))?;
+            .ok_or_else(|| failure(PlainCode::ResourceNotFound, "unknown-route"))?;
         let requirement = self
             .kernel
             .requirement(&activation.requirement)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "requirement"))?;
         // The definition declares its purposes; a public check has no caller
         // to choose one, so it is attributed to the first.
         let purpose = requirement
             .purposes
             .first()
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "requirement"))?;
         let subject = self.public_check_subject(requirement, &request.document_number)?;
         let started = Instant::now();
         // One clock read, as on the relying path: the Source, the derivation
@@ -2826,7 +2815,7 @@ impl EvidenceRuntime {
             )
             .await?;
             return Err(failure(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "public-check-answer",
             ));
         };
@@ -2840,7 +2829,7 @@ impl EvidenceRuntime {
             )
             .await?;
             return Err(failure(
-                ProblemCode::DependencyUnavailable,
+                PlainCode::DependencyUnavailable,
                 "acquisition-budget",
             ));
         }
@@ -2856,7 +2845,7 @@ impl EvidenceRuntime {
         self.audit
             .append_public_check(release)
             .await
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "release-audit"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-audit"))?;
         Ok(bytes)
     }
 
@@ -2869,7 +2858,7 @@ impl EvidenceRuntime {
         requirement: &RequirementConfig,
         document_number: &str,
     ) -> Result<ResolvedSubject, RuntimeFailure> {
-        let package_fault = || failure(ProblemCode::ServiceUnavailable, "public-check-subject");
+        let package_fault = || failure(PlainCode::ServiceUnavailable, "public-check-subject");
         let role = requirement
             .subject_roles
             .first()
@@ -2890,7 +2879,7 @@ impl EvidenceRuntime {
             SelectorValue::String(document_number.to_owned()),
         )]);
         resolve_public_check_subject(self.bundle(), &role.role, profile_name, profile, &values)
-            .map_err(|_| failure(ProblemCode::InvalidSelector, "selector"))
+            .map_err(|_| failure(PlainCode::InvalidSelector, "selector"))
     }
 
     fn public_check_audit_material(
@@ -2903,20 +2892,17 @@ impl EvidenceRuntime {
         let scope = audit_scope_public_check(&bundle.config.service.trust_domain, purpose);
         let protected = subject
             .public_check_audit_pseudonym_input(purpose)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "subject-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "subject-pseudonym"))?;
         let pseudonym = self
             .audit
             .pseudonym("subject-selector-bundle", &scope, &protected)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         // A public check exists only under an activated authority, so both
         // authority members are always present.
         let (Some(authority_revision), Some(effective_grant_digest)) =
             (bundle.authority_revision(), bundle.effective_grant_digest())
         else {
-            return Err(failure(
-                ProblemCode::ServiceUnavailable,
-                "authority-revision",
-            ));
+            return Err(failure(PlainCode::ServiceUnavailable, "authority-revision"));
         };
         Ok(PublicCheckAuditMaterial {
             assurance_profile: bundle.config.assurance_profile,
@@ -2944,7 +2930,7 @@ impl EvidenceRuntime {
             .as_deref()
             .map(|grant| self.audit.pseudonym("grant", scope, grant.as_bytes()))
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let approver_pseudonym = self.approver_audit_pseudonym(scope, resolved, approver)?;
         let subjects = resolved
             .subjects
@@ -2952,11 +2938,11 @@ impl EvidenceRuntime {
             .map(|subject| {
                 let protected = subject
                     .audit_pseudonym_input(&resolved.subject_scope, &resolved.purpose)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "subject-pseudonym"))?;
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "subject-pseudonym"))?;
                 let pseudonym = self
                     .audit
                     .pseudonym("subject-selector-bundle", scope, &protected)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
                 Ok(AuditSubject {
                     role: subject.role.clone(),
                     selector_profile: subject.selector_profile.clone(),
@@ -3017,7 +3003,7 @@ impl EvidenceRuntime {
         let requirement = self
             .kernel
             .requirement(&item.request.requirement)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "requirement"))?;
         let derivation_selectors = selector_input_value(
             &item.resolved.subjects,
             &requirement.derivation.selector_inputs,
@@ -3034,7 +3020,7 @@ impl EvidenceRuntime {
             },
         ) {
             Ok(values) => values,
-            Err(error) if kernel_failure_problem(&error) == ProblemCode::EvidenceNotAvailable => {
+            Err(error) if kernel_failure_problem(&error) == PlainCode::EvidenceNotAvailable => {
                 return Ok(RequestBatchItemEvaluation::EvidenceNotAvailable {
                     acquisition_deadline,
                 });
@@ -3069,7 +3055,7 @@ impl EvidenceRuntime {
                     subjects,
                 },
             )
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "evidence-construction"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "evidence-construction"))?;
         let concepts = evidence
             .supported_values
             .iter()
@@ -3079,7 +3065,7 @@ impl EvidenceRuntime {
             .signer
             .sign_json(&evidence)
             .await
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "signing"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "signing"))?;
         Ok(RequestBatchItemEvaluation::Evidence {
             evidence,
             evidence_id,
@@ -3102,7 +3088,7 @@ impl EvidenceRuntime {
         let requirement = self
             .kernel
             .requirement(&resolved.requirement)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "requirement"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "requirement"))?;
         let source_id = acquisition_source(&requirement.acquisition, resolved)?;
         let stage = self
             .execute_request_batch_source_stage(
@@ -3147,7 +3133,7 @@ impl EvidenceRuntime {
         let executor = self
             .sources
             .get(&source_id)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "source-plan"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "source-plan"))?;
         // Selector resolution already refused every item whose values the
         // inputs schema refuses, so a failure here is not the caller's.
         let inputs = executor.inputs(resolved).map_err(pack_source_failure)?;
@@ -3199,7 +3185,7 @@ impl EvidenceRuntime {
         self.audit
             .append_request_batch(aborted)
             .await
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "failure-audit"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "failure-audit"))?;
         Err(error)
     }
 
@@ -3222,7 +3208,7 @@ impl EvidenceRuntime {
         let executor = self
             .sources
             .get(&source_id)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "source-plan"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "source-plan"))?;
         // A value the Source's inputs schema refuses is the caller's malformed
         // selector. The relying routes refuse it during selector resolution; a
         // public check, which has no selector resolution behind the presented
@@ -3232,7 +3218,7 @@ impl EvidenceRuntime {
             executor
                 .inputs_for_subjects(request.subjects)
                 .map_err(|error| match error {
-                    SubjectInputsError::Schema => failure(ProblemCode::InvalidSelector, "selector"),
+                    SubjectInputsError::Schema => failure(PlainCode::InvalidSelector, "selector"),
                     error => pack_source_failure(error.into()),
                 })?;
         let attribution = source_attribution(executor, request.requester, request.purpose)?;
@@ -3348,7 +3334,7 @@ impl EvidenceRuntime {
             .record_selector_failure(selector_limit_key)
             .await
             .map_err(map_selector_limit)?;
-        Err(failure(ProblemCode::InvalidSelector, "selector"))
+        Err(failure(PlainCode::InvalidSelector, "selector"))
     }
 
     fn source_identity(&self, source_id: &str) -> Result<(String, String), RuntimeFailure> {
@@ -3357,7 +3343,7 @@ impl EvidenceRuntime {
             .config
             .sources
             .get(source_id)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "source-plan"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "source-plan"))?;
         Ok((source_id.to_owned(), source.pack.id.as_str().to_owned()))
     }
 
@@ -3380,7 +3366,7 @@ impl EvidenceRuntime {
             .as_deref()
             .map(|grant| self.audit.pseudonym("grant", scope, grant.as_bytes()))
             .transpose()
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let approver_pseudonym = self.approver_audit_pseudonym(scope, resolved, approver)?;
         let subjects = resolved
             .subjects
@@ -3388,11 +3374,11 @@ impl EvidenceRuntime {
             .map(|subject| {
                 let protected = subject
                     .audit_pseudonym_input(&resolved.subject_scope, &resolved.purpose)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "subject-pseudonym"))?;
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "subject-pseudonym"))?;
                 let pseudonym = self
                     .audit
                     .pseudonym("subject-selector-bundle", scope, &protected)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
                 Ok(AuditSubject {
                     role: subject.role.clone(),
                     selector_profile: subject.selector_profile.clone(),
@@ -3431,11 +3417,11 @@ impl EvidenceRuntime {
             return Ok(None);
         }
         let approver =
-            approver.ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))?;
+            approver.ok_or_else(|| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         self.audit
             .pseudonym("approver", scope, approver.as_bytes())
             .map(Some)
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "audit-pseudonym"))
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))
     }
 
     async fn append_authorization_refusal(
@@ -3466,12 +3452,7 @@ impl EvidenceRuntime {
             .append_authorization_refusal(event)
             .await
             .map(|_| ())
-            .map_err(|_| {
-                failure(
-                    ProblemCode::ServiceUnavailable,
-                    "authorization-refusal-audit",
-                )
-            })
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "authorization-refusal-audit"))
     }
 
     /// The claim each concept of one requirement projects into an SD-JWT VC.
@@ -3485,7 +3466,7 @@ impl EvidenceRuntime {
         Ok(self
             .kernel
             .requirement(requirement_id)
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "sd-jwt-vc-mapping"))?
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "sd-jwt-vc-mapping"))?
             .concepts
             .iter()
             .filter_map(|concept| {
@@ -3520,7 +3501,7 @@ impl EvidenceRuntime {
                         role: subject.role.clone(),
                         binding,
                     })
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "subject-binding"))
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "subject-binding"))
             })
             .collect()
     }
@@ -3551,7 +3532,7 @@ impl EvidenceRuntime {
             .append(event)
             .await
             .map(|_| ())
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "failure-audit"))
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "failure-audit"))
     }
 
     /// Record how a public check that reached its Source ended without a
@@ -3586,7 +3567,7 @@ impl EvidenceRuntime {
         self.audit
             .append_public_check(event)
             .await
-            .map_err(|_| failure(ProblemCode::ServiceUnavailable, "failure-audit"))
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "failure-audit"))
     }
 }
 
@@ -3603,7 +3584,7 @@ fn source_attribution(
     }
     registry_adapter_engine::host_protocol::HostAccessAttribution::try_new(requester, purpose)
         .map(|context| Some(Arc::new(context)))
-        .map_err(|_| failure(ProblemCode::ServiceUnavailable, "source-attribution"))
+        .map_err(|_| failure(PlainCode::ServiceUnavailable, "source-attribution"))
 }
 
 struct AuthorizedRequestBatchItem {
@@ -3680,7 +3661,7 @@ impl RequestBatchAuditMaterial {
         let item = self
             .items
             .get(usize::from(item_index))
-            .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "request-batch-audit"))?;
+            .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "request-batch-audit"))?;
         Ok(EvidenceRequestBatchAuditItemGroup {
             item_indices: vec![item_index],
             authority: item.authority.clone(),
@@ -3692,7 +3673,7 @@ impl RequestBatchAuditMaterial {
         let indices = (0..self.items.len())
             .map(|index| {
                 u8::try_from(index)
-                    .map_err(|_| failure(ProblemCode::ServiceUnavailable, "request-batch-audit"))
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "request-batch-audit"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.item_groups_for_indices(&indices)
@@ -3707,7 +3688,7 @@ impl RequestBatchAuditMaterial {
             let item = self
                 .items
                 .get(usize::from(*item_index))
-                .ok_or_else(|| failure(ProblemCode::ServiceUnavailable, "request-batch-audit"))?;
+                .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "request-batch-audit"))?;
             if let Some(group) = groups
                 .iter_mut()
                 .find(|group| group.authority == item.authority && group.subjects == item.subjects)
@@ -3828,12 +3809,7 @@ pub(crate) fn merge_channel_alternatives(
 fn merge_handle_group(
     mut group: Vec<EvidenceDefinition>,
 ) -> Result<EvidenceDefinition, RuntimeFailure> {
-    let ambiguous = || {
-        failure(
-            ProblemCode::ServiceUnavailable,
-            "discovery-ambiguous-handle",
-        )
-    };
+    let ambiguous = || failure(PlainCode::ServiceUnavailable, "discovery-ambiguous-handle");
     let Some(last) = group.pop() else {
         return Err(ambiguous());
     };
@@ -3902,61 +3878,56 @@ fn acquisition_source_for_subjects<'a>(
 
 fn acquisition_channel_refusal() -> RuntimeFailure {
     refusal(
-        ProblemCode::NotAuthorized,
+        RefusalCode::NotAuthorized,
         "acquisition-channel",
-        FailedCheck::AcquisitionChannel,
+        RefusalNote::new(FailedCheck::AcquisitionChannel),
     )
 }
 
 /// The shared value-free source failure classification used by serving and offline tooling.
 pub fn pack_source_failure(error: PackSourceError) -> RuntimeFailure {
     let (problem, category) = match error {
-        PackSourceError::Plan => (ProblemCode::ServiceUnavailable, "source-plan"),
-        PackSourceError::Inputs => (ProblemCode::ServiceUnavailable, "source-inputs"),
+        PackSourceError::Plan => (PlainCode::ServiceUnavailable, "source-plan"),
+        PackSourceError::Inputs => (PlainCode::ServiceUnavailable, "source-inputs"),
         PackSourceError::Authority => {
             return refusal(
-                ProblemCode::NotAuthorized,
+                RefusalCode::NotAuthorized,
                 "source-authority",
-                FailedCheck::SourceAuthority,
+                RefusalNote::new(FailedCheck::SourceAuthority),
             )
         }
-        PackSourceError::Audit => (ProblemCode::ServiceUnavailable, "access-audit"),
-        PackSourceError::Budget => (ProblemCode::DependencyUnavailable, "acquisition-budget"),
-        PackSourceError::Protocol => (ProblemCode::DependencyUnavailable, "source-protocol"),
-        PackSourceError::Dependency => (ProblemCode::DependencyUnavailable, "source-unavailable"),
+        PackSourceError::Audit => (PlainCode::ServiceUnavailable, "access-audit"),
+        PackSourceError::Budget => (PlainCode::DependencyUnavailable, "acquisition-budget"),
+        PackSourceError::Protocol => (PlainCode::DependencyUnavailable, "source-protocol"),
+        PackSourceError::Dependency => (PlainCode::DependencyUnavailable, "source-unavailable"),
         PackSourceError::ExtractUnavailable => (
-            ProblemCode::DependencyUnavailable,
+            PlainCode::DependencyUnavailable,
             "source-extract-unavailable",
         ),
-        PackSourceError::ExtractStale => {
-            (ProblemCode::DependencyUnavailable, "source-extract-stale")
+        PackSourceError::ExtractStale => (PlainCode::DependencyUnavailable, "source-extract-stale"),
+        PackSourceError::StatementRefused => {
+            (PlainCode::DependencyUnavailable, "source-statement-refused")
         }
-        PackSourceError::StatementRefused => (
-            ProblemCode::DependencyUnavailable,
-            "source-statement-refused",
-        ),
         PackSourceError::StatementParameter => (
-            ProblemCode::DependencyUnavailable,
+            PlainCode::DependencyUnavailable,
             "source-statement-parameter",
         ),
-        PackSourceError::StatementBudget => (
-            ProblemCode::DependencyUnavailable,
-            "source-statement-budget",
-        ),
-        PackSourceError::StatementResult => (
-            ProblemCode::DependencyUnavailable,
-            "source-statement-result",
-        ),
+        PackSourceError::StatementBudget => {
+            (PlainCode::DependencyUnavailable, "source-statement-budget")
+        }
+        PackSourceError::StatementResult => {
+            (PlainCode::DependencyUnavailable, "source-statement-result")
+        }
         PackSourceError::StatementUnavailable => (
-            ProblemCode::DependencyUnavailable,
+            PlainCode::DependencyUnavailable,
             "source-statement-unavailable",
         ),
         PackSourceError::ResponseTooLarge => {
-            (ProblemCode::DependencyUnavailable, "source-response-size")
+            (PlainCode::DependencyUnavailable, "source-response-size")
         }
-        PackSourceError::Concurrency => (ProblemCode::DependencyUnavailable, "source-concurrency"),
-        PackSourceError::Credential => (ProblemCode::DependencyUnavailable, "source-credential"),
-        PackSourceError::Timeout => (ProblemCode::DependencyUnavailable, "source-timeout"),
+        PackSourceError::Concurrency => (PlainCode::DependencyUnavailable, "source-concurrency"),
+        PackSourceError::Credential => (PlainCode::DependencyUnavailable, "source-credential"),
+        PackSourceError::Timeout => (PlainCode::DependencyUnavailable, "source-timeout"),
     };
     failure(problem, category)
 }
@@ -3970,10 +3941,10 @@ fn pack_source_diagnosed_failure(error: PackSourceFailure) -> RuntimeFailure {
             | EvidenceHttpDiagnostic::ServerError
             | EvidenceHttpDiagnostic::UndeclaredNotFound
             | EvidenceHttpDiagnostic::OtherClientStatus,
-        ) => failure(ProblemCode::DependencyUnavailable, "source-status"),
+        ) => failure(PlainCode::DependencyUnavailable, "source-status"),
         Some(
             EvidenceHttpDiagnostic::Verification | EvidenceHttpDiagnostic::DeclaredNotFoundMismatch,
-        ) => failure(ProblemCode::DependencyUnavailable, "source-protocol"),
+        ) => failure(PlainCode::DependencyUnavailable, "source-protocol"),
         None => pack_source_failure(error.category()),
     }
 }
@@ -4189,7 +4160,7 @@ fn selector_input_subject<'a>(
 }
 
 fn selector_contract_failure() -> RuntimeFailure {
-    failure(ProblemCode::ServiceUnavailable, "selector-contract")
+    failure(PlainCode::ServiceUnavailable, "selector-contract")
 }
 
 /// A signed wall-clock grant expiry and its projection onto the request clock.
@@ -4249,50 +4220,35 @@ pub(crate) fn release_admission(
         .is_some_and(|deadline| deadline.is_expired_at(Utc::now().timestamp_millis(), now))
     {
         return Err(refusal(
-            ProblemCode::NotAuthorized,
+            RefusalCode::NotAuthorized,
             "grant-expired",
-            FailedCheck::TaskGrantExpired,
+            RefusalNote::new(FailedCheck::TaskGrantExpired),
         ));
     }
     if now >= acquisition_deadline {
         return Err(failure(
-            ProblemCode::DependencyUnavailable,
+            PlainCode::DependencyUnavailable,
             "acquisition-budget",
         ));
     }
     Ok(())
 }
 
-/// A failure that is not a refusal. The refusal codes carry the check that
-/// failed, so they are built by [`refusal`] and by nothing else.
-fn failure(problem: ProblemCode, category: &'static str) -> RuntimeFailure {
-    debug_assert!(
-        !crate::observability::is_refusal_code(problem),
-        "a refusal code is built with `refusal`, which names its check"
-    );
+/// A failure that needs no caller check. Refusal codes use [`refusal`].
+fn failure(code: PlainCode, category: &'static str) -> RuntimeFailure {
     RuntimeFailure {
-        problem,
+        kind: FailureProblem::Plain(code),
         category,
-        check: None,
-        remedy: None,
         declared_scope: None,
     }
 }
 
 /// An authentication, authorization or rate-limit refusal, with the check that
 /// failed.
-fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> RuntimeFailure {
-    debug_assert!(
-        crate::observability::is_refusal_code(problem)
-            || (problem == ProblemCode::ServiceUnavailable
-                && check == FailedCheck::KeySourceUnavailable),
-        "`refusal` builds only the refusal codes"
-    );
+fn refusal(code: RefusalCode, category: &'static str, note: RefusalNote) -> RuntimeFailure {
     RuntimeFailure {
-        problem,
+        kind: FailureProblem::Refused { code, note },
         category,
-        check: Some(check),
-        remedy: None,
         declared_scope: None,
     }
 }
@@ -4300,16 +4256,16 @@ fn refusal(problem: ProblemCode, category: &'static str, check: FailedCheck) -> 
 /// Map any failed check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
 #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
-pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode {
+pub(crate) const fn refusal_code_for_check(check: FailedCheck) -> RefusalCode {
     use registry_platform_authcommon::RefusalClass;
     match check.class() {
-        RefusalClass::Credential => ProblemCode::AuthenticationFailed,
-        RefusalClass::Admission => ProblemCode::NotAuthorized,
+        RefusalClass::Credential => RefusalCode::AuthenticationFailed,
+        RefusalClass::Admission => RefusalCode::NotAuthorized,
         RefusalClass::Unavailable => {
             if matches!(check, FailedCheck::RateLimit) {
-                ProblemCode::RateLimited
+                RefusalCode::RateLimited
             } else {
-                ProblemCode::ServiceUnavailable
+                RefusalCode::KeySourceUnavailable
             }
         }
     }
@@ -4318,76 +4274,80 @@ pub(crate) const fn refusal_problem_for_check(check: FailedCheck) -> ProblemCode
 #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 fn authentication_refusal(error: &AuthenticationError) -> RuntimeFailure {
     let check = error.failed_check();
-    let problem = match error {
-        AuthenticationError::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
+    let code = match error {
+        AuthenticationError::DevelopmentAssertion => RefusalCode::DevelopmentAssertion,
         AuthenticationError::Malformed
         | AuthenticationError::Verification(_)
         | AuthenticationError::Context(_)
         | AuthenticationError::CallerRefusal(_)
         | AuthenticationError::Scope(_)
-        | AuthenticationError::SenderConstrained => refusal_problem_for_check(check),
+        | AuthenticationError::SenderConstrained => refusal_code_for_check(check),
     };
-    let mut failure = refusal(problem, "authentication", check);
-    match error {
-        AuthenticationError::CallerRefusal(note) => failure.remedy = note.remedy,
-        AuthenticationError::Scope(scope) => failure.declared_scope = Some(scope.clone()),
+    let (note, declared_scope) = match error {
+        AuthenticationError::CallerRefusal(note) => (*note, None),
+        AuthenticationError::Scope(scope) => (RefusalNote::new(check), Some(scope.clone())),
         AuthenticationError::Malformed
         | AuthenticationError::Verification(_)
         | AuthenticationError::Context(_)
         | AuthenticationError::SenderConstrained
-        | AuthenticationError::DevelopmentAssertion => {}
+        | AuthenticationError::DevelopmentAssertion => (RefusalNote::new(check), None),
+    };
+    RuntimeFailure {
+        declared_scope,
+        ..refusal(code, "authentication", note)
     }
-    failure
 }
 
 fn evidence_unavailable_failure() -> RuntimeFailure {
-    failure(ProblemCode::EvidenceNotAvailable, "evidence-unavailable")
+    failure(PlainCode::EvidenceNotAvailable, "evidence-unavailable")
 }
 
 /// The one failure every public-check miss returns. The audit keeps each
 /// class apart; the caller and the operational log see one.
 fn public_check_miss() -> RuntimeFailure {
-    failure(ProblemCode::ResourceNotFound, "public-check-miss")
+    failure(PlainCode::ResourceNotFound, "public-check-miss")
 }
 
 fn map_authority(error: AuthorizationError) -> RuntimeFailure {
     match error {
-        AuthorizationError::Selector => failure(ProblemCode::InvalidSelector, "selector"),
-        AuthorizationError::Unauthorized(check) => {
-            refusal(ProblemCode::NotAuthorized, "authorization", check)
-        }
-        AuthorizationError::AmbiguousAuthority => refusal(
-            ProblemCode::NotAuthorized,
+        AuthorizationError::Selector => failure(PlainCode::InvalidSelector, "selector"),
+        AuthorizationError::Unauthorized(check) => refusal(
+            RefusalCode::NotAuthorized,
             "authorization",
-            FailedCheck::AccessProfile,
+            RefusalNote::new(check),
         ),
-        AuthorizationError::Binding => failure(ProblemCode::ServiceUnavailable, "subject-binding"),
+        AuthorizationError::AmbiguousAuthority => refusal(
+            RefusalCode::NotAuthorized,
+            "authorization",
+            RefusalNote::new(FailedCheck::AccessProfile),
+        ),
+        AuthorizationError::Binding => failure(PlainCode::ServiceUnavailable, "subject-binding"),
     }
 }
 
 fn map_request_limit(error: RateLimitError) -> RuntimeFailure {
     match error {
         RateLimitError::RequestExceeded => refusal(
-            ProblemCode::RateLimited,
+            RefusalCode::RateLimited,
             "request-rate",
-            FailedCheck::RateLimit,
+            RefusalNote::new(FailedCheck::RateLimit),
         ),
         // No wait admits a cost the burst cannot hold, so this is a request
         // the deployment will never accept, not a retryable rate limit: it
         // carries no Retry-After and charges nothing.
-        RateLimitError::CostExceedsBurst => failure(ProblemCode::MalformedRequest, "request-cost"),
-        _ => failure(ProblemCode::ServiceUnavailable, "request-rate"),
+        RateLimitError::CostExceedsBurst => failure(PlainCode::MalformedRequest, "request-cost"),
+        _ => failure(PlainCode::ServiceUnavailable, "request-rate"),
     }
 }
 
 fn map_selector_limit(error: RateLimitError) -> RuntimeFailure {
     match error {
         RateLimitError::FailedSelectorExceeded => refusal(
-            ProblemCode::RateLimited,
+            RefusalCode::RateLimited,
             "selector-rate",
-            FailedCheck::RateLimit,
+            RefusalNote::new(FailedCheck::RateLimit),
         ),
-        _ => failure(ProblemCode::ServiceUnavailable, "selector-rate"),
+        _ => failure(PlainCode::ServiceUnavailable, "selector-rate"),
     }
 }
 
@@ -4411,11 +4371,11 @@ fn kernel_failure_category(error: &KernelError) -> &'static str {
 /// classes, including derivation-input inconsistency over a uniquely found
 /// record, collapse to one public shape so status codes cannot become an
 /// existence oracle. Native audit keeps only a value-free category.
-fn kernel_failure_problem(error: &KernelError) -> ProblemCode {
+fn kernel_failure_problem(error: &KernelError) -> PlainCode {
     match error {
-        KernelError::Preparation => ProblemCode::ServiceUnavailable,
-        KernelError::Extraction | KernelError::DerivationInput => ProblemCode::EvidenceNotAvailable,
-        KernelError::SourceProtocol => ProblemCode::DependencyUnavailable,
+        KernelError::Preparation => PlainCode::ServiceUnavailable,
+        KernelError::Extraction | KernelError::DerivationInput => PlainCode::EvidenceNotAvailable,
+        KernelError::SourceProtocol => PlainCode::DependencyUnavailable,
         KernelError::Script
         | KernelError::FactsBound
         | KernelError::Output
@@ -4423,7 +4383,7 @@ fn kernel_failure_problem(error: &KernelError) -> ProblemCode {
         | KernelError::Bundle
         | KernelError::Artifact(_)
         | KernelError::Requirement
-        | KernelError::Evidence => ProblemCode::ServiceUnavailable,
+        | KernelError::Evidence => PlainCode::ServiceUnavailable,
     }
 }
 
@@ -4603,7 +4563,7 @@ mod tests {
 
     #[test]
     fn runtime_failures_and_rate_keys_are_value_free() {
-        let failure = failure(ProblemCode::InvalidSelector, "selector");
+        let failure = failure(PlainCode::InvalidSelector, "selector");
         let rendered = format!("{failure:?} {failure}");
         assert!(!rendered.contains("protected-principal"));
 
@@ -4710,7 +4670,7 @@ mod tests {
         let mut categories = BTreeSet::new();
         for (error, problem, category) in expected {
             let failure = pack_source_failure(error);
-            assert_eq!(failure.problem, problem);
+            assert_eq!(failure.problem(), problem);
             assert_eq!(failure.category, category);
             assert_eq!(
                 failure.check(),
@@ -4746,6 +4706,42 @@ mod tests {
             None,
             "a request the burst can never hold is not a rate-limit refusal"
         );
+    }
+
+    #[tokio::test]
+    async fn checked_key_source_and_plain_release_audit_share_wire_bytes_only() {
+        let note = RefusalNote::new(FailedCheck::KeySourceUnavailable)
+            .with_remedy("review the issuer endpoint");
+        let key_source = authentication_refusal(&AuthenticationError::CallerRefusal(note));
+        let release_audit = failure(PlainCode::ServiceUnavailable, "release-audit");
+
+        assert_eq!(key_source.category(), "authentication");
+        assert_eq!(release_audit.category(), "release-audit");
+
+        let mut extensions = http::Extensions::new();
+        let operation = crate::observability::operation_id(&extensions);
+        extensions.insert(operation);
+        let checked = crate::server::corpus_refusal(key_source, &extensions);
+        let plain = crate::server::corpus_refusal(release_audit, &extensions);
+
+        assert_eq!(checked.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(checked.status(), plain.status());
+        assert_eq!(checked.headers(), plain.headers());
+        for response in [&checked, &plain] {
+            assert_eq!(
+                response.extensions().get::<ProblemCode>(),
+                Some(&ProblemCode::ServiceUnavailable)
+            );
+        }
+        assert_eq!(checked.extensions().get::<RefusalNote>(), Some(&note));
+        assert_eq!(plain.extensions().get::<RefusalNote>(), None);
+        let checked_bytes = axum::body::to_bytes(checked.into_body(), 16_384)
+            .await
+            .expect("checked problem body reads");
+        let plain_bytes = axum::body::to_bytes(plain.into_body(), 16_384)
+            .await
+            .expect("plain problem body reads");
+        assert_eq!(checked_bytes, plain_bytes);
     }
 
     #[test]
@@ -4821,12 +4817,12 @@ mod tests {
     fn fact_absence_and_trusted_script_failures_have_distinct_public_classes() {
         assert_eq!(
             kernel_failure_problem(&KernelError::Extraction),
-            ProblemCode::EvidenceNotAvailable
+            PlainCode::EvidenceNotAvailable
         );
         for failure in [KernelError::Script, KernelError::Output] {
             assert_eq!(
                 kernel_failure_problem(&failure),
-                ProblemCode::ServiceUnavailable
+                PlainCode::ServiceUnavailable
             );
         }
     }
@@ -4839,7 +4835,7 @@ mod tests {
         );
         assert_eq!(
             kernel_failure_problem(&KernelError::DerivationInput),
-            ProblemCode::EvidenceNotAvailable
+            PlainCode::EvidenceNotAvailable
         );
         assert_ne!(
             kernel_failure_category(&KernelError::DerivationInput),

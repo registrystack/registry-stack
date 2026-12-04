@@ -25,7 +25,9 @@ use registry_platform_config::{
     RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig, SecretReference, SettingOrigin,
     TlsTermination,
 };
-use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
+use registry_platform_httputil::{
+    client::transport_protects_the_credential, valid_resource_uri, valid_scope_token,
+};
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Invalid, LocalId,
     Report, RetiredApiVersion, UniqueList, Url,
@@ -797,9 +799,9 @@ fn findings(
     findings
 }
 
-/// Every endpoint the page serves or calls is https with no query or
-/// fragment. Transport endpoints may use plain HTTP on loopback. The
-/// public origin has no path and its scheme is also checked by the posture report.
+/// Configured endpoints have no query or fragment. Credential endpoints use
+/// HTTPS or loopback HTTP. The public origin has no path, and the posture
+/// report checks whether it may use HTTP.
 fn endpoint_findings(
     config: &RuntimeConfig,
     development: Option<&registry_platform_config::DevelopmentWitness>,
@@ -813,9 +815,11 @@ fn endpoint_findings(
     .into_iter()
     .chain(public_origin.clone().map(|url| ("/publicOrigin", url)));
     for (pointer, url) in endpoints {
-        let secure = url.scheme() == "https"
-            || is_loopback(&url)
-            || (pointer == "/publicOrigin" && url.scheme() == "http");
+        let secure = if pointer == "/publicOrigin" {
+            matches!(url.scheme(), "http" | "https")
+        } else {
+            transport_protects_the_credential(&url)
+        };
         if !secure {
             findings.push(Finding::new(
                 "breg.review-runtime.plain-http-endpoint",
@@ -844,23 +848,11 @@ fn endpoint_findings(
     }
 }
 
-fn is_loopback(url: &url::Url) -> bool {
-    url.scheme() == "http"
-        && url
-            .host_str()
-            .is_some_and(|host| loopback_host(host).is_some())
-}
-
 /// Whether `url`, read from the provider's discovery document, is an
 /// endpoint the runtime may call for this mode: https, or plain http on a
 /// loopback host, with no user information or fragment.
 pub(crate) fn allowed_discovered_endpoint(url: &url::Url) -> bool {
-    let secure = match url.scheme() {
-        "https" => true,
-        "http" => is_loopback(url),
-        _ => false,
-    };
-    secure
+    transport_protects_the_credential(url)
         && url.username().is_empty()
         && url.password().is_none()
         && url.host().is_some()
@@ -1565,6 +1557,20 @@ audit:
     }
 
     #[test]
+    fn production_accepts_private_https_issuer_and_loopback_http_registry() {
+        let source = document()
+            .replace(
+                "issuer: https://id.example",
+                "issuer: https://10.0.0.4/tenant",
+            )
+            .replace(
+                "baseUrl: https://registry.example/base",
+                "baseUrl: http://127.0.0.1:9100/base",
+            );
+        load(&source).expect("valid credential endpoints in production");
+    }
+
+    #[test]
     fn production_check_lists_the_loopback_sign_in_issuer() {
         let source = document().replace(
             "issuer: https://id.example",
@@ -1654,6 +1660,42 @@ audit:
                 "/signIn/issuer",
             );
         }
+    }
+
+    #[test]
+    fn endpoint_diagnostics_preserve_transport_precedence_and_order() {
+        let source = document()
+            .replace(
+                "issuer: https://id.example",
+                "issuer: http://id.example/?tenant=a",
+            )
+            .replace(
+                "baseUrl: https://registry.example/base",
+                "baseUrl: https://registry.example/base#anchor",
+            )
+            .replace(
+                "publicOrigin: https://review.example",
+                "publicOrigin: https://review.example/page?view=1",
+            );
+        assert_eq!(
+            findings_of(&source),
+            [
+                ("breg.review-runtime.plain-http-endpoint", "/signIn/issuer"),
+                (
+                    "breg.review-runtime.endpoint-query-or-fragment",
+                    "/registry/baseUrl"
+                ),
+                (
+                    "breg.review-runtime.endpoint-query-or-fragment",
+                    "/publicOrigin"
+                ),
+                (
+                    "breg.review-runtime.public-origin-not-origin",
+                    "/publicOrigin"
+                ),
+            ]
+            .map(|(code, path)| (code.to_owned(), path.to_owned()))
+        );
     }
 
     #[test]
@@ -1834,13 +1876,19 @@ audit:
     #[test]
     fn discovered_transport_uses_the_shared_loopback_policy() {
         let parse = |text: &str| url::Url::parse(text).expect("url");
-        for address in ["https://id.example/token", "http://127.0.0.1:9000/token"] {
+        for address in [
+            "https://id.example/token",
+            "http://127.0.0.1:9000/token",
+            "https://10.0.0.4/token?tenant=a",
+        ] {
             assert!(allowed_discovered_endpoint(&parse(address)));
         }
         for address in [
             "http://10.0.0.1/token",
             "https://user@id.example/token",
+            "http://:fixture@127.0.0.1:9000/token",
             "https://id.example/token#a",
+            "ftp://127.0.0.1/token",
         ] {
             assert!(!allowed_discovered_endpoint(&parse(address)));
         }

@@ -1,6 +1,7 @@
 """Contract checks for the release-profile Compose proof."""
 
 from argparse import Namespace
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -69,7 +70,26 @@ class CandidateHostSmokeTest(TestCase):
                     image for image in manifest["images"] if image["name"] != missing
                 ]}, profile)
         with self.assertRaisesRegex(inputs.CandidateError, "profile"):
-            inputs.host_inputs(manifest, "coordinator")
+            inputs.host_inputs(manifest, "unknown")
+
+    def test_coordinator_extends_only_the_breg_stage(self):
+        manifest = {
+            "release": {"version": "0.53.0"},
+            "images": [
+                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                for name in ("breg", "registry-session", "coordinator")
+            ],
+        }
+        paths, refs = inputs.host_inputs(manifest, "breg")
+        self.assertEqual(inputs.host_inputs(manifest, "coordinator"), (
+            {**paths, "coordinatorctl": "coordinatorctl-v0.53.0-linux-amd64"},
+            {**refs, "coordinator": candidate_ref("coordinator")},
+        ))
+        for missing in ("breg", "registry-session", "coordinator"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(inputs.CandidateError, missing):
+                inputs.host_inputs({**manifest, "images": [
+                    image for image in manifest["images"] if image["name"] != missing
+                ]}, "coordinator")
 
     def test_workflow_profile_stages_every_product_and_no_browser_client(self):
         manifest = {
@@ -97,7 +117,7 @@ class CandidateHostSmokeTest(TestCase):
                 ]}, "workflow")
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
-        for name in ("breg", "registry-session", "casework"):
+        for name in ("breg", "registry-session", "casework", "coordinator"):
             for digest, ref in (
                 (DIGEST, f"ghcr.io/registrystack/{name}-candidate:v0.52.0"),
                 (DIGEST, f"ghcr.io/registrystack/{name}@{DIGEST}"),
@@ -109,11 +129,149 @@ class CandidateHostSmokeTest(TestCase):
                         "images": [
                             {"name": image, "digest": DIGEST, "candidate_ref": candidate_ref(image)}
                             if image != name else {"name": name, "digest": digest, "candidate_ref": ref}
-                            for image in ("breg", "registry-session", "casework")
+                            for image in ("breg", "registry-session", "casework", "coordinator")
                         ],
                     }
                     with self.assertRaisesRegex(inputs.CandidateError, "real private digest"):
-                        inputs.host_inputs(manifest, "casework")
+                        inputs.host_inputs(manifest, "coordinator" if name == "coordinator" else "casework")
+
+    def test_coordinator_tool_requires_amd64_elf_and_the_release_glibc_floor(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool = Path(work) / "coordinatorctl"
+            ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+            amd64 = b"\x03\x00\x3e\x00"
+            arm64 = b"\x03\x00\xb7\x00"
+            with mock.patch.object(inputs.subprocess, "run") as run:
+                for header in (ident + arm64, ident[:4] + b"\x01" + ident[5:] + amd64, b"wrong"):
+                    tool.write_bytes(header)
+                    with self.assertRaisesRegex(inputs.CandidateError, "Linux amd64"):
+                        inputs.check_coordinator_tool_abi(tool)
+                run.assert_not_called()
+                tool.write_bytes(ident + amd64)
+                inputs.check_coordinator_tool_abi(tool)
+                self.assertEqual(run.call_args.args[0], [
+                    str(ROOT / "release/scripts/check-glibc-floor.sh"), str(tool),
+                ])
+                self.assertTrue(run.call_args.kwargs["check"])
+                self.assertIsNotNone(run.call_args.kwargs["timeout"])
+                run.side_effect = subprocess.CalledProcessError(1, ["check-glibc-floor.sh"])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    inputs.check_coordinator_tool_abi(tool)
+
+    def test_coordinator_receipt_is_bounded_and_tied_to_the_sealed_stage(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = Path(work)
+            tool = stage / "coordinatorctl"
+            tool.write_bytes(b"fixture coordinatorctl")
+            project = stage / "source" / RECIPE.relative_to(ROOT) / "coordinator/workflow"
+            shutil.copytree(RECIPE / "coordinator/workflow", project)
+            binding = {
+                "profile": "coordinator",
+                "release": {"version": "0.53.0", "release_id": "beta",
+                            "tag": "v0.53.0", "source_sha": "2" * 40},
+                "workflow": {"path": inputs.WORKFLOW_PATH, "revision": "2" * 40,
+                             "run_id": 1, "run_attempt": 1},
+                "manifest_sha256": "3" * 64,
+                "bundle_sha256": "4" * 64,
+                "images": {name: candidate_ref(name) for name in ("breg", "registry-session", "coordinator")},
+                "assets": {"coordinatorctl": {
+                    "asset": "coordinatorctl-v0.53.0-linux-amd64", "sha256": inputs.sha256_file(tool),
+                }},
+            }
+            (stage / "inputs.json").write_text(json.dumps(binding))
+            receipt = stage / "receipt.json"
+            proof = {
+                **binding,
+                "package_digest": DIGEST,
+                "schema_test_receipt_sha256": "6" * 64,
+                "gateway_sha256": "7" * 64,
+                "preview_bundle_sha256": "8" * 64,
+                "browser": {"noBrowserAuthorizationHeader": True},
+                "coordinator": {
+                    "workflow_id": "reference-coordinator",
+                    "workflow_revision": DIGEST,
+                    "run_id": "34d7d1b3-edfb-4b3b-b57d-d9923ad14f6e",
+                    "state": "finished",
+                },
+                "coordinator_runtime": {
+                    "workflow": "reference-coordinator",
+                    "workflowRevision": DIGEST,
+                    "runId": "34d7d1b3-edfb-4b3b-b57d-d9923ad14f6e",
+                    "state": "finished",
+                    "outcome": "issuer-checked",
+                    "output": {"issuer": "https://identity.reference.test:9443"},
+                    "uncertain": False,
+                    "restoreReviewRequired": False,
+                },
+            }
+            check = self.enterContext(mock.patch.object(inputs.subprocess, "check_output", return_value=json.dumps({
+                "ok": True, "command": "check", "status": "valid", "workflow": "reference-coordinator",
+                "workflowRevision": DIGEST,
+            })))
+            receipt.write_text(json.dumps(proof))
+            inputs.verify_coordinator_receipt(stage, receipt)
+            self.assertEqual(check.call_args.args[0], [
+                str(tool), "--format", "json", "check", "--project", str(project), "--deny-warnings",
+            ])
+            self.assertEqual(check.call_args.kwargs["env"], {"LC_ALL": "C"})
+            for path, replacement in (
+                (("profile",), "breg"),
+                (("release", "source_sha"), "9" * 40),
+                (("release", "version"), "0.52.0"),
+                (("workflow", "run_attempt"), 2),
+                (("workflow", "run_id"), True),
+                (("manifest_sha256",), "9" * 64),
+                (("bundle_sha256",), "9" * 64),
+                (("images", "coordinator"), candidate_ref("casework")),
+                (("images", "registry-session"), candidate_ref("casework")),
+                (("assets", "coordinatorctl"), {"asset": "coordinatorctl-v0.52.0-linux-amd64"}),
+                (("gateway_sha256",), "missing"),
+                (("browser", "noBrowserAuthorizationHeader"), False),
+                (("coordinator", "workflow_id"), "a" * 65),
+                (("coordinator", "workflow_revision"), "mutable"),
+                (("coordinator", "run_id"), "not-a-uuid"),
+                (("coordinator", "state"), "running"),
+                (("coordinator_runtime", "runId"), "51289567-e3f1-4746-abc9-56655cd1dc04"),
+                (("coordinator_runtime", "state"), "running"),
+                (("coordinator_runtime", "outcome"), "different-outcome"),
+                (("coordinator_runtime", "output"), {"issuer": "https://different.example"}),
+                (("coordinator_runtime", "uncertain"), 0),
+                (("coordinator_runtime", "restoreReviewRequired"), True),
+            ):
+                with self.subTest(path=path):
+                    changed = deepcopy(proof)
+                    parent = changed if len(path) == 1 else changed[path[0]]
+                    parent[path[-1]] = replacement
+                    receipt.write_text(json.dumps(changed))
+                    with self.assertRaises(inputs.CandidateError):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            for summary_key, runtime_key, value in (
+                ("workflow_id", "workflow", "other-workflow"),
+                ("workflow_revision", "workflowRevision", "sha256:" + "2" * 64),
+            ):
+                with self.subTest(summary_key=summary_key):
+                    changed = deepcopy(proof)
+                    changed["coordinator"][summary_key] = value
+                    changed["coordinator_runtime"][runtime_key] = value
+                    receipt.write_text(json.dumps(changed))
+                    with self.assertRaisesRegex(inputs.CandidateError, "expected Coordinator workflow"):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            for invalid in (
+                json.dumps({**proof, "coordinator": {**proof["coordinator"], "output": "extra"}}),
+                json.dumps({**proof, "coordinator_runtime": {**proof["coordinator_runtime"], "token": "unexpected"}}),
+                json.dumps({**proof, "extra": "extra"}),
+                json.dumps(proof)[:-1] + ', "profile": "coordinator"}',
+                json.dumps(proof) + " " * (256 * 1024),
+            ):
+                receipt.write_text(invalid)
+                with self.assertRaises(inputs.CandidateError):
+                    inputs.verify_coordinator_receipt(stage, receipt)
+            receipt.write_text(json.dumps(proof))
+            tool.write_bytes(b"different binary")
+            check.reset_mock()
+            with self.assertRaisesRegex(inputs.CandidateError, "sha256 mismatch"):
+                inputs.verify_coordinator_receipt(stage, receipt)
+            check.assert_not_called()
 
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40
@@ -153,6 +311,62 @@ class CandidateHostSmokeTest(TestCase):
                 self.assertIn("--signer-digest", call.args[0])
                 self.assertIn("--source-digest", call.args[0])
             self.assertEqual(len(run.call_args_list), 3)
+
+    def test_coordinator_stage_checks_the_sealed_tool_before_writing_a_binding(self):
+        source = "2" * 40
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work)
+            root = scratch / "bundle"
+            root.mkdir()
+            manifest_path = scratch / "manifest.json"
+            manifest_path.write_text("{}")
+            bundle = scratch / "bundle.tar.gz"
+            bundle.write_bytes(b"fixture")
+            manifest = {
+                "release": {"version": "0.53.0", "source_sha": source},
+                "workflow": {"run_id": 1, "run_attempt": 1},
+                "images": [
+                    {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                    for name in ("breg", "registry-session", "coordinator")
+                ],
+                "bundle": {"name": bundle.name, "sha256": inputs.sha256_file(bundle),
+                           "size": bundle.stat().st_size},
+                "payloads": [],
+            }
+            paths, refs = inputs.host_inputs(manifest, "coordinator")
+            for name, asset in paths.items():
+                (root / asset).write_text(name)
+                manifest["payloads"].append({
+                    "name": asset, "sha256": inputs.sha256_file(root / asset),
+                    "kind": "client-package" if name == "client.tgz" else "binary",
+                })
+            for valid in (False, True):
+                stage = scratch / str(valid)
+                args = Namespace(
+                    source_sha=source, run_id=1, run_attempt=1, current_run=False,
+                    manifest=manifest_path, bundle=bundle, output=stage,
+                    version="0.53.0", release_id="beta", profile="coordinator",
+                )
+                with (
+                    mock.patch.object(inputs.subprocess, "check_output", side_effect=[source, "{}"]),
+                    mock.patch.object(inputs.subprocess, "run"),
+                    mock.patch.object(inputs, "workflow_run_from_json"),
+                    mock.patch.object(inputs, "validate_candidate_manifest", return_value=manifest),
+                    mock.patch.object(inputs, "extract_candidate_bundle", return_value=root),
+                    mock.patch.object(inputs, "check_coordinator_tool_abi") as abi,
+                ):
+                    if valid:
+                        inputs.verify_and_stage(args)
+                    else:
+                        abi.side_effect = inputs.CandidateError("invalid tool ABI")
+                        with self.assertRaisesRegex(inputs.CandidateError, "invalid tool ABI"):
+                            inputs.verify_and_stage(args)
+                abi.assert_called_once_with(stage / "coordinatorctl")
+                self.assertEqual((stage / "inputs.json").exists(), valid)
+                if valid:
+                    binding = json.loads((stage / "inputs.json").read_text())
+                    self.assertEqual(binding["images"], refs)
+                    self.assertEqual(binding["assets"]["coordinatorctl"]["asset"], paths["coordinatorctl"])
 
     def test_staged_bytes_reject_substitution(self):
         with tempfile.TemporaryDirectory() as work:
@@ -329,7 +543,9 @@ class CandidateHostSmokeTest(TestCase):
             "contents": "read", "packages": "read",
         })
         self.assertEqual(job["strategy"], {
-            "fail-fast": False, "matrix": {"profile": ["breg", "casework", "workflow"]},
+            "fail-fast": False, "matrix": {
+                "profile": "${{ fromJSON(needs.validate.outputs.reference_host_profiles) }}",
+            },
         })
         self.assertNotIn("environment", job)
         self.assertIn("outputs.unit == 'stack'", job["if"])
@@ -346,6 +562,20 @@ class CandidateHostSmokeTest(TestCase):
         self.assertNotIn("env", steps[run])
         self.assertIn('"${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps',
                       steps[run]["run"])
+        self.assertLess(steps[run]["run"].index('"${stage}/coordinatorctl" --version'),
+                        steps[run]["run"].index("candidate-host-smoke.sh"))
+        fixture = 'node --test "${stage}/source/deploy/examples/business-registration/tests/coordinator.test.mjs"'
+        coordinator_only = steps[run]["run"].split('if [[ "${profile}" == coordinator ]]; then')[1].split('\nfi')[0]
+        self.assertIn(fixture, coordinator_only)
+        self.assertLess(steps[run]["run"].index(fixture), steps[run]["run"].index("candidate-host-smoke.sh"))
+        self.assertLess(steps[run]["run"].index('sha256sum "${stage}/inputs.json"'),
+                        steps[run]["run"].index('"${stage}/coordinatorctl" --version'))
+        self.assertLess(steps[run]["run"].index(".assets.coordinatorctl.sha256"),
+                        steps[run]["run"].index('"${stage}/coordinatorctl" --version'))
+        self.assertLess(steps[run]["run"].index("candidate-host-smoke.sh"),
+                        steps[run]["run"].index('sha256sum --check --strict --quiet <<<"${input_sha256}"'))
+        self.assertLess(steps[run]["run"].index('sha256sum --check --strict --quiet <<<"${input_sha256}"'),
+                        steps[run]["run"].index("verify-coordinator-receipt"))
         self.assertEqual(steps[verify]["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
         self.assertIn('--profile "${REFERENCE_PROFILE}"', steps[verify]["run"])
         self.assertIn('--run-id "${GITHUB_RUN_ID}" --run-attempt "${GITHUB_RUN_ATTEMPT}"',
@@ -357,6 +587,40 @@ class CandidateHostSmokeTest(TestCase):
         self.assertEqual(steps[-1]["with"]["name"],
                          "candidate-host-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}")
 
+    def test_candidate_profiles_require_an_explicit_boolean_opt_in_and_both_images(self):
+        validate = yaml.safe_load(WORKFLOW.read_text())["jobs"]["validate"]
+        self.assertEqual(validate["outputs"]["reference_host_profiles"],
+                         "${{ steps.request.outputs.reference_host_profiles }}")
+        step = next(step for step in validate["steps"] if step.get("id") == "request")
+        self.assertEqual(step["env"]["REFERENCE_HOST_COORDINATOR"],
+                         "${{ toJSON(github.event.client_payload.coordinator_reference_host) }}")
+        script = step["run"]
+        selection = script[script.index("reference_host_profiles="):script.index('if [[ ! "${REQUEST_RELEASE_ID}"')]
+        for opt_in, unit, images, expected in (
+            ("null", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow"]),
+            ("false", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow"]),
+            ("true", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "coordinator"]),
+            ("true", "stack", "breg registry-session coordinator-other", None),
+            ("true", "stack", "breg coordinator registry-session-other", None),
+            ("true", "discovery", "breg registry-session coordinator", None),
+            ('"true"', "stack", "breg registry-session coordinator", None),
+        ):
+            with self.subTest(opt_in=opt_in, unit=unit, images=images):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", selection + '\nprintf "%s\\n" "$reference_host_profiles"'],
+                    env={"REFERENCE_HOST_COORDINATOR": opt_in, "REQUEST_UNIT": unit,
+                         "release_image_names": images},
+                    capture_output=True, text=True,
+                )
+                if expected is None:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("Coordinator reference host", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(json.loads(result.stdout), expected)
+
     def test_candidate_uses_the_shared_runner_and_receipt_validator(self):
         self.assertIn('tests/run-reference.sh" --candidate "$@"', DRIVER.read_text())
         driver = RUNNER.read_text()
@@ -366,6 +630,9 @@ class CandidateHostSmokeTest(TestCase):
         self.assertIn('fixture="$recipe/tests/prepare-inputs.mjs"', driver)
         self.assertIn('bash "$recipe/tests/cleanup-preview.sh"', driver)
         self.assertIn('node "$recipe/tests/receipt.mjs" "$profile"', driver)
+        self.assertIn('coordinator-proof >"$scratch/coordinator-runtime.json"', driver)
+        self.assertIn('--slurpfile coordinator_runtime "$scratch/coordinator-runtime.json"', driver)
+        self.assertIn('coordinator_runtime:$ARGS.named.coordinator_runtime[0]', driver)
         self.assertIn('run+=(--pull never)', driver)
         browser = (RECIPE / "tests/browser.mjs").read_text()
         self.assertIn("'--no-deps', '--pull', 'never', 'casework-seed'", browser)
