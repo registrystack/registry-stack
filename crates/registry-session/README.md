@@ -559,7 +559,8 @@ cookie kept, `Registry-Source-Authorization` removed in both directions,
 a timeout and an `idle_timeout` of `deadlineSeconds` plus one second. A sender route keeps the
 answer marker. Casework's answers lose theirs at the sender. The sender
 cluster's circuit breaker holds `maximumConcurrentSends` calls. The local
-reply fragment gains five mappers. When that cluster is full (`UO`), the
+reply fragment gains six mappers, and every sender answer the gateway gives
+carries the sender's `nosniff` and content security policy. When that cluster is full (`UO`), the
 browser gets the sender's own marked 503 `session.busy`, with `Retry-After: 1`
 and the sender's `nosniff` and content security policy. When the gateway does
 not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
@@ -571,7 +572,8 @@ as unknown. When Envoy ends a sender call for time, by the route timeout (504,
 `UT`) or a stream ended for time (408, `SI`, `DT`, `UMSDR`), the browser gets
 a marked 504 `session.upstream-timeout`, with the same caution about writes.
 A 408 from the manager's `request_timeout` carries none of those flags and
-stays unmarked: nothing was sent then. All five match
+stays unmarked: nothing was sent then. An upstream protocol error (502,
+`UPE`) is a marked 502 `session.upstream-unavailable`. All six match
 the 25 calls by method and path, so a failure of the ordinary Casework route
 keeps its own answer.
 
@@ -616,7 +618,8 @@ it does not try to model the rest of Envoy.
   gateway reaches it or as it is bound), no other cluster may have an endpoint
   that is a DNS name, a loopback or unspecified address, the listener's own
   address or `gateway.service.host`, compared in canonical form (an
-  IPv4-mapped IPv6 address counts as its IPv4 address). For a listener bound to every address, no
+  IPv4-mapped IPv6 address counts as its IPv4 address). An IPv4-mapped
+  unspecified bind is bound to every address. For a listener bound to every address, no
   address at that port passes. A `named_port` endpoint is refused everywhere.
   The check reads only the gateway file. It cannot tell whether another literal
   address belongs to the Session host, and it cannot see a NAT rule, port
@@ -655,7 +658,13 @@ it does not try to model the rest of Envoy.
   at least the sender routes' timeout, written in a form the verifier reads.
   Otherwise Envoy could end a call the sender already sent on.
 - **Host filters.** No host filter in the public manager, and no per-route
-  configuration of one at any level, may name the check or sender cluster.
+  configuration of one at any level, may name the check or sender cluster. A
+  per-route configuration is held to the rules for the filter itself: it may
+  not name the answer marker or `registry-source-authorization`, copy a
+  credential, or name `authorization` or `registry-source-profile` above the
+  generated routes or on a filter a generated route keeps. No router may set
+  `upstream_http_filters`: they run on every route's upstream request, after
+  the check added the bearer.
 - **Filter order.** The four filters (`registry-session.strip-source-authorization`,
   `registry-session.csrf`, `registry-session.check`,
   `registry-session.strip-cookies`) go at the head of the
@@ -669,7 +678,9 @@ it does not try to model the rest of Envoy.
   sender call answered as `session.busy`, then a 503 with a flag for a sender
   not reached, then a 503 with a flag for a failure after dispatch, answered as
   a 502 `session.upstream-unavailable`, then a 504 `UT` and a 408 `SI`, `DT` or
-  `UMSDR` on a sender call, each answered as a 504 `session.upstream-timeout`. Envoy uses the first mapper that matches. A host route's
+  `UMSDR` on a sender call, each answered as a 504 `session.upstream-timeout`,
+  then a 502 `UPE` on a sender call answered as a 502
+  `session.upstream-unavailable`. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
   the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a
@@ -712,7 +723,10 @@ it does not try to model the rest of Envoy.
   redirect outside this Envoy, or not at all.
 - **No environment.** The generator reads no environment variable: a `${NAME}`
   expression in the gateway members, a module id or prefix, or `publicOrigin` is
-  refused, so `--check` gives the same answer everywhere.
+  refused, so `--check` gives the same answer everywhere. `--verify-assembled`,
+  `--standalone-out` and checked route export also refuse a `${NAME}` in
+  `listener.bind`, `checkListener` or `senderListener`, because they compare
+  cluster endpoints with those addresses. Fragment generation accepts one.
 - **Writes need an `Origin`.** A write to a module is refused (403 `session.refused`)
   unless it carries the page header, an `Origin` equal to the public origin, and, when
   sent, `Sec-Fetch-Site: same-origin`. A browser sends `Origin` on every write, so its

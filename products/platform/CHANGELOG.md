@@ -58,7 +58,9 @@
   with `session.unavailable`, a failure after dispatch with a 502
   `session.upstream-unavailable`, and Envoy's own timeouts on a sender call
   (504 `UT`, 408 `SI`, `DT` or `UMSDR`) with a 504
-  `session.upstream-timeout`. Sender routes carry an `idle_timeout` equal to
+  `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
+  with a 502 `session.upstream-unavailable`, each with the sender's
+  `nosniff` and content security policy. Sender routes carry an `idle_timeout` equal to
   their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
@@ -69,7 +71,11 @@
   listener, another cluster whose endpoint at the check or sender port could
   be that listener (a DNS name, loopback, the unspecified address, the
   listener's own address in canonical form, any address when it is bound to
-  all, or a `named_port`), any other connection manager that names the check
+  all (an IPv4-mapped unspecified bind included), or a `named_port`), a
+  listener address still written as an environment expression (also refused
+  by `--standalone-out`; fragment generation accepts one), `upstream_http_filters`
+  on any router, a host filter's per-route configuration that breaks the
+  rules for the filter itself, any other connection manager that names the check
   or sender cluster or has a virtual host `matcher`, a request header added
   above the routes that copies a credential, a host filter in the public
   manager (or its per-route configuration) that names the check or sender
