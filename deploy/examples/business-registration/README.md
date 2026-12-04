@@ -121,6 +121,13 @@ The runner writes only the checked receipt to the path you supply. On a
 failure it prints the disposable scratch directory for diagnosis. Keep that
 directory private because it holds the fixture credentials and TLS keys.
 
+## Run the reviewed-notice service
+
+The [reviewed-notice overlay](reviewed-notice/) runs BReg, Casework,
+Coordinator and Messaging on this host in production posture, with the issuer
+generated from the service's own `service.yaml`. Its README has the runner
+command and what the journey checks.
+
 ## Prepare the BReg deployment inputs manually
 
 Use the automated runner above for the Casework profile. These manual steps
