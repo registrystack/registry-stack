@@ -455,10 +455,14 @@ test('a shape has one address: HEAD on a read shape and other identifier spellin
     await refused('HEAD', path, {}, 'HEAD ' + path)
   }
   const hex = task.replaceAll('-', '')
+  // Only the first hyphen percent-encoded.
+  const oneEncodedHyphen = task.slice(0, 8) + '%2D' + task.slice(9)
+  assert.equal(oneEncodedHyphen.split('%2D').length, 2)
+  assert.equal(task[8], '-')
   for (const [label, id] of [
     ['upper case', task.toUpperCase()], ['one upper-case digit', task.slice(0, -1) + 'A'], ['unhyphenated', hex],
     ['unhyphenated upper case', hex.toUpperCase()], ['braced', '{' + task + '}'], ['urn', 'urn:uuid:' + task],
-    ['upper-case urn', 'URN:UUID:' + task], ['percent-encoded hyphen', task.replace('-', '%2D')],
+    ['upper-case urn', 'URN:UUID:' + task], ['percent-encoded hyphen', oneEncodedHyphen],
     ['percent-encoded digit', '%30' + task.slice(1)],
   ]) {
     await refused('GET', '/v1/review-tasks/' + id, {}, 'GET ' + label)
