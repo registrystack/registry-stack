@@ -119,7 +119,10 @@ use reconcile_lifecycle::{
     ReconcileLifecycleError, ReconcileLifecycleOutcome, ReconcileLifecycleRequest,
 };
 use registry_breg::data::DataError;
-use registry_breg::migration_reconcile::{ReconcileError, ReconcileOutcome};
+use registry_breg::migration_reconcile::{
+    ReconcileError, ReconcileOutcome, UNRESOLVABLE_STEPS_COMMITTED,
+    UNRESOLVABLE_TARGET_FIELD_KEY_BOUND,
+};
 use registry_breg_client::{
     BRegIngestionBlockedReason, BRegIngestionRunStatus, BRegReleaseStatus, BRegWithdrawalReason,
 };
@@ -2339,7 +2342,7 @@ enum SuggestedAction {
     VerifyMigrationAuthority,
     RetryAfterMigrationLockReleases,
     ReconcileFailedMigration,
-    RestorePreActivationBackup,
+    RetryPinnedApply,
     RestoreActiveProposalRecovery,
     DrainLocalHooks,
     VerifyStartupDependencies,
@@ -8351,7 +8354,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "apply.package.fingerprint-mismatch",
                         "package",
                         &format!(
-                            "the pinned package declares schema fingerprint {declared}, but the target catalog measures {measured}. Maintenance remains pinned to the exact target; reviewed migration checkpoints may already be committed. Inspect the package build and database prerequisites, then assess the exact target with `bregctl migration reconcile` or restore the pre-activation backup. Do not replace the pinned target with a rebuilt package"
+                            "the pinned package declares schema fingerprint {declared}, but the target catalog measures {measured}. Maintenance remains pinned to the exact target. Reviewed migration checkpoints may already be committed. Inspect the package build and database prerequisites, then assess the exact target with `bregctl migration reconcile`. Keep the original pinned package"
                         ),
                     ),
                     DiagnosticArtifact::PackageActivation,
@@ -8727,19 +8730,11 @@ fn migration_reconcile_report(
     // request mode. Report every such outcome as a refusal with its fixed,
     // value-free catalog and plan diagnostics.
     if outcome.outcome == ReconcileOutcome::Unresolvable.as_str() {
-        let mut failure = reconcile_lifecycle_failure(ReconcileLifecycleError::Reconcile(
-            ReconcileError::NotExecutable(ReconcileOutcome::Unresolvable),
+        return Err(unresolvable_reconcile_failure(
+            outcome.unresolvable_reason,
+            outcome.target_catalog_finding,
+            outcome.active_catalog_finding,
         ));
-        if let Some(diagnostic) = failure.diagnostics.first_mut() {
-            diagnostic.message = format!(
-                "{}; unresolvable reason: {}; target catalog finding: {}; active catalog finding: {}",
-                diagnostic.message,
-                optional(outcome.unresolvable_reason),
-                optional(outcome.target_catalog_finding),
-                optional(outcome.active_catalog_finding),
-            );
-        }
-        return Err(failure);
     }
     Ok(MigrationReconcileSuccessReport {
         ok: true,
@@ -8747,6 +8742,39 @@ fn migration_reconcile_report(
         assurance: BaselineAssurance::RuntimeBound,
         outcome,
     })
+}
+
+fn unresolvable_reconcile_failure(
+    reason: Option<&'static str>,
+    target_catalog_finding: Option<&'static str>,
+    active_catalog_finding: Option<&'static str>,
+) -> FailureReport {
+    let (action, recovery) = match reason {
+        Some(UNRESOLVABLE_STEPS_COMMITTED | UNRESOLVABLE_TARGET_FIELD_KEY_BOUND) => (
+            SuggestedAction::RetryPinnedApply,
+            "Fix the cause and retry the exact pinned `bregctl apply`. Restore the pre-activation backup only if you cannot safely continue.",
+        ),
+        _ => (
+            SuggestedAction::ReconcileFailedMigration,
+            "Inspect the cause and reconcile the exact pinned target.",
+        ),
+    };
+    let reason =
+        reason.unwrap_or("neither completing nor abandoning the pinned target is provably safe");
+    source_failure(
+        "migration reconcile",
+        diagnostic(
+            "migration.reconcile.outcome.unresolvable",
+            "database",
+            &format!(
+                "Reconciliation refused because {reason}. The target catalog finding is {}. The active catalog finding is {}. {recovery}",
+                optional(target_catalog_finding),
+                optional(active_catalog_finding),
+            ),
+        ),
+        DiagnosticArtifact::DatabaseMigration,
+        action,
+    )
 }
 
 fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport {
@@ -8870,14 +8898,21 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
                 // performs, so a refusal only ever names an unresolved one.
                 ReconcileOutcome::Unresolvable
                 | ReconcileOutcome::Completable
-                | ReconcileOutcome::Revertible => (
-                    "migration.reconcile.outcome.unresolvable",
-                    "database",
-                    "neither completing nor abandoning the pinned target is provably safe",
-                    DiagnosticArtifact::DatabaseMigration,
-                    SuggestedAction::RestorePreActivationBackup,
-                ),
+                | ReconcileOutcome::Revertible => {
+                    return unresolvable_reconcile_failure(None, None, None);
+                }
             },
+            ReconcileError::Unresolvable {
+                reason,
+                target_catalog_finding,
+                active_catalog_finding,
+            } => {
+                return unresolvable_reconcile_failure(
+                    Some(reason),
+                    target_catalog_finding,
+                    active_catalog_finding,
+                );
+            }
             ReconcileError::PostureMismatch { recorded, .. } => (
                 registry_breg::migration::POSTURE_MISMATCH_CODE,
                 "/database",
@@ -16956,6 +16991,10 @@ mod tests {
                     report.diagnostics[0].code,
                     "migration.reconcile.outcome.unresolvable"
                 );
+                assert_eq!(
+                    report.diagnostics[0].suggested_action,
+                    SuggestedAction::ReconcileFailedMigration
+                );
             }
         }
     }
@@ -16979,6 +17018,83 @@ mod tests {
                 message.contains(finding),
                 "the refusal must keep {finding}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn migration_reconcile_assessment_and_execution_share_unresolvable_diagnostics() {
+        use registry_breg::migration_reconcile::UNRESOLVABLE_CATALOG_UNMATCHED;
+
+        for (reason, action, guidance) in [
+            (
+                UNRESOLVABLE_CATALOG_UNMATCHED,
+                "reconcile-failed-migration",
+                "Inspect the cause and reconcile the exact pinned target",
+            ),
+            (
+                UNRESOLVABLE_STEPS_COMMITTED,
+                "retry-pinned-apply",
+                "Fix the cause and retry the exact pinned `bregctl apply`",
+            ),
+            (
+                UNRESOLVABLE_TARGET_FIELD_KEY_BOUND,
+                "retry-pinned-apply",
+                "Fix the cause and retry the exact pinned `bregctl apply`",
+            ),
+        ] {
+            let target_catalog_finding = Some("target_finding_canary");
+            let active_catalog_finding = Some("active_finding_canary");
+            let mut outcome = reconcile_lifecycle_outcome("unresolvable");
+            outcome.target_catalog_finding = target_catalog_finding;
+            outcome.active_catalog_finding = active_catalog_finding;
+            outcome.unresolvable_reason = Some(reason);
+            let Err(assessment) = migration_reconcile_report(outcome) else {
+                panic!("an unresolvable outcome must be refused");
+            };
+            let execution = reconcile_lifecycle_failure(ReconcileLifecycleError::Reconcile(
+                ReconcileError::Unresolvable {
+                    reason,
+                    target_catalog_finding,
+                    active_catalog_finding,
+                },
+            ));
+
+            let render = |report: &FailureReport| {
+                let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+                assert_eq!(
+                    write_failure(report, OutputFormat::Json, &mut stdout, &mut stderr),
+                    ExitCode::from(DOMAIN_REFUSAL_EXIT)
+                );
+                assert!(stderr.is_empty());
+                serde_json::from_slice::<Value>(&stdout).expect("the refusal report is JSON")
+            };
+            let report = render(&assessment);
+            assert_eq!(report, render(&execution), "{reason}");
+            assert_eq!(report["ok"], false);
+            assert_eq!(report["command"], "migration reconcile");
+            assert_eq!(report["status"], "domain-refusal");
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(
+                diagnostic["code"],
+                "migration.reconcile.outcome.unresolvable"
+            );
+            assert_eq!(diagnostic["artifact"], "database-migration");
+            assert_eq!(diagnostic["path"], "database");
+            assert_eq!(diagnostic["suggestedAction"], action);
+            let message = diagnostic["message"].as_str().expect("a refusal message");
+            for fragment in [
+                reason,
+                "target_finding_canary",
+                "active_finding_canary",
+                guidance,
+            ] {
+                assert!(message.contains(fragment), "{fragment}: {message}");
+            }
+            if reason == UNRESOLVABLE_CATALOG_UNMATCHED {
+                assert!(!message.contains("the pre-activation backup"));
+            } else {
+                assert!(message.contains("only if you cannot safely continue"));
+            }
         }
     }
 
@@ -20295,7 +20411,9 @@ fn fingerprint_failure_after_maintenance_keeps_exact_target_recovery() {
         &measured,
         "Maintenance remains pinned",
         "checkpoints may already be committed",
-        "Do not replace",
+        "Inspect the package build and database prerequisites",
+        "`bregctl migration reconcile`",
+        "Keep the original pinned package",
     ] {
         assert!(
             diagnostic.message.contains(fragment),
@@ -20304,6 +20422,7 @@ fn fingerprint_failure_after_maintenance_keeps_exact_target_recovery() {
         );
     }
     assert!(!diagnostic.message.contains("Nothing was changed"));
+    assert!(!diagnostic.message.contains("the pre-activation backup"));
 }
 
 #[cfg(test)]
