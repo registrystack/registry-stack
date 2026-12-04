@@ -330,6 +330,52 @@ test('a saved draft whose task cannot be read again says the change was saved, a
   ])
 })
 
+test('retrying the same save after its task could not be read again reads the task and does not save twice', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  for (const idempotencyKey of [undefined, 'draft-attempt-7']) {
+    const { commands, seen } = server({
+      [`PUT ${taskPath}/draft`]: json(draft),
+      [`GET ${taskPath}`]: [lost(), json(moved)],
+    })
+    const keyed = idempotencyKey === undefined ? {} : { idempotencyKey }
+    const error = await refusal(commands.saveDraft(held, { note: 'x' }, keyed), 'client.read-after-write')
+    // The page retries the same save on the same copy of the task.
+    const retried = await commands.saveDraft(held, { note: 'x' }, keyed)
+    assert.deepEqual(retried, { draft, task: moved })
+    assert.deepEqual(writes(seen).map(r => [r.method, r.headers.get('if-match'), keyOf(r)]),
+      [['PUT', `"${held.revision}"`, error.idempotencyKey]], String(idempotencyKey))
+    assert.deepEqual(seen.map(r => r.method), ['PUT', 'GET', 'GET'])
+  }
+})
+
+test('retrying the same draft deletion after its task could not be read again does not delete twice', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  const { commands, seen } = server({
+    [`DELETE ${taskPath}/draft`]: empty(204),
+    [`GET ${taskPath}`]: [lost(), lost(), json(moved)],
+  })
+  const first = await refusal(commands.deleteDraft(held), 'client.read-after-write')
+  // A second failed read keeps the attempt's key, so the next retry still recovers it.
+  const second = await refusal(commands.deleteDraft(held), 'client.read-after-write')
+  assert.equal(second.idempotencyKey, first.idempotencyKey)
+  assert.deepEqual(await commands.deleteDraft(held), moved)
+  assert.deepEqual(seen.map(r => r.method), ['DELETE', 'GET', 'GET', 'GET'])
+})
+
+test('a different save after a lost follow-up read is a new request on the newer revision', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  const { commands, seen } = server({
+    [`PUT ${taskPath}/draft`]: json(draft),
+    [`GET ${taskPath}`]: [lost(), json(moved)],
+  })
+  const error = await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
+  await commands.saveDraft(held, { note: 'xy' })
+  const [first, second] = writes(seen)
+  assert.equal(second!.headers.get('if-match'), `"${moved.revision}"`)
+  assert.notEqual(keyOf(second!), error.idempotencyKey)
+  assert.notEqual(keyOf(second!), keyOf(first!))
+})
+
 test('a call the generated client cannot build is a configuration refusal', async () => {
   // The generated `call` is async, so a call it cannot build rejects.
   const broken: CaseworkClient = { call: (async () => { throw new TypeError('Unknown operation') }) as CaseworkClient['call'] }

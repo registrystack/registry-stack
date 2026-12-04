@@ -187,7 +187,9 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Commands take a task or a supervision row.** They need only `taskId` and `revision`.
 - **Draft saves and deletes move the task's revision on** without returning it, so the helper reads
   the task again and returns it. If that read fails, the error is `client.read-after-write` with the
-  task id and the write's key, and the next write on that task reads it first.
+  task id and the write's key, and the next write on that task reads it first. Retrying the same
+  save or deletion on the same copy sends nothing again: the helper only reads the task, and a
+  failure keeps the first attempt's key.
 - **`decide` returns nothing**, as Casework does. Read the task again to show it decided.
 - **`draft` returns null** when Casework answers its empty `404` for a task without a saved draft. A
   `404` with a problem document is a refusal and throws.
