@@ -1,6 +1,41 @@
 import { readFile } from 'node:fs/promises'
 
 const requestId = /^(app|issuer)-[1-9][0-9]{0,7}$/u
+const maxReportedRequests = 4
+
+export const browserStages = Object.freeze({
+  firstSignIn: 'sign in the first registrar',
+  secondSignIn: 'sign in the second registrar',
+  verifyAssets: 'verify frozen browser assets',
+  registerBusinesses: 'register both businesses',
+  verifyReadbacks: 'verify both exact BReg readbacks',
+  checkCookie: 'check the first registrar session cookie',
+  signOut: 'submit the first registrar sign-out form',
+  returnFromIssuer: 'return from the issuer to the signed-out page',
+  refuseWithoutCookie: 'refuse the first registrar without a session cookie',
+  refuseStaleCookie: 'refuse the first registrar with the stale cookie',
+  requireSignIn: 'require a new issuer sign-in for the protected page',
+  verifySecondSession: 'verify that the second registrar is still signed in',
+  staffQueue: 'sign in the Casework administrator and staff the queue',
+  seedReview: 'seed one review request with the independent machine producer',
+  reviewerRead: 'sign in once and read both products as the reviewer',
+  refuseReviewer: 'refuse the reviewer on a Casework administrator route',
+  refuseCitizen: 'refuse the BReg-only citizen on a Casework staff route',
+  collectMarkers: 'collect browser edge response markers',
+  closeChromium: 'close Chromium',
+})
+const knownStages = new Set(Object.values(browserStages))
+
+function responseMarkerState({ scope, responded, id }) {
+  if (!responded) return 'pending'
+  if (id === undefined) return 'unmarked'
+  if (typeof id !== 'string' || !requestId.test(id)) return 'invalid-marker'
+  return id.startsWith(scope + '-') ? 'same-scope-marker' : 'wrong-scope-marker'
+}
+
+function formatRequestState(marker, outcome) {
+  return `response=${marker} request=${outcome}`
+}
 
 export class BrowserAuthorizationError extends Error {}
 
@@ -65,12 +100,16 @@ export class BrowserAuthorizationEvidence {
     this.#limit = limit
   }
 
-  observe(request, scope) {
+  observe(request, scope, stage) {
     if (this.#requests.has(request) || this.#requests.size >= this.#limit) {
       this.#invalid = true
       return
     }
-    this.#requests.set(request, { scope, responded: false, receipt: Promise.withResolvers() })
+    this.#requests.set(request, {
+      scope: scope === 'app' || scope === 'issuer' ? scope : 'other',
+      stage: knownStages.has(stage) ? stage : 'unknown',
+      responded: false, outcome: 'pending', receipt: Promise.withResolvers(),
+    })
   }
 
   observeResponse(request, id) {
@@ -82,6 +121,11 @@ export class BrowserAuthorizationEvidence {
     entry.id = id
     entry.responded = true
     entry.receipt.resolve()
+  }
+
+  observeRequestEnd(request, finished) {
+    const entry = this.#requests.get(request)
+    if (entry) entry.outcome = finished ? 'finished' : 'failed'
   }
 
   async waitForResponses(timeoutMs = 10_000) {
@@ -99,21 +143,32 @@ export class BrowserAuthorizationEvidence {
       }
     } finally {
       clearTimeout(timer)
+      for (const entry of this.#requests.values()) {
+        const marker = responseMarkerState(entry)
+        if (marker !== 'same-scope-marker') entry.beforeClose = formatRequestState(marker, entry.outcome)
+      }
     }
   }
 
   receipt(recordedRequests) {
     if (this.#invalid) throw new BrowserAuthorizationError('Browser request observation is incomplete or ambiguous.')
     const missing = []
+    let missingCount = 0
     const observedRequestIds = []
-    for (const [index, { scope, id }] of [...this.#requests.values()].entries()) {
-      if ((scope !== 'app' && scope !== 'issuer') || typeof id !== 'string' || !id.startsWith(scope + '-')
-        || !requestId.test(id)) {
-        missing.push(`request #${index + 1}: no matching edge response marker before Chromium closed`)
-      } else {
-        observedRequestIds.push(id)
+    for (const [index, entry] of [...this.#requests.values()].entries()) {
+      const marker = responseMarkerState(entry)
+      if (marker === 'same-scope-marker') {
+        observedRequestIds.push(entry.id)
+        continue
+      }
+      missingCount += 1
+      if (missing.length < maxReportedRequests) {
+        missing.push(`request #${index + 1}: no matching edge response marker before Chromium closed`
+          + ` (scope=${entry.scope}, stage="${entry.stage}", before close: ${entry.beforeClose ?? 'not observed'},`
+          + ` after close: ${formatRequestState(marker, entry.outcome)})`)
       }
     }
+    if (missingCount > missing.length) missing.push(`${missingCount - missing.length} more unresolved browser requests`)
     if (missing.length) throw new BrowserAuthorizationError(missing.join('\n'))
     const evidence = { observedRequestIds, recordedRequests }
     assertBrowserAuthorizationEvidence(evidence)

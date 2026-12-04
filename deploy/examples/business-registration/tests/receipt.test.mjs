@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BrowserAuthorizationEvidence, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { BrowserAuthorizationEvidence, browserStages, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -153,13 +153,16 @@ test('browser authorization records match each observed request across both orig
 test('an unresolved browser marker still fails after the bounded wait even with an edge record', { timeout: 1_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
-  const issuer = {}
+  const issuer = { failure: () => ({ errorText: 'synthetic-request-error-canary' }) }
   observed.observe(app, 'app')
-  observed.observe(issuer, 'issuer')
+  observed.observe(issuer, 'issuer', browserStages.returnFromIssuer)
   observed.observeResponse(app, 'app-1')
   await observed.waitForResponses(20)
+  observed.observeRequestEnd(issuer, false)
   assert.throws(() => observed.receipt(recordedRequests), {
-    message: 'request #2: no matching edge response marker before Chromium closed',
+    message: 'request #2: no matching edge response marker before Chromium closed'
+      + ' (scope=issuer, stage="return from the issuer to the signed-out page",'
+      + ' before close: response=pending request=pending, after close: response=pending request=failed)',
   })
 })
 
@@ -174,6 +177,7 @@ test('a valid response marker delivered during Chromium shutdown completes the e
 
   // Model delivery while awaiting browser.close(), before constructing the receipt.
   observed.observeResponse(issuer, 'issuer-1')
+  observed.observeRequestEnd(issuer, true)
   assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
   const forbidden = [...recordedRequests, { id: 'issuer-2', headerNames: ['authorization'] }]
   assert.throws(() => observed.receipt(forbidden), {
@@ -181,24 +185,56 @@ test('a valid response marker delivered during Chromium shutdown completes the e
   })
 })
 
-test('missing and wrong-origin markers are reported using only request ordinals', async () => {
+test('unresolved markers report only fixed request state', async () => {
   const observed = new BrowserAuthorizationEvidence(10)
-  const app = {}
-  const issuer = {}
-  const other = {}
-  observed.observe(app, 'app')
-  observed.observe(issuer, 'issuer')
-  observed.observe(other, undefined)
-  observed.observeResponse(app, 'issuer-1')
-  observed.observeResponse(issuer, 'redaction canary')
+  const wrongScope = {}
+  const malformed = {}
+  const other = { url: () => 'https://origin-canary.invalid/url-canary?token=token-canary' }
+  const unmarked = {}
+  observed.observe(wrongScope, 'app', browserStages.signOut)
+  observed.observe(malformed, 'issuer', 'synthetic-stage-canary')
+  observed.observe(other, 'https://origin-canary.invalid')
+  observed.observe(unmarked, 'issuer')
+  observed.observeResponse(wrongScope, 'issuer-1')
+  observed.observeResponse(malformed, 'synthetic-header-value-canary')
   observed.observeResponse(other, 'app-1')
-  await observed.waitForResponses()
+  observed.observeRequestEnd(wrongScope, true)
+  await observed.waitForResponses(20)
+  observed.observeResponse(unmarked, undefined)
+  observed.observeRequestEnd(unmarked, true)
   assert.throws(() => observed.receipt(recordedRequests), {
     message: [
-      'request #1: no matching edge response marker before Chromium closed',
-      'request #2: no matching edge response marker before Chromium closed',
-      'request #3: no matching edge response marker before Chromium closed',
+      'request #1: no matching edge response marker before Chromium closed'
+        + ' (scope=app, stage="submit the first registrar sign-out form",'
+        + ' before close: response=wrong-scope-marker request=finished,'
+        + ' after close: response=wrong-scope-marker request=finished)',
+      'request #2: no matching edge response marker before Chromium closed'
+        + ' (scope=issuer, stage="unknown", before close: response=invalid-marker request=pending,'
+        + ' after close: response=invalid-marker request=pending)',
+      'request #3: no matching edge response marker before Chromium closed'
+        + ' (scope=other, stage="unknown", before close: response=wrong-scope-marker request=pending,'
+        + ' after close: response=wrong-scope-marker request=pending)',
+      'request #4: no matching edge response marker before Chromium closed'
+        + ' (scope=issuer, stage="unknown", before close: response=pending request=pending,'
+        + ' after close: response=unmarked request=finished)',
     ].join('\n'),
+  })
+})
+
+test('unresolved marker diagnostics cap the ordinals and count the remaining requests', async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  for (let index = 0; index < 6; index++) {
+    const request = {}
+    observed.observe(request, 'app')
+    observed.observeResponse(request, undefined)
+  }
+  await observed.waitForResponses()
+  assert.throws(() => observed.receipt(recordedRequests), {
+    message: [1, 2, 3, 4].map(ordinal =>
+      `request #${ordinal}: no matching edge response marker before Chromium closed`
+        + ' (scope=app, stage="unknown", before close: response=unmarked request=pending,'
+        + ' after close: response=unmarked request=pending)',
+    ).concat('2 more unresolved browser requests').join('\n'),
   })
 })
 
@@ -213,9 +249,11 @@ test('the edge proof includes requests observed during the wait and finalization
   observed.observeResponse(app, 'app-1')
   setImmediate(() => observed.observeResponse(issuer, 'issuer-1'))
   await checked
-  observed.observe(late, 'issuer')
+  observed.observe(late, 'issuer', browserStages.closeChromium)
   assert.throws(() => observed.receipt(recordedRequests), {
-    message: 'request #3: no matching edge response marker before Chromium closed',
+    message: 'request #3: no matching edge response marker before Chromium closed'
+      + ' (scope=issuer, stage="close Chromium", before close: not observed,'
+      + ' after close: response=pending request=pending)',
   })
 })
 
