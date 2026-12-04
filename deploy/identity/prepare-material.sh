@@ -48,6 +48,11 @@ else
 	printf 'generated directory is incomplete: resources/resources.yaml is absent\n' >&2
 	exit 1
 fi
+front_gateway="$generated_dir/front-gateway/envoy.yaml"
+if [[ ! -f "$front_gateway" ]]; then
+	printf 'generated directory is incomplete: front-gateway/envoy.yaml is absent\n' >&2
+	exit 1
+fi
 if [[ ! -f "$postgres_ca" ]]; then
 	printf 'PostgreSQL CA file is absent\n' >&2
 	exit 1
@@ -101,12 +106,17 @@ trap report_partial EXIT
 
 # Renders helm/values.deployment.yaml and manifests/ from the receipt.
 node "$kit_dir/render-deployment.mjs" \
-	"$generated_dir/identity-receipt.json" "$kit_dir" "$staging" "${#agent_files[@]}"
+	"$generated_dir/identity-receipt.json" "$kit_dir" "$staging" "${#agent_files[@]}" "$front_gateway"
 "${kubectl_command[@]}" create configmap registry-identity-material \
 	--namespace "$namespace" \
 	--from-file="resources=$resources_file" \
 	--from-file="postgres-ca.pem=$postgres_ca" \
 	--dry-run=client -o yaml >"$staging/material.yaml"
+# The issuer front gateway runs the generated file unedited.
+"${kubectl_command[@]}" create configmap thunderid-front-gateway \
+	--namespace "$namespace" \
+	--from-file="envoy.yaml=$front_gateway" \
+	--dry-run=client -o yaml >"$staging/front-gateway-config.yaml"
 "${kubectl_command[@]}" create configmap registry-identity-postgres-ca \
 	--namespace "$namespace" \
 	--from-file="postgres-ca.pem=$postgres_ca" \

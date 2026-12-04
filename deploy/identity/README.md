@@ -47,7 +47,8 @@ URL, server identifier (the namespace), the PostgreSQL host of all four
 databases, and both `secretEnv` lists. Helm replaces a list whole, so pass it
 after `values.reference.yaml` and the lists name exactly the receipt's
 `requiredEnvironment`. It also writes `manifests/` with the kit's
-`edge.yaml`, `network-policy.yaml`, `postgres-network-policy.yaml` and, when
+`edge.yaml`, `front-gateway.yaml`, `network-policy.yaml`,
+`postgres-network-policy.yaml` and, when
 the deployment has a machine client, `schema-bootstrap-job.yaml`, each with
 these names. Apply the rendered copies, not the kit files.
 
@@ -252,12 +253,29 @@ the Registry Stack Helm chart's `session` values, as
 [Session, gateway and application input contract](../helm/registry-stack/README.md#session-gateway-and-application-input-contract)
 describes. Pass this issuer's HTTPS origin as the Session issuer origin, and
 put the Session client secret in the credentials Secret under the key derived
-from its `requiredEnvironment` name. The generator also writes
-`front-gateway/envoy.yaml`, the issuer front it expects before ThunderID. It
+from its `requiredEnvironment` name.
+
+## Issuer front gateway
+
+The generator also writes `front-gateway/envoy.yaml`, the issuer front
+gateway. `front-gateway.yaml` runs it unedited in front of ThunderID, and the
+ingress routes to the front, never to ThunderID's port 8090. The front
 refuses method-override headers, forwards only its allow-list and answers 404
-otherwise. `edge.yaml` routes the ingress straight to ThunderID's port 8090
-and does not run that front, which also names its provider `thunderid` where
-this chart's Service is `thunderid-service`. See [Before a pilot](#before-a-pilot).
+otherwise. People cannot change their own user record through the identity
+provider's self-service API. Administrators manage it.
+
+- `prepare-material.sh` puts the generated file in the
+  `thunderid-front-gateway` ConfigMap (`front-gateway-config.yaml`) and writes
+  its SHA-256 digest on the front's Pod template, so regenerating the file and
+  reapplying both rolls the Pods.
+- The front runs the pinned Envoy image that the Compose reference host uses,
+  as a non-root user with a read-only root filesystem and no service-account
+  token, in two replicas behind the `thunderid-front` Service on 8080.
+- The generated file names its provider `thunderid:8090`. The `thunderid`
+  ExternalName Service gives that name to the chart's `thunderid-service`.
+- `network-policy.yaml` admits only the ingress controller to the front on
+  8080, and only the front to ThunderID on 8090. The front may reach only
+  cluster DNS and ThunderID.
 
 `identity-receipt.json` must pin the image digest in `chart-lock.json`. Its
 `requiredEnvironment` lists every variable ThunderID needs, and
@@ -322,10 +340,11 @@ deploy/identity/prepare-restricted-chart.sh \
 ```
 
 Review the restricted render, then apply only inside the new namespace.
-The material includes the namespace-scoped ConfigMaps and Secrets. The
-NetworkPolicy admits only the ingress controller to ThunderID's plain-HTTP port
-8090. Registry Stack Pods reach ThunderID through its HTTPS origin at the
-ingress. Edit the rendered selectors if your ingress controller differs. Apply it before the first install. The additive
+The material includes the namespace-scoped ConfigMaps and Secrets, among
+them the front gateway's. The NetworkPolicies admit only the ingress
+controller to the issuer front gateway, and only the front gateway to
+ThunderID's plain-HTTP port 8090. Registry Stack Pods reach ThunderID through
+its HTTPS origin at the ingress and the front. Edit the rendered selectors if your ingress controller differs. Apply it before the first install. The additive
 rendered PostgreSQL policy admits the identity namespace to the
 PostgreSQL workload in `POSTGRES_NAMESPACE`, which otherwise admits only
 Registry Stack database clients.
@@ -371,7 +390,8 @@ upstream bootstrap semantics.
 
 A deployment with zero machine clients has no agent document. The script
 then writes no agent Secrets and no schema Job. Skip the scale-down, the Job
-and the scale-up below, and apply only `manifests/edge.yaml`.
+and the scale-up below, and apply only `manifests/front-gateway.yaml` and
+`manifests/edge.yaml`.
 
 ```bash
 sudo k3s kubectl -n "$IDENTITY_NAMESPACE" scale deployment/thunderid-deployment --replicas=0
@@ -380,6 +400,8 @@ sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/sche
 sudo k3s kubectl -n "$IDENTITY_NAMESPACE" wait \
   --for=condition=complete job/thunderid-registry-schema --timeout=5m
 sudo k3s kubectl -n "$IDENTITY_NAMESPACE" scale deployment/thunderid-deployment --replicas=1
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/front-gateway.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-front --timeout=2m
 sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/edge.yaml
 sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-deployment --timeout=5m
 ```
@@ -468,26 +490,6 @@ password into the serving Deployment. Before a pilot, change the following.
 - Delete the `qualification-officer-password` key from the fixture Secret.
 - Replace the test hostnames, CA and App Kit client secret with your
   own. Connect staff sign-in to your institutional identity provider.
-- Run the generated `front-gateway/envoy.yaml` between the ingress and
-  ThunderID, and route the ingress to its port 8080 instead of ThunderID's
-  8090. This kit does not run it yet. The generator fixes the provider address
-  as `thunderid:8090`, the Compose service name. Do not edit the generated
-  file. Give it that name in the identity namespace with a Service alias for
-  the chart's `thunderid-service`:
-
-  ```yaml
-  apiVersion: v1
-  kind: Service
-  metadata:
-    name: thunderid
-    namespace: registry-identity-qualification
-  spec:
-    type: ExternalName
-    externalName: thunderid-service.registry-identity-qualification.svc.cluster.local
-  ```
-
-  Then admit the front gateway's Pods, not the ingress controller, to
-  ThunderID's port 8090, and the ingress controller to the front gateway.
 
 ## Backup and restore inputs
 
@@ -551,7 +553,7 @@ filenames listed above. Keep `setup.sh` and the fresh schema Job disabled
 against restored state.
 
 Start the retained state with setup still disabled, then expose only the
-HTTPS Ingress:
+issuer front gateway through the HTTPS Ingress:
 
 ```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
@@ -562,6 +564,8 @@ sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
   --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   --values deploy/identity/values.restored-state.yaml \
   --wait --timeout 5m
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/front-gateway.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-front --timeout=2m
 sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/edge.yaml
 ```
 
