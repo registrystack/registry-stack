@@ -24,6 +24,123 @@
       }
     },
     "extensions": {"$ref": "#/definitions/extensions"},
+    "envoy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"image": {"$ref": "#/definitions/digestImageWithPolicy"}}
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serve": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+        "runtimeConfig": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMapName": {"$ref": "#/definitions/dnsName"},
+            "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+          }
+        },
+        "runtimeSecrets": {"$ref": "#/definitions/secretReference"},
+        "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/dnsName"},
+            "mountPath": {"const": "/var/lib/session"}
+          }
+        },
+        "checkPort": {"$ref": "#/definitions/loopbackPort"},
+        "gateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "config": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "configMapName": {"$ref": "#/definitions/dnsName"},
+                "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+              }
+            },
+            "listenPort": {"$ref": "#/definitions/loopbackPort"},
+            "tls": {"$ref": "#/definitions/secretReference"},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        },
+        "upstreams": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cluster", "listenPort", "target"],
+            "properties": {
+              "cluster": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128},
+              "listenPort": {"$ref": "#/definitions/loopbackPort"},
+              "target": {"enum": ["breg", "casework", "pages", "functions"]}
+            }
+          }
+        },
+        "relay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"resources": {"$ref": "#/definitions/resources"}}
+        },
+        "service": {
+          "allOf": [{"$ref": "#/definitions/service"}, {"properties": {"type": {"const": "ClusterIP"}}}]
+        },
+        "ingress": {"$ref": "#/definitions/ingress"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "networkPolicy": {"$ref": "#/definitions/networkPolicy"},
+        "hostAliases": {"$ref": "#/definitions/hostAliases"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"}
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serve": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+        "bundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/dnsName"},
+            "expectedDigest": {"type": "string", "pattern": "^$|^[a-f0-9]{64}$"},
+            "mountPath": {"const": "/run/bundle"}
+          }
+        },
+        "securityContext": {"$ref": "#/definitions/nonRootIds"},
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"type": {"const": "ClusterIP"}, "annotations": {"$ref": "#/definitions/stringMap"}}
+        },
+        "resources": {"$ref": "#/definitions/resources"},
+        "relay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"resources": {"$ref": "#/definitions/resources"}}
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"enabled": {"type": "boolean"}, "dns": {"$ref": "#/definitions/dnsPolicy"}}
+        },
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"}
+      }
+    },
     "breg": {
       "type": "object",
       "additionalProperties": false,
@@ -334,6 +451,34 @@
     {
       "if": {"properties": {"evidence": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "authority-history"}}}}}}},
       "then": {"properties": {"evidence": {"$ref": "#/definitions/requiredEvidenceHistory"}}}
+    },
+    {
+      "if": {"properties": {"session": {"properties": {"serve": {"const": true}}}}},
+      "then": {"properties": {"session": {"properties": {"enabled": {"const": true}}}}}
+    },
+    {
+      "if": {"properties": {"session": {"properties": {"enabled": {"const": true}}}}},
+      "then": {
+        "properties": {
+          "staging": {"$ref": "#/definitions/requiredStaging"},
+          "envoy": {"$ref": "#/definitions/requiredEnvoy"},
+          "session": {"$ref": "#/definitions/requiredSession"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"application": {"properties": {"serve": {"const": true}}}}},
+      "then": {"properties": {"application": {"properties": {"enabled": {"const": true}}}}}
+    },
+    {
+      "if": {"properties": {"application": {"properties": {"enabled": {"const": true}}}}},
+      "then": {
+        "properties": {
+          "staging": {"$ref": "#/definitions/requiredStaging"},
+          "envoy": {"$ref": "#/definitions/requiredEnvoy"},
+          "application": {"$ref": "#/definitions/requiredApplication"}
+        }
+      }
     }
   ],
   "definitions": {
@@ -448,6 +593,77 @@
     "requiredStaging": {
       "type": "object",
       "properties": {"image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}}}
+    },
+    "loopbackPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "not": {"enum": [8080, 8081, 9200, 9300]}
+    },
+    "requiredSession": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "required": ["repository", "digest"],
+          "properties": {
+            "repository": {"type": "string", "minLength": 1},
+            "digest": {"$ref": "#/definitions/requiredDigest"}
+          }
+        },
+        "runtimeConfig": {
+          "required": ["configMapName", "key"],
+          "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}
+        },
+        "runtimeSecrets": {
+          "required": ["secretName"],
+          "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}
+        },
+        "audit": {
+          "required": ["existingClaim", "mountPath"],
+          "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}
+        },
+        "gateway": {
+          "required": ["config"],
+          "properties": {
+            "config": {
+              "required": ["configMapName", "key"],
+              "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}
+            }
+          }
+        },
+        "upstreams": {"minItems": 1}
+      }
+    },
+    "requiredApplication": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "required": ["repository", "digest"],
+          "properties": {
+            "repository": {"type": "string", "minLength": 1},
+            "digest": {"$ref": "#/definitions/requiredDigest"}
+          }
+        },
+        "bundle": {
+          "required": ["existingClaim", "expectedDigest", "mountPath"],
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/requiredDnsName"},
+            "expectedDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+          }
+        }
+      }
+    },
+    "requiredEnvoy": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "required": ["repository", "digest"],
+          "properties": {
+            "repository": {"type": "string", "minLength": 1},
+            "digest": {"$ref": "#/definitions/requiredDigest"}
+          }
+        }
+      }
     },
     "requiredBreg": {
       "type": "object",
