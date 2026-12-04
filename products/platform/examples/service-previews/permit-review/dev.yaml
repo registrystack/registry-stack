@@ -12,13 +12,15 @@ people:
     client: permit-applicant
     roles: [applicant]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
   officer:
     subject: officer
     client: permit-officer
     roles: [officer]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
   administrator:
     subject: administrator
     client: permit-administrator
@@ -32,13 +34,15 @@ people:
     client: permit-applicant
     roles: [applicant]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
   coordinator-service:
     subject: coordinator-service
     client: permit-coordinator
     roles: [coordinator-service]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
   # The BReg schema tests decide as this person, so the Coordinator's own
   # BReg identity stays dedicated to the Coordinator. In development it holds
   # the Coordinator's decide authority for those journeys, and a decision it
@@ -48,7 +52,8 @@ people:
     client: permit-coordinator
     roles: [coordinator-service]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
 journeyFile: dev-journeys.yaml
 bindings:
   coordinatorReviewProducer:

@@ -66,7 +66,18 @@ deployment:
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
         workflows: [decision-follow-up]
-        actions: [status, inspect, retry-same, cancel, reconcile, doctor, restore-hold, release-restore-hold, release-admission-hold, complete-execution-recovery, retain]
+        actions:
+          - status
+          - inspect
+          - retry-same
+          - cancel
+          - reconcile
+          - doctor
+          - restore-hold
+          - release-restore-hold
+          - release-admission-hold
+          - complete-execution-recovery
+          - retain
         operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key

@@ -6,12 +6,14 @@ testedVersions: ['2.43']
 endpoints:
 - id: tracker
   component: http
-  authentication: {type: basic}
+  authentication:
+    type: basic
   attemptTimeoutMilliseconds: 3000
   maximumResponseBytes: 65536
   requestHeaders: [accept]
   responseHeaders: []
-  operations: [{id: tracked-entity-lookup}]
+  operations:
+    - id: tracked-entity-lookup
   testedVersions: ['2.43']
 sourceRoutes:
 - id: tracked-entity-status
@@ -26,10 +28,12 @@ sourceRoutes:
   steps:
   - setProperty:
       name: requestedRecordReference
-      value: {jsonpath: '$.recordReference'}
+      value:
+        jsonpath: '$.recordReference'
   - setHeader:
       name: Accept
-      value: {constant: application/json}
+      value:
+        constant: application/json
   - to:
       uri: http:tracker
       parameters:
@@ -37,21 +41,33 @@ sourceRoutes:
         path: /api/tracker/trackedEntities
         operation: tracked-entity-lookup
         query:
-          program: {constant: Prg00000001}
-          orgUnits: {constant: Org00000001}
-          orgUnitMode: {constant: SELECTED}
-          trackedEntities: {exchangeProperty: requestedRecordReference}
-          fields: {constant: 'trackedEntity,attributes[attribute,value]'}
-          pageSize: {constant: '2'}
-          page: {constant: '1'}
-          totalPages: {constant: 'true'}
+          program:
+            constant: Prg00000001
+          orgUnits:
+            constant: Org00000001
+          orgUnitMode:
+            constant: SELECTED
+          trackedEntities:
+            exchangeProperty: requestedRecordReference
+          fields:
+            constant: 'trackedEntity,attributes[attribute,value]'
+          pageSize:
+            constant: '2'
+          page:
+            constant: '1'
+          totalPages:
+            constant: 'true'
   - setBody:
-      rhai: {file: scripts/source-recipe.rhai, entrypoint: project_response}
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: project_response
   - validateSchema:
       path: schemas/provider-response.json
       digest: sha256:c69e7d62f3bc76d3558a06f91902a4dd7bb4e3ad8312f59a442aa342acad12f3
   - setBody:
-      rhai: {file: scripts/source-recipe.rhai, entrypoint: lookup}
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: lookup
 scripts:
 - path: scripts/source-recipe.rhai
   digest: sha256:afdd1c872699bd90a339820b733a6206cc28be4c38fa91c75ccf0b863dc47dbc

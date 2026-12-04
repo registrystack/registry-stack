@@ -36,7 +36,8 @@ deployment:
       main:
         issuer: https://issuer.example.org
         audience: urn:example:coordinator
-        jwksSource: {type: discovery}
+        jwksSource:
+          type: discovery
         scopeClaim: scope
         allowedClients: from-access-profiles
     accessProfiles:

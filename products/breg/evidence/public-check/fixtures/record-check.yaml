@@ -58,7 +58,13 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "active", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A", "label": "SYNTHETIC-PRIVATE-LABEL"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "active"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
+              "label": "SYNTHETIC-PRIVATE-LABEL"
   expected:
     lookup: match
     derivationRuns: true
@@ -107,7 +113,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "retired", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "retired"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: match
     derivationRuns: true
@@ -156,7 +167,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "active"
   expected:
     lookup: match
     derivationRuns: true
@@ -204,7 +219,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "pending", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "pending"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: match
     facts:
@@ -248,7 +268,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": 7, "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": 7
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: match
     facts:
@@ -291,7 +316,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: match
     facts:
@@ -334,7 +363,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-WRONG-IDENTITY", "status": "active", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-WRONG-IDENTITY"
+              "status": "active"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -374,7 +408,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"status": "active", "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"}}}
+        body:
+          "data":
+            "domainData":
+              "status": "active"
+              "checkCode": "K7QWM4XRT5PZ3NB6VHJYDC2A"
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -414,7 +452,13 @@ cases:
         status: 404
         headers:
           content-type: application/problem+json
-        body: {"type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved", "title": "Not Found", "status": 404, "detail": "The requested record was not found.", "code": "lookup.unresolved", "traceId": "11111111111111111111111111111111"}
+        body:
+          "type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved"
+          "title": "Not Found"
+          "status": 404
+          "detail": "The requested record was not found."
+          "code": "lookup.unresolved"
+          "traceId": "11111111111111111111111111111111"
   expected:
     lookup: unresolved
     publicProblem: evidence.unavailable

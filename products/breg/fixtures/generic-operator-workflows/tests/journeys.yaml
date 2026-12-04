@@ -22,11 +22,15 @@ journeys:
           purpose: registry-operations
         request:
           type: create
-          data: {code: group-a, label: Example group}
+          data:
+            code: group-a
+            label: Example group
         expect:
           outcome: success
           status: 201
-          fields: {code: group-a, label: Example group}
+          fields:
+            code: group-a
+            label: Example group
         capture: example-group
       - id: create-record
         actor: operator
@@ -41,12 +45,16 @@ journeys:
           data:
             code: example
             label: Example record
-            group: {recordCapture: example-group}
+            group:
+              recordCapture: example-group
             status: active
         expect:
           outcome: success
           status: 201
-          fields: {code: example, label: Example record, status: active}
+          fields:
+            code: example
+            label: Example record
+            status: active
         capture: example-record
       - id: get-record
         actor: operator
@@ -56,11 +64,16 @@ journeys:
           principal: generic-registry-operator
           scopes: [registry:generic:operate]
           purpose: registry-operations
-        request: {type: get, recordCapture: example-record}
+        request:
+          type: get
+          recordCapture: example-record
         expect:
           outcome: success
           status: 200
-          fields: {code: example, label: Example record, status: active}
+          fields:
+            code: example
+            label: Example record
+            status: active
       # The row boundary on `record-reader` is authorization, not a filter: the
       # caller's own claim names the status it may read, and this record carries
       # it.
@@ -74,14 +87,17 @@ journeys:
           purpose: registry-reporting
           directClaims:
             registry_record_status: active
-        request: {type: list}
+        request:
+          type: list
         expect:
           outcome: success
           status: 200
           count: 1
           members:
             example-record:
-              fields: {code: example, status: active}
+              fields:
+                code: example
+                status: active
       # `etagCapture` sends the captured record's ETag as `If-Match`, so a patch
       # fails rather than overwriting a concurrent change.
       - id: retire-record
@@ -97,11 +113,15 @@ journeys:
           recordCapture: example-record
           etagCapture: example-record
           changes:
-            - {field: status, value: retired}
+            - field: status
+              value: retired
         expect:
           outcome: success
           status: 200
-          fields: {code: example, label: Example record, status: retired}
+          fields:
+            code: example
+            label: Example record
+            status: retired
       # The same request from the same reader now returns nothing: the record
       # moved outside the rows its claim allows.
       - id: read-record-outside-the-claim
@@ -114,8 +134,13 @@ journeys:
           purpose: registry-reporting
           directClaims:
             registry_record_status: active
-        request: {type: list}
-        expect: {outcome: success, status: 200, count: 0, members: {}}
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 0
+          members: {}
       - id: list-records
         actor: operator
         recordType: record
@@ -124,10 +149,13 @@ journeys:
           principal: generic-registry-operator
           scopes: [registry:generic:operate]
           purpose: registry-operations
-        request: {type: list}
+        request:
+          type: list
         expect:
           outcome: success
           status: 200
           members:
             example-record:
-              fields: {code: example, status: retired}
+              fields:
+                code: example
+                status: retired

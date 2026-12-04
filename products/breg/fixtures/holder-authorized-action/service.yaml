@@ -5,8 +5,10 @@ roles:
   licence-holder:
     actorKind: human
     claims: [holder_ref]
-    accessProfiles: {breg: [licence-holder]}
+    accessProfiles:
+      breg: [licence-holder]
   licence-officer:
     actorKind: human
     claims: [jurisdiction]
-    accessProfiles: {breg: [licence-officer]}
+    accessProfiles:
+      breg: [licence-officer]

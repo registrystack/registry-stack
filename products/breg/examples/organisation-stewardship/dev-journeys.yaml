@@ -11,4 +11,5 @@ journeys:
         as: registrar
         method: GET
         path: /v1/records/organizations
-        expect: {status: 200}
+        expect:
+          status: 200

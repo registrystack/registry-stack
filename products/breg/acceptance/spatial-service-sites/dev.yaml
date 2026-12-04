@@ -16,37 +16,45 @@ people:
     subject: synthetic-service-site-admin
     client: operator
     roles: [service-site-admin]
-    purposes: {breg: service-site-administration}
+    purposes:
+      breg: service-site-administration
   installation-map-reader:
     subject: synthetic-qgis-installation
     client: installation-map-reader
     roles: [installation-map-reader]
     claims:
-      breg: {service_zones: central}
-    purposes: {breg: service-site-map}
+      breg:
+        service_zones: central
+    purposes:
+      breg: service-site-map
   hidden-geometry-reader:
     subject: synthetic-directory-reader
     client: hidden-geometry-reader
     roles: [hidden-geometry-reader]
-    purposes: {breg: service-site-directory}
+    purposes:
+      breg: service-site-directory
   get-only-map-reader:
     subject: synthetic-site-reader
     client: get-only-map-reader
     roles: [get-only-map-reader]
-    purposes: {breg: service-site-map}
+    purposes:
+      breg: service-site-map
   public-map-reader:
     subject: synthetic-public-map
     client: public-map-reader
     roles: [map-reader]
-    purposes: {breg: service-site-public-map}
+    purposes:
+      breg: service-site-public-map
   public-area-map-reader:
     subject: synthetic-public-area-map
     client: public-area-map-reader
     roles: [area-map-reader]
-    purposes: {breg: service-area-public-map}
+    purposes:
+      breg: service-area-public-map
   public-directory-reader:
     subject: synthetic-public-directory
     client: public-directory-reader
     roles: [directory-reader]
-    purposes: {breg: service-site-public-directory}
+    purposes:
+      breg: service-site-public-directory
 journeyFile: dev-journeys.yaml

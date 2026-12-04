@@ -13,32 +13,43 @@ audiences:
   breg: "urn:journey:breg"
   casework: "urn:journey:casework"
 bindings:
-  bregReviewAuthority: {id: casework, producer: registry, identity: producer}
-  caseworkContextProvider: {id: registry, identity: context-status, action: correct-status}
+  bregReviewAuthority:
+    id: casework
+    producer: registry
+    identity: producer
+  caseworkContextProvider:
+    id: registry
+    identity: context-status
+    action: correct-status
 people:
   operator:
     subject: generic-registry-operator
     client: operator
     roles: [operator]
-    purposes: {breg: registry-operations}
+    purposes:
+      breg: registry-operations
   source:
     subject: evidence-source
     client: source
     roles: [evidence-source]
-    purposes: {breg: evidence-source-read}
+    purposes:
+      breg: evidence-source-read
   applier:
     subject: applier
     client: applier
     roles: [applier]
-    purposes: {breg: registry-operations}
+    purposes:
+      breg: registry-operations
   reviewer:
     subject: staff
     client: staff
     roles: [reviewer, staff]
-    purposes: {breg: registry-operations}
+    purposes:
+      breg: registry-operations
     tokenFixtures:
       # Preserve the synthetic audit and cursor context for this fixture.
-      casework: {purpose: registry-operations}
+      casework:
+        purpose: registry-operations
   administrator:
     subject: administrator
     client: administrator
@@ -51,5 +62,6 @@ people:
     subject: context-status
     client: context-status
     roles: [review-status]
-    purposes: {breg: registry-operations}
+    purposes:
+      breg: registry-operations
 journeyFile: dev-journeys.yaml

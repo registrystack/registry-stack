@@ -75,8 +75,18 @@ waits:
       completedAt: '2026-12-02T09:00:00Z'
       availableUntil: '2027-01-02T09:00:00Z'
 expect:
-  path: [read-application, check-submitted, digest, request-review, await-review, decide, refuse, refused]
+  path:
+    - read-application
+    - check-submitted
+    - digest
+    - request-review
+    - await-review
+    - decide
+    - refuse
+    - refused
   state: completed
-  outcome: {type: named, value: refused}
+  outcome:
+    type: named
+    value: refused
   output:
     resultId: 00000000-0000-4000-8000-000000000011

@@ -35,7 +35,8 @@ manifestProjection:
     servesDatasets:
     - registry
   distributions: []
-datasets: {registry: {}}
+datasets:
+  registry: {}
 recordTypes:
   record:
     primaryDataset: registry

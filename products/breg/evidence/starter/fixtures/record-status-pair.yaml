@@ -58,7 +58,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": "SYNTHETIC-REG-001", "status": "active", "label": "SYNTHETIC-PRIVATE-LABEL"}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": "SYNTHETIC-REG-001"
+              "status": "active"
+              "label": "SYNTHETIC-PRIVATE-LABEL"
   expected:
     lookup: match
     derivationRuns: true
@@ -102,7 +107,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": "SYNTHETIC-REG-001", "status": "retired"}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": "SYNTHETIC-REG-001"
+              "status": "retired"
   expected:
     lookup: match
     derivationRuns: true
@@ -146,7 +155,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": "SYNTHETIC-REG-001", "status": null}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": "SYNTHETIC-REG-001"
+              "status": null
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -186,7 +199,10 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": "SYNTHETIC-REG-001"}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": "SYNTHETIC-REG-001"
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -226,7 +242,13 @@ cases:
         status: 404
         headers:
           content-type: application/problem+json
-        body: {"type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved", "title": "Not Found", "status": 404, "detail": "The requested record was not found.", "code": "lookup.unresolved", "traceId": "33333333333333333333333333333333"}
+        body:
+          "type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved"
+          "title": "Not Found"
+          "status": 404
+          "detail": "The requested record was not found."
+          "code": "lookup.unresolved"
+          "traceId": "33333333333333333333333333333333"
   expected:
     lookup: unresolved
     publicProblem: evidence.unavailable
@@ -267,7 +289,13 @@ cases:
         status: 404
         headers:
           content-type: application/problem+json
-        body: {"type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved", "title": "Not Found", "status": 404, "detail": "The authoritative source did not release a unique record.", "code": "lookup.unresolved", "traceId": "44444444444444444444444444444444"}
+        body:
+          "type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved"
+          "title": "Not Found"
+          "status": 404
+          "detail": "The authoritative source did not release a unique record."
+          "code": "lookup.unresolved"
+          "traceId": "44444444444444444444444444444444"
   expected:
     lookup: unresolved
     publicProblem: evidence.unavailable
@@ -308,7 +336,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": "SYNTHETIC-WRONG-IDENTITY", "status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": "SYNTHETIC-WRONG-IDENTITY"
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable
@@ -348,7 +380,10 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable
@@ -388,7 +423,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"registrationNumber": 7, "status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "registrationNumber": 7
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable

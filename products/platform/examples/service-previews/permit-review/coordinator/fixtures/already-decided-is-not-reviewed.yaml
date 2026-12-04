@@ -25,4 +25,6 @@ replies:
 expect:
   path: [read-application, check-submitted, not-submitted]
   state: completed
-  outcome: {type: named, value: not-submitted}
+  outcome:
+    type: named
+    value: not-submitted

@@ -15,17 +15,31 @@ package:
 
 datasets:
   organisations:
-    display: {label: Organisations, description: "Registered organisations, their stewards and members, and their facilities."}
+    display:
+      label: Organisations
+      description: "Registered organisations, their stewards and members, and their facilities."
 
 recordTypes:
   organization:
     route: organizations
     primaryDataset: organisations
     mutationMode: mutable
-    display: {label: Organisation, description: A registered organisation.}
+    display:
+      label: Organisation
+      description: A registered organisation.
     fields:
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 
   # Who stewards which organisation. Only the registrar writes it, so a
   # steward can never appoint a steward, themselves included.
@@ -34,13 +48,35 @@ recordTypes:
     primaryDataset: organisations
     mutationMode: mutable
     classification: restricted
-    display: {label: Stewardship, description: A person named as steward of one organisation.}
-    membership: {key: organization, principal: principal, active: active}
+    display:
+      label: Stewardship
+      description: A person named as steward of one organisation.
+    membership:
+      key: organization
+      principal: principal
+      active: active
     fields:
-      - {id: organization, type: reference, target: organization, required: true, classification: internal}
-      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
-      - {id: active, type: boolean, required: true, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 
   # Who belongs to which organisation. Stewards change it only through the
   # two Actions below. Removal deactivates the row. BReg keeps at most one
@@ -50,127 +86,266 @@ recordTypes:
     primaryDataset: organisations
     mutationMode: mutable
     classification: restricted
-    display: {label: Membership, description: A person's current membership of one organisation.}
-    membership: {key: organization, principal: principal, active: active}
+    display:
+      label: Membership
+      description: A person's current membership of one organisation.
+    membership:
+      key: organization
+      principal: principal
+      active: active
     fields:
-      - {id: organization, type: reference, target: organization, required: true, classification: internal}
-      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
-      - {id: active, type: boolean, required: true, classification: internal}
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
 
   facility:
     route: facilities
     primaryDataset: organisations
     mutationMode: mutable
-    display: {label: Facility, description: A facility one organisation operates.}
+    display:
+      label: Facility
+      description: A facility one organisation operates.
     fields:
-      - {id: organization, type: reference, target: organization, required: true, classification: internal}
-      - {id: label, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: label
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
 
 actions:
   # The registrar registers facilities, renames organisations, and names
   # and ends stewardships through Actions whose target grants scope every
   # Record they write or name to the registrar's jurisdiction.
   register-facility:
-    display: {label: Register facility, description: Register a facility of an organisation in your jurisdiction.}
-    execution: {mode: immediate}
+    display:
+      label: Register facility
+      description: Register a facility of an organisation in your jurisdiction.
+    execution:
+      mode: immediate
     inputs:
-      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
-      - {id: label, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: organization
+        apiName: organizationId
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: label
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: facility
-          target: {recordType: facility}
+          target:
+            recordType: facility
           operation: create
           set:
-            organization: {fromInput: organization}
-            label: {fromInput: label}
-            jurisdiction: {fromInput: jurisdiction}
+            organization:
+              fromInput: organization
+            label:
+              fromInput: label
+            jurisdiction:
+              fromInput: jurisdiction
   rename-organisation:
-    display: {label: Rename organisation, description: Change the name of an organisation in your jurisdiction.}
-    execution: {mode: immediate}
+    display:
+      label: Rename organisation
+      description: Change the name of an organisation in your jurisdiction.
+    execution:
+      mode: immediate
     inputs:
-      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
-      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - id: organization
+        apiName: organizationId
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
     commitGuards:
       targets:
-        - {input: organization, revision: unchanged}
+        - input: organization
+          revision: unchanged
     plan:
       type: fixed
       effects:
         - id: organization
-          target: {fromInput: organization}
+          target:
+            fromInput: organization
           operation: patch
           set:
-            name: {fromInput: name}
+            name:
+              fromInput: name
   name-steward:
-    display: {label: Name steward, description: "Name a person, by their verified identifier, as steward of an organisation in your jurisdiction."}
-    execution: {mode: immediate}
+    display:
+      label: Name steward
+      description: "Name a person, by their verified identifier, as steward of an organisation in your jurisdiction."
+    execution:
+      mode: immediate
     inputs:
-      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
-      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: organization
+        apiName: organizationId
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: restricted
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: stewardship
-          target: {recordType: stewardship}
+          target:
+            recordType: stewardship
           operation: create
           set:
-            organization: {fromInput: organization}
-            principal: {fromInput: principal}
-            active: {value: true}
-            jurisdiction: {fromInput: jurisdiction}
+            organization:
+              fromInput: organization
+            principal:
+              fromInput: principal
+            active:
+              value: true
+            jurisdiction:
+              fromInput: jurisdiction
   end-stewardship:
-    display: {label: End stewardship, description: End one active stewardship in your jurisdiction.}
-    execution: {mode: immediate, concurrency: current-revision}
+    display:
+      label: End stewardship
+      description: End one active stewardship in your jurisdiction.
+    execution:
+      mode: immediate
+      concurrency: current-revision
     inputs:
-      - {id: stewardship, apiName: stewardshipId, type: reference, target: stewardship, required: true, classification: internal}
+      - id: stewardship
+        apiName: stewardshipId
+        type: reference
+        target: stewardship
+        required: true
+        classification: internal
     commitGuards:
       targets:
-        - {input: stewardship, field: active, equals: true, reason: stewardship-inactive}
+        - input: stewardship
+          field: active
+          equals: true
+          reason: stewardship-inactive
     plan:
       type: fixed
       effects:
         - id: stewardship
-          target: {fromInput: stewardship}
+          target:
+            fromInput: stewardship
           operation: patch
           set:
-            active: {value: false}
+            active:
+              value: false
   appoint-member:
-    display: {label: Appoint member, description: "Name a person, by their verified identifier, as a member of an organisation you steward."}
-    execution: {mode: immediate}
+    display:
+      label: Appoint member
+      description: "Name a person, by their verified identifier, as a member of an organisation you steward."
+    execution:
+      mode: immediate
     inputs:
-      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
-      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+      - id: organization
+        apiName: organizationId
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: restricted
     plan:
       type: fixed
       effects:
         - id: membership
-          target: {recordType: membership}
+          target:
+            recordType: membership
           operation: create
           set:
-            organization: {fromInput: organization}
-            principal: {fromInput: principal}
-            active: {value: true}
+            organization:
+              fromInput: organization
+            principal:
+              fromInput: principal
+            active:
+              value: true
   remove-member:
-    display: {label: Remove member, description: End one active membership of an organisation you steward.}
-    execution: {mode: immediate, concurrency: current-revision}
+    display:
+      label: Remove member
+      description: End one active membership of an organisation you steward.
+    execution:
+      mode: immediate
+      concurrency: current-revision
     inputs:
-      - {id: membership, apiName: membershipId, type: reference, target: membership, required: true, classification: internal}
+      - id: membership
+        apiName: membershipId
+        type: reference
+        target: membership
+        required: true
+        classification: internal
     commitGuards:
       targets:
-        - {input: membership, field: active, equals: true, reason: membership-inactive}
+        - input: membership
+          field: active
+          equals: true
+          reason: membership-inactive
     plan:
       type: fixed
       effects:
         - id: membership
-          target: {fromInput: membership}
+          target:
+            fromInput: membership
           operation: patch
           set:
-            active: {value: false}
+            active:
+              value: false
 
 accessProfiles:
   # The registrar registers organisations in their jurisdiction, and
@@ -186,17 +361,23 @@ accessProfiles:
           readableFields: [name, jurisdiction]
           writableFields: [name, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: facility
           operations: [get, list]
           readableFields: [organization, label, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
         - recordType: stewardship
           operations: [get, list]
           readableFields: [organization, principal, active, jurisdiction]
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       actions:
         - action: register-facility
           operations: [invoke]
@@ -204,34 +385,46 @@ accessProfiles:
           targets:
             - recordType: facility
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
             - recordType: organization
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
         - action: rename-organisation
           operations: [invoke]
           results: [organization]
           targets:
             - recordType: organization
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
         - action: name-steward
           operations: [invoke]
           results: [stewardship]
           targets:
             - recordType: stewardship
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
             - recordType: organization
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
         - action: end-stewardship
           operations: [invoke]
           results: [stewardship]
           targets:
             - recordType: stewardship
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
 
   # A steward reaches the organisations a live stewardship names for them:
   # the organisation itself by its identifier, its members, and the two
@@ -246,12 +439,14 @@ accessProfiles:
           operations: [get, list]
           readableFields: [name, jurisdiction]
           rowBoundaries:
-            - {field: id, membership: stewardship}
+            - field: id
+              membership: stewardship
         - recordType: membership
           operations: [get, list]
           readableFields: [organization, principal, active]
           rowBoundaries:
-            - {field: organization, membership: stewardship}
+            - field: organization
+              membership: stewardship
       actions:
         - action: appoint-member
           operations: [invoke]
@@ -259,17 +454,20 @@ accessProfiles:
           targets:
             - recordType: membership
               rowBoundaries:
-                - {field: organization, membership: stewardship}
+                - field: organization
+                  membership: stewardship
             - recordType: organization
               rowBoundaries:
-                - {field: id, membership: stewardship}
+                - field: id
+                  membership: stewardship
         - action: remove-member
           operations: [invoke]
           results: [membership]
           targets:
             - recordType: membership
               rowBoundaries:
-                - {field: organization, membership: stewardship}
+                - field: organization
+                  membership: stewardship
 
   # A member reads the facilities of the organisations a live membership
   # names for them.
@@ -283,4 +481,5 @@ accessProfiles:
           operations: [get, list]
           readableFields: [organization, label]
           rowBoundaries:
-            - {field: organization, membership: membership}
+            - field: organization
+              membership: membership

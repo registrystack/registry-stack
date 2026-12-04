@@ -9,12 +9,12 @@
     "validation": "checked Adapter pack closure and local synthetic fixture replay"
   },
   "artifacts": [
-    {"path": "adapter-packs/dhis2-tracker/pack.yaml", "digest": "sha256:9e4140f5477edc671bc49635d113b4e24105ae5235d449a28c52553bed2c9dcd"},
+    {"path": "adapter-packs/dhis2-tracker/pack.yaml", "digest": "sha256:9c3590eadd2db4abab468723eb46ee004d4cb308c3d07c1d80202f49a3b72293"},
     {"path": "adapter-packs/dhis2-tracker/schemas/facts.json", "digest": "sha256:75ae709dcfdff5c41b9ce83fc645b0388c879e4f1bae7b496d81906b1637abd8"},
     {"path": "adapter-packs/dhis2-tracker/schemas/inputs.json", "digest": "sha256:a2d205510180a304f7f30b2139a3f7d3ff7f7bb3be107fd28230c328988d85ab"},
     {"path": "adapter-packs/dhis2-tracker/schemas/provider-response.json", "digest": "sha256:c69e7d62f3bc76d3558a06f91902a4dd7bb4e3ad8312f59a442aa342acad12f3"},
     {"path": "adapter-packs/dhis2-tracker/scripts/source-recipe.rhai", "digest": "sha256:afdd1c872699bd90a339820b733a6206cc28be4c38fa91c75ccf0b863dc47dbc"},
     {"path": "selectors/dhis2-tracked-entity-id-v1.yaml", "digest": "sha256:c152fb71986096a57cc4cba8f7b1b590112e9098177c11418396d540ba1ae9cc"},
-    {"path": "sources/dhis2-tracker.yaml", "digest": "sha256:eb398f638ce3a232567d3cf8e4bc6361d660478bd91166888ce406388d25d268"}
+    {"path": "sources/dhis2-tracker.yaml", "digest": "sha256:bf59ac1451cae3af085d0c9f5d916336b7c245242c33cd9031c30bc292e54155"}
   ]
 }

@@ -1,14 +1,20 @@
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
-service: {manifest: manifest.yaml, publicService: register-business}
+service:
+  manifest: manifest.yaml
+  publicService: register-business
 products:
   breg:
     projects:
-      businesses: {path: project}
-ui: {project: web, output: dist}
+      businesses:
+        path: project
+ui:
+  project: web
+  output: dist
 functions: [register-business]
 roles:
   registrar:
     actorKind: human
     claims: [registry_office]
-    accessProfiles: {breg: [business-registrar]}
+    accessProfiles:
+      breg: [business-registrar]

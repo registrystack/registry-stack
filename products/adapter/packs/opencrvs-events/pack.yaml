@@ -116,10 +116,12 @@ routeTemplates:
             retryDelaySeconds: 2
       - setProperty:
           name: opencrvsEventType
-          value: {constant: "{{event_type}}"}
+          value:
+            constant: "{{event_type}}"
       - setProperty:
           name: opencrvsRecordId
-          value: {jsonpath: "$.recordId"}
+          value:
+            jsonpath: "$.recordId"
       - to:
           uri: http:events
           parameters:
@@ -132,15 +134,21 @@ routeTemplates:
                 entrypoint: source_query
       - choice:
           when:
-            - rhai: {file: scripts/source-read.rhai, entrypoint: is_missing}
+            - rhai:
+                file: scripts/source-read.rhai
+                entrypoint: is_missing
               steps:
                 - throwException:
                     exceptionType: outcome.not-found
                     message: No registered event is available for that source identifier.
-            - rhai: {file: scripts/source-read.rhai, entrypoint: is_unique}
+            - rhai:
+                file: scripts/source-read.rhai
+                entrypoint: is_unique
               steps:
                 - setBody:
-                    rhai: {file: scripts/source-read.rhai, entrypoint: source_page}
+                    rhai:
+                      file: scripts/source-read.rhai
+                      entrypoint: source_page
           otherwise:
             steps:
               - throwException:

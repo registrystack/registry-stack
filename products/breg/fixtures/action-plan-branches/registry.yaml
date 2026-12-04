@@ -6,54 +6,108 @@ project:
   defaultLanguage: en
   canonicalBaseIri: https://action-plans.example.test
   timezone: UTC
-datasets: {entries: {}}
+datasets:
+  entries: {}
 recordTypes:
   entry:
     primaryDataset: entries
     route: entries
     mutationMode: create-only
     fields:
-      - {id: label, type: string, required: true, maximumLength: 64, classification: internal}
-      - {id: effective-on, type: date, classification: internal}
-      - {id: expires-on, type: date, classification: internal}
-      - {id: renewal-on, type: date, classification: internal}
+      - id: label
+        type: string
+        required: true
+        maximumLength: 64
+        classification: internal
+      - id: effective-on
+        type: date
+        classification: internal
+      - id: expires-on
+        type: date
+        classification: internal
+      - id: renewal-on
+        type: date
+        classification: internal
 actionPlans:
-  create-entry-plan: {runtime: rhai, source: plans/create.rhai, entrypoint: plan, abi: registry.action-plan/v1}
-  invalid-copy-plan: {runtime: rhai, source: plans/invalid-copy.rhai, entrypoint: plan, abi: registry.action-plan/v1}
-  create-dated-entry-plan: {runtime: rhai, source: plans/create-dated-entry.rhai, entrypoint: plan, abi: registry.action-plan/v1}
+  create-entry-plan:
+    runtime: rhai
+    source: plans/create.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+  invalid-copy-plan:
+    runtime: rhai
+    source: plans/invalid-copy.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+  create-dated-entry-plan:
+    runtime: rhai
+    source: plans/create-dated-entry.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
 actions:
   create-entry:
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: label, type: string, required: true, maximumLength: 64, classification: internal}
+      - id: label
+        type: string
+        required: true
+        maximumLength: 64
+        classification: internal
     plan:
       type: scripted
       actionPlan: create-entry-plan
       inputs: [label]
       writes:
-        - {id: entry, target: {recordType: entry}, operation: create, fields: [label]}
+        - id: entry
+          target:
+            recordType: entry
+          operation: create
+          fields: [label]
       refusals:
-        - {code: blank-label, label: Supply a nonblank label.}
+        - code: blank-label
+          label: Supply a nonblank label.
   invalid-copy:
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: note, type: string, maximumLength: 64, classification: internal}
+      - id: note
+        type: string
+        maximumLength: 64
+        classification: internal
     plan:
       type: scripted
       actionPlan: invalid-copy-plan
       inputs: [note]
       writes:
-        - {id: entry, target: {recordType: entry}, operation: create, fields: [label]}
+        - id: entry
+          target:
+            recordType: entry
+          operation: create
+          fields: [label]
   create-dated-entry:
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: label, type: string, required: true, maximumLength: 64, classification: internal}
+      - id: label
+        type: string
+        required: true
+        maximumLength: 64
+        classification: internal
     plan:
       type: scripted
       actionPlan: create-dated-entry-plan
       inputs: [label]
       writes:
-        - {id: entry, target: {recordType: entry}, operation: create, fields: [label, effective-on, expires-on, renewal-on]}
+        - id: entry
+          target:
+            recordType: entry
+          operation: create
+          fields:
+            - label
+            - effective-on
+            - expires-on
+            - renewal-on
 accessProfiles:
   author:
     default: true
@@ -61,6 +115,24 @@ accessProfiles:
     requiredScopes: [entries:write]
     permissions:
       actions:
-        - {action: create-entry, operations: [invoke], targets: [{recordType: entry, rowBoundaries: unrestricted}], results: [entry]}
-        - {action: invalid-copy, operations: [invoke], targets: [{recordType: entry, rowBoundaries: unrestricted}], results: [entry]}
-        - {action: create-dated-entry, operations: [invoke], targets: [{recordType: entry, rowBoundaries: unrestricted}], results: [entry]}
+        - action: create-entry
+          operations: [invoke]
+          targets:
+            - recordType: entry
+              rowBoundaries: unrestricted
+          results:
+            - entry
+        - action: invalid-copy
+          operations: [invoke]
+          targets:
+            - recordType: entry
+              rowBoundaries: unrestricted
+          results:
+            - entry
+        - action: create-dated-entry
+          operations: [invoke]
+          targets:
+            - recordType: entry
+              rowBoundaries: unrestricted
+          results:
+            - entry

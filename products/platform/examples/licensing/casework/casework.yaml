@@ -1,6 +1,8 @@
 apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
 kind: CaseworkProject
-project: {id: licensing-review, version: "1"}
+project:
+  id: licensing-review
+  version: "1"
 accessProfiles:
   administrator:
     principalClaim: sub
@@ -25,7 +27,8 @@ reviewPolicies:
   licensing-approval:
     version: "1"
     purpose: approval
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: review
         queue: applications
@@ -40,8 +43,12 @@ reviewPolicies:
       additionalProperties: false
       required: [reference, profession]
       properties:
-        reference: {type: string, maxLength: 80}
-        profession: {type: string, maxLength: 80}
+        reference:
+          type: string
+          maxLength: 80
+        profession:
+          type: string
+          maxLength: 80
     outcomes:
       approved:
         label: Approve application
@@ -56,4 +63,5 @@ trustedProducers:
     trustedInitiatorIssuer: https://identity.licensing.example.test
     sourceNamespaces: [licensing]
     reviewPolicies: [licensing-approval]
-    retention: {receiptRetentionDays: 7}
+    retention:
+      receiptRetentionDays: 7

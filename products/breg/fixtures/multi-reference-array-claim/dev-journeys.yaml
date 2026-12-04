@@ -11,4 +11,5 @@ journeys:
         as: reference-loader
         method: GET
         path: /v1/records/public-authorities
-        expect: {status: 200}
+        expect:
+          status: 200

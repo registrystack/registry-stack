@@ -34,21 +34,31 @@ derivations:
     source: functions/derive-healthcare-establishment.rhai
 sources:
   coverage-record:
-    pack: {id: fhir-read-through, version: '1'}
+    pack:
+      id: fhir-read-through
+      version: '1'
     route: coverage-record
     connection: fhir-read-through
     acquisitionPosture: record-transformed
     inputs:
       coverageId:
-        selector: {role: coverage-record, profile: coverage-by-id, field: coverage_id}
+        selector:
+          role: coverage-record
+          profile: coverage-by-id
+          field: coverage_id
   organization-record:
-    pack: {id: fhir-read-through, version: '1'}
+    pack:
+      id: fhir-read-through
+      version: '1'
     route: organization-record
     connection: fhir-read-through
     acquisitionPosture: record-transformed
     inputs:
       organizationId:
-        selector: {role: organization, profile: organization-by-id, field: organization_id}
+        selector:
+          role: organization
+          profile: organization-by-id
+          field: organization_id
 assertionDefinitions:
   fhir-coverage-status:
     question: Does this coverage record report active coverage for the selected patient?

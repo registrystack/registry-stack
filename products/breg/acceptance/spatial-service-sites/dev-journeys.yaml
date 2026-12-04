@@ -11,4 +11,6 @@ journeys:
         path: /v1/records/service-sites?bbox=100.45,13.60,100.60,13.80
         expect:
           status: 200
-          checks: [{pointer: /items, length: 0}]
+          checks:
+            - pointer: /items
+              length: 0

@@ -1,235 +1,163 @@
-{
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
-  "kind": "BRegProject",
-  "project": {
-    "id": "household-history",
-    "canonicalBaseIri": "https://household-history.example.gov",
-    "version": "0.1.0",
-    "defaultLanguage": "en",
-    "timezone": "UTC"
-  },
-  "package": {
-    "sourceRevision": "household-history-acceptance-0.1.0"
-  },
-  "manifestProjection": {
-    "accessProfile": "registry-operator",
-    "classificationCeiling": "internal",
-    "catalog": {
-      "baseUrl": "https://household-history.example.gov",
-      "title": "Household History Acceptance Catalog",
-      "description": "Portable metadata for the corrections and historical query acceptance registry.",
-      "publisher": {
-        "id": "household-history-authority",
-        "name": "Household History Acceptance Authority",
-        "iri": "https://household-history.example.gov/authority"
-      }
-    },
-    "datasets": [
-      {
-        "id": "household-history",
-        "title": "Household History Acceptance Registry",
-        "description": "Effective membership records used to verify correction and snapshot behavior.",
-        "owner": "Household History Acceptance Authority",
-        "status": "active"
-      }
-    ],
-    "dataServices": [
-      {
-        "id": "household-history-data-service",
-        "title": "Household History Acceptance Catalog",
-        "endpointUrl": "https://household-history.example.gov",
-        "servesDatasets": [
-          "household-history"
-        ]
-      }
-    ],
-    "authorities": [
-      {
-        "id": "household-history-authority",
-        "name": "Household History Acceptance Authority",
-        "iri": "https://household-history.example.gov/authority"
-      }
-    ],
-    "publicServices": [
-      {
-        "id": "household-history-service",
-        "title": "Household History Acceptance Catalog",
-        "competentAuthority": "household-history-authority"
-      }
-    ],
-    "distributions": []
-  },
-  "modules": {"household-history-core":{"digest":"sha256:79a03e41a13979fb462dba70c1966952fe0bd71eac3fb871ef0cf9acc19f47bb","version":"0.1.0"}},
-  "accessProfiles": {
-    "registry-operator": {
-      "default": true,
-      "principalClaim": "registry_principal",
-      "requiredPurposes": [
-        "history-maintenance"
-      ],
-      "requiredScopes": [
-        "history-maintain"
-      ],
-      "permissions": {
-        "records": [
-          {
-            "operations": [
-              "create",
-              "get",
-              "list",
-              "patch",
-              "batch",
-              "snapshot"
-            ],
-            "readableFields": [
-              "subject",
-              "group",
-              "valid-from",
-              "valid-to",
-              "source-reference"
-            ],
-            "writableFields": [
-              "subject",
-              "group",
-              "valid-from",
-              "valid-to",
-              "source-reference"
-            ],
-            "filterableFields": [
-              "subject",
-              "group",
-              "valid-from",
-              "valid-to"
-            ],
-            "rowBoundaries": "unrestricted",
-            "recordType": "membership-record"
-          }
-        ]
-      }
-    },
-    "eligibility-consumer": {
-      "principalClaim": "registry_principal",
-      "requiredPurposes": [
-        "eligibility-evaluation"
-      ],
-      "requiredScopes": [
-        "eligibility-read"
-      ],
-      "permissions": {
-        "records": [
-          {
-            "operations": [
-              "list",
-              "snapshot"
-            ],
-            "readableFields": [
-              "subject",
-              "group",
-              "valid-from",
-              "valid-to"
-            ],
-            "filterableFields": [
-              "subject",
-              "group",
-              "valid-from",
-              "valid-to"
-            ],
-            "rowBoundaries": "unrestricted",
-            "recordType": "membership-record"
-          }
-        ]
-      }
-    }
-  },
-  "vocabularies": {
-    "membership-group": {
-      "values": [
-        "A",
-        "B"
-      ]
-    }
-  },
-  "recordTypes": {
-    "membership-record": {
-      "primaryDataset": "household-history",
-      "route": "memberships",
-      "mutationMode": "mutable",
-      "batch": {
-        "maximumItems": 4,
-        "maximumBytes": 16384
-      },
-      "fields": [
-        {
-          "id": "subject",
-          "type": "string",
-          "required": true,
-          "maximumLength": 80,
-          "classification": "internal"
-        },
-        {
-          "id": "group",
-          "type": "vocabulary-code",
-          "vocabulary": "membership-group",
-          "required": true,
-          "classification": "internal"
-        },
-        {
-          "id": "valid-from",
-          "type": "date",
-          "required": true,
-          "classification": "internal"
-        },
-        {
-          "id": "valid-to",
-          "type": "date",
-          "required": false,
-          "classification": "internal"
-        },
-        {
-          "id": "source-reference",
-          "type": "string",
-          "required": false,
-          "maximumLength": 120,
-          "classification": "internal"
-        }
-      ],
-      "temporal": {
-        "startField": "valid-from",
-        "endField": "valid-to"
-      },
-      "constraints": [
-        {
-          "type": "temporal-non-overlap",
-          "scopeFields": [
-            "subject"
-          ],
-          "startField": "valid-from",
-          "endField": "valid-to"
-        }
-      ],
-      "indexes": [
-        {
-          "id": "by-group",
-          "fields": [
-            "group"
-          ]
-        },
-        {
-          "id": "by-valid-from",
-          "fields": [
-            "valid-from"
-          ]
-        },
-        {
-          "id": "by-valid-to",
-          "fields": [
-            "valid-to"
-          ]
-        }
-      ]
-    }
-  },
-  "datasets": {
-    "household-history": {}
-  }
-}
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: household-history
+  canonicalBaseIri: https://household-history.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+package:
+  sourceRevision: household-history-acceptance-0.1.0
+manifestProjection:
+  accessProfile: registry-operator
+  classificationCeiling: internal
+  catalog:
+    baseUrl: https://household-history.example.gov
+    title: Household History Acceptance Catalog
+    description: Portable metadata for the corrections and historical query acceptance registry.
+    publisher:
+      id: household-history-authority
+      name: Household History Acceptance Authority
+      iri: https://household-history.example.gov/authority
+  datasets:
+    - id: household-history
+      title: Household History Acceptance Registry
+      description: Effective membership records used to verify correction and snapshot behavior.
+      owner: Household History Acceptance Authority
+      status: active
+  dataServices:
+    - id: household-history-data-service
+      title: Household History Acceptance Catalog
+      endpointUrl: https://household-history.example.gov
+      servesDatasets:
+        - household-history
+  authorities:
+    - id: household-history-authority
+      name: Household History Acceptance Authority
+      iri: https://household-history.example.gov/authority
+  publicServices:
+    - id: household-history-service
+      title: Household History Acceptance Catalog
+      competentAuthority: household-history-authority
+  distributions: []
+modules:
+  household-history-core:
+    digest: sha256:79a03e41a13979fb462dba70c1966952fe0bd71eac3fb871ef0cf9acc19f47bb
+    version: 0.1.0
+accessProfiles:
+  registry-operator:
+    default: true
+    principalClaim: registry_principal
+    requiredPurposes:
+      - history-maintenance
+    requiredScopes:
+      - history-maintain
+    permissions:
+      records:
+        - operations:
+            - create
+            - get
+            - list
+            - patch
+            - batch
+            - snapshot
+          readableFields:
+            - subject
+            - group
+            - valid-from
+            - valid-to
+            - source-reference
+          writableFields:
+            - subject
+            - group
+            - valid-from
+            - valid-to
+            - source-reference
+          filterableFields:
+            - subject
+            - group
+            - valid-from
+            - valid-to
+          rowBoundaries: unrestricted
+          recordType: membership-record
+  eligibility-consumer:
+    principalClaim: registry_principal
+    requiredPurposes:
+      - eligibility-evaluation
+    requiredScopes:
+      - eligibility-read
+    permissions:
+      records:
+        - operations:
+            - list
+            - snapshot
+          readableFields:
+            - subject
+            - group
+            - valid-from
+            - valid-to
+          filterableFields:
+            - subject
+            - group
+            - valid-from
+            - valid-to
+          rowBoundaries: unrestricted
+          recordType: membership-record
+vocabularies:
+  membership-group:
+    values:
+      - A
+      - B
+recordTypes:
+  membership-record:
+    primaryDataset: household-history
+    route: memberships
+    mutationMode: mutable
+    batch:
+      maximumItems: 4
+      maximumBytes: 16384
+    fields:
+      - id: subject
+        type: string
+        required: true
+        maximumLength: 80
+        classification: internal
+      - id: group
+        type: vocabulary-code
+        vocabulary: membership-group
+        required: true
+        classification: internal
+      - id: valid-from
+        type: date
+        required: true
+        classification: internal
+      - id: valid-to
+        type: date
+        required: false
+        classification: internal
+      - id: source-reference
+        type: string
+        required: false
+        maximumLength: 120
+        classification: internal
+    temporal:
+      startField: valid-from
+      endField: valid-to
+    constraints:
+      - type: temporal-non-overlap
+        scopeFields:
+          - subject
+        startField: valid-from
+        endField: valid-to
+    indexes:
+      - id: by-group
+        fields:
+          - group
+      - id: by-valid-from
+        fields:
+          - valid-from
+      - id: by-valid-to
+        fields:
+          - valid-to
+datasets:
+  household-history: {}

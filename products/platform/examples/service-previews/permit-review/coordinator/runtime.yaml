@@ -44,13 +44,15 @@ connections:
     baseUrl: https://functions.example.org/
     function: digest-application
     hostKeyRef: secret:file/function-host-key
-    responseSchema: {type: object}
+    responseSchema:
+      type: object
   assessor:
     type: service-function
     baseUrl: https://functions.example.org/
     function: assess-permit
     hostKeyRef: secret:file/function-host-key
-    responseSchema: {type: object}
+    responseSchema:
+      type: object
 deployment:
   databaseId: permit-flow
   runtimeRole: coordinator_runtime

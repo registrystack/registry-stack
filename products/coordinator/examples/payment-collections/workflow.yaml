@@ -20,11 +20,14 @@ workflow:
     request-collection:
       type: call
       operation: request-collection
-      input: {type: input}
+      input:
+        type: input
       next: await-collection
     await-collection:
       type: wait-for
-      completion: {step: request-collection, name: collection}
+      completion:
+        step: request-collection
+        name: collection
       timeoutSeconds: 3600
       next: route-collection
       onTimeout: collection-unresolved
@@ -54,11 +57,15 @@ workflow:
     receipt-recorded:
       type: finish
       outcome: receipt-recorded
-      output: {type: step, step: record-receipt}
+      output:
+        type: step
+        step: record-receipt
     collection-failed:
       type: finish
       outcome: collection-failed
-      output: {type: step, step: await-collection}
+      output:
+        type: step
+        step: await-collection
     collection-unresolved:
       type: finish
       outcome: collection-unresolved
@@ -66,5 +73,8 @@ workflow:
     receipt-recorded:
       operationOutput: record-receipt
     collection-failed:
-      completionOutput: {operation: request-collection, name: collection}
-    collection-unresolved: {type: 'null'}
+      completionOutput:
+        operation: request-collection
+        name: collection
+    collection-unresolved:
+      type: 'null'

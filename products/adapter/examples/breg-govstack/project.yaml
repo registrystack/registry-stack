@@ -23,7 +23,7 @@ write:
 pack:
   id: breg-records
   version: "1"
-  digest: sha256:c779d1c7e234e78c339416c055f105e26dfefe24ffa28c1e68d69bddb52a7abc
+  digest: sha256:f2e8f2658fe68cc59fe112c3b3fc29cafe299efff80a7d256e22bcfdb36694f4
 artifacts:
   scripts:
     - id: contact-transform
@@ -69,9 +69,15 @@ bindings:
     recordType: contacts
     route: breg-contact-update
 bindingTransforms:
-  contacts-retrieve: {script: contact-transform, entrypoint: public_contact}
-  contacts-create: {script: contact-transform, entrypoint: create_contact}
-  contacts-update: {script: contact-transform, entrypoint: update_contact}
+  contacts-retrieve:
+    script: contact-transform
+    entrypoint: public_contact
+  contacts-create:
+    script: contact-transform
+    entrypoint: create_contact
+  contacts-update:
+    script: contact-transform
+    entrypoint: update_contact
 accessProfiles:
   - id: records-reader
     scopes: [records.read]

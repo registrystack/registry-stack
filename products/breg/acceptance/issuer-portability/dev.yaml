@@ -18,6 +18,8 @@ people:
     client: clerk-service
     roles: [clerk]
     claims:
-      breg: {districts: district-a}
-    purposes: {breg: registry-administration}
+      breg:
+        districts: district-a
+    purposes:
+      breg: registry-administration
 journeyFile: dev-journeys.yaml

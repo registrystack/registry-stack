@@ -14,9 +14,16 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: create, data: {name: North cooperative, jurisdiction: north-district}}
-        expect: {outcome: success, status: 201}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: create
+          data:
+            name: North cooperative
+            jurisdiction: north-district
+        expect:
+          outcome: success
+          status: 201
         capture: organisation
       - id: register-other-organisation
         actor: registrar
@@ -26,9 +33,16 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: create, data: {name: Other cooperative, jurisdiction: north-district}}
-        expect: {outcome: success, status: 201}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: create
+          data:
+            name: Other cooperative
+            jurisdiction: north-district
+        expect:
+          outcome: success
+          status: 201
         capture: other-organisation
       - id: register-facility
         actor: registrar
@@ -38,10 +52,21 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: invoke, idempotencyKey: register-facility, input: {organizationId: {recordCapture: organisation}, label: North depot, jurisdiction: north-district}}
-        expect: {outcome: success, status: 200}
-        captureResults: {facility: facility}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: invoke
+          idempotencyKey: register-facility
+          input:
+            organizationId:
+              recordCapture: organisation
+            label: North depot
+            jurisdiction: north-district
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          facility: facility
       - id: name-steward
         actor: registrar
         action: name-steward
@@ -50,9 +75,19 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: invoke, idempotencyKey: name-steward, input: {organizationId: {recordCapture: organisation}, principal: synthetic-steward, jurisdiction: north-district}}
-        expect: {outcome: success, status: 200}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: invoke
+          idempotencyKey: name-steward
+          input:
+            organizationId:
+              recordCapture: organisation
+            principal: synthetic-steward
+            jurisdiction: north-district
+        expect:
+          outcome: success
+          status: 200
       # A registrar names stewards only in their own jurisdiction.
       - id: register-south-organisation
         actor: south-registrar
@@ -62,9 +97,16 @@ journeys:
           principal: synthetic-south-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: south-district}
-        request: {type: create, data: {name: South cooperative, jurisdiction: south-district}}
-        expect: {outcome: success, status: 201}
+          directClaims:
+            jurisdiction: south-district
+        request:
+          type: create
+          data:
+            name: South cooperative
+            jurisdiction: south-district
+        expect:
+          outcome: success
+          status: 201
         capture: south-organisation
       - id: registrar-cannot-name-a-steward-elsewhere
         actor: registrar
@@ -74,9 +116,20 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: invoke, idempotencyKey: name-steward-elsewhere, input: {organizationId: {recordCapture: south-organisation}, principal: synthetic-steward, jurisdiction: north-district}}
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: invoke
+          idempotencyKey: name-steward-elsewhere
+          input:
+            organizationId:
+              recordCapture: south-organisation
+            principal: synthetic-steward
+            jurisdiction: north-district
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       - id: registrar-cannot-register-a-facility-elsewhere
         actor: registrar
         action: register-facility
@@ -85,9 +138,20 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-          directClaims: {jurisdiction: north-district}
-        request: {type: invoke, idempotencyKey: register-facility-elsewhere, input: {organizationId: {recordCapture: south-organisation}, label: South depot, jurisdiction: north-district}}
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+          directClaims:
+            jurisdiction: north-district
+        request:
+          type: invoke
+          idempotencyKey: register-facility-elsewhere
+          input:
+            organizationId:
+              recordCapture: south-organisation
+            label: South depot
+            jurisdiction: north-district
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       # The steward sees their organisation and no other.
       - id: steward-reads-their-organisation
         actor: steward
@@ -97,8 +161,12 @@ journeys:
           principal: synthetic-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: get, recordCapture: organisation}
-        expect: {outcome: success, status: 200}
+        request:
+          type: get
+          recordCapture: organisation
+        expect:
+          outcome: success
+          status: 200
       - id: steward-cannot-read-another-organisation
         actor: steward
         recordType: organization
@@ -107,8 +175,13 @@ journeys:
           principal: synthetic-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: get, recordCapture: other-organisation}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: other-organisation
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: member-reads-nothing-before-appointment
         actor: member
         recordType: facility
@@ -117,8 +190,13 @@ journeys:
           principal: synthetic-member
           scopes: [registry:organisations:member]
           purpose: organisation-administration
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       # The steward appoints a member, who then reads the organisation's facility.
       - id: steward-appoints-member
         actor: steward
@@ -128,9 +206,18 @@ journeys:
           principal: synthetic-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: invoke, idempotencyKey: appoint-member, input: {organizationId: {recordCapture: organisation}, principal: synthetic-member}}
-        expect: {outcome: success, status: 200}
-        captureResults: {membership: membership}
+        request:
+          type: invoke
+          idempotencyKey: appoint-member
+          input:
+            organizationId:
+              recordCapture: organisation
+            principal: synthetic-member
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          membership: membership
       - id: member-reads-facility
         actor: member
         recordType: facility
@@ -139,8 +226,12 @@ journeys:
           principal: synthetic-member
           scopes: [registry:organisations:member]
           purpose: organisation-administration
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: success, status: 200}
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: success
+          status: 200
       # Removing the member ends their access on the next request.
       - id: steward-removes-member
         actor: steward
@@ -150,8 +241,15 @@ journeys:
           principal: synthetic-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: invoke, idempotencyKey: remove-member, input: {membershipId: {recordCapture: membership}}}
-        expect: {outcome: success, status: 200}
+        request:
+          type: invoke
+          idempotencyKey: remove-member
+          input:
+            membershipId:
+              recordCapture: membership
+        expect:
+          outcome: success
+          status: 200
       - id: removed-member-is-refused
         actor: member
         recordType: facility
@@ -160,8 +258,13 @@ journeys:
           principal: synthetic-member
           scopes: [registry:organisations:member]
           purpose: organisation-administration
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       # Stewardship is per organisation: the steward cannot appoint elsewhere, and
       # a second steward without a stewardship record cannot appoint here.
       - id: steward-cannot-appoint-into-another-organisation
@@ -172,8 +275,17 @@ journeys:
           principal: synthetic-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: invoke, idempotencyKey: appoint-elsewhere, input: {organizationId: {recordCapture: other-organisation}, principal: synthetic-member}}
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+        request:
+          type: invoke
+          idempotencyKey: appoint-elsewhere
+          input:
+            organizationId:
+              recordCapture: other-organisation
+            principal: synthetic-member
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       - id: second-steward-cannot-appoint
         actor: second-steward
         action: appoint-member
@@ -182,5 +294,14 @@ journeys:
           principal: synthetic-second-steward
           scopes: [registry:organisations:steward]
           purpose: organisation-administration
-        request: {type: invoke, idempotencyKey: second-steward-appoint, input: {organizationId: {recordCapture: organisation}, principal: synthetic-member}}
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+        request:
+          type: invoke
+          idempotencyKey: second-steward-appoint
+          input:
+            organizationId:
+              recordCapture: organisation
+            principal: synthetic-member
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed

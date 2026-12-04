@@ -14,7 +14,8 @@ operations:
     connection: review
 
 workflow:
-  input: {operationInput: request-review}
+  input:
+    operationInput: request-review
   deadlineSeconds: 2592000
   start: submit
   steps:
@@ -22,11 +23,14 @@ workflow:
       label: Request review of the submitted context
       type: call
       operation: request-review
-      input: {type: input}
+      input:
+        type: input
       next: await-result
     await-result:
       type: wait-for
-      completion: {step: submit, name: result}
+      completion:
+        step: submit
+        name: result
       timeoutSeconds: 1209600
       next: report-result
       onTimeout: withdraw-timeout
@@ -34,35 +38,53 @@ workflow:
     report-result:
       type: finish
       outcome: review-result
-      output: {type: step, step: await-result}
+      output:
+        type: step
+        step: await-result
     withdraw-timeout:
       type: call
       operation: withdraw-review
       input:
         type: fields
         fields:
-          request: {type: step, step: submit}
-          reason: {type: literal, value: "No decision within fourteen days."}
+          request:
+            type: step
+            step: submit
+          reason:
+            type: literal
+            value: "No decision within fourteen days."
       next: report-timeout-withdrawal
     report-timeout-withdrawal:
       type: finish
       outcome: timeout-withdrawal-result
-      output: {type: step, step: withdraw-timeout}
+      output:
+        type: step
+        step: withdraw-timeout
     withdraw-operator:
       type: call
       operation: withdraw-review
       input:
         type: fields
         fields:
-          request: {type: step, step: submit}
-          reason: {type: literal, value: "The workflow operator cancelled the run."}
+          request:
+            type: step
+            step: submit
+          reason:
+            type: literal
+            value: "The workflow operator cancelled the run."
       next: report-operator-withdrawal
     report-operator-withdrawal:
       type: finish
       outcome: operator-withdrawal-result
-      output: {type: step, step: withdraw-operator}
+      output:
+        type: step
+        step: withdraw-operator
   outcomes:
     review-result:
-      completionOutput: {operation: request-review, name: result}
-    timeout-withdrawal-result: {operationOutput: withdraw-review}
-    operator-withdrawal-result: {operationOutput: withdraw-review}
+      completionOutput:
+        operation: request-review
+        name: result
+    timeout-withdrawal-result:
+      operationOutput: withdraw-review
+    operator-withdrawal-result:
+      operationOutput: withdraw-review

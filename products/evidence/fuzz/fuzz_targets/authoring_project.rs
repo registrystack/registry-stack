@@ -63,7 +63,7 @@ fn checked_pack_route(project: &EvidenceProject) -> compile::CheckedPackRoute {
     compile::CheckedPackRoute {
         pack: source.pack.clone(),
         route: source.route.clone(),
-        digest: "sha256:6ac8fd3a65e142a359d8d5a0c3274c8439e24aed6938da6656feaa40650f242d"
+        digest: "sha256:aa96de3bccb8a87a578030433da9b152c04d27e80f0f6dbb8ed9ec2d4f17192f"
             .to_owned(),
         inputs_schema: serde_json::from_slice(inputs_bytes)
             .expect("the embedded operator input schema must parse"),

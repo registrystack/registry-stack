@@ -38,7 +38,8 @@ reviewPolicies:
   permit-review:
     version: "1"
     purpose: approval
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: decide
         queue: permit-officers
@@ -52,8 +53,12 @@ reviewPolicies:
       additionalProperties: false
       required: [activity, site]
       properties:
-        activity: {type: string, maxLength: 160}
-        site: {type: string, maxLength: 160}
+        activity:
+          type: string
+          maxLength: 160
+        site:
+          type: string
+          maxLength: 160
     outcomes:
       approved:
         label: Approve the permit
@@ -72,7 +77,8 @@ trustedProducers:
     subject: coordinator-producer
     sourceNamespaces: [permits]
     reviewPolicies: [permit-review]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30
     completion:
       destinationId: coordinator-wake
       recipientBinding: coordinator-v1

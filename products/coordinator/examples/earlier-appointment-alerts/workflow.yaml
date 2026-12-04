@@ -10,14 +10,20 @@ types:
     additionalProperties: false
     required: [subscriptionId, detailGrant]
     properties:
-      subscriptionId: {type: string, format: uuid}
+      subscriptionId:
+        type: string
+        format: uuid
       detailGrant:
         type: object
         additionalProperties: false
         required: [id, expiresAt]
         properties:
-          id: {type: string, format: uuid}
-          expiresAt: {type: integer, minimum: 1}
+          id:
+            type: string
+            format: uuid
+          expiresAt:
+            type: integer
+            minimum: 1
 contracts:
   alerts:
     type: breg
@@ -33,101 +39,150 @@ transforms:
     runtime: rhai
     source: functions.rhai
     entrypoint: source_route
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {type: string, enum: [inspect, already-notified, suppressed, dispatch-owned]}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      type: string
+      enum: [inspect, already-notified, suppressed, dispatch-owned]
   appointment-route:
     runtime: rhai
     source: functions.rhai
     entrypoint: appointment_route
     inputs:
-      subscription: {operationOutput: alerts-read-record}
-      appointment: {operationOutput: scheduling-read-appointment}
-    output: {type: string, enum: [match, changed]}
+      subscription:
+        operationOutput: alerts-read-record
+      appointment:
+        operationOutput: scheduling-read-appointment
+    output:
+      type: string
+      enum: [match, changed]
   appointment-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: appointment_request
     inputs:
-      input: {typeRef: workflow-input}
-      subscription: {operationOutput: alerts-read-record}
-    output: {operationInput: scheduling-read-appointment}
+      input:
+        typeRef: workflow-input
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      operationInput: scheduling-read-appointment
   preview-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: preview_request
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {operationInput: scheduling-preview-availability}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      operationInput: scheduling-preview-availability
   capacity-route:
     runtime: rhai
     source: functions.rhai
     entrypoint: capacity_route
-    inputs: {preview: {operationOutput: scheduling-preview-availability}}
-    output: {type: string, enum: [available, unavailable]}
+    inputs:
+      preview:
+        operationOutput: scheduling-preview-availability
+    output:
+      type: string
+      enum: [available, unavailable]
   claim-route:
     runtime: rhai
     source: functions.rhai
     entrypoint: claim_route
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {type: string, enum: [claim, resume]}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      type: string
+      enum: [claim, resume]
   claim-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: claim_request
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {operationInput: alerts-claim}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      operationInput: alerts-claim
   final-route:
     runtime: rhai
     source: functions.rhai
     entrypoint: final_route
     inputs:
-      subscription: {operationOutput: alerts-read-record}
-      appointment: {operationOutput: scheduling-read-appointment}
-    output: {type: string, enum: [dispatch, suppressed]}
+      subscription:
+        operationOutput: alerts-read-record
+      appointment:
+        operationOutput: scheduling-read-appointment
+    output:
+      type: string
+      enum: [dispatch, suppressed]
   authorize-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: authorize_request
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {operationInput: alerts-authorize-dispatch}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      operationInput: alerts-authorize-dispatch
   dispatch-route:
     runtime: rhai
     source: functions.rhai
     entrypoint: dispatch_route
     inputs:
-      subscription: {operationOutput: alerts-read-record}
-      appointment: {operationOutput: scheduling-read-appointment}
-    output: {type: string, enum: [send, suppressed]}
+      subscription:
+        operationOutput: alerts-read-record
+      appointment:
+        operationOutput: scheduling-read-appointment
+    output:
+      type: string
+      enum: [send, suppressed]
   notice-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: notice_request
-    inputs: {subscription: {operationOutput: alerts-read-record}}
-    output: {operationInput: notices-submit-message}
+    inputs:
+      subscription:
+        operationOutput: alerts-read-record
+    output:
+      operationInput: notices-submit-message
   completion-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: completion_request
     inputs:
-      subscription: {operationOutput: alerts-read-record}
-      message: {operationOutput: notices-submit-message}
-    output: {operationInput: alerts-record-submission}
+      subscription:
+        operationOutput: alerts-read-record
+      message:
+        operationOutput: notices-submit-message
+    output:
+      operationInput: alerts-record-submission
 operations:
   alerts-read-record:
     uses: breg.read-record/v1
     connection: alerts
-    record: {contract: subscription-record}
+    record:
+      contract: subscription-record
   alerts-claim:
     uses: breg.invoke-action/v1
     connection: alerts
-    action: {contract: alerts, id: claim-alert}
+    action:
+      contract: alerts
+      id: claim-alert
   alerts-authorize-dispatch:
     uses: breg.invoke-action/v1
     connection: alerts
-    action: {contract: alerts, id: authorize-alert-dispatch}
+    action:
+      contract: alerts
+      id: authorize-alert-dispatch
   alerts-record-submission:
     uses: breg.invoke-action/v1
     connection: alerts
-    action: {contract: alerts, id: record-alert-submission}
+    action:
+      contract: alerts
+      id: record-alert-submission
   scheduling-read-appointment:
     uses: scheduling.read-appointment/v1
     connection: appointment-detail
@@ -137,9 +192,13 @@ operations:
   notices-submit-message:
     uses: messaging.submit-message/v1
     connection: notices
-    template: {contract: notice-templates, id: earlier-appointment, version: '1'}
+    template:
+      contract: notice-templates
+      id: earlier-appointment
+      version: '1'
 workflow:
-  input: {typeRef: workflow-input}
+  input:
+    typeRef: workflow-input
   deadlineSeconds: 600
   start: read-subscription
   steps:
@@ -149,15 +208,22 @@ workflow:
       input:
         type: fields
         fields:
-          collection: {type: literal, value: alert-subscriptions}
-          recordId: {type: input, path: /subscriptionId}
+          collection:
+            type: literal
+            value: alert-subscriptions
+          recordId:
+            type: input
+            path: /subscriptionId
       next: source-state
     source-state:
       type: choose
       choose:
         type: transform
         transform: source-route
-        inputs: {subscription: {type: step, step: read-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-subscription
       cases:
         inspect: read-appointment
         already-notified: already-notified
@@ -170,8 +236,11 @@ workflow:
         type: transform
         transform: appointment-request
         inputs:
-          input: {type: input}
-          subscription: {type: step, step: read-subscription}
+          input:
+            type: input
+          subscription:
+            type: step
+            step: read-subscription
       next: appointment-state
     appointment-state:
       type: choose
@@ -179,38 +248,60 @@ workflow:
         type: transform
         transform: appointment-route
         inputs:
-          subscription: {type: step, step: read-subscription}
-          appointment: {type: step, step: read-appointment}
-      cases: {match: preview, changed: appointment-changed}
+          subscription:
+            type: step
+            step: read-subscription
+          appointment:
+            type: step
+            step: read-appointment
+      cases:
+        match: preview
+        changed: appointment-changed
     preview:
       type: call
       operation: scheduling-preview-availability
       input:
         type: transform
         transform: preview-request
-        inputs: {subscription: {type: step, step: read-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-subscription
       next: capacity
     capacity:
       type: choose
       choose:
         type: transform
         transform: capacity-route
-        inputs: {preview: {type: step, step: preview}}
-      cases: {available: claim-state, unavailable: no-capacity}
+        inputs:
+          preview:
+            type: step
+            step: preview
+      cases:
+        available: claim-state
+        unavailable: no-capacity
     claim-state:
       type: choose
       choose:
         type: transform
         transform: claim-route
-        inputs: {subscription: {type: step, step: read-subscription}}
-      cases: {claim: claim, resume: read-current-subscription}
+        inputs:
+          subscription:
+            type: step
+            step: read-subscription
+      cases:
+        claim: claim
+        resume: read-current-subscription
     claim:
       type: call
       operation: alerts-claim
       input:
         type: transform
         transform: claim-request
-        inputs: {subscription: {type: step, step: read-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-subscription
       next: read-current-subscription
     read-current-subscription:
       type: call
@@ -218,8 +309,12 @@ workflow:
       input:
         type: fields
         fields:
-          collection: {type: literal, value: alert-subscriptions}
-          recordId: {type: input, path: /subscriptionId}
+          collection:
+            type: literal
+            value: alert-subscriptions
+          recordId:
+            type: input
+            path: /subscriptionId
       next: read-current-appointment
     read-current-appointment:
       type: call
@@ -228,8 +323,11 @@ workflow:
         type: transform
         transform: appointment-request
         inputs:
-          input: {type: input}
-          subscription: {type: step, step: read-current-subscription}
+          input:
+            type: input
+          subscription:
+            type: step
+            step: read-current-subscription
       next: final-state
     final-state:
       type: choose
@@ -237,31 +335,48 @@ workflow:
         type: transform
         transform: final-route
         inputs:
-          subscription: {type: step, step: read-current-subscription}
-          appointment: {type: step, step: read-current-appointment}
-      cases: {dispatch: final-preview, suppressed: suppressed}
+          subscription:
+            type: step
+            step: read-current-subscription
+          appointment:
+            type: step
+            step: read-current-appointment
+      cases:
+        dispatch: final-preview
+        suppressed: suppressed
     final-preview:
       type: call
       operation: scheduling-preview-availability
       input:
         type: transform
         transform: preview-request
-        inputs: {subscription: {type: step, step: read-current-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-current-subscription
       next: final-capacity
     final-capacity:
       type: choose
       choose:
         type: transform
         transform: capacity-route
-        inputs: {preview: {type: step, step: final-preview}}
-      cases: {available: authorize-dispatch, unavailable: capacity-changed}
+        inputs:
+          preview:
+            type: step
+            step: final-preview
+      cases:
+        available: authorize-dispatch
+        unavailable: capacity-changed
     authorize-dispatch:
       type: call
       operation: alerts-authorize-dispatch
       input:
         type: transform
         transform: authorize-request
-        inputs: {subscription: {type: step, step: read-current-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-current-subscription
       next: read-dispatching-subscription
     read-dispatching-subscription:
       type: call
@@ -269,8 +384,12 @@ workflow:
       input:
         type: fields
         fields:
-          collection: {type: literal, value: alert-subscriptions}
-          recordId: {type: input, path: /subscriptionId}
+          collection:
+            type: literal
+            value: alert-subscriptions
+          recordId:
+            type: input
+            path: /subscriptionId
       next: read-dispatching-appointment
     read-dispatching-appointment:
       type: call
@@ -279,8 +398,11 @@ workflow:
         type: transform
         transform: appointment-request
         inputs:
-          input: {type: input}
-          subscription: {type: step, step: read-dispatching-subscription}
+          input:
+            type: input
+          subscription:
+            type: step
+            step: read-dispatching-subscription
       next: dispatch-state
     dispatch-state:
       type: choose
@@ -288,16 +410,25 @@ workflow:
         type: transform
         transform: dispatch-route
         inputs:
-          subscription: {type: step, step: read-dispatching-subscription}
-          appointment: {type: step, step: read-dispatching-appointment}
-      cases: {send: notify, suppressed: suppressed}
+          subscription:
+            type: step
+            step: read-dispatching-subscription
+          appointment:
+            type: step
+            step: read-dispatching-appointment
+      cases:
+        send: notify
+        suppressed: suppressed
     notify:
       type: call
       operation: notices-submit-message
       input:
         type: transform
         transform: notice-request
-        inputs: {subscription: {type: step, step: read-dispatching-subscription}}
+        inputs:
+          subscription:
+            type: step
+            step: read-dispatching-subscription
       next: record-submission
     record-submission:
       type: call
@@ -306,30 +437,59 @@ workflow:
         type: transform
         transform: completion-request
         inputs:
-          subscription: {type: step, step: read-dispatching-subscription}
-          message: {type: step, step: notify}
+          subscription:
+            type: step
+            step: read-dispatching-subscription
+          message:
+            type: step
+            step: notify
       next: accepted
     accepted:
       type: finish
       outcome: message-accepted
       output:
         type: fields
-        fields: {messageId: {type: step, step: notify, path: /id}}
-    already-notified: {type: finish, outcome: already-notified}
-    suppressed: {type: finish, outcome: source-suppressed}
-    dispatch-owned: {type: finish, outcome: existing-run-owns-dispatch}
-    appointment-changed: {type: finish, outcome: appointment-changed}
-    no-capacity: {type: finish, outcome: no-current-capacity}
-    capacity-changed: {type: finish, outcome: capacity-changed}
+        fields:
+          messageId:
+            type: step
+            step: notify
+            path: /id
+    already-notified:
+      type: finish
+      outcome: already-notified
+    suppressed:
+      type: finish
+      outcome: source-suppressed
+    dispatch-owned:
+      type: finish
+      outcome: existing-run-owns-dispatch
+    appointment-changed:
+      type: finish
+      outcome: appointment-changed
+    no-capacity:
+      type: finish
+      outcome: no-current-capacity
+    capacity-changed:
+      type: finish
+      outcome: capacity-changed
   outcomes:
     message-accepted:
       type: object
       additionalProperties: false
       required: [messageId]
-      properties: {messageId: {type: string, format: uuid}}
-    already-notified: {type: 'null'}
-    source-suppressed: {type: 'null'}
-    existing-run-owns-dispatch: {type: 'null'}
-    appointment-changed: {type: 'null'}
-    no-current-capacity: {type: 'null'}
-    capacity-changed: {type: 'null'}
+      properties:
+        messageId:
+          type: string
+          format: uuid
+    already-notified:
+      type: 'null'
+    source-suppressed:
+      type: 'null'
+    existing-run-owns-dispatch:
+      type: 'null'
+    appointment-changed:
+      type: 'null'
+    no-current-capacity:
+      type: 'null'
+    capacity-changed:
+      type: 'null'

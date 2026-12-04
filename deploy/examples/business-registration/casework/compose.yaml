@@ -32,8 +32,10 @@ services:
       - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
     depends_on:
-      postgres: {condition: service_healthy}
-      issuer-ready: {condition: service_completed_successfully}
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
 
   casework-admin:
     <<: *native
@@ -45,7 +47,8 @@ services:
       - ${REFERENCE_CONFIG}/casework/admin:/run/casework:ro
       - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
     depends_on:
-      postgres: {condition: service_healthy}
+      postgres:
+        condition: service_healthy
 
   casework-seed:
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54

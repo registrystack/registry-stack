@@ -3,24 +3,29 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.licences.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:licence-registry"}
+  - product: breg
+    project: .
+    audience: "urn:example:licence-registry"
 people:
   holder:
     subject: 00000000-0000-4000-8000-000000000101
     client: licence-holder
     roles: [licence-holder]
     claims:
-      breg: {holder_ref: synthetic-doctor-holder}
+      breg:
+        holder_ref: synthetic-doctor-holder
   officer:
     subject: 00000000-0000-4000-8000-000000000102
     client: licence-officer
     roles: [licence-officer]
     claims:
-      breg: {jurisdiction: north}
+      breg:
+        jurisdiction: north
   other-holder:
     subject: 00000000-0000-4000-8000-000000000103
     client: licence-holder
     roles: [licence-holder]
     claims:
-      breg: {holder_ref: synthetic-other-holder}
+      breg:
+        holder_ref: synthetic-other-holder
 journeyFile: dev-journeys.yaml

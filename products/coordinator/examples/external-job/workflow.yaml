@@ -10,45 +10,67 @@ types:
     additionalProperties: false
     required: [jobId]
     properties:
-      jobId: {type: string, minLength: 1, maxLength: 64}
+      jobId:
+        type: string
+        minLength: 1
+        maxLength: 64
   job-response:
     type: object
     additionalProperties: false
     required: [status, body]
     properties:
-      status: {type: integer, const: 200}
+      status:
+        type: integer
+        const: 200
       body:
         type: object
         additionalProperties: false
         required: [jobId, state]
         properties:
-          jobId: {type: string, minLength: 1, maxLength: 64}
-          state: {type: string, enum: [queued, running, succeeded, failed]}
+          jobId:
+            type: string
+            minLength: 1
+            maxLength: 64
+          state:
+            type: string
+            enum: [queued, running, succeeded, failed]
   job-result:
     type: object
     additionalProperties: false
     required: [jobId]
     properties:
-      jobId: {type: string, minLength: 1, maxLength: 64}
+      jobId:
+        type: string
+        minLength: 1
+        maxLength: 64
   job-observation:
     oneOf:
       - type: object
         additionalProperties: false
         required: [state]
         properties:
-          state: {type: string, const: pending}
+          state:
+            type: string
+            const: pending
       - type: object
         additionalProperties: false
         required: [state, result]
         properties:
-          state: {type: string, const: complete}
-          result: {typeRef: job-result}
+          state:
+            type: string
+            const: complete
+          result:
+            typeRef: job-result
       - type: object
         additionalProperties: false
         required: [state, code]
         properties:
-          state: {type: string, const: refused}
-          code: {type: string, enum: [external-job-failed]}
+          state:
+            type: string
+            const: refused
+          code:
+            type: string
+            enum: [external-job-failed]
 
 transforms:
   job-request:
@@ -56,22 +78,28 @@ transforms:
     source: functions.rhai
     entrypoint: job_request
     inputs:
-      request: {typeRef: job-input}
-    output: {operationInput: read-job}
+      request:
+        typeRef: job-input
+    output:
+      operationInput: read-job
   job-observation:
     runtime: rhai
     source: functions.rhai
     entrypoint: job_observation
     inputs:
-      command: {operationInput: read-job}
-      response: {operationOutput: read-job}
-    output: {typeRef: job-observation}
+      command:
+        operationInput: read-job
+      response:
+        operationOutput: read-job
+    output:
+      typeRef: job-observation
 
 operations:
   read-job:
     uses: external.get/v1
     connection: jobs
-    responseSchema: {typeRef: job-response}
+    responseSchema:
+      typeRef: job-response
     completions:
       terminal:
         type: bounded-poll
@@ -79,7 +107,8 @@ operations:
         intervalSeconds: 30
 
 workflow:
-  input: {typeRef: job-input}
+  input:
+    typeRef: job-input
   deadlineSeconds: 900
   start: read
   steps:
@@ -91,22 +120,30 @@ workflow:
         type: transform
         transform: job-request
         inputs:
-          request: {type: input}
+          request:
+            type: input
       next: await-terminal
     await-terminal:
       type: wait-for
-      completion: {step: read, name: terminal}
+      completion:
+        step: read
+        name: terminal
       timeoutSeconds: 600
       next: report-terminal
       onTimeout: stopped-waiting
     report-terminal:
       type: finish
       outcome: job-result
-      output: {type: step, step: await-terminal}
+      output:
+        type: step
+        step: await-terminal
     stopped-waiting:
       type: finish
       outcome: job-wait-expired
   outcomes:
     job-result:
-      completionOutput: {operation: read-job, name: terminal}
-    job-wait-expired: {type: "null"}
+      completionOutput:
+        operation: read-job
+        name: terminal
+    job-wait-expired:
+      type: "null"

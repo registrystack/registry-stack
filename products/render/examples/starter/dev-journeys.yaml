@@ -9,4 +9,5 @@ journeys:
         as: reader
         method: GET
         path: /v1/document-types
-        expect: {status: 200}
+        expect:
+          status: 200

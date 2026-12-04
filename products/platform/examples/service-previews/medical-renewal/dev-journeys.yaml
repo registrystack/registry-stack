@@ -11,7 +11,8 @@ journeys:
         as: officer
         method: POST
         path: /v1/actions/issue
-        headers: {Idempotency-Key: seed-med-2026-001}
+        headers:
+          Idempotency-Key: seed-med-2026-001
         body:
           input:
             licenceNumber: MED-2026-001
@@ -21,9 +22,12 @@ journeys:
             jurisdiction: north
             issuedOn: '2026-07-01'
             expiresOn: '2027-06-30'
-        expect: {status: 200}
+        expect:
+          status: 200
         capture:
-          licence: {type: pointer, pointer: /results/licence/recordId}
+          licence:
+            type: pointer
+            pointer: /results/licence/recordId
       - id: holder-reads-seeded-licence
         product: breg
         as: holder
