@@ -109,11 +109,21 @@ assert.equal(display.proposedStatus, 'active')
 assert.ok(!context.body.toString('utf8').includes(canary), 'The reviewer saw a field outside the reviewer profile.')
 check('reviewer-reads-live-source-context', { currentStatus: display.currentStatus })
 
-// A near miss of a sender call takes the ordinary Casework route: only the
-// Casework token goes, so Casework has no source to read.
-const nearMissPath = `/casework/v1/review-tasks/${task.taskId.toUpperCase()}/context?accessProfile=staff`
+// A sender operation with another spelling of its identifier stops at the
+// session service's check: a marked refusal, and nothing reaches Casework.
+const respelledPath = `/casework/v1/review-tasks/${task.taskId.toUpperCase()}/context?accessProfile=staff`
+const respelled = await reviewer.app(respelledPath)
+assert.equal(respelled.status, 403, 'A respelled sender operation answered HTTP ' + respelled.status)
+assert.ok(marked(respelled), 'The respelled sender operation was not refused by the session service.')
+assert.equal(json(respelled).code, 'session.refused')
+check('respelled-operation-refused-at-check', { status: respelled.status })
+
+// A path that names no sender operation takes the ordinary Casework route:
+// only the Casework token goes, so Casework has no source to read.
+const nearMissPath = `/casework/v1/review-tasks/${task.taskId}/context/?accessProfile=staff`
 const nearMiss = await reviewer.app(nearMissPath)
 assert.notEqual(nearMiss.status, 200, 'A call outside the sender shapes read the source.')
+assert.ok(!marked(nearMiss), 'The near miss was answered by the session service, not Casework.')
 assert.ok(!nearMiss.body.toString('utf8').includes('currentStatus'), 'The near miss returned source data.')
 check('near-miss-reads-no-source', { status: nearMiss.status })
 
@@ -165,6 +175,7 @@ const [sent] = reached('GET', contextPath)
 assert.deepEqual(sent && [sent.sourceProfile, sent.sourceAuthorization], ['reviewer', 'B'],
   'The sender did not bring the source pair to Casework.')
 assert.equal(reached('GET', nearMissPath).length, 1, 'The near miss did not reach Casework once.')
+assert.equal(reached('GET', respelledPath).length, 0, 'A respelled sender operation reached Casework.')
 assert.equal(reached('POST', decisionPath).length, 1, 'A refused write reached Casework.')
 // Every call: the whole pair exactly when it matches a sender shape.
 const violations = pairViolations(calls, shapes, 'reviewer')
