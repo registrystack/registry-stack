@@ -602,20 +602,22 @@ pub(crate) async fn verify_open_activation(
              WHERE activation_id = $1
                AND package_digest = $2
                AND predecessor_package_digest IS NOT DISTINCT FROM $3
-               AND plan_kind = $4
-               AND migration_kind = $5
-               AND statement_checksums = $6
-               AND artifact_paths = $7
-               AND artifact_checksums = $8
-               AND role_mode = $9
-               AND runtime_role = $10
-               AND coalesce(to_jsonb(m) ->> 'posture', 'production') = $11
+               AND registry_revision = $4
+               AND plan_kind = $5
+               AND migration_kind = $6
+               AND statement_checksums = $7
+               AND artifact_paths = $8
+               AND artifact_checksums = $9
+               AND role_mode = $10
+               AND runtime_role = $11
+               AND coalesce(to_jsonb(m) ->> 'posture', 'production') = $12
                AND outcome IN ('applying', 'failed')
              FOR UPDATE",
             &[
                 &entry.activation_id,
                 &entry.package_digest,
                 &entry.predecessor_package_digest,
+                &entry.registry_revision,
                 &entry.plan_kind.as_str(),
                 &entry.migration_kind.as_str(),
                 &entry.statement_checksums,
