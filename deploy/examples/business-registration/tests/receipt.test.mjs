@@ -148,21 +148,33 @@ test('browser authorization records match each observed request across both orig
   observed.observeResponse(app, 'app-1')
   await observed.waitForResponses()
   assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
+  const withUnmatchedRow = [...recordedRequests, { id: 'app-2', headerNames: [] }]
+  assert.deepEqual(observed.receipt(withUnmatchedRow), {
+    ...browserAuthorization, recordedRequests: withUnmatchedRow,
+  })
 })
 
-test('an unresolved browser marker still fails after the bounded wait even with an edge record', { timeout: 1_000 }, async () => {
+test('an unresolved issuer logout document reports its redirect parent and unmatched edge totals', { timeout: 1_000 }, async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
-  const issuer = { failure: () => ({ errorText: 'synthetic-request-error-canary' }) }
-  observed.observe(app, 'app')
-  observed.observe(issuer, 'issuer', browserStages.returnFromIssuer)
+  const issuer = {
+    resourceType: () => 'document',
+    redirectedFrom: () => app,
+    failure: () => ({ errorText: 'synthetic-request-error-canary' }),
+  }
+  observed.observe(app, 'app', browserStages.signOut, '/session/sign-out')
+  const logout = new URL('https://issuer.invalid/oauth2/logout?id_token_hint=synthetic-token-canary')
+  observed.observe(issuer, 'issuer', browserStages.returnFromIssuer, logout.pathname)
   observed.observeResponse(app, 'app-1')
+  const rows = [...recordedRequests, { id: 'issuer-2', headerNames: [] }, { id: 'app-2', headerNames: [] }]
   await observed.waitForResponses(20)
   observed.observeRequestEnd(issuer, false)
-  assert.throws(() => observed.receipt(recordedRequests), {
+  assert.throws(() => observed.receipt(rows), {
     message: 'request #2: no matching edge response marker before Chromium closed'
       + ' (scope=issuer, stage="return from the issuer to the signed-out page",'
-      + ' before close: response=pending request=pending, after close: response=pending request=failed)',
+      + ' route-class=logout, resource-type=document, redirect-parent-ordinal=1,'
+      + ' before close: response=pending request=pending, after close: response=pending request=failed)'
+      + '\nUnmatched recorded edge rows: app=1 issuer=2.',
   })
 })
 
@@ -187,14 +199,14 @@ test('a valid response marker delivered during Chromium shutdown completes the e
 
 test('unresolved markers report only fixed request state', async () => {
   const observed = new BrowserAuthorizationEvidence(10)
-  const wrongScope = {}
-  const malformed = {}
-  const other = { url: () => 'https://origin-canary.invalid/url-canary?token=token-canary' }
-  const unmarked = {}
-  observed.observe(wrongScope, 'app', browserStages.signOut)
-  observed.observe(malformed, 'issuer', 'synthetic-stage-canary')
-  observed.observe(other, 'https://origin-canary.invalid')
-  observed.observe(unmarked, 'issuer')
+  const wrongScope = { resourceType: () => 'document' }
+  const malformed = { resourceType: () => 'image' }
+  const other = { resourceType: () => 'synthetic-resource-type-canary' }
+  const unmarked = { resourceType: () => 'fetch', redirectedFrom: () => ({}) }
+  observed.observe(wrongScope, 'app', browserStages.signOut, '/session/sign-out')
+  observed.observe(malformed, 'issuer', 'synthetic-stage-canary', '/path-canary')
+  observed.observe(other, 'https://origin-canary.invalid', undefined, '/oauth2/logout')
+  observed.observe(unmarked, 'issuer', undefined, '/oauth2/authorize')
   observed.observeResponse(wrongScope, 'issuer-1')
   observed.observeResponse(malformed, 'synthetic-header-value-canary')
   observed.observeResponse(other, 'app-1')
@@ -206,18 +218,29 @@ test('unresolved markers report only fixed request state', async () => {
     message: [
       'request #1: no matching edge response marker before Chromium closed'
         + ' (scope=app, stage="submit the first registrar sign-out form",'
+        + ' route-class=sign-out, resource-type=document, redirect-parent-ordinal=none,'
         + ' before close: response=wrong-scope-marker request=finished,'
         + ' after close: response=wrong-scope-marker request=finished)',
       'request #2: no matching edge response marker before Chromium closed'
-        + ' (scope=issuer, stage="unknown", before close: response=invalid-marker request=pending,'
+        + ' (scope=issuer, stage="unknown", route-class=other, resource-type=image, redirect-parent-ordinal=none,'
+        + ' before close: response=invalid-marker request=pending,'
         + ' after close: response=invalid-marker request=pending)',
       'request #3: no matching edge response marker before Chromium closed'
-        + ' (scope=other, stage="unknown", before close: response=wrong-scope-marker request=pending,'
+        + ' (scope=other, stage="unknown", route-class=other, resource-type=other, redirect-parent-ordinal=none,'
+        + ' before close: response=wrong-scope-marker request=pending,'
         + ' after close: response=wrong-scope-marker request=pending)',
       'request #4: no matching edge response marker before Chromium closed'
-        + ' (scope=issuer, stage="unknown", before close: response=pending request=pending,'
+        + ' (scope=issuer, stage="unknown", route-class=authorize, resource-type=fetch, redirect-parent-ordinal=unobserved,'
+        + ' before close: response=pending request=pending,'
         + ' after close: response=unmarked request=finished)',
+      'Unmatched recorded edge rows: app=1 issuer=1.',
     ].join('\n'),
+  })
+  const invalidRows = [...recordedRequests, { id: 'synthetic-row-canary', headerNames: [] }]
+  assert.throws(() => observed.receipt(invalidRows), error => {
+    assert.match(error.message, /\nUnmatched recorded edge rows unavailable \(edge records failed validation\)\.$/u)
+    assert.doesNotMatch(error.message, /canary/u)
+    return true
   })
 })
 
@@ -232,9 +255,10 @@ test('unresolved marker diagnostics cap the ordinals and count the remaining req
   assert.throws(() => observed.receipt(recordedRequests), {
     message: [1, 2, 3, 4].map(ordinal =>
       `request #${ordinal}: no matching edge response marker before Chromium closed`
-        + ' (scope=app, stage="unknown", before close: response=unmarked request=pending,'
+        + ' (scope=app, stage="unknown", route-class=other, resource-type=other, redirect-parent-ordinal=none,'
+        + ' before close: response=unmarked request=pending,'
         + ' after close: response=unmarked request=pending)',
-    ).concat('2 more unresolved browser requests').join('\n'),
+    ).concat('2 more unresolved browser requests', 'Unmatched recorded edge rows: app=1 issuer=1.').join('\n'),
   })
 })
 
@@ -249,11 +273,12 @@ test('the edge proof includes requests observed during the wait and finalization
   observed.observeResponse(app, 'app-1')
   setImmediate(() => observed.observeResponse(issuer, 'issuer-1'))
   await checked
-  observed.observe(late, 'issuer', browserStages.closeChromium)
+  observed.observe(late, 'app', browserStages.closeChromium, '/session/signed-out')
   assert.throws(() => observed.receipt(recordedRequests), {
     message: 'request #3: no matching edge response marker before Chromium closed'
-      + ' (scope=issuer, stage="close Chromium", before close: not observed,'
-      + ' after close: response=pending request=pending)',
+      + ' (scope=app, stage="close Chromium", route-class=signed-out, resource-type=other, redirect-parent-ordinal=none,'
+      + ' before close: not observed, after close: response=pending request=pending)'
+      + '\nUnmatched recorded edge rows: app=0 issuer=0.',
   })
 })
 
