@@ -80,9 +80,12 @@ The journey runs these steps:
 
 It also checks:
 
-- A near miss of a sender call (an upper-case task identifier) takes the
-  ordinary route, reads no source data, and reaches Casework without either
-  source header.
+- A sender call with its task identifier spelled another way (upper case)
+  gets the session service's own 403, marked with
+  `registry-session-answer: 1`, and never reaches Casework.
+- A near miss that names no sender call (the context path with a trailing
+  slash) takes the ordinary route, reads no source data, and reaches Casework
+  without either source header.
 - A write from another site on a sender route stops at the gateway's CSRF
   filter, unmarked.
 - A body over `maximumRequestBytes` gets the sender's own 413, marked with
