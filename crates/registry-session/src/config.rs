@@ -1396,7 +1396,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             }
         }
     }
-    route_findings(config, &mut findings);
+    route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
     source_pair::source_pair_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
@@ -1625,7 +1625,11 @@ pub(crate) fn clean_prefix(prefix: &str) -> bool {
 /// Prefix rules for modules and pages: clean, outside the service's own
 /// routes, and not shared. A module that takes the person audience needs
 /// one declared.
-fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+fn route_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     let prefixes = config
         .modules
         .iter()
@@ -1669,7 +1673,7 @@ fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         }
         seen.push(bare);
     }
-    rewrite_findings(config, findings);
+    rewrite_findings(config, defers, findings);
     for (index, module) in config.modules.iter().enumerate() {
         if module.audience == ModuleAudience::Person && config.person_audience.is_none() {
             findings.push(Finding::new(
@@ -1769,7 +1773,11 @@ fn module_findings(
 /// swaps one for the other, so `/a/b` with `/v1/` turns `/a/b/x` into
 /// `/v1//x`, and `/a/b/` with `/v1` turns it into `/v1x`. A rewrite of `/`
 /// therefore needs a prefix that ends with `/`.
-fn rewrite_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+fn rewrite_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     let routes = config
         .modules
         .iter()
@@ -1795,6 +1803,12 @@ fn rewrite_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         else {
             continue;
         };
+        // A value still to come from the environment is compared once it does.
+        if defers(&format!("{pointer}/prefix"))
+            || defers(&format!("{pointer}/upstream/prefixRewrite"))
+        {
+            continue;
+        }
         if prefix.ends_with('/') != rewrite.as_str().ends_with('/') {
             findings.push(Finding::new(
                 "platform.session-runtime.prefix-rewrite-slash-mismatch",
@@ -2004,6 +2018,12 @@ fn stand_in_for(pointer: &str) -> &'static str {
         }
         other if other.starts_with("/modules/") && other.ends_with("/product") => "breg",
         other if other.starts_with("/modules/") && other.ends_with("/prefix") => "/deferred/",
+        other
+            if (other.starts_with("/modules/") || other.starts_with("/pages/"))
+                && other.ends_with("/upstream/prefixRewrite") =>
+        {
+            "/"
+        }
         other if other.starts_with("/pages/") && other.ends_with("/prefix") => "/deferred/",
         _ => registry_platform_config::DEFAULT_STAND_IN,
     }

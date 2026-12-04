@@ -305,14 +305,22 @@ fn rewrite_findings(
         None => (prefix, format!("/modules/{index}/upstream")),
     };
     if ordinary != sender {
+        // A prefix without its closing / and a peer at the root leave no
+        // rewrite to match: the sender's mapping is then the empty path.
+        let action = if sender.is_empty() {
+            "End the prefix with / and set prefixRewrite: /, or give the peer a base path below \
+             the root."
+        } else {
+            "Set prefixRewrite to the peer's base path (without its closing / when the prefix \
+             has none)."
+        };
         findings.push(Finding::new(
             "platform.session-runtime.source-pair-rewrite-differs",
             &pointer,
             "the ordinary route of the module with sourcePair reaches another Casework path than \
              the sender sends to (without prefixRewrite it forwards the public path as it is), \
              so another public path could reach a Casework call only the sender may send",
-            "Set prefixRewrite to the peer's base path (without its closing / when the prefix \
-             has none).",
+            action,
         ));
     }
 }
@@ -386,7 +394,13 @@ fn source_audience_findings(
         ));
         return;
     };
-    if config.module_audience(module) == Some(source) {
+    // A module audience still to come from the environment is compared once
+    // it does, not through its stand-in.
+    let module_pointer = |index: usize| format!("/modules/{index}/audience");
+    let own = base
+        .strip_suffix("/sourcePair")
+        .map(|module| format!("{module}/audience"));
+    if !own.as_deref().is_some_and(defers) && config.module_audience(module) == Some(source) {
         findings.push(Finding::new(
             "platform.session-runtime.source-audience-not-distinct",
             &pointer,
@@ -399,8 +413,9 @@ fn source_audience_findings(
     if pair.source_audience == ModuleAudience::Person {
         return;
     }
-    let shared = config.modules.iter().any(|other| {
+    let shared = config.modules.iter().enumerate().any(|(index, other)| {
         !matches!(other.product, Some(ModuleProduct::Breg))
+            && !defers(&module_pointer(index))
             && config.module_audience(other) == Some(source)
     });
     if shared {
@@ -848,6 +863,20 @@ pub(crate) mod tests {
         );
     }
 
+    /// A module audience still to come from the environment is compared with
+    /// the source audience once it resolves, not through its stand-in.
+    #[test]
+    fn a_deferred_casework_audience_is_compared_once_it_resolves() {
+        let text = paired().replace(
+            "    audience: https://casework.example/api\n",
+            "    audience: ${SESSION_TEST_UNSET_CASEWORK_AUDIENCE}\n",
+        );
+        assert_ne!(text, paired());
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    }
+
     #[test]
     fn the_source_audience_is_declared_distinct_and_not_another_products() {
         refused(
@@ -1023,6 +1052,23 @@ pub(crate) mod tests {
         ] {
             assert!(differs(&text), "{text}");
         }
+        // Without a closing / on the prefix, a peer at the root leaves no
+        // rewrite that matches: the advice says what does.
+        for upstream in [bare.to_owned(), rewrite("/v1")] {
+            let (_directory, path) = written(&routed("/api/casework", &upstream, root));
+            let check = check_runtime(&path, true, TEST_PRODUCTION);
+            let found = check
+                .diagnostics
+                .iter()
+                .find(|found| found.code == code("source-pair-rewrite-differs"))
+                .unwrap_or_else(|| panic!("{:?}", check.diagnostics));
+            assert_eq!(
+                found.suggested_action,
+                "End the prefix with / and set prefixRewrite: /, or give the peer a base \
+                     path below the root.",
+                "{upstream}"
+            );
+        }
         // A peer still to come from the environment is compared once it does.
         let deferred = routed(
             "/api/casework/",
@@ -1084,6 +1130,74 @@ pub(crate) mod tests {
         assert_eq!(pair.maximum_request_bytes.get(), 1_048_576);
         assert_eq!(pair.maximum_concurrent_sends.get(), 64);
         assert_eq!(pair.maximum_concurrent_sends_per_session.get(), 32);
+    }
+
+    /// A rewrite still to come from the environment, on the paired module or
+    /// a page, loads offline and is checked once it resolves.
+    #[test]
+    fn a_deferred_rewrite_is_checked_once_it_resolves() {
+        let routed = |casework_prefix: &str, rewrite: &str| {
+            format!(
+                "{}gateway:\n  service:\n    host: 10.0.0.5\n    publicPort: 8120\n    \
+                 checkPort: 8121\n    senderPort: 8122\n",
+                paired()
+            )
+            .replace(
+                "    prefix: /api/registry/\n",
+                "    prefix: /api/registry/\n    upstream: {cluster: breg}\n",
+            )
+            .replace(
+                "    prefix: /api/documents/\n",
+                "    prefix: /api/documents/\n    upstream: {cluster: documents}\n",
+            )
+            .replace(
+                "    prefix: /api/casework/\n",
+                &format!(
+                    "    prefix: {casework_prefix}\n    upstream:\n      cluster: casework\n      \
+                     prefixRewrite: {rewrite}\n"
+                ),
+            )
+            .replace(
+                "    signIn: citizen\n",
+                "    signIn: citizen\n    upstream:\n      cluster: pages\n      \
+                 prefixRewrite: ${SESSION_TEST_UNSET_PAGE_REWRITE}\n",
+            )
+            .replace(
+                "    signIn: staff\n",
+                "    signIn: staff\n    upstream: {cluster: pages}\n",
+            )
+        };
+        for prefix in ["/api/casework/", "/api/casework"] {
+            let text = routed(prefix, "${SESSION_TEST_UNSET_CASEWORK_REWRITE}");
+            let (_directory, path) = written(&text);
+            let check = check_runtime(&path, false, TEST_PRODUCTION);
+            assert!(
+                check.diagnostics.is_empty(),
+                "{prefix}: {:?}",
+                check.diagnostics
+            );
+        }
+        // Resolved, the rewrite is held to the sender's mapping.
+        std::env::set_var("SESSION_TEST_SET_CASEWORK_REWRITE", "/v1/");
+        std::env::set_var("SESSION_TEST_SET_PAGE_REWRITE", "/");
+        let text = routed("/api/casework/", "${SESSION_TEST_SET_CASEWORK_REWRITE}").replace(
+            "${SESSION_TEST_UNSET_PAGE_REWRITE}",
+            "${SESSION_TEST_SET_PAGE_REWRITE}",
+        );
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, true, TEST_PRODUCTION);
+        let codes: Vec<_> = check
+            .diagnostics
+            .iter()
+            .map(|found| (found.code.clone(), found.path.clone()))
+            .collect();
+        assert_eq!(
+            codes,
+            [(
+                code("source-pair-rewrite-differs"),
+                "/modules/2/upstream/prefixRewrite".to_owned()
+            )]
+        );
     }
 
     #[test]

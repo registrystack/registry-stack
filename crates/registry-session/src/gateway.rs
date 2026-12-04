@@ -150,7 +150,9 @@ const STRIP_FILTER: &str = "registry-session.strip-cookies";
 /// filters. A host's own route or filter never carries it.
 const OWN_PREFIX: &str = "registry-session.";
 
-/// The runtime key the local reply mapper reads its status from.
+/// The runtime key the local reply mappers' status filters name. Assembled
+/// verification refuses a runtime layer that could set it, so each filter
+/// compares with its own default status.
 const LOCAL_REPLY_RUNTIME_KEY: &str = "registry-session.local-reply.status";
 
 const FILTER_CONFIG_TYPE: &str = "type.googleapis.com/envoy.config.route.v3.FilterConfig";
@@ -241,13 +243,19 @@ fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
 ) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
-    load_gateway_config(runtime_config, posture, false)
+    load_gateway_config(runtime_config, posture, false, false)
 }
 
+/// Load the runtime file for a gateway command, as [`load_for_gateway`].
+/// With `listeners`, the Session listeners' addresses must be written out
+/// too: a check that compares cluster endpoints with them would otherwise
+/// read the offline stand-ins. With `checked_routes`, so must the listeners,
+/// the issuer and the sign-in bindings.
 fn load_gateway_config(
     runtime_config: &Path,
     posture: DeclaredPosture,
     checked_routes: bool,
+    listeners: bool,
 ) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
     let (mut file, check) = read_runtime_file(runtime_config, false, posture);
     let Some(loaded) = file.loaded.take() else {
@@ -270,14 +278,13 @@ fn load_gateway_config(
     };
     require("/publicOrigin", file.defers("/publicOrigin"));
     require("/gateway", file.defers_within("/gateway"));
+    if checked_routes || listeners {
+        for pointer in ["/listener", "/checkListener", "/senderListener"] {
+            require(pointer, file.defers_within(pointer));
+        }
+    }
     if checked_routes {
-        for pointer in [
-            "/listener",
-            "/checkListener",
-            "/senderListener",
-            "/issuer",
-            "/signIns",
-        ] {
+        for pointer in ["/issuer", "/signIns"] {
             require(pointer, file.defers_within(pointer));
         }
     }
@@ -612,9 +619,9 @@ pub(crate) struct Sender {
     pub(crate) module: String,
     /// One route per shape, in the shape table's order.
     pub(crate) routes: Vec<SenderRoute>,
-    /// The route timeout: the sender's deadline plus one second, so the
-    /// sender's own answer at its deadline arrives first.
-    timeout_seconds: u64,
+    /// The route timeout and idle timeout: the sender's deadline plus one
+    /// second, so the sender's own answer at its deadline arrives first.
+    pub(crate) timeout_seconds: u64,
     /// The sender's global cap on calls in flight, which the cluster's
     /// circuit breaker repeats.
     maximum_concurrent_sends: u32,
@@ -805,7 +812,9 @@ fn service_route_rules(out: &mut String, host_filters: &[&str]) {
 /// One route per shape to the sender listener: the path matched exactly, as
 /// [`SenderRoute::pattern`], and the method exactly. Retries are off on the
 /// route itself, so a virtual host's retry policy never applies: a write is
-/// sent once.
+/// sent once. The route's idle timeout replaces the manager's stream idle
+/// timeout, so neither the whole call nor an idle stream ends before the
+/// sender's own answer at its deadline.
 fn sender_routes(out: &mut String, sender: &Sender, host_filters: &[&str]) {
     for route in &sender.routes {
         out.push_str(&format!(
@@ -819,14 +828,15 @@ fn sender_routes(out: &mut String, sender: &Sender, host_filters: &[&str]) {
              \x20         exact: {}\n\
              \x20 route:\n\
              \x20   cluster: {}\n\
-             \x20   timeout: {}s\n\
+             \x20   timeout: {timeout}s\n\
+             \x20   idle_timeout: {timeout}s\n\
              \x20   retry_policy:\n\
              \x20     num_retries: 0\n",
             quoted(&route.name),
             quoted(&route.pattern),
             quoted(route.shape.method),
             quoted(SENDER_CLUSTER),
-            sender.timeout_seconds,
+            timeout = sender.timeout_seconds,
         ));
         service_route_rules(out, host_filters);
     }
@@ -996,6 +1006,11 @@ const SENDER_UNSENT_FLAGS: [&str; 4] = ["UF", "UH", "NC", "DF"];
 /// sender does when Casework fails after the call is sent.
 const SENDER_SENT_FLAGS: [&str; 4] = ["UR", "UC", "URX", "LR"];
 
+/// The flags Envoy sets on a 408 when a stream ends for time: idle, over its
+/// longest duration downstream, or over it upstream. On a sender call each can
+/// follow a call the sender has sent on.
+const SENDER_STREAM_TIME_FLAGS: [&str; 3] = ["SI", "DT", "UMSDR"];
+
 /// The policy the sender puts on every answer it gives, repeated on the
 /// gateway's busy answer for a sender call so that answer matches the
 /// sender's own.
@@ -1008,8 +1023,11 @@ const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestor
 /// page retries it the same way whichever of the two refused it. That mapper
 /// comes first among the sender's. A sender call that never reached the
 /// sender is `session.unavailable`; one that failed once the sender may have
-/// sent it on is a 502 `session.upstream-unavailable`, which a page reads as
-/// a write that may have landed.
+/// sent it on, or on a protocol error, is a 502 `session.upstream-unavailable`,
+/// and one Envoy ended for time a 504 `session.upstream-timeout`, which a page
+/// reads as a write that may have landed. Each sender answer carries the
+/// sender's sealing headers. The sender routes' timeouts outlast the sender's deadline,
+/// so those last answers come only from a gateway or sender fault.
 fn local_reply(sender: Option<&Sender>) -> String {
     let order = "local reply configuration, to splice into the host's HTTP connection manager as \
                  its first mappers, in this order: the answer when the check itself fails, then \
@@ -1018,15 +1036,24 @@ fn local_reply(sender: Option<&Sender>) -> String {
         None => header(order),
         Some(_) => header(&format!(
             "{order}, then the answer when a source-pair route finds the sender full, then the \
-             answer when a source-pair route cannot reach the sender, then the answer when a \
-             source-pair call fails after the sender may have sent it on"
+             answer when a source-pair route cannot reach the sender, then the answers when a \
+             source-pair call fails after the sender may have sent it on: unreachable, then \
+             timed out by the route, then ended for time on the stream, then a protocol error"
         )),
     };
     out.push_str("local_reply_config:\n  mappers:\n");
-    problem_mapper(&mut out, ProblemKind::Unavailable, &["UAEX"], None, &[]);
     problem_mapper(
         &mut out,
         ProblemKind::Unavailable,
+        503,
+        &["UAEX"],
+        None,
+        &[],
+    );
+    problem_mapper(
+        &mut out,
+        ProblemKind::Unavailable,
+        503,
         &UNREACHABLE_FLAGS,
         Some(&path_prefix_filter(SESSION_PREFIX)),
         &[],
@@ -1036,6 +1063,7 @@ fn local_reply(sender: Option<&Sender>) -> String {
         problem_mapper(
             &mut out,
             ProblemKind::Busy,
+            503,
             &["UO"],
             Some(&filter),
             &[
@@ -1044,23 +1072,29 @@ fn local_reply(sender: Option<&Sender>) -> String {
                 ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
             ],
         );
-        problem_mapper(
-            &mut out,
-            ProblemKind::Unavailable,
-            &SENDER_UNSENT_FLAGS,
-            Some(&filter),
-            &[],
-        );
-        problem_mapper(
-            &mut out,
-            ProblemKind::UpstreamUnavailable,
-            &SENDER_SENT_FLAGS,
-            Some(&filter),
-            &[
-                ("x-content-type-options", "nosniff"),
-                ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
-            ],
-        );
+        // Every answer on a sender route carries the sender's own sealing
+        // headers, so a host policy added only where absent never applies.
+        let sealed = [
+            ("x-content-type-options", "nosniff"),
+            ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
+        ];
+        for (kind, status, flags) in [
+            (ProblemKind::Unavailable, 503, &SENDER_UNSENT_FLAGS[..]),
+            (
+                ProblemKind::UpstreamUnavailable,
+                503,
+                &SENDER_SENT_FLAGS[..],
+            ),
+            (ProblemKind::UpstreamTimeout, 504, &["UT"][..]),
+            (
+                ProblemKind::UpstreamTimeout,
+                408,
+                &SENDER_STREAM_TIME_FLAGS[..],
+            ),
+            (ProblemKind::UpstreamUnavailable, 502, &["UPE"][..]),
+        ] {
+            problem_mapper(&mut out, kind, status, flags, Some(&filter), &sealed);
+        }
     }
     out
 }
@@ -1105,12 +1139,13 @@ fn sender_filter(sender: &Sender) -> String {
     out
 }
 
-/// A mapper that answers a 503 with one of `flags`, and, when given, a
-/// request that `request_filter` matches, with the marked problem `kind`, its
-/// status, and the `extra` headers.
+/// A mapper that answers Envoy's own `status` with one of `flags`, and, when
+/// given, a request that `request_filter` matches, with the marked problem
+/// `kind`, its status, and the `extra` headers.
 fn problem_mapper(
     out: &mut String,
     kind: ProblemKind,
+    status: u16,
     flags: &[&str],
     request_filter: Option<&str>,
     extra: &[(&str, &str)],
@@ -1123,7 +1158,7 @@ fn problem_mapper(
          \x20               comparison:\n\
          \x20                 op: EQ\n\
          \x20                 value:\n\
-         \x20                   default_value: 503\n\
+         \x20                   default_value: {status}\n\
          \x20                   runtime_key: {runtime_key}\n\
          \x20           - response_flag_filter:\n\
          \x20               flags:\n",
@@ -1157,16 +1192,16 @@ fn problem_mapper(
             quoted(value)
         ));
     }
-    let status = kind.http_status();
-    if status != 503 {
-        out.push_str(&format!("      status_code: {status}\n"));
+    let answer = kind.http_status();
+    if answer != status {
+        out.push_str(&format!("      status_code: {answer}\n"));
     }
     out.push_str(&format!(
         "\x20     body_format_override:\n\
          \x20       json_format:\n\
          \x20         type: {problem_type}\n\
          \x20         title: {title}\n\
-         \x20         status: {status}\n\
+         \x20         status: {answer}\n\
          \x20         code: {code}\n\
          \x20       content_type: application/problem+json\n",
         problem_type = quoted(&kind.type_uri()),
@@ -2350,9 +2385,12 @@ end
                 json!({
                     "cluster": "registry-session-sender",
                     "timeout": "15s",
+                    "idle_timeout": "15s",
                     "retry_policy": {"num_retries": 0},
                 }),
-                "{name}: the deadline plus one second, no retry, no rewrite"
+                "{name}: the deadline plus one second for the whole call and for an idle \
+                 stream, in place of the manager's, so the sender answers first; no retry, no \
+                 rewrite"
             );
             assert_eq!(
                 route["request_headers_to_remove"],
@@ -2618,7 +2656,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 5);
+        assert_eq!(mappers.len(), 8);
         let sender = &mappers[3];
         let filters = sender
             .pointer("/filter/and_filter/filters")
@@ -2635,7 +2673,20 @@ end
             filters[1].pointer("/response_flag_filter/flags"),
             Some(&json!(["UF", "UH", "NC", "DF"]))
         );
-        assert_eq!(sender["headers_to_add"], mappers[0]["headers_to_add"]);
+        // The check's answer, sealed as the sender seals its own: a host's
+        // site-wide policy added only where absent stays off the answer.
+        let mut sealed = mappers[0]["headers_to_add"]
+            .as_array()
+            .expect("headers")
+            .clone();
+        for (key, value) in [
+            ("x-content-type-options", "nosniff"),
+            ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
+        ] {
+            sealed.push(json!({"header": {"key": key, "value": value},
+                               "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}));
+        }
+        assert_eq!(sender["headers_to_add"], json!(sealed));
         assert_eq!(
             sender["body_format_override"],
             mappers[0]["body_format_override"]
@@ -2685,7 +2736,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 5);
+        assert_eq!(mappers.len(), 8);
         // Envoy uses the first mapper that matches: the busy answer comes
         // before the sender's unavailable one.
         let busy = &mappers[2];
@@ -2786,8 +2837,29 @@ end
             Some(&json!(["UR", "UC", "URX", "LR"]))
         );
         assert_eq!(filters[2], mappers[3]["filter"]["and_filter"]["filters"][2]);
-        // The three sender mappers share out the unreachable flags.
-        let mut flags: Vec<&str> = mappers[2..]
+        // The three sender mappers for a 503 share out the unreachable flags.
+        // An upstream protocol error, Envoy's 502, may also follow a call
+        // the sender has sent on.
+        let protocol = &mappers[7]["filter"]["and_filter"]["filters"];
+        assert_eq!(
+            protocol[0].pointer("/status_code_filter/comparison/value/default_value"),
+            Some(&json!(502))
+        );
+        assert_eq!(
+            protocol[1].pointer("/response_flag_filter/flags"),
+            Some(&json!(["UPE"]))
+        );
+        assert_eq!(
+            protocol[2],
+            mappers[3]["filter"]["and_filter"]["filters"][2]
+        );
+        assert_eq!(mappers[7]["headers_to_add"], failed["headers_to_add"]);
+        assert_eq!(
+            mappers[7]["body_format_override"],
+            failed["body_format_override"]
+        );
+        assert_eq!(mappers[7].get("status_code"), None, "Envoy's 502 stays");
+        let mut flags: Vec<&str> = mappers[2..5]
             .iter()
             .flat_map(|mapper| {
                 mapper["filter"]["and_filter"]["filters"][1]["response_flag_filter"]["flags"]
@@ -2845,6 +2917,89 @@ end
             .expect("body");
         let body: Value = serde_json::from_slice(&body).expect("JSON");
         assert_eq!(failed["body_format_override"]["json_format"], body);
+    }
+
+    #[tokio::test]
+    async fn a_sender_call_that_envoy_times_out_is_answered_as_the_sender_does() {
+        let reply = fragment_of(&files(&paired_fixture()), "local-reply.yaml");
+        let mappers = reply
+            .pointer("/local_reply_config/mappers")
+            .and_then(Value::as_array)
+            .expect("mappers");
+        let service = crate::wire::problem(
+            ProblemKind::UpstreamTimeout,
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+        );
+        let mut expected: Vec<(String, String)> = service
+            .headers()
+            .iter()
+            .filter(|(name, _)| *name != axum::http::header::CONTENT_TYPE)
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().expect("ascii").to_owned(),
+                )
+            })
+            .chain([
+                ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                (
+                    "content-security-policy".to_owned(),
+                    SENDER_CONTENT_SECURITY_POLICY.to_owned(),
+                ),
+            ])
+            .collect();
+        expected.sort();
+        let body = axum::body::to_bytes(service.into_body(), 4096)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&body).expect("JSON");
+        // Envoy's own timeouts on a sender call: the route timeout (504, UT),
+        // and an idle or over-long stream (408, SI, DT or UMSDR). Each may
+        // follow a call the sender has sent on, so a page must check the
+        // outcome.
+        for (mapper, status, flags) in [
+            (&mappers[5], 504, json!(["UT"])),
+            (&mappers[6], 408, json!(["SI", "DT", "UMSDR"])),
+        ] {
+            let filters = mapper
+                .pointer("/filter/and_filter/filters")
+                .and_then(Value::as_array)
+                .expect("an and_filter");
+            assert_eq!(
+                filters[0].pointer("/status_code_filter/comparison/value/default_value"),
+                Some(&json!(status))
+            );
+            assert_eq!(
+                filters[1].pointer("/response_flag_filter/flags"),
+                Some(&flags)
+            );
+            assert_eq!(filters[2], mappers[3]["filter"]["and_filter"]["filters"][2]);
+            // A mapper changes the status only where Envoy's differs.
+            assert_eq!(
+                mapper.get("status_code").map_or(status, |code| {
+                    u16::try_from(code.as_u64().expect("a status")).expect("a status")
+                }),
+                504,
+                "{status}"
+            );
+            let mut added: Vec<(String, String)> = mapper["headers_to_add"]
+                .as_array()
+                .expect("headers")
+                .iter()
+                .map(|entry| {
+                    (
+                        text(&entry["header"], "key").expect("key").to_owned(),
+                        text(&entry["header"], "value").expect("value").to_owned(),
+                    )
+                })
+                .collect();
+            added.sort();
+            assert_eq!(added, expected, "{status}");
+            assert_eq!(
+                mapper["body_format_override"]["json_format"], body,
+                "{status}"
+            );
+        }
     }
 
     #[test]

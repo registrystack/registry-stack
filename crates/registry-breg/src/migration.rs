@@ -26,7 +26,7 @@ use crate::migration_plan::{
 };
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
-    PackageFileRole, VerifiedPackage,
+    PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
 };
 use crate::postgres::{
     read_timer_activation_previews, statement_checksum, ActivationPlanKind, BackupReference,
@@ -273,15 +273,56 @@ pub enum MigrationError {
 
 pub type Result<T> = std::result::Result<T, MigrationError>;
 
-/// A successor is empty when its plan has no schema statements, reviewed
-/// migration, verified metadata changes, or timer-store installation. This
-/// reads only the package, so a caller can refuse it before opening the database.
+/// Allows an otherwise empty plan to reach locked catalog verification when
+/// the sealed predecessor makes it a candidate for the v0.51 upgrade.
+pub fn successor_plan_is_empty_with_predecessor(
+    package: &VerifiedPackage,
+    predecessor: &VerifiedPredecessorPackage,
+) -> bool {
+    successor_plan_content(package, Some(predecessor)) == SuccessorPlanContent::Empty
+}
+
+/// Whether the verified package alone describes any governed changes or
+/// engine-store installation.
 pub fn successor_plan_is_empty(package: &VerifiedPackage) -> bool {
+    successor_plan_content(package, None) == SuccessorPlanContent::Empty
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SuccessorPlanContent {
+    Empty,
+    MetadataOnly,
+    V051ProposalStoreUpgrade,
+    Other,
+}
+
+fn successor_plan_content(
+    package: &VerifiedPackage,
+    predecessor: Option<&VerifiedPredecessorPackage>,
+) -> SuccessorPlanContent {
     let plan = &package.manifest().migration_plan;
-    plan.statements.is_empty()
-        && package.reviewed_migration_plan().is_none()
-        && !verified_metadata_only_plan(package)
-        && !installs_record_timer_store(package)
+    if !plan.statements.is_empty()
+        || package.reviewed_migration_plan().is_some()
+        || installs_record_timer_store(package)
+    {
+        return SuccessorPlanContent::Other;
+    }
+    // Historical Proposal grant spelling can change the raw digest without
+    // producing a governed change. Check the bound archive before that fallback.
+    if let Some(archive) = predecessor
+        .filter(|archive| plan.changes.is_empty() && archive.matches_engine_only_successor(package))
+    {
+        return if archive.schema_fingerprint() != package.manifest().schema_fingerprint {
+            SuccessorPlanContent::V051ProposalStoreUpgrade
+        } else {
+            SuccessorPlanContent::Empty
+        };
+    }
+    if verified_metadata_only_plan(package) {
+        SuccessorPlanContent::MetadataOnly
+    } else {
+        SuccessorPlanContent::Empty
+    }
 }
 
 fn verified_metadata_only_plan(package: &VerifiedPackage) -> bool {
@@ -463,6 +504,7 @@ pub(crate) fn package_ledger_entry(
     current: Option<&ExpectedRegistryIdentity>,
     roles: ApplyRoles<'_>,
     compiler_checksums: &[String],
+    predecessor: Option<&VerifiedPredecessorPackage>,
 ) -> Result<MigrationLedgerEntry> {
     let mut ledger = MigrationLedgerEntry {
         posture: package.posture(),
@@ -480,8 +522,10 @@ pub(crate) fn package_ledger_entry(
         // and fingerprint bound while the platform-owned catalog installer
         // runs under the same metadata-only ledger shape as ACL reconciliation.
         migration_kind: if current.is_some()
-            && (verified_metadata_only_plan(package)
-                || (installs_record_timer_store(package) && compiler_checksums.is_empty()))
+            && (matches!(
+                successor_plan_content(package, predecessor),
+                SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::V051ProposalStoreUpgrade
+            ) || (installs_record_timer_store(package) && compiler_checksums.is_empty()))
         {
             MigrationKind::MetadataOnly
         } else {
@@ -864,6 +908,7 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     backup_evidence: &'a [DestructiveBackupEvidence<'a>],
     predecessor_history_descriptor: Option<&'a HistorySchemaDescriptor>,
     predecessor_migration_baseline: Option<&'a CompiledRegistryMigrationBaseline>,
+    verified_predecessor: Option<&'a VerifiedPredecessorPackage>,
     event_destination_compatibility_inventory: Option<&'a EventDestinationCompatibilityInventory>,
     proposal_activation_compatibility_inventory:
         Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
@@ -912,6 +957,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             backup_evidence: &[],
             predecessor_history_descriptor: None,
             predecessor_migration_baseline: None,
+            verified_predecessor: None,
             event_destination_compatibility_inventory: None,
             proposal_activation_compatibility_inventory: None,
             field_encryption: None,
@@ -942,6 +988,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             backup_evidence: &[],
             predecessor_history_descriptor: None,
             predecessor_migration_baseline: None,
+            verified_predecessor: None,
             event_destination_compatibility_inventory: None,
             proposal_activation_compatibility_inventory: None,
             field_encryption: None,
@@ -1001,6 +1048,18 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
         baseline: &'a CompiledRegistryMigrationBaseline,
     ) -> Self {
         self.predecessor_migration_baseline = Some(baseline);
+        self
+    }
+
+    /// Bind the sealed active archive for a successor which may need to
+    /// migrate engine-owned storage. The locked activation verifies both
+    /// the archived identity and the live predecessor catalog.
+    #[must_use]
+    pub fn with_verified_predecessor(
+        mut self,
+        predecessor: &'a VerifiedPredecessorPackage,
+    ) -> Self {
+        self.verified_predecessor = Some(predecessor);
         self
     }
 
@@ -1289,9 +1348,19 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     }
     let rescoped_descriptor;
     let successor_history = if let Some(plan_current) = current.filter(|_| !role_change) {
+        if request.verified_predecessor.is_some_and(|archive| {
+            archive.package_id() != plan_current.package_id
+                || archive.package_digest() != plan_current.package_digest
+                || archive.schema_fingerprint() != plan_current.schema_fingerprint
+        }) {
+            return Err(MigrationError::PackageBinding);
+        }
         let predecessor_baseline = bind_predecessor_baseline(
             manifest.migration_plan.prior_baseline.as_ref(),
-            request.predecessor_migration_baseline,
+            request
+                .verified_predecessor
+                .map(VerifiedPredecessorPackage::migration_baseline)
+                .or(request.predecessor_migration_baseline),
         )?;
         if predecessor_baseline
             .is_some_and(|baseline| baseline.package_digest != plan_current.package_digest)
@@ -1317,16 +1386,28 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     } else {
         None
     };
-    if current.is_some() && !role_change && successor_plan_is_empty(request.package) {
-        return Err(MigrationError::EmptyPlan);
-    }
+    let upgrades_proposal_store = if current.is_some() && !role_change {
+        match successor_plan_content(request.package, request.verified_predecessor) {
+            SuccessorPlanContent::Empty => return Err(MigrationError::EmptyPlan),
+            SuccessorPlanContent::V051ProposalStoreUpgrade => true,
+            SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::Other => false,
+        }
+    } else {
+        false
+    };
 
     let compiler_checksums = compiler_statement_checksums(compiler_statements);
     let mut ledger = match current {
         Some(current) if role_change => {
             role_change_ledger_entry(request.package, current, request.roles)
         }
-        _ => package_ledger_entry(request.package, current, request.roles, &compiler_checksums)?,
+        _ => package_ledger_entry(
+            request.package,
+            current,
+            request.roles,
+            &compiler_checksums,
+            request.verified_predecessor,
+        )?,
     };
     ledger
         .validate_plan()
@@ -1605,6 +1686,13 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         request.deployment.database_id(),
         ledger.activation_id,
     );
+    let expected_catalog = ExpectedManagedCatalog::compiled(request.package.registry());
+    let transition = || MaintenanceTransition {
+        ledger: &ledger,
+        expected_catalog: &expected_catalog,
+        migration_role: request.roles.migration,
+        runtime_role: request.roles.runtime,
+    };
     // A fresh initial activation rehearses its begin, DDL, and grants in a
     // transaction that rolls back and measures the catalog they install, so
     // a package that declares another schema fingerprint, as one built by
@@ -1638,7 +1726,15 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     }
     if mode == ApplyMode::Plan {
-        let rehearsed = rehearse_begin(&mut connection, &request, current, &target, &ledger).await;
+        let rehearsed = rehearse_begin(
+            &mut connection,
+            &request,
+            current,
+            &target,
+            &ledger,
+            upgrades_proposal_store.then(transition),
+        )
+        .await;
         rehearsed?;
         let timer_previews = if let Some(predecessor) = request
             .package
@@ -1742,6 +1838,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 &target,
                 &ledger,
                 request.event_destination_compatibility_inventory,
+                upgrades_proposal_store.then(transition),
             )
             .await
     } else {
@@ -1755,18 +1852,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         // A begin that refuses rolls its transaction back, so a refused role,
         // configuration, or catalog is named rather than reported as a
         // failed migration.
-        let refused = match error {
-            crate::postgres::PostgresKernelError::HistoryCoverageIncomplete => {
-                MigrationError::HistoryCoverage
-            }
-            crate::postgres::PostgresKernelError::RetainedLocalHooks(retained) => {
-                MigrationError::RetainedLocalHooks(retained)
-            }
-            crate::postgres::PostgresKernelError::ConflictingImportRuns => {
-                MigrationError::ConflictingImportRuns
-            }
-            error => named_refusal(error).unwrap_or(MigrationError::ApplyFailed),
-        };
+        let refused = activation_begin_refusal(error);
         if matches!(
             &refused,
             MigrationError::RetainedLocalHooks(_) | MigrationError::ConflictingImportRuns
@@ -1816,7 +1902,6 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     }
 
-    let expected_catalog = ExpectedManagedCatalog::compiled(request.package.registry());
     if role_change {
         // The runtime grants, the retirement of the role the activation
         // stops serving with, and the activation commit together, so a
@@ -1906,12 +1991,6 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     }
 
-    let transition = || MaintenanceTransition {
-        ledger: &ledger,
-        expected_catalog: &expected_catalog,
-        migration_role: request.roles.migration,
-        runtime_role: request.roles.runtime,
-    };
     // Reviewed checkpoints have already handled their compiler DDL. Other
     // retries may also hold the installed DDL, including initial activations
     // and successors that installed timer storage. Fresh initial and first
@@ -1920,7 +1999,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     let probe_exact_catalog = !can_run_compiler_ddl
         || resumes_activation_id.is_some()
         || (current.is_some() && !installs_record_timer_store);
-    let needs_compiler_ddl = if probe_exact_catalog {
+    let needs_compiler_ddl = if upgrades_proposal_store {
+        // Successor begin committed the exact catalog with its ledger entry.
+        false
+    } else if probe_exact_catalog {
         match connection
             .reconcile_exact_target_catalog(
                 registry,
@@ -2006,6 +2088,7 @@ async fn rehearse_begin(
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
+    proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
 ) -> Result<()> {
     let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
     let Some(current) = current else {
@@ -2034,20 +2117,26 @@ async fn rehearse_begin(
             target,
             ledger,
             request.event_destination_compatibility_inventory,
+            proposal_store_upgrade,
         )
         .await
-        .map_err(|error| match error {
-            crate::postgres::PostgresKernelError::HistoryCoverageIncomplete => {
-                MigrationError::HistoryCoverage
-            }
-            crate::postgres::PostgresKernelError::RetainedLocalHooks(retained) => {
-                MigrationError::RetainedLocalHooks(retained)
-            }
-            crate::postgres::PostgresKernelError::ConflictingImportRuns => {
-                MigrationError::ConflictingImportRuns
-            }
-            error => named_refusal(error).unwrap_or(MigrationError::ApplyFailed),
-        })
+        .map_err(activation_begin_refusal)
+}
+
+fn activation_begin_refusal(error: crate::postgres::PostgresKernelError) -> MigrationError {
+    use crate::postgres::PostgresKernelError;
+
+    match error {
+        PostgresKernelError::HistoryCoverageIncomplete => MigrationError::HistoryCoverage,
+        PostgresKernelError::RetainedLocalHooks(retained) => {
+            MigrationError::RetainedLocalHooks(retained)
+        }
+        PostgresKernelError::ConflictingImportRuns => MigrationError::ConflictingImportRuns,
+        PostgresKernelError::SchemaFingerprintMismatch { declared, measured } => {
+            MigrationError::SchemaFingerprintMismatch { declared, measured }
+        }
+        error => named_refusal(error).unwrap_or(MigrationError::ApplyFailed),
+    }
 }
 
 /// The keyed hash the ledger records for an operator reference, scoped to one

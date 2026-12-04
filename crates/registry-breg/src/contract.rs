@@ -652,6 +652,10 @@ pub struct ProposalPolicySource {
     /// The person the Proposal is about, frozen at its first Submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ProposalSubjectSource>,
+    /// Conditions the submitting grant must attest for this Action. Omit when
+    /// the Action requires no Submit attestation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_guards: Option<SubmitGuardsSource>,
     /// One message thread between the party and the office. Presence opens it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages: Option<ProposalMessagesSource>,
@@ -981,6 +985,62 @@ pub struct ProposalSubjectSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
 }
+/// The most identity guards one Proposal Action or grant can declare.
+pub const MAXIMUM_SUBMIT_IDENTITY_GUARDS: usize = 16;
+/// Maximum UTF-8 size of a frozen guard or attestation label.
+pub const MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES: usize = 256;
+
+/// Submit-time conditions grouped by their kind.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SubmitGuardsSource {
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = 1, max = MAXIMUM_SUBMIT_IDENTITY_GUARDS))
+    )]
+    pub identity: Vec<IdentitySubmitGuardSource>,
+}
+
+/// One authored identity condition on a Proposal Action.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IdentitySubmitGuardSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub id: String,
+    pub display: SubmitGuardDisplaySource,
+}
+
+/// Required human-readable words for one Submit guard.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SubmitGuardDisplaySource {
+    #[serde(deserialize_with = "registry_platform_yaml::display_text")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::DisplayText")
+    )]
+    pub label: String,
+}
+
+/// One condition a Proposal grant vouches for whenever it submits.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalAttestationSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub guard: String,
+    #[serde(deserialize_with = "registry_platform_yaml::display_text")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::DisplayText")
+    )]
+    pub source_label: String,
+}
 /// The message thread on each Proposal of an Action. It needs no review.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1016,6 +1076,17 @@ pub struct ProposalPermissionSource {
     pub party: Option<ProposalParty>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submits_for: Option<ProposalSubmitsFor>,
+    /// Submit guards this grant attests. Omit when the grant attests none.
+    #[serde(
+        default,
+        deserialize_with = "proposal_attestations",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = 1, max = MAXIMUM_SUBMIT_IDENTITY_GUARDS))
+    )]
+    pub attests: Vec<ProposalAttestationSource>,
     #[serde(default)]
     pub targets: Vec<ProposalTargetPermissionSource>,
     #[serde(default)]
@@ -1033,6 +1104,20 @@ pub struct ProposalPermissionSource {
     /// Action inputs this grant may set. Absent leaves every declared input writable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_inputs: Option<UniqueSet<String>>,
+}
+
+fn proposal_attestations<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ProposalAttestationSource>, D::Error> {
+    let attestations = Vec::<ProposalAttestationSource>::deserialize(deserializer)?;
+    if attestations.is_empty() {
+        return Err(Invalid::expected(
+            "one or more Submit guard attestations",
+            "List every Submit guard this grant attests, or remove `attests` to state no attestation.",
+        )
+        .into_error());
+    }
+    Ok(attestations)
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
@@ -7069,26 +7154,30 @@ fn normalize_sealed_proposal_parties(
                 continue;
             };
             if rename_sealed_key(grant, "ownership", "party", &path, document)? {
-                match &grant["party"] {
-                    Value::Null => {}
-                    Value::String(party) if party == "caller" => {
-                        grant.insert("party".to_owned(), Value::String("owner".to_owned()));
-                    }
-                    _ => {
-                        return Err(document.report_with([document.diagnostic_at_value(
-                            Severity::Error,
-                            "config.invalid-value",
-                            &format!("{path}/ownership"),
-                            "A historical Proposal ownership grant must be caller or null.",
-                            "Use a package sealed by the previous release.",
-                        )]));
-                    }
-                }
+                let Some(party) = current_party_from_legacy_ownership(&grant["party"]) else {
+                    return Err(document.report_with([document.diagnostic_at_value(
+                        Severity::Error,
+                        "config.invalid-value",
+                        &format!("{path}/ownership"),
+                        "A historical Proposal ownership grant must be caller or null.",
+                        "Use a package sealed by the previous release.",
+                    )]));
+                };
+                grant.insert("party".to_owned(), party);
                 translated = true;
             }
         }
     }
     Ok(translated)
+}
+
+/// The two ownership values written before Proposal grants used `party`.
+pub(crate) fn current_party_from_legacy_ownership(ownership: &Value) -> Option<Value> {
+    match ownership {
+        Value::Null => Some(Value::Null),
+        Value::String(party) if party == "caller" => Some(Value::String("owner".to_owned())),
+        _ => None,
+    }
 }
 
 // Statistical datasets live in the project document. Check for one spelling

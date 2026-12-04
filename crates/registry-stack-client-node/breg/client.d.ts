@@ -1185,12 +1185,23 @@ export type BRegProposalStatus = 'draft' | 'awaiting-party' | 'in-review' | 'app
 export interface BRegProposalDecision { readonly status: 'approved' | 'rejected' | 'changes-requested' | 'answered'; readonly decidedAt: string; readonly publicReason?: string }
 /** Why the review authority refused to take a submission. BReg names only these codes and never the authority's own text. */
 export interface BRegProposalHandoffRefusal { readonly code: 'review.initiator-required' | 'review.initiator-excluded' | 'review.policy-mismatch' | 'review.refused' }
+/** One submit guard result frozen with the exact Proposal submission. */
+export interface BRegProposalSubmitGuard {
+  readonly id: string
+  /** `identity` in this release. Future guard kinds remain visible as served. */
+  readonly kind: string
+  /** `attested` in this release. Future bases remain visible as served. */
+  readonly basis: string
+  readonly label: string
+  readonly sourceLabel: string
+}
 export interface BRegProposalSubmission {
   readonly id: string; readonly actionId: string; readonly submissionVersion: number; readonly current: boolean; readonly effectDigest: string
   readonly review: NonNullable<BRegProposalReviewDocument['result']> | null
   readonly application: (Omit<BRegProposalApplicationStatus, 'mode'> & {readonly mode?: BRegProposalApplicationStatus['mode']; readonly applicationId?: string; readonly appliedBy?: string; readonly appliedAt?: string}) | null
   readonly decision?: BRegProposalDecision
   readonly handoffRefusal?: BRegProposalHandoffRefusal
+  readonly submitGuards?: ReadonlyArray<BRegProposalSubmitGuard>
 }
 export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly additionalForms?: Readonly<Record<string, BRegProposalForm>>; readonly formEntryId?: string; readonly messages?: BRegProposalMessages; readonly asks?: ReadonlyArray<BRegProposalAsk> }
 export declare class BRegProposal { private constructor(); private readonly __opaque: void; readonly responseEtag: string | null; readonly identifier: string; readonly actionIdentifier: string; readonly documentJson: string; readonly inputJson?: string | null }

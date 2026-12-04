@@ -2212,7 +2212,7 @@ pub async fn managed_schema_fingerprint(
     fingerprint_catalog(client, runtime_role).await
 }
 
-async fn fingerprint_catalog(
+pub(super) async fn fingerprint_catalog(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
 ) -> Result<String> {

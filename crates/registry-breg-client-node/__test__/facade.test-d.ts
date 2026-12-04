@@ -380,8 +380,10 @@ client.readProposalSubmission(proposal, 1).then(outcome => {
   const status: 'approved' | 'rejected' | 'changes-requested' | 'answered' | undefined = outcome.value.decision?.status
   const publicReason: string | undefined = outcome.value.decision?.publicReason
   const refusal: 'review.initiator-required' | 'review.initiator-excluded' | 'review.policy-mismatch' | 'review.refused' | undefined = outcome.value.handoffRefusal?.code
+  const guardSource: string | undefined = outcome.value.submitGuards?.[0]?.sourceLabel
   void status
   void refusal
+  void guardSource
   publicReason?.toUpperCase()
 })
 

@@ -5880,11 +5880,11 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "0a95943b842ce32f2c0858054174852fbde2d6e7e65c0d47efb79ead59accaf3"
+        "sha256": "d5e741240e362aded79a3395049240d0143700e7235a00bf8c47734d4ae6bab5"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
-        "sha256": "5e2e840d023549e7184ace57e19928c29c90e5601a84ed1bf86b1a03f0f08948",
+        "sha256": "9655a73f34f4eb60c9e4bc1d419be83a9aacba00d25945b54caeeff576d1a506",
         "mediaType": "application/schema+json"
       }
     },
@@ -6118,7 +6118,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "24d2b59bcf4b702eb251dd56d001e50490ecbb5e8e60f440ec09cf52011e27e9",
+        "sha256": "0570b3cecbe42e56fedf66889daa426140e7e1cb48f1cf3d1df06ed8db905fa7",
         "mediaType": "application/schema+json"
       }
     },
@@ -6136,7 +6136,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "08552490a6a20e44d5978d6b0473151bbbb95bcf358f9f1ead69e0ce19b13876",
+        "sha256": "6010afca6e32a88ab8e8eee55ac06391a5b7eb60c564c385f49ee218b0e0389a",
         "mediaType": "application/schema+json"
       }
     },

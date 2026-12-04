@@ -2829,6 +2829,23 @@
       ],
       "type": "object"
     },
+    "IdentitySubmitGuardSource": {
+      "additionalProperties": false,
+      "description": "One authored identity condition on a Proposal Action.",
+      "properties": {
+        "display": {
+          "$ref": "#/$defs/SubmitGuardDisplaySource"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "id",
+        "display"
+      ],
+      "type": "object"
+    },
     "IndexSource": {
       "additionalProperties": false,
       "properties": {
@@ -3386,6 +3403,10 @@
         "subject": {
           "$ref": "#/$defs/ProposalSubjectSource",
           "description": "The person the Proposal is about, frozen at its first Submit."
+        },
+        "submitGuards": {
+          "$ref": "#/$defs/SubmitGuardsSource",
+          "description": "Conditions the submitting grant must attest for this Action. Omit when\nthe Action requires no Submit attestation."
         }
       },
       "required": [
@@ -4205,6 +4226,37 @@
         "classification",
         "maximumBytes",
         "schema"
+      ],
+      "type": "object"
+    },
+    "SubmitGuardDisplaySource": {
+      "additionalProperties": false,
+      "description": "Required human-readable words for one Submit guard.",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "SubmitGuardsSource": {
+      "additionalProperties": false,
+      "description": "Submit-time conditions grouped by their kind.",
+      "properties": {
+        "identity": {
+          "items": {
+            "$ref": "#/$defs/IdentitySubmitGuardSource"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "identity"
       ],
       "type": "object"
     },

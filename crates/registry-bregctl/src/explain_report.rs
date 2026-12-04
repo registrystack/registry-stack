@@ -233,7 +233,24 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
                 );
                 system_apply_grant(&proposal["systemApplyGrant"], 2, lines);
             }
-            proposal_permissions(&proposal["permissions"], &action["inputs"], 2, lines);
+            let submit_guards = &proposal["submitGuards"];
+            for guard in items(&submit_guards["identity"]) {
+                lines.listed(
+                    2,
+                    &format!(
+                        "Submit guard {}: {}",
+                        text(&guard["id"]),
+                        text(&guard["label"])
+                    ),
+                );
+            }
+            proposal_permissions(
+                &proposal["permissions"],
+                &action["inputs"],
+                submit_guards.is_object(),
+                2,
+                lines,
+            );
         }
     }
 }
@@ -354,7 +371,13 @@ fn action_permissions(value: &Value, depth: usize, lines: &mut Lines) {
     }
 }
 
-fn proposal_permissions(value: &Value, action_inputs: &Value, depth: usize, lines: &mut Lines) {
+fn proposal_permissions(
+    value: &Value,
+    action_inputs: &Value,
+    show_attestations: bool,
+    depth: usize,
+    lines: &mut Lines,
+) {
     for permission in items(value) {
         lines.listed(
             depth,
@@ -414,6 +437,25 @@ fn proposal_permissions(value: &Value, action_inputs: &Value, depth: usize, line
                 names(&permission["writableAttachments"], "id"),
             ),
         ]);
+        if show_attestations {
+            let attestations = items(&permission["attests"])
+                .map(|attestation| {
+                    format!(
+                        "{} ({})",
+                        text(&attestation["guard"]),
+                        text(&attestation["sourceLabel"])
+                    )
+                })
+                .collect::<Vec<_>>();
+            fields.push((
+                "attests",
+                if attestations.is_empty() {
+                    "none".to_owned()
+                } else {
+                    attestations.join(", ")
+                },
+            ));
+        }
         lines.pairs_at(depth + 1, &fields);
         for target in items(&permission["targets"]) {
             lines.listed(
@@ -644,6 +686,43 @@ fn lifecycle(value: &Value, lines: &mut Lines) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn action_summary_names_the_submit_guard_and_which_profiles_attest_it() {
+        let value = json!([{
+            "id":"file-application",
+            "execution":{"mode":"proposal","proposal":{
+                "review":{"type":"none"},
+                "application":{"mode":"manual"},
+                "submitGuards":{"identity":[{"id":"applicant-identity","label":"Applicant identity"}]},
+                "permissions":[
+                    {"profileId":"connector","operations":["get","submit"],
+                     "attests":[{"guard":"applicant-identity","sourceLabel":"Third-party portal"}]},
+                    {"profileId":"reader","operations":["get"]}
+                ]
+            }}
+        }]);
+        let mut lines = Lines::new();
+        actions(&value, &mut lines);
+        let rendered = lines.finish();
+        let text = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains("Submit guard applicant-identity: Applicant identity"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.lines().any(|line| {
+                line.contains("attests") && line.contains("applicant-identity (Third-party portal)")
+            }),
+            "{rendered}"
+        );
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.contains("attests") && line.ends_with("none")),
+            "{rendered}"
+        );
+    }
 
     #[test]
     fn action_summary_names_a_current_date_offset() {

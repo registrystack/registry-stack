@@ -324,7 +324,9 @@ projection!(submission {
     "id", "actionId", "submissionVersion", "current", "effectDigest",
     "review" => optional(review_result), "application" => optional(submission_application),
     "decision" => optional(decision), "handoffRefusal" => optional(handoff_refusal),
+    "submitGuards" => array(submit_guard),
 });
+projection!(submit_guard { "id", "kind", "basis", "label", "sourceLabel" });
 projection!(submission_application {
     "state" => string, "mode" => optional(string), "reason" => optional(string),
     "recovery" => optional(string), "automaticRetry" => optional(automatic_retry),

@@ -551,6 +551,8 @@ pub struct BRegProposalSubmission {
     pub decision: Option<BRegProposalDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff_refusal: Option<HandoffRefusalMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_guards: Option<Vec<BRegProposalSubmitGuard>>,
 }
 impl BRegProposalSubmission {
     /// The allowlisted code when the review authority refused to take this
@@ -558,6 +560,20 @@ impl BRegProposalSubmission {
     pub fn handoff_refusal(&self) -> Option<BRegProposalHandoffRefusal> {
         self.handoff_refusal.map(|member| member.code)
     }
+}
+/// One submit guard result frozen with the exact Proposal submission.
+///
+/// `kind` and `basis` remain strings so later additive guard vocabularies can
+/// be preserved without this client substituting a meaning it does not know.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BRegProposalSubmitGuard {
+    pub id: String,
+    pub kind: String,
+    pub basis: String,
+    pub label: String,
+    pub source_label: String,
 }
 /// Application progress of one submission. An applied submission names its
 /// receipt and no mode.
@@ -2116,6 +2132,10 @@ impl BaseRegistryClient {
                 .decision
                 .as_ref()
                 .is_some_and(|decision| !valid_decision(decision))
+            || submission
+                .submit_guards
+                .as_ref()
+                .is_some_and(|guards| !valid_submit_guards(guards))
             // A decision is read from the retained review result, so that
             // result is present and states the decision unless it expired.
             || submission.decision.as_ref().is_some_and(|decision| {
@@ -2396,6 +2416,21 @@ fn valid_submission_application(application: &BRegProposalSubmissionApplication)
                 })
         }
     }
+}
+
+fn valid_submit_guards(guards: &[BRegProposalSubmitGuard]) -> bool {
+    (1..=16).contains(&guards.len())
+        && guards
+            .iter()
+            .all(|guard| local_id(&guard.id) && identifier(&guard.kind) && identifier(&guard.basis))
+}
+
+fn local_id(value: &str) -> bool {
+    matches!(value.as_bytes().first(), Some(b'a'..=b'z'))
+        && value.len() <= 64
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn valid_application_actor(applied_by: Option<&str>, applied_at: Option<&str>) -> bool {

@@ -558,6 +558,10 @@ pub struct CompiledProposalPolicy {
     /// Where the Proposal's subject comes from. Bound once, at the first Submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ProposalSubjectSource>,
+    /// Submit-time conditions declared by this Action. Absent on every
+    /// unguarded Action so predecessor package bytes retain their shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_guards: Option<CompiledSubmitGuards>,
     /// The Proposal's message thread, when the Action declares one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages: Option<CompiledProposalMessages>,
@@ -570,6 +574,26 @@ pub struct CompiledProposalPolicy {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalMessages {
     pub maximum_count: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledSubmitGuards {
+    pub identity: Vec<CompiledIdentitySubmitGuard>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledIdentitySubmitGuard {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledProposalAttestation {
+    pub guard: String,
+    pub source_label: String,
 }
 
 /// Static package-approved scope for the built-in executor. This definition
@@ -672,6 +696,8 @@ pub struct CompiledProposalPermission {
     /// Proposal's subject.
     #[serde(default, skip_serializing_if = "is_false")]
     pub submits_for_anyone: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attests: Vec<CompiledProposalAttestation>,
     pub targets: Vec<CompiledProposalTargetPermission>,
     pub readable_context_fields: BTreeSet<String>,
     #[serde(default)]

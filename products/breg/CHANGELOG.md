@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Proposal Actions can require a filing channel to attest the applicant's
+  identity. Declare `submitGuards.identity` on the Action and `attests` on
+  every Submit grant. BReg freezes the attesting channel's label with the
+  exact submission. `action-contracts/v1` exports add `subject` for every
+  Proposal Action that declares one, and `submitGuards` for a guarded
+  Action. A Record-reference subject includes the declared field ID
+  in `subject.field`. The `subject.input` member uses the Action input's
+  API name for both forms. Exporting an already-declared subject preserves its Action
+  revision. Changing a guard ID changes the revision. Editing a guard
+  label alone preserves it. Regenerate the export and its paired schema
+  if a form generator validates against a pinned schema.
+  Generated OpenAPI declares the optional `submitGuards` member of a
+  submission read for every package, so a submission keeps a valid receipt
+  after a successor package removes its guard. A v0.52 binary cannot read a
+  guarded submission.
+
 - BREAKING: Statistical dataset authoring requires `recordType` in place of
   `unit` and a `measures` map keyed by measure ID in place of a list with
   inline IDs. Migrate the keys and keep the population text. Newly compiled
@@ -143,6 +159,11 @@
 - A message write advances the Proposal revision and ETag. Mark Read moves the caller's read position only when `through` points to a later message. Repeating Mark Read for the same or an earlier message leaves the position as it was. A move advances the Proposal revision and ETag only while the Proposal is open (`draft` or `submitted`). After writing a message or marking it read, refetch the Proposal ETag before the next conditional command. A reviewer whose profile holds the thread but not Get is answered with the thread alone while no review context is readable, between review rounds or after the Action changed. Thread activity never fences automatic application.
 - An office message the party has not read makes it the party's turn, so `GET /v1/proposals?turn=party` lists the Proposal, while its `status` and every offered command stay as they were. `bregctl explain lifecycle` lists the new turn condition and advances to `v1alpha10`.
 - BREAKING: the Proposal store gains the form entry and ask citation tables, a message table and one read position for each side on the Proposal state row, and the managed schema fingerprint changes with them. Migration: build and apply a successor package with this release; its activation adds them in place.
+- An unchanged project can activate a successor of its sealed v0.51.0
+  package when Base Registry Engine needs to upgrade the Proposal
+  store. Use the active package as the baseline for the schema test,
+  package, plan, and apply procedure. BReg checks both catalogs and
+  retains existing Records and Proposals.
 
 ## 0.49.0 - 2026-12-01
 

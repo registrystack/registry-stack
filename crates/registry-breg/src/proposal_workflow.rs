@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_yaml::{DisplayText, LocalId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::contract::Operation;
+use crate::contract::{
+    Operation, MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES, MAXIMUM_SUBMIT_IDENTITY_GUARDS,
+};
 /// Maximum Unicode characters in a source-supplied application reason.
 pub const MAX_APPLICATION_REASON_CHARS: usize = 4096;
 
@@ -726,6 +729,75 @@ impl FrozenGuardTargetSnapshot {
     }
 }
 
+/// An authored filing attestation frozen with the version that was accepted.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct FrozenSubmitGuard {
+    id: LocalId,
+    kind: SubmitGuardKind,
+    basis: SubmitGuardBasis,
+    label: DisplayText,
+    source_label: DisplayText,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum SubmitGuardKind {
+    Identity,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum SubmitGuardBasis {
+    Attested,
+}
+
+impl FrozenSubmitGuard {
+    #[cfg(any(feature = "runtime", test))]
+    pub(crate) fn attested(
+        id: &str,
+        label: &str,
+        source_label: &str,
+    ) -> Result<Self, WorkflowError> {
+        let guard = Self {
+            id: LocalId::new(id).map_err(|_| WorkflowError::InvalidRestoredState)?,
+            kind: SubmitGuardKind::Identity,
+            basis: SubmitGuardBasis::Attested,
+            label: DisplayText::new(label).map_err(|_| WorkflowError::InvalidRestoredState)?,
+            source_label: DisplayText::new(source_label)
+                .map_err(|_| WorkflowError::InvalidRestoredState)?,
+        };
+        guard.validate()?;
+        Ok(guard)
+    }
+
+    fn validate(&self) -> Result<(), WorkflowError> {
+        if [&self.label, &self.source_label].iter().any(|label| {
+            label.as_str().trim().is_empty()
+                || label.as_str().len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
+        }) {
+            return Err(WorkflowError::InvalidRestoredState);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_frozen_submit_guards(
+    guards: &[FrozenSubmitGuard],
+) -> Result<(), WorkflowError> {
+    if guards.len() > MAXIMUM_SUBMIT_IDENTITY_GUARDS {
+        return Err(WorkflowError::InvalidRestoredState);
+    }
+    let mut ids = BTreeSet::new();
+    for guard in guards {
+        guard.validate()?;
+        if !ids.insert(guard.id.as_str()) {
+            return Err(WorkflowError::InvalidRestoredState);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PreparedProposal {
@@ -747,6 +819,8 @@ pub struct PreparedProposal {
     system_grant_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     application_preconditions: Option<FrozenApplicationPreconditions>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    submit_guards: Vec<FrozenSubmitGuard>,
 }
 
 impl PreparedProposal {
@@ -775,6 +849,7 @@ impl PreparedProposal {
             system_grant_revision: None,
             attachments: BTreeMap::new(),
             application_preconditions: None,
+            submit_guards: Vec::new(),
         })
     }
 
@@ -833,6 +908,16 @@ impl PreparedProposal {
         Ok(self)
     }
 
+    #[cfg(any(feature = "runtime", test))]
+    pub(crate) fn with_submit_guards(
+        mut self,
+        guards: Vec<FrozenSubmitGuard>,
+    ) -> Result<Self, WorkflowError> {
+        validate_frozen_submit_guards(&guards)?;
+        self.submit_guards = guards;
+        Ok(self)
+    }
+
     pub fn input_revision(&self) -> RecordRevision {
         self.input_revision
     }
@@ -876,6 +961,7 @@ impl PreparedProposal {
         context: TrustedTransitionContext,
     ) -> Result<ProposalSnapshot, WorkflowError> {
         validate_attachment_manifest(&self.attachments)?;
+        validate_frozen_submit_guards(&self.submit_guards)?;
         let effect_digest = proposal_digest(ProposalDigestInput {
             inputs: &self.inputs,
             input_targets: &self.input_targets,
@@ -911,6 +997,7 @@ impl PreparedProposal {
             submitted_by: context.actor,
             submitted_at: context.now,
             submitted_profile: context.access_profile,
+            submit_guards: self.submit_guards,
         })
     }
 }
@@ -945,6 +1032,9 @@ pub struct ProposalSnapshot {
     /// it is outside the effect digest. A version frozen without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submitted_profile: Option<String>,
+    /// The institution's attestation for the filing channel, outside the effect digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    submit_guards: Vec<FrozenSubmitGuard>,
 }
 
 impl ProposalSnapshot {
@@ -1066,6 +1156,7 @@ impl ProposalSnapshot {
         self.effect_digest.validate()?;
         self.submitted_by.validate()?;
         self.submitted_at.validate()?;
+        validate_frozen_submit_guards(&self.submit_guards)?;
         if let Some(profile) = &self.submitted_profile {
             ValidatedToken::new(profile.clone(), TokenKind::Profile)?;
         }
@@ -2998,6 +3089,72 @@ mod source_owned_review_tests {
                 WorkflowError::InvalidIdentifier
             );
         }
+    }
+
+    #[test]
+    fn frozen_submit_guards_round_trip_outside_the_effect_digest() {
+        let at = || context("submitter", "2026-09-19T00:00:00Z");
+        let submit = |prepared| {
+            workflow()
+                .submit(at(), prepared)
+                .expect("submit")
+                .into_workflow()
+        };
+        let unguarded = submit(proposal(no_review()));
+        let guarded = submit(
+            proposal(no_review())
+                .with_submit_guards(vec![FrozenSubmitGuard::attested(
+                    "applicant-identity",
+                    "Applicant identity",
+                    "Institutional intake",
+                )
+                .expect("valid attestation")])
+                .expect("valid submit guards"),
+        );
+        assert_eq!(
+            unguarded.current_proposal().unwrap().effect_digest(),
+            guarded.current_proposal().unwrap().effect_digest()
+        );
+        let stored = serde_json::to_value(&guarded).unwrap();
+        assert_eq!(
+            stored["proposals"]["1"]["submitGuards"],
+            json!([{
+                "id":"applicant-identity","kind":"identity","basis":"attested",
+                "label":"Applicant identity","sourceLabel":"Institutional intake"
+            }])
+        );
+        let restored: ProposalWorkflow = serde_json::from_value(stored).unwrap();
+        let restored = restored.validate_restored().unwrap();
+        assert!(restored == guarded);
+        let old = serde_json::to_value(unguarded).unwrap();
+        assert!(old["proposals"]["1"].get("submitGuards").is_none());
+    }
+
+    #[test]
+    fn a_v052_submission_snapshot_restores_with_its_original_digest() {
+        // Produced by the Proposal workflow at tag v0.52.0.
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/proposal-snapshot-v052.json"
+        ))
+        .unwrap();
+        let stored = fixture["snapshot"].clone();
+        let key = ProposalKey::new(
+            entity(fixture["actionId"].as_str().unwrap()),
+            record(fixture["proposalId"].as_str().unwrap()),
+        );
+        let snapshot: ProposalSnapshot = serde_json::from_value(stored).unwrap();
+        snapshot
+            .validate_restored(&key)
+            .expect("v0.52 snapshot restores");
+        assert_eq!(
+            snapshot.effect_digest().as_str(),
+            fixture["effectDigest"].as_str().unwrap()
+        );
+        assert!(snapshot.submit_guards.is_empty());
+        assert!(serde_json::to_value(snapshot)
+            .unwrap()
+            .get("submitGuards")
+            .is_none());
     }
 
     #[test]

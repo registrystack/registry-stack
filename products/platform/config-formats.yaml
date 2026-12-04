@@ -373,6 +373,10 @@ formats:
         whenOmitted: open
       - pointer: /accessProfiles/*/requesterClients
         whenOmitted: open
+      - pointer: /accessProfiles/*/permissions/proposals/*/attests
+        whenOmitted: closed
+      - pointer: /actions/*/execution/proposal/submitGuards
+        whenOmitted: open
       - pointer: /recordTypes/*/accessRequirements/requiredScopes
         whenOmitted: open
     restrictingMembers: [/accessProfiles/*/requiredScopes, /accessProfiles/*/requiredPurposes, /accessProfiles/*/requesterClients, /recordTypes/*/accessRequirements/requiredScopes]
@@ -410,7 +414,9 @@ formats:
       optionalText: none
       integer: none
       boolean: none
-    securityMembers: []
+    securityMembers:
+      - pointer: /actions/*/execution/proposal/submitGuards
+        whenOmitted: open
     restrictingMembers: []
   - id: breg/runtime
     product: breg

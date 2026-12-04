@@ -436,14 +436,14 @@ For protected calls in a page:
   | Code | Status | Meaning | A write's outcome |
   | --- | --- | --- | --- |
   | `session.busy` | 503, with `Retry-After` | Too many calls at once | Not sent on |
-  | `session.request-timeout` | 408 | The request body did not arrive in time | Not sent on |
+  | `session.request-timeout` | 408 | The request body did not arrive in time, or the time ran out before the call was sent | Not sent on |
   | `session.upstream-unavailable` | 502 | The product could not be reached or gave an answer the session part refuses | Unknown |
   | `session.upstream-timeout` | 504 | The product did not answer in time | Unknown |
 
   The client reports each as `kind: 'unreachable'` and `reason: 'busy'`, keeps the problem, and sets `retryAfterSeconds` from `Retry-After`.
   `describeError` says the service is busy or unavailable.
 - A read answered with a `Retry-After` is tried once more after that delay, at most 2 seconds later.
-  The wait and the second attempt count against the same `timeoutMs` as the first, and a read whose wait would use up the time left is not tried again.
+  The wait and the second attempt count against the same `timeoutMs` as the first, and the read is not tried again when its wait would use up the time left, or ended after it.
   The call's `signal` ends the wait.
 - A write is not tried again by the client.
   Retry it under the same `idempotencyKey`, which the task helpers keep.
@@ -504,7 +504,7 @@ if (task) {
 - Each write sends the task revision as `If-Match` and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, the revision and the body. The same request on the same copy sends the same key, also after a reload, so a retry after a lost answer is the same attempt.
 - A write uses the page's copy of the task, unless an earlier write from the same commands left it at a newer revision. Writes on one task run one at a time, so a draft autosave does not fail as stale. A task someone else changed fails with `412` and `reason: 'stale'`. Read it again.
 - A command takes a task or a supervision row: it needs only `taskId` and `revision`.
-- Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key.
+- Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Retrying the same save or deletion then only reads the task again, so it is not saved twice. A later write that succeeds, or one whose outcome is unknown, ends that.
 - `draft` returns `null` for Casework's empty `404`. A `404` with a problem document throws.
 - `reviewTaskStatus(task)` names a task `open`, `held` or `decided`, the words of the supervisor's list.
 - Without an `accessProfile`, Casework chooses the profile. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })` from `@registrystack/client/tasks`.

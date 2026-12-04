@@ -203,8 +203,12 @@ fn local_review() -> std::sync::Arc<registry_breg::review_store::ReviewAuthority
 }
 
 async fn fixture_from(source: &Value) -> client_http::ClientFixture {
+    subject_fixture(compile(source)).await
+}
+
+async fn subject_fixture(registry: registry_breg::CompiledRegistry) -> client_http::ClientFixture {
     client_http::ClientFixture::start_with_mutations(
-        compile(source),
+        registry,
         person("admin-canary", "licence:admin", ActorKind::Human),
         |mutations| {
             mutations.with_proposal_review_substitute_for_test(
@@ -218,6 +222,178 @@ async fn fixture_from(source: &Value) -> client_http::ClientFixture {
 
 async fn fixture() -> client_http::ClientFixture {
     fixture_from(&source()).await
+}
+
+fn attested_source() -> Value {
+    let mut project = source();
+    let policy = &mut project["actions"]["apply-for-licence"]["execution"]["proposal"];
+    policy["submitGuards"] = json!({
+        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+    });
+    let profiles = &mut project["accessProfiles"];
+    profiles["desk"]["permissions"]["proposals"][1]["attests"] =
+        json!([{"guard":"applicant-identity","sourceLabel":"Municipal desk"}]);
+    profiles["citizen"]["permissions"]["proposals"][0]["attests"] =
+        json!([{"guard":"applicant-identity","sourceLabel":"National eID"}]);
+    profiles["alternate-desk"] = json!({
+        "principalClaim":"sub","actorKind":"human","requiredScopes":["licence:alternate"],
+        "permissions":{"proposals":[{"action":"apply-for-licence","party":"owner",
+            "operations":["get","submit"],"submitsFor":"anyone","targets":targets(),
+            "attests":[{"guard":"applicant-identity","sourceLabel":"Alternate desk"}]}]}
+    });
+    profiles["connector"] = json!({
+        "principalClaim":"sub","actorKind":"service","requesterClients":["licence-portal"],
+        "requiredScopes":["licence:connector"],
+        "permissions":{
+            "actions":[{"action":"apply-for-licence","operations":["start"],"targets":targets()}],
+            "proposals":[{"action":"apply-for-licence","party":"owner","submitsFor":"anyone",
+                "operations":["get","submit"],"targets":targets(),
+                "attests":[{"guard":"applicant-identity","sourceLabel":"Third-party portal"}]}]}
+    });
+    project
+}
+
+#[test]
+fn an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers() {
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    let mut project = attested_source();
+    // This profile has neither a requester client nor a party-bound grant.
+    // Its attestation alone must restrict it to a single issuer.
+    project["accessProfiles"]["alternate-desk"]["permissions"]["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    let registry = compile(&project);
+    let runtime = include_str!("../../../products/breg/examples/minimal/runtime.example.yaml")
+        .replace("principal: registry_principal", "principal: sub")
+        .replace("\n    purpose: registry_purpose\n", "\n")
+        .replace(
+            "allowedClients: [directory-client]",
+            "allowedClients: [licence-portal]",
+        );
+    let start = runtime.find("      primary:\n").unwrap();
+    let end = runtime.find("  authorityClaims:\n").unwrap();
+    let primary = &runtime[start..end];
+    let second = primary
+        .replace("primary:", "second:")
+        .replace(
+            "https://issuer.example.com",
+            "https://second-issuer.example.com",
+        )
+        .replace("licence-portal", "second-issuer-client");
+    let other_profiles = "admin, desk, citizen, connector, follower";
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().canonicalize().unwrap().join("runtime.yaml");
+    for (first_profiles, second_profiles, expected) in [
+        (
+            format!("{other_profiles}, alternate-desk"),
+            "alternate-desk".to_owned(),
+            Some("breg.runtime.principal-across-issuers"),
+        ),
+        (other_profiles.to_owned(), "alternate-desk".to_owned(), None),
+        // An attesting profile no issuer reaches files nothing, so it is
+        // accepted: a channel may ship in the package before it is switched on.
+        (other_profiles.to_owned(), "admin".to_owned(), None),
+    ] {
+        let mut test_runtime = runtime.clone();
+        test_runtime.replace_range(
+            start..end,
+            &format!(
+                "{primary}        accessProfiles: [{first_profiles}]\n{second}        accessProfiles: [{second_profiles}]\n"
+            ),
+        );
+        std::fs::write(&path, test_runtime).unwrap();
+        let checked = registry_breg::runtime_config::check_runtime_config(
+            &path,
+            false,
+            Some(&registry),
+            DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            },
+        );
+        let restriction = checked.diagnostics.iter().find(|diagnostic| {
+            matches!(
+                diagnostic.code.as_str(),
+                "breg.runtime.principal-across-issuers"
+                    | "breg.runtime.attesting-profile-unreachable"
+            )
+        });
+        assert_eq!(
+            restriction.map(|diagnostic| diagnostic.code.as_str()),
+            expected,
+            "{:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_authenticator_holds_an_attesting_profile_to_at_most_one_of_multiple_issuers() {
+    use registry_breg::auth::{
+        AuthenticationConfigError, AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator,
+    };
+    use registry_platform_httputil::FetchUrlPolicy;
+    use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
+    use registry_platform_testing::{oidc_verifier_config, MockIdp};
+
+    let mut project = attested_source();
+    // As in the runtime check, only the attestation binds this profile to
+    // an issuer boundary.
+    project["accessProfiles"]["alternate-desk"]["permissions"]["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    let registry = compile(&project);
+    let first = MockIdp::start().await;
+    let second = MockIdp::start().await;
+    let issuer = |id: &str, idp: &MockIdp, client: &str, profiles: &[&str]| {
+        let mut verifier = oidc_verifier_config(idp.issuer(), vec!["registry".to_owned()]);
+        verifier.allowed_clients = vec![client.to_owned()];
+        AuthenticatorIssuer::new(
+            id,
+            verifier,
+            std::sync::Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                idp.jwks_uri(),
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+        )
+        .with_access_profiles(profiles.iter().map(|profile| (*profile).to_owned()))
+    };
+    let others = ["admin", "desk", "citizen", "connector", "follower"];
+    let with_alternate = [
+        "admin",
+        "desk",
+        "citizen",
+        "connector",
+        "follower",
+        "alternate-desk",
+    ];
+    for (first_profiles, second_profiles, expected) in [
+        (
+            &with_alternate[..],
+            &["alternate-desk"][..],
+            Some(AuthenticationConfigError::PrincipalAcrossIssuers),
+        ),
+        (&others[..], &["alternate-desk"][..], None),
+        (&others[..], &["admin"][..], None),
+    ] {
+        let built = RegistryAuthenticator::with_issuers(
+            &registry,
+            vec![
+                issuer("first", &first, "licence-portal", first_profiles),
+                issuer("second", &second, "second-issuer-client", second_profiles),
+            ],
+            AuthorityClaimConfig::new("sub", None),
+        );
+        assert_eq!(
+            built.err(),
+            expected,
+            "first {first_profiles:?}, second {second_profiles:?}"
+        );
+    }
 }
 
 async fn request(
@@ -579,6 +755,180 @@ async fn submit_names_someone_else_only_under_submits_for_anyone() {
     let desk = filed(&fixture, clerk(), NEIGHBOUR, "desk-names-neighbour").await;
     let (status, _, followed) = get(&fixture, citizen(NEIGHBOUR), desk).await;
     assert_eq!(status, StatusCode::OK, "{followed}");
+    fixture.finish().await;
+}
+
+async fn assert_attested_submission(
+    fixture: &client_http::ClientFixture,
+    caller: VerifiedRequestClaims,
+    proposal: Uuid,
+    version: u32,
+    source: &str,
+) {
+    let (status, _, receipt) = request(
+        fixture,
+        caller,
+        "GET",
+        &format!("/v1/proposals/{proposal}/submissions/{version}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(
+        receipt["submitGuards"],
+        json!([{"id":"applicant-identity","kind":"identity","basis":"attested",
+            "label":"Applicant identity","sourceLabel":source}])
+    );
+}
+
+#[tokio::test]
+async fn attesting_human_and_service_grants_freeze_their_own_labels() {
+    use std::sync::Arc;
+
+    use registry_breg::auth::{AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator};
+    use registry_platform_httputil::FetchUrlPolicy;
+    use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
+    use registry_platform_testing::{oidc_verifier_config, MockIdp};
+
+    let fixture = fixture_from(&attested_source()).await;
+    let idp = MockIdp::start().await;
+    let audience = "urn:breg:attested-filing-test";
+    let verifier = oidc_verifier_config(idp.issuer(), vec![audience.to_owned()])
+        .with_allowed_clients(vec!["licence-portal".to_owned()]);
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let auth = RegistryAuthenticator::with_issuers(
+        &fixture.registry,
+        vec![AuthenticatorIssuer::new("portal", verifier, keys)
+            .with_declared_kinds(DeclaredKinds::Issuer(ActorKind::Service))],
+        AuthorityClaimConfig::new("sub", None),
+    )
+    .unwrap();
+    let connector = auth
+        .authenticate(&idp.mint_token(json!({
+            "aud":audience, "sub":"connector-canary", "scope":"licence:connector",
+            "client_id":"licence-portal"
+        })))
+        .await
+        .unwrap();
+    for (caller, key, source) in [
+        (clerk(), "attesting-desk", "Municipal desk"),
+        (citizen(CITIZEN), "attesting-citizen", "National eID"),
+        (connector, "attesting-connector", "Third-party portal"),
+    ] {
+        let proposal = filed(&fixture, caller.clone(), CITIZEN, key).await;
+        assert_attested_submission(&fixture, caller, proposal, 1, source).await;
+        assert_attested_submission(&fixture, citizen(CITIZEN), proposal, 1, source).await;
+    }
+    let draft = start(
+        &fixture,
+        citizen(CITIZEN),
+        "apply-for-licence",
+        json!({"holder":NEIGHBOUR}),
+        "attesting-self-mismatch",
+    )
+    .await;
+    let (status, refusal) = command(
+        &fixture,
+        citizen(CITIZEN),
+        draft,
+        "submit",
+        "attesting-self-mismatch-submit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["code"], "proposal.subject-not-caller");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_earlier_submission_keeps_its_own_attestation_after_resubmit() {
+    let fixture = fixture_from(&attested_source()).await;
+    let proposal = filed(&fixture, clerk(), CITIZEN, "attested-original").await;
+    request_changes(&fixture, proposal).await;
+    let (status, revised) = command(
+        &fixture,
+        clerk(),
+        proposal,
+        "revise",
+        "attested-revise",
+        json!({"input":{"holder":CITIZEN,"statement":"Revised statement"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    let alternate = person(CLERK, "licence:alternate", ActorKind::Human);
+    let (status, resubmitted) = command(
+        &fixture,
+        alternate,
+        proposal,
+        "submit",
+        "attested-resubmit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resubmitted}");
+    assert_eq!(resubmitted["submissionVersion"], 2);
+    assert_attested_submission(&fixture, citizen(CITIZEN), proposal, 1, "Municipal desk").await;
+    assert_attested_submission(&fixture, citizen(CITIZEN), proposal, 2, "Alternate desk").await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_loaded_submit_grant_without_attestation_is_concealed_and_leaves_no_effect() {
+    // Normal package loading verifies compiler output. Inject an invalid compiled
+    // grant to exercise the independent defense at the Submit boundary.
+    let mut altered = serde_json::to_value(compile(&attested_source())).unwrap();
+    let action = altered["actionInventory"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|action| action["id"] == "apply-for-licence")
+        .unwrap();
+    let permissions = action["execution"]["proposal"]["permissions"]
+        .as_array_mut()
+        .unwrap();
+    let desk = permissions
+        .iter_mut()
+        .find(|grant| grant["profileId"] == "desk")
+        .unwrap();
+    assert!(desk.as_object_mut().unwrap().remove("attests").is_some());
+    let fixture = subject_fixture(serde_json::from_value(altered).unwrap()).await;
+    let proposal = start(
+        &fixture,
+        clerk(),
+        "apply-for-licence",
+        json!({"holder":CITIZEN}),
+        "unattested-start",
+    )
+    .await;
+    let (_, original_etag, _) = get(&fixture, clerk(), proposal).await;
+    let (status, refused) = command(
+        &fixture,
+        clerk(),
+        proposal,
+        "submit",
+        "unattested-submit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "resource.not-found");
+    let (_, etag, draft) = get(&fixture, clerk(), proposal).await;
+    assert_eq!(etag, original_etag);
+    assert_eq!(draft["state"], "draft");
+    let row = fixture.database.admin.query_one(
+        "SELECT
+            (SELECT count(*) FROM registry_internal.registry_proposal_submissions WHERE proposal_id=$1),
+            (SELECT count(*) FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1)",
+        &[&proposal],
+    ).await.unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (0, 0));
     fixture.finish().await;
 }
 

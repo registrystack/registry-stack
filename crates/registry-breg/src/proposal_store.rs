@@ -169,12 +169,6 @@ pub(crate) async fn install(
              ON registry_internal.registry_proposal_targets (target_entity_id, target_record_id);
          CREATE INDEX IF NOT EXISTS registry_proposal_queue
              ON registry_internal.registry_proposal_state (action_id, state, proposal_id);
-         ALTER TABLE registry_internal.registry_proposal_state
-             ADD COLUMN IF NOT EXISTS subject_reference text
-                 CHECK (subject_reference IS NULL OR subject_reference <> '');
-         CREATE INDEX IF NOT EXISTS registry_proposal_subject
-             ON registry_internal.registry_proposal_state (subject_reference, proposal_id)
-             WHERE subject_reference IS NOT NULL;
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_applications (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -236,7 +230,38 @@ pub(crate) async fn install(
          );
          CREATE INDEX IF NOT EXISTS registry_proposal_idempotency_by_request
              ON registry_internal.registry_proposal_idempotency_links
-                 (action_id, proposal_id, submission_version);
+                 (action_id, proposal_id, submission_version);"
+    ).await.map_err(|_| MutationError::Unavailable)?;
+    install_party_storage(client).await?;
+    crate::attachment_store::install(client, runtime_role).await?;
+    crate::review_store::install(client, runtime_role).await?;
+    let revoke_grantees = crate::postgres::RuntimeRevoke::detect(client, runtime_role)
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+        .with_public();
+    for (table, privileges) in PROPOSAL_TABLES {
+        let role = runtime_role.as_str();
+        client
+            .batch_execute(&format!(
+                "REVOKE ALL ON registry_internal.{table} FROM {revoke_grantees};
+             GRANT {} ON registry_internal.{table} TO \"{role}\";",
+                privileges.join(", ")
+            ))
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+    }
+    Ok(())
+}
+
+async fn install_party_storage(client: &impl GenericClient) -> Result<(), MutationError> {
+    client
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_proposal_state
+             ADD COLUMN IF NOT EXISTS subject_reference text
+                 CHECK (subject_reference IS NULL OR subject_reference <> '');
+         CREATE INDEX IF NOT EXISTS registry_proposal_subject
+             ON registry_internal.registry_proposal_state (subject_reference, proposal_id)
+             WHERE subject_reference IS NOT NULL;
          ALTER TABLE registry_internal.registry_proposal_state
              ADD COLUMN IF NOT EXISTS party_read_position bigint NOT NULL DEFAULT 0
                  CHECK (party_read_position >= 0),
@@ -260,26 +285,57 @@ pub(crate) async fn install(
                  REFERENCES registry_internal.registry_proposal_state,
              CHECK ((side = 'party') = (party_role IS NOT NULL)),
              CHECK ((text IS NULL) = (detail_erased_at IS NOT NULL))
-         );
-"
-    ).await.map_err(|_| MutationError::Unavailable)?;
-    crate::attachment_store::install(client, runtime_role).await?;
-    crate::review_store::install(client, runtime_role).await?;
-    let revoke_grantees = crate::postgres::RuntimeRevoke::detect(client, runtime_role)
+         );",
+        )
         .await
-        .map_err(|_| MutationError::Unavailable)?
-        .with_public();
-    for (table, privileges) in PROPOSAL_TABLES {
-        let role = runtime_role.as_str();
-        client
-            .batch_execute(&format!(
-                "REVOKE ALL ON registry_internal.{table} FROM {revoke_grantees};
-             GRANT {} ON registry_internal.{table} TO \"{role}\";",
-                privileges.join(", ")
-            ))
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+        .map_err(|_| MutationError::Unavailable)
+}
+
+/// Installs only the additive Proposal storage introduced after v0.51. The
+/// caller verifies the exact sealed predecessor and target in this transaction.
+pub(crate) async fn upgrade_v051_party_storage(
+    transaction: &Transaction<'_>,
+    runtime_role: &SqlIdentifier,
+) -> crate::postgres::Result<()> {
+    use crate::postgres::PostgresKernelError;
+
+    let partial = transaction
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_attribute
+                 WHERE attrelid = 'registry_internal.registry_proposal_state'::regclass
+                   AND attname IN ('subject_reference', 'party_read_position', 'official_read_position')
+                   AND NOT attisdropped
+             )",
+            &[],
+        )
+        .await?
+        .get::<_, bool>(0);
+    if partial {
+        return Err(PostgresKernelError::CatalogInvariant(
+            "the legacy Proposal store has successor columns",
+        ));
     }
+    install_party_storage(transaction)
+        .await
+        .map_err(|_| PostgresKernelError::Connection)?;
+    crate::review_store::asks::install_form_entries(transaction)
+        .await
+        .map_err(|_| PostgresKernelError::Connection)?;
+
+    let revoke_grantees = crate::postgres::RuntimeRevoke::detect(transaction, runtime_role)
+        .await?
+        .with_public();
+    let tables = "registry_internal.registry_proposal_messages,
+                  registry_internal.registry_proposal_form_entries,
+                  registry_internal.registry_proposal_review_ask_form_entries";
+    transaction
+        .batch_execute(&format!(
+            "REVOKE ALL ON TABLE {tables} FROM {revoke_grantees};
+             GRANT INSERT, SELECT ON TABLE {tables} TO {};",
+            runtime_role.quoted(),
+        ))
+        .await?;
     Ok(())
 }
 

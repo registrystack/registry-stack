@@ -637,7 +637,8 @@ export class Transport {
   }
 
   async call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
-    const started = Date.now()
+    // One monotonic deadline for the whole call, the busy wait and second attempt included.
+    const deadline = performance.now() + this.#timeout
     try {
       return await this.#call<T>(this.#base, this.profile, operation, values)
     } catch (error) {
@@ -647,9 +648,11 @@ export class Transport {
       if (!(error instanceof RegistryError) || error.reason !== 'busy' || operation.mutating === true
           || error.retryAfterSeconds === undefined) throw error
       const delay = Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs)
-      const left = this.#timeout - (Date.now() - started) - delay
-      if (left < 1) throw error
+      if (deadline - performance.now() - delay < 1) throw error
       await pause(delay, values?.signal)
+      // The pause can end later than asked, so what is left is measured again.
+      const left = Math.floor(deadline - performance.now())
+      if (left < 1) throw error
       return this.#call<T>(this.#base, this.profile, operation, values, left)
     }
   }

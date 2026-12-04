@@ -503,7 +503,9 @@ test('Proposal turn, decision and the submission read decode exactly', async () 
   delete proposal.application;
   const submission = {id, actionId: 'correct', submissionVersion: 2, current: true, effectDigest: digest,
     review: {state: 'rejected', resultId: targetId, completedAt: '2026-10-01T10:00:00.000000Z', availableUntil: '2026-10-02T10:00:00.000000Z'},
-    application: {state: 'rejected', mode: 'manual'}, decision: proposal.decision};
+    application: {state: 'rejected', mode: 'manual'}, decision: proposal.decision,
+    submitGuards: [{id: 'applicant-identity', kind: 'identity', basis: 'attested',
+      label: 'Applicant identity', sourceLabel: 'National eID'}]};
   const requests = [];
   const server = http.createServer((request, response) => {
     requests.push(request.url);

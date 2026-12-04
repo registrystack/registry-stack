@@ -1350,6 +1350,31 @@ fn action_contracts(actions: &CompiledActionInventory) -> Value {
                     serde_json::to_value(&proposal.review).expect("compiled review serializes");
                 contract["application"] = serde_json::to_value(&proposal.application)
                     .expect("compiled application policy serializes");
+                // A form generator needs the input API name and, for a
+                // Record reference, the declared field ID of the subject.
+                if let Some(subject) = &proposal.subject {
+                    let subject_input = action
+                        .inputs
+                        .iter()
+                        .find(|input| input.id == subject.input)
+                        .expect("a Proposal subject names a compiled Action input");
+                    let mut public_subject = json!({"input": subject_input.api_name});
+                    if let Some(field) = &subject.field {
+                        public_subject["field"] = json!(field);
+                    }
+                    contract["subject"] = public_subject;
+                }
+                if let Some(submit_guards) = &proposal.submit_guards {
+                    contract["submitGuards"] = json!(submit_guards
+                        .identity
+                        .iter()
+                        .map(|guard| json!({
+                            "id": guard.id,
+                            "kind": "identity",
+                            "label": guard.label,
+                        }))
+                        .collect::<Vec<_>>());
+                }
             }
             let refusals: Vec<_> = action
                 .handler
@@ -1405,12 +1430,24 @@ fn action_contracts_schema() -> Value {
                     "mode":{"const":"automatic"},"maximumAttempts":{"type":"integer","minimum":1,"maximum":32}
                 }}
             ]},
-            "Action":{"type":"object","additionalProperties":false,"required":["id","revision","display","mode","input","output"],"properties":{
+            "Subject":{"type":"object","additionalProperties":false,"required":["input"],"properties":{
+                "input":{"type":"string"},
+                "field":{"type":"string","description":"Declared field ID on the Record named by the reference input."}
+            }},
+            "SubmitGuard":{"type":"object","additionalProperties":false,"required":["id","kind","label"],"properties":{
+                "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+                "kind":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+                "label":{"type":"string"}
+            }},
+            "Action":{"type":"object","additionalProperties":false,"required":["id","revision","display","mode","input","output"],"dependentSchemas":{
+                "submitGuards":{"required":["subject"],"properties":{"subject":{"properties":{"field":false}}}}
+            },"properties":{
                 "id":{"type":"string"},"revision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
                 "display":{"$ref":"#/$defs/Display"},"mode":{"enum":["immediate","proposal"]},
                 "input":{"$ref":"#/$defs/Schema"},"output":{"$ref":"#/$defs/Schema"},
-                "declaredRefusal":{"$ref":"#/$defs/Schema"},"review":{"$ref":"#/$defs/Review"},"application":{"$ref":"#/$defs/Application"}
-            },"allOf":[{"if":{"properties":{"mode":{"const":"proposal"}}},"then":{"required":["review","application"]},"else":{"not":{"anyOf":[{"required":["review"]},{"required":["application"]}]}}}]}
+                "declaredRefusal":{"$ref":"#/$defs/Schema"},"review":{"$ref":"#/$defs/Review"},"application":{"$ref":"#/$defs/Application"},
+                "subject":{"$ref":"#/$defs/Subject"},"submitGuards":{"type":"array","minItems":1,"maxItems":crate::contract::MAXIMUM_SUBMIT_IDENTITY_GUARDS,"items":{"$ref":"#/$defs/SubmitGuard"}}
+            },"allOf":[{"if":{"properties":{"mode":{"const":"proposal"}}},"then":{"required":["review","application"]},"else":{"not":{"anyOf":[{"required":["review"]},{"required":["application"]},{"required":["subject"]},{"required":["submitGuards"]}]}}}]}
         }
     })
 }

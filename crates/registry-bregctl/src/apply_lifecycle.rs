@@ -7,9 +7,10 @@ use registry_breg::audit::RegistryAudit;
 use registry_breg::migration::{
     apply_verified_package, bind_active_package, operator_reference_is_well_formed,
     plan_verified_package, read_activation_status, read_recorded_registry_state,
-    successor_plan_is_empty, ActivationDeployment, ActivationPlan, ActivationStatus,
-    AppliedFieldEncryptionKeySource, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest, DestructiveBackupEvidence, MigrationError, RecordedRegistryState,
+    successor_plan_is_empty_with_predecessor, ActivationDeployment, ActivationPlan,
+    ActivationStatus, AppliedFieldEncryptionKeySource, ApplyPrecondition, ApplyRoles,
+    ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence, MigrationError,
+    RecordedRegistryState,
 };
 use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPackage, VerifiedPredecessorPackage,
@@ -283,7 +284,10 @@ fn execute(
         let predecessor = config
             .load_active_predecessor_package()
             .map_err(ApplyLifecycleError::CurrentPackage)?;
-        if successor_plan_is_empty(&target) {
+        // The active package's successor plan does not govern a role change.
+        if target.package_digest() != predecessor.package_digest()
+            && successor_plan_is_empty_with_predecessor(&target, &predecessor)
+        {
             return Err(ApplyLifecycleError::Apply(MigrationError::EmptyPlan));
         }
         Some(predecessor)
@@ -457,7 +461,7 @@ fn execute(
         apply = apply.with_operator_reference(reference);
     }
     if let Some(package) = current_package.as_ref() {
-        apply = apply.with_predecessor_migration_baseline(package.migration_baseline());
+        apply = apply.with_verified_predecessor(package);
     }
     if let Some(descriptor) = current_history_descriptor.as_ref() {
         apply = apply.with_predecessor_history_descriptor(descriptor);

@@ -622,6 +622,15 @@ fn action_integrity(
         ] {
             add_collisions(document, errors, code, &values);
         }
+        if let Some(submit_guards) = &proposal.submit_guards {
+            let identity = format!("{base}/execution/proposal/submitGuards/identity");
+            add_collisions(
+                document,
+                errors,
+                "breg.proposal-submit-guard.id-collision",
+                &indexed_ids(&identity, &submit_guards.identity, |guard| &guard.id),
+            );
+        }
     }
 }
 
@@ -1170,6 +1179,21 @@ fn add_nested_display_warnings(
                 "Proposal hooks",
                 &values,
             );
+            if let Some(submit_guards) = &proposal.submit_guards {
+                let values = display_labels(
+                    &format!("{action_pointer}/execution/proposal/submitGuards/identity"),
+                    &submit_guards.identity,
+                    |guard| &guard.id,
+                    |guard| Some(guard.display.label.as_str()),
+                );
+                add_duplicate_labels(
+                    document,
+                    warnings,
+                    "breg.proposal-submit-guard.duplicate-label",
+                    "Proposal Submit identity guards",
+                    &values,
+                );
+            }
         }
         if let ActionPlanSource::Function { refusals, .. } = &action.plan {
             let values = refusals

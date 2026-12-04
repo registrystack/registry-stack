@@ -470,6 +470,23 @@ Rotating keys and changing the issuer are in
 {/* Evidence: crates/registry-breg/src/auth.rs, principal claim selection;
     crates/registry-breg/tests/http_auth.rs. */}
 
+### Issuers for attested filing
+
+A Proposal grant with `attests` states that its filing channel established the applicant's identity.
+BReg does not check the applicant's identity. It records the institution's attestation for that channel.
+With multiple issuer entries, list each attesting profile in at most one entry, the one that serves its channel.
+
+A self-service profile that attests on an identity provider with weaker sign-ins labels unverified
+people as attested, and BReg cannot detect it. Point such a profile only at an issuer that signs in
+identity-verified people, or file those applicants through a desk or another channel.
+[Require a filing channel to attest identity](../../configure/breg-proposals/#require-a-filing-channel-to-attest-identity)
+shows the grants.
+
+{/* Evidence: crates/registry-breg/src/auth.rs RegistryAuthenticator::with_issuers;
+    crates/registry-breg/src/runtime_config.rs access_profile_diagnostics;
+    crates/registry-breg/tests/postgres_proposal_subject.rs
+    an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers. */}
+
 ## Check, test, package
 
 These three commands turn the project into a package the database can activate. Run `check` with

@@ -7050,6 +7050,111 @@ async fn compatible_verified_activation_keeps_the_frozen_submission_applicable()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg(feature = "tooling")]
+async fn a_frozen_attestation_reads_back_unchanged_after_a_successor_relabels_it() {
+    let mut source = registry_source(false);
+    let action = &mut source["actions"]["correct-name"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"applicant","type":"string","required":true,"maximumLength":64,
+        "classification":"internal"
+    }));
+    action["execution"]["proposal"]["subject"] = json!({"input":"applicant"});
+    action["execution"]["proposal"]["submitGuards"] = json!({
+        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+    });
+    source["accessProfiles"]["clerk"]["actorKind"] = json!("human");
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["submitsFor"] = json!("anyone");
+    grant["readableInputs"] = json!(["target", "value", "applicant"]);
+    grant["attests"] = json!([{"guard":"applicant-identity","sourceLabel":"Municipal desk"}]);
+    let fixture =
+        client_http::ClientFixture::start(compile(source.clone()), claims("author", "zone-a"))
+            .await;
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+    let BRegDirectWrite::Create(create) = metadata
+        .value
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    let record = client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(map(json!({"name":"Before","jurisdiction":"zone-a"}))).unwrap(),
+            &key("relabel-record"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    let action = metadata
+        .value
+        .select_action("correct-name", "clerk")
+        .unwrap();
+    let input = BRegActionInvocationRequest::new(
+        &action,
+        map(json!({"target":record.value.data.record_id,"value":"After","applicant":"citizen-a"})),
+        None,
+    )
+    .unwrap();
+    let draft = client
+        .start_proposal(&action, &input, &key("relabel-start"))
+        .await
+        .unwrap()
+        .value;
+    let submit = client
+        .prepare_proposal(&draft, "submit", json!({}), &key("relabel-submit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    let frozen = json!([{"id":"applicant-identity","kind":"identity","basis":"attested",
+        "label":"Applicant identity","sourceLabel":"Municipal desk"}]);
+    let before = client
+        .read_proposal_submission(&submitted, 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(serde_json::to_value(&before.submit_guards).unwrap(), frozen);
+
+    let mut next = source;
+    next["actions"]["correct-name"]["execution"]["proposal"]["submitGuards"]["identity"][0]
+        ["display"]["label"] = json!("Identity of the applicant");
+    next["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["attests"][0]["sourceLabel"] =
+        json!("City hall desk");
+    assert_eq!(
+        fixture.registry.actions().actions[0].definition_revision,
+        compile(next.clone()).actions().actions[0].definition_revision
+    );
+    let (registry, identity) = proposal_activation::activate_successor(&fixture, &next).await;
+    let current = successor_client(&fixture, registry, identity).await;
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let collection = metadata.value.select_proposals("clerk").unwrap();
+    let proposal = current
+        .client
+        .list_proposals(&collection, &BRegProposalQuery::default())
+        .await
+        .unwrap()
+        .value
+        .items
+        .into_iter()
+        .find(|proposal| proposal.id() == submitted.id())
+        .unwrap();
+    let after = current
+        .client
+        .read_proposal_submission(&proposal, 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(serde_json::to_value(&after.submit_guards).unwrap(), frozen);
+    drop(current);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg(feature = "tooling")]
 async fn narrowed_attachment_disclosure_refuses_the_old_exact_receipt_without_reexecution() {
     let source = registry_source(false);
     let fixture =

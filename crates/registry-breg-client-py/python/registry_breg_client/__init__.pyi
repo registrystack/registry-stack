@@ -486,6 +486,32 @@ class BRegProposalReviewCompleteOutcome(TypedDict):
     etag: str | None
     location: str | None
 
+class BRegProposalSubmitGuard(TypedDict):
+    id: str
+    kind: str
+    basis: str
+    label: str
+    sourceLabel: str
+
+class BRegProposalSubmission(TypedDict):
+    id: str
+    actionId: str
+    submissionVersion: int
+    current: bool
+    effectDigest: str
+    review: dict[str, JsonValue] | None
+    application: dict[str, JsonValue] | None
+    decision: NotRequired[dict[str, JsonValue]]
+    handoffRefusal: NotRequired[dict[str, JsonValue]]
+    submitGuards: NotRequired[list[BRegProposalSubmitGuard]]
+
+class BRegProposalSubmissionOutcome(TypedDict):
+    kind: Literal["complete"]
+    value: BRegProposalSubmission
+    trace_id: str
+    etag: str | None
+    location: str | None
+
 class BRegMetadata:
     def event_record_descriptor(self, record_type: str) -> dict[str, JsonValue]:
         """The event record descriptor declared for a record type."""
@@ -541,7 +567,7 @@ class BaseRegistryClient:
     def get_proposal(self, binding: BRegProposalGetBinding, identifier: str) -> BRegProposal: ...
     def start_proposal(self, binding: BRegActionBinding, inputs: dict[str, JsonValue], key: str) -> BRegProposal: ...
     def read_proposal(self, proposal: BRegProposal) -> BRegProposal: ...
-    def read_proposal_submission(self, proposal: BRegProposal, version: int) -> dict[str, Any]: ...
+    def read_proposal_submission(self, proposal: BRegProposal, version: int) -> BRegProposalSubmissionOutcome: ...
     def list_proposals(self, collection: BRegProposalCollection, query: dict[str, JsonValue]) -> BRegProposalPage: ...
     def prepare_proposal(self, proposal: BRegProposal, operation: BRegProposalTransition, body: dict[str, JsonValue], key: str) -> BRegPreparedProposal: ...
     def recover_proposal(self, proposal: BRegProposal, attempt: BRegPreparedProposal) -> BRegPreparedProposal: ...

@@ -753,16 +753,35 @@ fn proposal_submission_schema() -> Value {
         "applicationId":{"type":"string","format":"uuid"}
     }});
     append_application_actor_schema(&mut applied_receipt);
+    let submit_guard = json!({
+        "type":"object",
+        "additionalProperties":false,
+        "required":["id","kind","basis","label","sourceLabel"],
+        "properties":{
+            "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+            "kind":{"const":"identity"},
+            "basis":{"const":"attested"},
+            "label":{"type":"string"},
+            "sourceLabel":{"type":"string"}
+        }
+    });
     json!({"type":"object","additionalProperties":false,
-        "required":["id","actionId","submissionVersion","current","effectDigest","review","application"],
-        "properties":{"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},
-            "submissionVersion":{"type":"integer","minimum":1,"maximum":u32::MAX},
-            "current":{"type":"boolean"},
-            "effectDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
-            "review":{"anyOf":[review,{"type":"null"}]},
-            "application":{"anyOf":[applied_receipt,application_status,{"type":"null"}]},
-            "decision":crate::artifacts::proposal_decision_schema(),
-            "handoffRefusal":crate::artifacts::proposal_handoff_refusal_schema()}})
+    "required":["id","actionId","submissionVersion","current","effectDigest","review","application"],
+    "properties":{"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},
+        "submissionVersion":{"type":"integer","minimum":1,"maximum":u32::MAX},
+        "current":{"type":"boolean"},
+        "effectDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+        "review":{"anyOf":[review,{"type":"null"}]},
+        "application":{"anyOf":[applied_receipt,application_status,{"type":"null"}]},
+        "decision":crate::artifacts::proposal_decision_schema(),
+        "handoffRefusal":crate::artifacts::proposal_handoff_refusal_schema(),
+        // Optional in every package: a submission keeps the receipt it
+        // was frozen with after a successor removes its guard.
+        "submitGuards":{
+            "type":"array","minItems":1,
+            "maxItems":crate::contract::MAXIMUM_SUBMIT_IDENTITY_GUARDS,
+            "items":submit_guard
+        }}})
 }
 
 fn proposal_get_schema() -> Value {
@@ -1279,5 +1298,40 @@ mod tests {
                 "appliedAt":"2026-10-16T01:02:03Z",
             }),
         ));
+    }
+
+    #[test]
+    fn submission_schema_accepts_only_bounded_attested_submit_guard_receipts() {
+        let schema = proposal_submission_schema();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let mut submission = json!({
+            "id":"00000000-0000-4000-8000-000000000001",
+            "actionId":"register-applicant",
+            "submissionVersion":1,
+            "current":true,
+            "effectDigest":format!("sha256:{}", "a".repeat(64)),
+            "review":null,
+            "application":null,
+            "submitGuards":[{
+                "id":"applicant-identity",
+                "kind":"identity",
+                "basis":"attested",
+                "label":"Applicant identity",
+                "sourceLabel":"National eID"
+            }]
+        });
+        assert!(validator.is_valid(&submission));
+
+        submission["submitGuards"][0]["applicant"] = json!("must-not-be-disclosed");
+        assert!(!validator.is_valid(&submission));
+        submission["submitGuards"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("applicant");
+        submission["submitGuards"] = json!([]);
+        assert!(!validator.is_valid(&submission));
     }
 }

@@ -290,6 +290,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -331,6 +332,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -372,6 +374,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -413,6 +416,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -454,6 +458,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -495,6 +500,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -536,6 +542,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -577,6 +584,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -618,6 +626,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -659,6 +668,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -700,6 +710,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -741,6 +752,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -782,6 +794,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -823,6 +836,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -864,6 +878,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -905,6 +920,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -946,6 +962,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -987,6 +1004,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1028,6 +1046,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1069,6 +1088,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1110,6 +1130,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1151,6 +1172,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1192,6 +1214,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1233,6 +1256,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:
@@ -1274,6 +1298,7 @@
   route:
     cluster: "registry-session-sender"
     timeout: 15s
+    idle_timeout: 15s
     retry_policy:
       num_retries: 0
   response_headers_to_add:

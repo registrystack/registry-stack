@@ -2827,8 +2827,8 @@ impl AuthenticationConfig {
 
     /// Check `accessProfiles` on every issuer entry against the compiled
     /// registry: unknown references, internal hook profiles exposed to HTTP,
-    /// and principal-reading or client-restricted profiles reachable from two
-    /// or more issuer entries.
+    /// and principal-reading, client-restricted or attesting profiles
+    /// reachable from two or more issuer entries.
     fn access_profile_diagnostics(
         &self,
         registry: &CompiledRegistry,
@@ -2885,7 +2885,7 @@ impl AuthenticationConfig {
                 if hook_profiles.contains(profile_id) {
                     continue;
                 }
-                if !facts.reads_principal && !facts.has_requester_clients {
+                if !facts.needs_issuer_boundary() {
                     continue;
                 }
                 let reaching = self
@@ -2904,8 +2904,8 @@ impl AuthenticationConfig {
                     let second_pointer = second.pointer();
                     let first_pointer = first.pointer();
                     let code = "breg.runtime.principal-across-issuers";
-                    let message = "An access profile that reads the principal or names requester clients is reachable from more than one issuer entry.";
-                    let action = "Set accessProfiles on each issuer entry so every profile that reads the principal or names requester clients is reached by at most one issuer entry.";
+                    let message = "An access profile that reads the principal, names requester clients or attests a Submit guard is reachable from more than one issuer entry.";
+                    let action = "Set accessProfiles on each issuer entry so every profile that reads the principal, names requester clients or attests a Submit guard is reached by at most one issuer entry.";
                     let related_note = "the other issuer entry that reaches this access profile";
                     let diag = if let Some(check) = check {
                         let mut diag = check.error_at_key(

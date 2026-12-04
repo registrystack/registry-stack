@@ -3470,6 +3470,60 @@ fn compile_execution(
         validate_proposal_subject(action, entities, subject, errors);
         subject.clone()
     });
+    let submit_guards = proposal.submit_guards.as_ref().map(|guards| {
+        let path = format!("actions[id={}].execution.proposal.submitGuards.identity", action.id);
+        if guards.identity.is_empty()
+            || guards.identity.len() > MAXIMUM_SUBMIT_IDENTITY_GUARDS
+        {
+            errors.push(Diagnostic::error(
+                "breg.proposal.submit-guards-bounds",
+                &path,
+                &format!(
+                    "identity Submit guards require 1 through {MAXIMUM_SUBMIT_IDENTITY_GUARDS} entries; remove the empty `submitGuards` block or reduce the list"
+                ),
+            ));
+        }
+        if subject.as_ref().is_none_or(|subject| subject.field.is_some()) {
+            errors.push(Diagnostic::error(
+                "breg.proposal.submit-guard-subject-invalid",
+                format!("actions[id={}].execution.proposal.subject", action.id),
+                "an identity Submit guard requires a direct subject input; add `subject: {input: <required string input>}` without `field`, or remove the guard",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let identity = guards
+            .identity
+            .iter()
+            .map(|guard| {
+                if !seen.insert(guard.id.as_str()) {
+                    errors.push(Diagnostic::error(
+                        "breg.proposal.submit-guard-duplicate",
+                        &path,
+                        &format!(
+                            "identity Submit guard `{}` is declared more than once; keep one declaration for each guard id",
+                            guard.id
+                        ),
+                    ));
+                }
+                if guard.display.label.trim().is_empty()
+                    || guard.display.label.len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
+                {
+                    errors.push(Diagnostic::error(
+                        "breg.proposal.submit-guard-label-invalid",
+                        format!("{path}[id={}].display.label", guard.id),
+                        &format!(
+                            "a Submit guard label must be nonblank and at most {MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES} UTF-8 bytes"
+                        ),
+                    ));
+                }
+                CompiledIdentitySubmitGuard {
+                    id: guard.id.clone(),
+                    label: guard.display.label.clone(),
+                }
+            })
+            .collect();
+        CompiledSubmitGuards { identity }
+    });
     let messages = proposal.messages.as_ref().map(|messages| {
         if !(1..=MAX_PROPOSAL_MESSAGE_COUNT).contains(&messages.maximum_count) {
             errors.push(Diagnostic::error(
@@ -3544,6 +3598,7 @@ fn compile_execution(
                         .contains(&ProposalOperation::GetReviewStatus)
                     || grant.party.is_some()
                     || grant.submits_for.is_some()
+                    || !grant.attests.is_empty()
                     || !grant.targets.is_empty()
                     || !grant.readable_context_fields.is_empty()
                     || !grant.readable_inputs.is_empty()
@@ -3591,6 +3646,89 @@ fn compile_execution(
                     "breg.proposal.permission-invalid",
                     "accessProfiles[].permissions.proposals",
                     "Proposal grants require operations and one entry per Action",
+                ));
+            }
+            let declared_guards = submit_guards
+                .as_ref()
+                .map(|guards| {
+                    guards
+                        .identity
+                        .iter()
+                        .map(|guard| guard.id.as_str())
+                        .collect::<BTreeSet<_>>()
+                })
+                .unwrap_or_default();
+            let attested_guards = grant
+                .attests
+                .iter()
+                .map(|attestation| attestation.guard.as_str())
+                .collect::<BTreeSet<_>>();
+            let attestation_path = format!(
+                "accessProfiles[id={}].permissions.proposals[action={}].attests",
+                profile.id, action.id
+            );
+            if grant.attests.len() > MAXIMUM_SUBMIT_IDENTITY_GUARDS {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.attestation-bounds",
+                    &attestation_path,
+                    &format!(
+                        "a Proposal grant may attest at most {MAXIMUM_SUBMIT_IDENTITY_GUARDS} identity guards"
+                    ),
+                ));
+            }
+            if attested_guards.len() != grant.attests.len() {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.attestation-duplicate",
+                    &attestation_path,
+                    "a Proposal grant may attest each guard once; remove the duplicate guard reference",
+                ));
+            }
+            for attestation in &grant.attests {
+                if attestation.source_label.trim().is_empty()
+                    || attestation.source_label.len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
+                {
+                    errors.push(Diagnostic::error(
+                        "breg.proposal.attestation-label-invalid",
+                        format!(
+                            "{attestation_path}[guard={}].sourceLabel",
+                            attestation.guard
+                        ),
+                        &format!(
+                            "an attestation source label must be nonblank and at most {MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES} UTF-8 bytes"
+                        ),
+                    ));
+                }
+            }
+            if !attested_guards.is_subset(&declared_guards) {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.attestation-guard-unknown",
+                    &attestation_path,
+                    "every attestation must name an identity guard declared by this Action's `submitGuards`; correct the guard reference or declare it on the Action",
+                ));
+            }
+            if !grant.attests.is_empty()
+                && (!grant.operations.contains(&ProposalOperation::Submit)
+                    || !matches!(
+                        profile.actor_kind,
+                        Some(ActorKindSource::Human | ActorKindSource::Service)
+                    )
+                    || profile.task_grant.is_some()
+                    || (profile.required_scopes.is_empty() && profile.requester_clients.is_empty()))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.attestation-grant-invalid",
+                    &attestation_path,
+                    "`attests` requires `submit`, an explicit human or service actor, no task grant, and a profile constrained by `requiredScopes` or `requesterClients`",
+                ));
+            }
+            if grant.operations.contains(&ProposalOperation::Submit)
+                && !declared_guards.is_empty()
+                && attested_guards != declared_guards
+            {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.submit-attestation-missing",
+                    &attestation_path,
+                    "a grant that holds `submit` on a guarded Action must attest every declared identity guard; add the missing `attests` entries or remove `submit`",
                 ));
             }
             // One entry per party; an entry bound to no party governs the
@@ -3900,6 +4038,14 @@ fn compile_execution(
                 operations: grant.operations.as_set().clone(),
                 party: grant.party,
                 submits_for_anyone: grant.submits_for == Some(ProposalSubmitsFor::Anyone),
+                attests: grant
+                    .attests
+                    .iter()
+                    .map(|attestation| CompiledProposalAttestation {
+                        guard: attestation.guard.clone(),
+                        source_label: attestation.source_label.clone(),
+                    })
+                    .collect(),
                 targets,
                 readable_context_fields: grant.readable_context_fields.as_set().clone(),
                 readable_inputs: grant.readable_inputs.as_set().clone(),
@@ -4012,6 +4158,7 @@ fn compile_execution(
             promotions: Vec::new(),
             permissions,
             subject,
+            submit_guards,
             messages,
         },
     }
@@ -4336,6 +4483,17 @@ pub(crate) fn definition_revision(
             // or moving it changes the Action. Omitted when undeclared.
             if let Some(subject) = &proposal.subject {
                 policy["subject"] = json!(subject);
+            }
+            // Submit guards change which grants may freeze work. Omission
+            // preserves every unguarded Action's pre-feature revision. Guard
+            // labels are presentation copy, so only the ids are hashed.
+            if let Some(submit_guards) = &proposal.submit_guards {
+                let identity = submit_guards
+                    .identity
+                    .iter()
+                    .map(|guard| json!({"id":guard.id}))
+                    .collect::<Vec<_>>();
+                policy["submitGuards"] = json!({"identity":identity});
             }
             // Promotions change what an approved Proposal writes, so they are
             // part of the Action's identity. Omitting an empty list keeps the

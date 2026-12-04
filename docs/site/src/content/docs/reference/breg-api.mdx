@@ -647,6 +647,17 @@ the Proposal Get authority: its frozen `effectDigest`, its `review` result, its 
 progress. Once its result window has lapsed and no application receipt remains, it answers
 `410 proposal.submission-expired`; the Proposal stays readable.
 
+If a filing channel attested a Submit guard, the response includes `submitGuards` for that version.
+Each entry includes the guard `id`, `kind: identity`, `basis: attested`, `label` and the filing grant's
+`sourceLabel` as it was at Submit. All callers admitted to Get that exact version can read the array.
+The array disappears when you erase the submission detail. Older submissions without recorded guards
+omit the array.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal.rs proposal_submission_value;
+    crates/registry-breg/src/proposal_artifacts.rs proposal_submission_schema;
+    crates/registry-breg/tests/postgres_proposal_subject.rs
+    an_earlier_submission_keeps_its_own_attestation_after_resubmit. */}
+
 ### Proposal asks
 
 `POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer` requires the selected profile's `answer` authority, `If-Match`, `Idempotency-Key` and an `application/json` body with optional `text`, `additions` and `formEntries` members.
@@ -921,6 +932,12 @@ Check the format version and each Action's revision when consuming it.
 This export is a build artifact, not an activated-package discovery endpoint.
 It describes the authored contract without a caller's grants, so use runtime metadata and promoted Proposal links for current permissions and availability.
 Regenerate it when the authored Action changes.
+
+A Proposal Action that declares a subject includes `subject.input` in the build-time contract.
+A guarded Action also includes `submitGuards`, and always has a subject.
+Use `subject.input` to find the input's API member in the export's JSON Schema.
+For a Record reference input, `subject.field` names the field ID that supplies the Proposal subject.
+Validate the export against its newly generated schema if your consumer uses a pinned schema.
 
 A caller-visible Proposal Action includes declared `attachments` summaries: slot `id`, `required`, `contentTypes`, and `maximumBytes`.
 A starter can explain document requirements before creating a draft.

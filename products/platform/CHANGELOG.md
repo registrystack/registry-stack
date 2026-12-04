@@ -28,12 +28,15 @@
   lower-case hyphenated form. The module's ordinary route must reach the
   same Casework path as the sender: its `prefixRewrite`, or its prefix when
   it has none, must equal the peer's base path, or the check reports
-  `platform.session-runtime.source-pair-rewrite-differs`.
+  `platform.session-runtime.source-pair-rewrite-differs`. An offline check
+  defers that comparison while the rewrite, prefix, peer or module audience
+  is still an expression, and makes it once the value resolves.
 - The sender answers `session.busy` with `Retry-After: 1` at once over
   either send cap, before reading a body. Just before it sends, it reads the
   session again under the same deadline, renewing a token now due. A
   session that ended meanwhile answers 401 `session.expired`, and a deadline
-  passed before dispatch answers 408 `session.request-timeout`. Neither
+  passed before dispatch, a renewal's wait included, answers 408
+  `session.request-timeout` before any further body byte or session read. Neither
   sends anything.
   It passes on one well-formed `traceparent` from Casework's answer and
   drops a malformed or repeated one. The token-echo backstop also finds a
@@ -48,8 +51,13 @@
   routes before the Casework route, a `registry-session-sender` cluster
   bounded by `maximumConcurrentSends`, local reply mappers that answer a full
   sender cluster with the sender's own `session.busy`, a sender not reached
-  with `session.unavailable`, and a failure after dispatch with a 502
-  `session.upstream-unavailable`, and a fifth fragment, `runtime-layer.yaml`, that raises
+  with `session.unavailable`, a failure after dispatch with a 502
+  `session.upstream-unavailable`, and Envoy's own timeouts on a sender call
+  (504 `UT`, 408 `SI`, `DT` or `UMSDR`) with a 504
+  `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
+  with a 502 `session.upstream-unavailable`, each with the sender's
+  `nosniff` and content security policy. Sender routes carry an `idle_timeout` equal to
+  their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
   `--verify-assembled` checks the sender routes, and refuses a paired
@@ -59,10 +67,17 @@
   listener, another cluster whose endpoint at the check or sender port could
   be that listener (a DNS name, loopback, the unspecified address, the
   listener's own address in canonical form, any address when it is bound to
-  all, or a `named_port`), any other connection manager that names the check
+  all (an IPv4-mapped unspecified bind included), or a `named_port`), a
+  listener address still written as an environment expression (also refused
+  by `--standalone-out`; fragment generation accepts one), `upstream_http_filters`
+  on any router, a host filter's per-route configuration that breaks the
+  rules for the filter itself, any other connection manager that names the check
   or sender cluster or has a virtual host `matcher`, a request header added
-  above the routes that copies a credential, a change above the generated routes to a header the sender
-  reads, CDS, and clusters whose endpoints it cannot read. It also refuses a
+  above the routes that copies a credential, a host filter in the public
+  manager (or its per-route configuration) that names the check or sender
+  cluster, a change above the generated routes to a header the sender
+  reads, a public manager `stream_idle_timeout`, `request_timeout` or
+  `max_stream_duration` shorter than the sender routes' timeout, CDS, and clusters whose endpoints it cannot read. It also refuses a
   response header added above the routes, a later local reply mapper or a
   body format that copies `authorization`, `registry-source-authorization`,
   `cookie` or `set-cookie`, and, with a `sourcePair`, any change above the
@@ -72,6 +87,13 @@
   `x-content-type-options` must be `nosniff`. The checked route inventory
   lists the sender's calls under
   `senderRoutes`.
+- Tightened: with a `sourcePair`, `--verify-assembled` is closed around the
+  sender routes. Their virtual host, the route configuration, the public
+  connection manager and its router may set only listed members: the
+  generator's own, literal security response headers, and a few protocol,
+  forwarded-for, logging and timeout settings. Any other member is refused.
+  A host that set one around the sender routes must move it to a separate
+  virtual host.
 - BREAKING: every connection manager that routes to a Session cluster must
   set `normalize_path: false`, `merge_slashes: false` and
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`),

@@ -374,7 +374,9 @@ class ProposalResultTests(unittest.TestCase):
         submission = {'id': ID, 'actionId': 'correct', 'submissionVersion': 2, 'current': True, 'effectDigest': DIGEST,
                       'review': {'state': 'rejected', 'resultId': TARGET, 'completedAt': '2026-10-01T10:00:00.000000Z',
                                  'availableUntil': '2026-10-02T10:00:00.000000Z'},
-                      'application': {'state': 'rejected', 'mode': 'manual'}, 'decision': decision}
+                      'application': {'state': 'rejected', 'mode': 'manual'}, 'decision': decision,
+                      'submitGuards': [{'id': 'applicant-identity', 'kind': 'identity', 'basis': 'attested',
+                                        'label': 'Applicant identity', 'sourceLabel': 'National eID'}]}
         self.value = copy.deepcopy(submission)
         self.assertEqual(self.client.read_proposal_submission(proposal, 2)['value'], submission)
         self.assertTrue(self.requests[-1][0].startswith('/tenant/v1/proposals/' + ID + '/submissions/2?accessProfile=reader'))
