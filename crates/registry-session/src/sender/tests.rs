@@ -1869,6 +1869,50 @@ async fn an_empty_casework_not_found_passes_with_its_traceparent() {
     assert_sender_headers(&reply);
 }
 
+/// `text` with every character written as a JSON `\uXXXX` escape.
+fn unicode_escaped(text: &str) -> String {
+    text.chars()
+        .map(|character| format!("\\u{:04x}", u32::from(character)))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_answer_that_echoes_a_token_in_json_escapes_is_refused() {
+    let harness = Harness::new().await;
+    let cookie = harness.sign_in("staff");
+    let mut echoes = 0;
+    for audience in [CASEWORK, PERSON] {
+        let token = harness.token(&cookie, audience);
+        let (head, tail) = token.split_at(token.len() / 2);
+        for written in [
+            unicode_escaped(&token),
+            format!("{head}{}", unicode_escaped(tail)),
+            token.replace('.', "\\u002E"),
+            format!("\\u{:04X}{}", u32::from(token.as_bytes()[0]), &token[1..]),
+        ] {
+            assert!(!written.contains(&token));
+            harness.casework.answer(Answer {
+                body: format!(r#"{{"seen":"{written}"}}"#).into_bytes(),
+                ..Answer::default()
+            });
+            let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+            assert_problem(
+                &reply,
+                StatusCode::BAD_GATEWAY,
+                "session.upstream-unavailable",
+            );
+            echoes += 1;
+        }
+    }
+    assert_eq!(harness.sender.counts().token_echoes, echoes);
+    // Escapes that spell no token, and a solidus escape, still pass.
+    harness.casework.answer(Answer {
+        body: br#"{"note":"line\nbreak \u00e9 \/ \"quoted\""}"#.to_vec(),
+        ..Answer::default()
+    });
+    assert_sent(&harness.run(harness.get(&cookie, "/v1/review-tasks")).await);
+}
+
 #[tokio::test]
 async fn an_answer_that_echoes_a_token_is_refused() {
     let harness = Harness::new().await;

@@ -83,6 +83,61 @@ impl Pair {
             .iter()
             .any(|token| !token.is_empty() && contains(bytes, token.as_bytes()))
     }
+
+    /// Whether `body` holds either token as written, or once its JSON string
+    /// escapes are decoded. The body is not parsed: a token written with
+    /// escapes inside a JSON string is still the token to the page.
+    fn echoed_in_body(&self, body: &[u8]) -> bool {
+        self.echoed_in(body) || (body.contains(&b'\\') && self.echoed_in(&json_unescaped(body)))
+    }
+}
+
+/// A copy of `bytes` with the JSON string escapes that can spell token text
+/// decoded: the single-character escapes and `\uXXXX` for an ASCII character.
+/// Any other `\uXXXX`, and any malformed escape, is copied as written. The
+/// copy is never longer than `bytes`.
+fn json_unescaped(bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte != b'\\' || index + 1 == bytes.len() {
+            decoded.push(byte);
+            index += 1;
+            continue;
+        }
+        let single = match bytes[index + 1] {
+            b'"' => Some(b'"'),
+            b'\\' => Some(b'\\'),
+            b'/' => Some(b'/'),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b't' => Some(b'\t'),
+            _ => None,
+        };
+        if let Some(single) = single {
+            decoded.push(single);
+            index += 2;
+            continue;
+        }
+        let ascii = bytes
+            .get(index + 2..index + 6)
+            .filter(|_| bytes[index + 1] == b'u')
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .filter(|hex| hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .filter(u8::is_ascii);
+        if let Some(ascii) = ascii {
+            decoded.push(ascii);
+            index += 6;
+        } else {
+            decoded.push(byte);
+            index += 1;
+        }
+    }
+    decoded
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -197,7 +252,7 @@ impl Peer {
         }
         // A backstop: an answer that carries either token never reaches the
         // browser.
-        if pair.echoed_in(&body)
+        if pair.echoed_in_body(&body)
             || headers
                 .values()
                 .any(|value| pair.echoed_in(value.as_bytes()))
@@ -290,4 +345,27 @@ fn answer_of(status: StatusCode, headers: &HeaderMap, body: Vec<u8>) -> Response
         }
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_unescaped;
+
+    #[test]
+    fn json_escapes_that_can_spell_ascii_are_decoded_and_others_kept() {
+        assert_eq!(
+            json_unescaped(br#"a\u0062\u0043\/\"\\\n\t\b\f\r"#),
+            b"abC/\"\\\n\t\x08\x0c\r"
+        );
+        for kept in [
+            &br#"\u00e9"#[..],
+            br#"\ud83d\ude00"#,
+            br#"\u12"#,
+            br#"\u12zz"#,
+            br#"\x41"#,
+            br#"end\"#,
+        ] {
+            assert_eq!(json_unescaped(kept), kept);
+        }
+    }
 }
