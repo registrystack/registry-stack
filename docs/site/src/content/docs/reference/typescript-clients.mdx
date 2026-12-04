@@ -469,6 +469,10 @@ Operations authenticated by a signature never send cookies.
 The page holds no token.
 The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
 The session part adds the reviewer's tokens and source profile when it forwards the call to Casework.
+Every route below except `release` takes that source credential.
+In an `rstack dev` actors preview, the gateway does the same on those routes.
+It adds the actor's Casework credential, BReg credential and BReg profile, and leaves the access profile to the page.
+It passes back only a JSON answer.
 
 ```ts
 const reviews = registry.casework.reviews
