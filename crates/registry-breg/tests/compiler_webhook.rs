@@ -80,6 +80,7 @@ fn webhook_mut(value: &mut Value) -> &mut serde_json::Map<String, Value> {
 
 fn proposal_hook_project_value() -> Value {
     let mut source = project_value();
+    source["package"] = json!({"sourceRevision": "proposing-hook-contract-fixture"});
     source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("case-hook");
     source["recordTypes"]["followup"] = json!({
         "primaryDataset": "test-dataset",
@@ -134,7 +135,7 @@ fn proposal_hook_project_value() -> Value {
 }
 
 #[test]
-fn proposal_hook_authority_requires_a_caller_independent_profile() {
+fn proposing_hook_profile_binding_preserves_authored_caller_requirements() {
     for (member, value) in [
         ("requiredScopes", json!(["registry.write"])),
         ("requiredPurposes", json!(["case-management"])),
@@ -142,17 +143,26 @@ fn proposal_hook_authority_requires_a_caller_independent_profile() {
         ("requesterClients", json!(["case-worker"])),
     ] {
         let mut source = proposal_hook_project_value();
-        source["accessProfiles"]["case-hook"][member] = value;
-        assert_compile_code(&source, "breg.event.hook-authority-unsupported");
+        source["accessProfiles"]["case-hook"][member] = value.clone();
+        let compiled = compile(&source).expect("profile binding compiles with caller requirements");
+        assert_eq!(
+            compiled.event_deliveries().deliveries[0]
+                .principal
+                .as_deref(),
+            Some("case-hook")
+        );
+        let grant = &compiled.actions().actions[0].permissions[0];
+        let authored = serde_json::to_value(grant).expect("compiled grant serializes");
+        assert_eq!(authored[member], value);
     }
 }
 
 #[test]
-fn proposal_hook_authority_refuses_task_grant_approval() {
+fn proposing_hook_profiles_still_require_valid_task_grant_bindings() {
     let mut source = proposal_hook_project_value();
     source["accessProfiles"]["case-hook"]["taskGrant"] =
         json!({"sourceIssuer": "https://task-authority.example.test"});
-    assert_compile_code(&source, "breg.event.hook-authority-unsupported");
+    assert_compile_code(&source, "breg.access-profile.task-grant-binding-required");
 }
 
 #[test]
@@ -175,7 +185,7 @@ fn proposal_hook_authority_must_bind_an_existing_profile() {
 #[test]
 fn proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding() {
     let compiled = compile(&proposal_hook_project_value())
-        .expect("a caller-independent hook action grant compiles");
+        .expect("a hook profile with a plain Action grant compiles");
     let delivery = &compiled.event_deliveries().deliveries[0];
     assert_eq!(delivery.principal.as_deref(), Some("case-hook"));
     let action = compiled
@@ -195,6 +205,19 @@ fn proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding() {
     assert!(grant.actor_kind.is_none());
     assert!(grant.requester_clients.is_empty());
     assert!(grant.task_grant.is_none());
+    assert_eq!(grant.targets.len(), 1);
+    assert!(grant.targets[0].row_boundaries.is_empty());
+    assert!(grant.targets[0].membership_boundaries.is_empty());
+}
+
+#[test]
+fn an_open_http_action_grant_still_requires_a_principal_boundary() {
+    let mut source = proposal_hook_project_value();
+    source["recordTypes"]["case"]["hooks"][0]
+        .as_object_mut()
+        .expect("hook object")
+        .remove("principal");
+    assert_compile_code(&source, "breg.access.open-write-without-principal-boundary");
 }
 
 #[test]

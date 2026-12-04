@@ -127,7 +127,7 @@ async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
                 "operations": ["invoke"],
                 "targets": [{
                     "recordType": "case",
-                    "rowBoundaries": [{"field": "id", "claim": "registry_principal", "operator": "equals"}]
+                    "rowBoundaries": "unrestricted"
                 }],
                 "results": ["renamed"]
             }]}

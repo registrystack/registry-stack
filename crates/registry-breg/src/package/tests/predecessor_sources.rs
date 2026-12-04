@@ -62,64 +62,34 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     });
     source["accessProfiles"]["operator"] = source["accessProfiles"]["hook-worker"].clone();
     source["accessProfiles"]["operator"]["requiredScopes"] = json!(["records:write"]);
-    let mut prepared = prepare_package(PackageBuildRequest {
-        from_package_digest: None,
-        compiler_source_revision: "hook-rehearsal-fixture".to_owned(),
-        schema_fingerprint:
-            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
-        project: PackageSourceFile {
-            path: "source/project.yaml".to_owned(),
-            bytes: serde_json::to_vec(&source).unwrap(),
-        },
-        modules: Vec::new(),
-        fixture_journeys: PackageSourceFile {
-            path: FIXTURE_JOURNEYS_PATH.to_owned(),
-            bytes: b"journeys: []".to_vec(),
-        },
-        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
-    .expect("the candidate compiles with a dedicated hook profile");
+    let prepare = |source: &Value| {
+        prepare_package(PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "hook-rehearsal-fixture".to_owned(),
+            schema_fingerprint:
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+            project: PackageSourceFile {
+                path: "source/project.yaml".to_owned(),
+                bytes: serde_json::to_vec(source).unwrap(),
+            },
+            modules: Vec::new(),
+            fixture_journeys: PackageSourceFile {
+                path: FIXTURE_JOURNEYS_PATH.to_owned(),
+                bytes: b"journeys: []".to_vec(),
+            },
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        })
+    };
+    let candidate = prepare(&source).expect("the candidate compiles with a plain hook grant");
 
-    // Archive the earlier binding in the source and both generated inventories.
+    // Archive a historical binding that carries a scope on its Action grant.
     source["recordTypes"]["entry"]["hooks"][0]["principal"] = json!("operator");
-    let source_bytes = serde_json::to_vec(&source).unwrap();
-    let project = parse_project_yaml(&source_bytes).expect("the archived source parses");
-    for profile in [CompileProfile::Authoring, CompileProfile::Production] {
-        let failure = compile_project_with_assets(&project, &[], &[], profile)
-            .expect_err("current compilation requires separate hook authority");
-        let errors = failure
-            .diagnostics()
-            .iter()
-            .filter(|diagnostic| {
-                diagnostic.severity == crate::diagnostics::DiagnosticSeverity::Error
-            })
-            .map(|diagnostic| diagnostic.code.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(errors, ["breg.event.hook-authority-unsupported"]);
-    }
-    prepared
-        .files
-        .insert(prepared.manifest.sources.project.clone(), source_bytes);
-    edit_governed_model(&mut prepared, |model| {
-        model["recordTypes"]["entry"]["hooks"]["entry-created"]["principal"] = json!("operator");
-        model["eventDeliveryInventory"]["deliveries"][0]["principal"] = json!("operator");
-    });
-    let events_path = unique_manifest_file(&prepared.manifest, PackageFileRole::EventInventory)
-        .unwrap()
-        .path
-        .clone();
-    let mut events: Value = serde_json::from_slice(&prepared.files[&events_path]).unwrap();
-    events["deliveries"][0]["principal"] = json!("operator");
-    prepared
-        .files
-        .insert(events_path, canonicalize_json(&events).unwrap());
-    for entry in &mut prepared.manifest.files {
-        *entry = file_entry(&entry.path, entry.role, &prepared.files[&entry.path]).unwrap();
-    }
+    source["accessProfiles"]["hook-worker"]["requiredScopes"] = json!(["hooks:invoke"]);
+    let archived = prepare(&source).expect("the archived configuration compiles");
 
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("package");
-    let envelope = prepared
+    let envelope = archived
         .publish_to_directory(&root)
         .expect("the archived package seals");
     let context = PackageLoadContext {
@@ -128,16 +98,18 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     let verified = load_predecessor_package(&root, &context)
         .expect("the archive is eligible for ordinary predecessor planning");
     assert_eq!(verified.package_digest(), envelope.digest());
+    let active = load_package(&root, &context).expect("current derivation accepts the binding");
+    assert_eq!(active.package_digest(), envelope.digest());
     assert_eq!(
-        load_package(&root, &context).err(),
-        Some(PackageError::Derivation)
+        active.registry().event_deliveries(),
+        archived.registry.event_deliveries()
     );
     let (predecessor, reconstructed) = load_predecessor_rehearsal_baseline(&root, &context)
         .expect("the verified predecessor still reconstructs for rehearsal");
     assert_eq!(predecessor.package_digest(), envelope.digest());
     assert_eq!(
         predecessor.schema_fingerprint(),
-        prepared.manifest.schema_fingerprint
+        archived.manifest.schema_fingerprint
     );
     assert_eq!(
         reconstructed.entities(),
@@ -147,7 +119,7 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
         reconstructed.actions(),
         &verified.migration_baseline().actions
     );
-    assert_eq!(reconstructed.ddl(), prepared.registry.ddl());
+    assert_eq!(reconstructed.ddl(), archived.registry.ddl());
     assert_eq!(
         reconstructed.event_deliveries().deliveries[0]
             .principal
@@ -157,7 +129,7 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
 
     let diff = crate::tooling::classify_registry_diff(
         &reconstructed,
-        &prepared.registry,
+        &candidate.registry,
         predecessor.package_digest(),
     );
     assert!(diff.changes.iter().any(|change| {

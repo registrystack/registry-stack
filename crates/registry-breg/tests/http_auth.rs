@@ -252,8 +252,7 @@ accessProfiles:
           operations: [invoke]
           targets:
             - recordType: followup
-              rowBoundaries:
-                - {field: id, claim: registry_principal, operator: equals}
+              rowBoundaries: unrestricted
           results: [followup]
 "#;
 
