@@ -41,6 +41,50 @@ fn root_help_works_without_an_installation() {
 }
 
 #[test]
+fn offline_help_command_shows_its_own_invocation_and_global_options() {
+    let output = run(&["help", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        help.contains("Usage: rstack help [OPTIONS] [PRODUCT]"),
+        "{help}"
+    );
+    for option in [
+        "--format",
+        "--install-root",
+        "--bin-dir",
+        "--asset-dir",
+        "--help",
+    ] {
+        assert!(help.contains(option), "{help}");
+    }
+}
+
+#[test]
+fn installation_commands_document_and_enforce_the_component_selection() {
+    for verb in ["install", "uninstall"] {
+        let output = run(&[verb, "--help"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains("one or more component names or `--all`"),
+            "{help}"
+        );
+
+        for arguments in [vec![verb], vec![verb, "breg", "--all"]] {
+            let output = run(&arguments);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("select component names or --all")
+            );
+        }
+    }
+}
+
+#[test]
 fn unknown_component_and_duplicate_format_are_usage_failures() {
     let unknown = run(&["install", "bogus"]);
     assert_eq!(unknown.status.code(), Some(2));
@@ -67,6 +111,13 @@ fn unknown_component_and_duplicate_format_are_usage_failures() {
 
 #[test]
 fn completions_refuses_an_explicit_report_format_without_emitting_a_script() {
+    let output = run(&["completions", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("rstack completions zsh"), "{help}");
+    assert!(!help.contains("--format <FORMAT>"), "{help}");
+
     let before = run(&["--format", "human", "completions", "zsh"]);
     assert_eq!(before.status.code(), Some(2), "{before:?}");
     assert!(before.stdout.is_empty(), "{before:?}");

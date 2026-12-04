@@ -136,6 +136,8 @@ enum Command {
         command: registry_cli_api::ConnectionCommand,
     },
     /// Run the production Coordinator service with the selected runtime.
+    ///
+    /// Supply `--runtime-config <FILE>` for the deployment. Omit `--format` to use the service output stream.
     Serve {
         /// Coordinator runtime executable for an unmanaged installation.
         #[arg(long, hide = true, env = "COORDINATOR_BIN", value_name = "BINARY")]
@@ -156,6 +158,8 @@ enum Command {
         topic: GenerateTopic,
     },
     /// Validate the workflow, Transforms and root YAML companions offline.
+    ///
+    /// Supply `--project`, `--runtime-config`, or both. `--explain` requires `--project`.
     Check {
         #[arg(long)]
         /// Directory containing workflow.yaml and its declared code and contract assets.
@@ -228,6 +232,8 @@ enum Command {
         remove_workflow: Vec<String>,
     },
     /// Create the database, the migration and runtime roles, and the grants `apply` expects, as a PostgreSQL administrator.
+    ///
+    /// Supply `--runtime-config <FILE>` before or after `provision`.
     #[command(mut_arg("runtime_config", |argument| argument.required(false)))]
     Provision(registry_platform_provision::cli::ProvisionArgs),
     /// Apply every listed workflow's package and least-privileged runtime grants using migration credentials.
