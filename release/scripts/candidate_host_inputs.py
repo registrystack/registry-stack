@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = "deploy/examples/business-registration"
 PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
-PROFILES = ("breg", "casework")
+PROFILES = ("breg", "casework", "workflow")
 SOURCE_PATHS = (
     RECIPE,
     PREVIEW,
@@ -41,6 +41,9 @@ SOURCE_PATHS = (
     "clients/typescript/package-lock.json",
     "release/scripts/candidate-host.compose.yaml",
     "release/scripts/candidate-host-casework.compose.yaml",
+    "products/coordinator/examples/reviewed-notice",
+    "products/coordinator/examples/reviewed-notice-service",
+    "release/scripts/candidate-host-workflow.compose.yaml",
     "release/scripts/candidate-host-smoke.sh",
 )
 
@@ -49,16 +52,21 @@ def host_inputs(manifest, profile):
     if profile not in PROFILES:
         raise CandidateError(f"unsupported candidate host profile: {profile}")
     version = manifest["release"]["version"]
-    web_client = web_npm_tarball(version)
-    if web_client is None:
-        raise CandidateError("candidate host requires the packaged web client")
     binaries = ("rstack", "breg", "bregctl", "registry-session")
     image_names = ("breg", "registry-session")
-    if profile == "casework":
+    if profile in ("casework", "workflow"):
         binaries += ("casework", "caseworkctl")
         image_names += ("casework",)
+    if profile == "workflow":
+        binaries += ("coordinator", "coordinatorctl", "messaging", "messagingctl")
+        image_names += ("coordinator", "messaging")
     paths = {binary: f"{binary}-v{version}-linux-amd64" for binary in binaries}
-    paths["client.tgz"] = web_client
+    # The workflow journey drives no browser, so only the page profiles stage the web client.
+    if profile != "workflow":
+        web_client = web_npm_tarball(version)
+        if web_client is None:
+            raise CandidateError("candidate host requires the packaged web client")
+        paths["client.tgz"] = web_client
     images = {image["name"]: image for image in manifest["images"]}
     refs = {}
     for name in image_names:

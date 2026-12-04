@@ -4310,13 +4310,17 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-breg/src/lib.rs",
             "products/platform/examples/service-previews/business-registration/dev.yaml",
+            "products/coordinator/examples/reviewed-notice/workflow.yaml",
+            "products/coordinator/examples/reviewed-notice-service/service.yaml",
+            "crates/registry-coordinator/src/lib.rs",
+            "crates/registry-messaging/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4335,10 +4339,12 @@ on:
             "Pass the absolute directory containing the CI-profile or release-profile binaries",
             script,
         )
-        run = next(
-            step["run"] for step in job["steps"]
+        browser = next(
+            step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
+        self.assertEqual("matrix.profile != 'workflow'", browser["if"])
+        run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
         # Pin the sequence so an earlier successful exit cannot bypass either check.
@@ -4358,6 +4364,28 @@ on:
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+        journey = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the reviewed-notice workflow journey"
+        )
+        self.assertEqual("matrix.profile == 'workflow'", journey["if"])
+        commands = [
+            words for line in journey["run"].replace("\\\n", "").splitlines()
+            if (words := shlex.split(line, comments=True))
+        ]
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
+            [
+                "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
+                "$recipe/tests/reviewed-notice-inputs.test.mjs",
+            ],
+            [
+                "bash", "$recipe/tests/run-reviewed-notice.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
         ])

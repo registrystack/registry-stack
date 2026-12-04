@@ -4537,9 +4537,10 @@ jobs:
           set -euo pipefail
           cargo build --locked --profile ci --bins --features registry-breg/runtime \
             -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
-            -p registry-casework -p registry-caseworkctl
+            -p registry-casework -p registry-caseworkctl \
+            -p registry-coordinator -p registry-messaging -p registry-messagingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          for binary in rstack registry-session breg bregctl casework caseworkctl; do
+          for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl; do
             install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
@@ -4558,14 +4559,15 @@ jobs:
     needs: [changes, ci-binaries]
     if: needs.changes.outputs.reference_host_smoke == 'true'
     runs-on: ubuntu-24.04
-    # Both profiles run the binaries the ci-binaries job built once, so
-    # neither compiles. Release-profile binaries are proven by the release
-    # workflows.
+    # Every profile runs the binaries the ci-binaries job built once, so
+    # none compiles. Release-profile binaries are proven by the release
+    # workflows. The workflow profile runs the reviewed-notice service
+    # (BReg, Casework, Coordinator and Messaging) and drives no browser.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework]
+        profile: [breg, casework, workflow]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4601,6 +4603,7 @@ jobs:
           node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
 
       - name: Run the reference host and verify its browser receipt
+        if: matrix.profile != 'workflow'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -4614,6 +4617,17 @@ jobs:
             node --test "$recipe/tests/build-host-client.test.mjs"
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Run the reviewed-notice workflow journey
+        if: matrix.profile == 'workflow'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
+          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-notice-inputs.test.mjs"
+          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt

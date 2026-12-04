@@ -22,6 +22,9 @@ OVERLAY = ROOT / "release/scripts/candidate-host.compose.yaml"
 DRIVER = ROOT / "release/scripts/candidate-host-smoke.sh"
 RUNNER = RECIPE / "tests/run-reference.sh"
 CASEWORK_OVERLAY = ROOT / "release/scripts/candidate-host-casework.compose.yaml"
+WORKFLOW_OVERLAY = ROOT / "release/scripts/candidate-host-workflow.compose.yaml"
+WORKFLOW_RUNNER = RECIPE / "tests/run-reviewed-notice.sh"
+WORKFLOW_IMAGES = ("breg", "registry-session", "casework", "coordinator", "messaging")
 DIGEST = "sha256:" + "1" * 64
 
 
@@ -67,6 +70,31 @@ class CandidateHostSmokeTest(TestCase):
                 ]}, profile)
         with self.assertRaisesRegex(inputs.CandidateError, "profile"):
             inputs.host_inputs(manifest, "coordinator")
+
+    def test_workflow_profile_stages_every_product_and_no_browser_client(self):
+        manifest = {
+            "release": {"version": "0.52.0"},
+            "images": [
+                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                for name in WORKFLOW_IMAGES
+            ],
+        }
+        paths, refs = inputs.host_inputs(manifest, "workflow")
+        self.assertEqual(refs, {name: candidate_ref(name) for name in WORKFLOW_IMAGES})
+        self.assertEqual(paths, {
+            name: f"{name}-v0.52.0-linux-amd64"
+            for name in ("rstack", "breg", "bregctl", "registry-session", "casework", "caseworkctl",
+                         "coordinator", "coordinatorctl", "messaging", "messagingctl")
+        })
+        for path in ("products/coordinator/examples/reviewed-notice",
+                     "products/coordinator/examples/reviewed-notice-service",
+                     "release/scripts/candidate-host-workflow.compose.yaml"):
+            self.assertIn(path, inputs.SOURCE_PATHS)
+        for missing in ("coordinator", "messaging"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(inputs.CandidateError, missing):
+                inputs.host_inputs({**manifest, "images": [
+                    image for image in manifest["images"] if image["name"] != missing
+                ]}, "workflow")
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
         for name in ("breg", "registry-session", "casework"):
@@ -218,6 +246,54 @@ class CandidateHostSmokeTest(TestCase):
                                                  [(f"{work}/session.yaml", True)])
                             self.assertEqual(services["casework-seed"]["profiles"], ["setup"])
 
+    @skipUnless(shutil.which("docker"), "Compose v2 is required")
+    def test_workflow_model_serves_every_product_from_its_candidate_image(self):
+        with tempfile.TemporaryDirectory() as work:
+            files = (RECIPE / "compose.yaml", OVERLAY, RECIPE / "casework/compose.yaml", CASEWORK_OVERLAY,
+                     RECIPE / "reviewed-notice/compose.yaml", WORKFLOW_OVERLAY)
+            result = subprocess.run(
+                ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
+                 *[item for path in files for item in ("--file", str(path))], "config", "--format", "json"],
+                check=True, capture_output=True, text=True,
+                env={
+                    **os.environ,
+                    "REFERENCE_CONFIG": work, "REFERENCE_ARTIFACTS": work, "REFERENCE_SESSION_DIGEST": DIGEST,
+                    "REFERENCE_HOST": "/nonexistent/unused", "REFERENCE_HOST_CLIENT": "/nonexistent/unused",
+                    "BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
+                    "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
+                    "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
+                    "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
+                    "CANDIDATE_COORDINATOR_IMAGE": candidate_ref("coordinator"),
+                    "CANDIDATE_MESSAGING_IMAGE": candidate_ref("messaging"),
+                    "CANDIDATE_BREG_ADMIN_DIR": f"{work}/breg/admin",
+                },
+            )
+            services = json.loads(result.stdout)["services"]
+            self.assertNotIn("application", services)
+            for name, service in services.items():
+                self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
+                self.assertNotIn("build", service, name)
+            self.assertEqual([name for name, service in services.items() if service.get("ports")], ["edge"])
+            for product, tool in (("coordinator", "coordinatorctl"), ("messaging", "messagingctl")):
+                for name, binary, area in ((product, product, "runtime"), (f"{product}-admin", tool, "admin")):
+                    service = services[name]
+                    self.assertEqual(service["image"], candidate_ref(product), name)
+                    self.assertEqual(service["entrypoint"], [f"/usr/local/bin/{binary}"], name)
+                    self.assertTrue(all("/opt/native" not in v["target"] for v in service["volumes"]), name)
+                    mounts = [v for v in service["volumes"] if v["target"] == f"/run/{product}"]
+                    self.assertEqual([(v["source"], v["read_only"]) for v in mounts],
+                                     [(f"{work}/{product}/{area}", True)], name)
+
+    def test_driver_routes_the_workflow_profile_to_its_own_runner(self):
+        driver = DRIVER.read_text()
+        self.assertIn("tests/run-reviewed-notice.sh\" --candidate \"$@\"", driver)
+        self.assertIn(".profile", driver)
+        runner = WORKFLOW_RUNNER.read_text()
+        self.assertIn('[[ "$(jq -er .profile "$binding")" == workflow ]]', runner)
+        self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', runner)
+        self.assertIn('run+=(--pull never)', runner)
+        self.assertIn("image_id \"$name\" \"$ref\"", runner)
+
     def test_driver_selects_rehearsal_mount_without_cli_override(self):
         driver = RUNNER.read_text()
         self.assertIn('export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"', driver)
@@ -253,7 +329,7 @@ class CandidateHostSmokeTest(TestCase):
             "contents": "read", "packages": "read",
         })
         self.assertEqual(job["strategy"], {
-            "fail-fast": False, "matrix": {"profile": ["breg", "casework"]},
+            "fail-fast": False, "matrix": {"profile": ["breg", "casework", "workflow"]},
         })
         self.assertNotIn("environment", job)
         self.assertIn("outputs.unit == 'stack'", job["if"])

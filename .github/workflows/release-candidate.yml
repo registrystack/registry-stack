@@ -2728,7 +2728,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework]
+        # workflow proves the reviewed-notice service: BReg, Casework,
+        # Coordinator and Messaging from their candidate images.
+        profile: [breg, casework, workflow]
     permissions:
       actions: read
       attestations: read
