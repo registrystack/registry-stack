@@ -132,29 +132,6 @@ filter_chains:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 {{- end }}
 
-{{/* Casework's session edge: TLS on the Pod port, passed to Casework on loopback. */}}
-{{- define "registry-stack.caseworkSessionEdge" -}}
-{{- $port := int .Values.casework.sessionEdge.port }}
-{{- $listener := include "registry-stack.envoyTcpListener" (dict "name" "session_tls" "address" "0.0.0.0" "port" $port "cluster" "casework") | fromYaml }}
-{{- $tls := dict
-  "name" "envoy.transport_sockets.tls"
-  "typed_config" (dict
-    "@type" "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext"
-    "common_tls_context" (dict
-      "tls_params" (dict "tls_minimum_protocol_version" "TLSv1_2")
-      "tls_certificates" (list (dict
-        "certificate_chain" (dict "filename" "/run/casework-edge-tls/tls.crt")
-        "private_key" (dict "filename" "/run/casework-edge-tls/tls.key"))))) }}
-{{- $chain := index $listener.filter_chains 0 }}
-{{- $_ := set $chain "transport_socket" $tls }}
-{{- $cluster := include "registry-stack.envoyCluster" (dict "name" "casework" "address" "127.0.0.1" "port" 8100) | fromYaml }}
-{{- toJson (dict "static_resources" (dict "listeners" (list $listener) "clusters" (list $cluster))) }}
-{{- end }}
-
-{{- define "registry-stack.caseworkEdgeUrl" -}}
-{{- printf "https://%s.%s.svc:%d" (include "registry-stack.caseworkName" .) .Release.Namespace (int .Values.casework.sessionEdge.port) -}}
-{{- end }}
-
 {{- define "registry-stack.oneHostContainerSecurityContext" -}}
 allowPrivilegeEscalation: false
 capabilities:

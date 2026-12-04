@@ -219,24 +219,6 @@ casework:
     dependencyEgress: []
     # Optional current-source paths to BReg and its token endpoint.
     bregContextEgress: []
-  # A TLS edge in Casework's own Pod for Session's direct calls. An Envoy
-  # container terminates TLS with the operator's certificate and forwards to
-  # Casework on loopback. Only the Session Pod is admitted to its port. It
-  # needs session served. The certificate names the Casework Service DNS name,
-  # <release>-registry-stack-casework.<namespace>.svc; tls.secretName holds
-  # tls.crt and tls.key.
-  sessionEdge:
-    enabled: false
-    port: 8443
-    tls:
-      secretName: ""
-    resources:
-      requests:
-        cpu: 25m
-        memory: 32Mi
-      limits:
-        cpu: 250m
-        memory: 128Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -378,14 +360,19 @@ session:
     mountPath: /var/lib/session
   # The loopback port of the runtime file's checkListener.
   checkPort: 8121
-  # Direct, verified-TLS calls from Session to Casework's sessionEdge, which the
-  # Session sender will make. Enabling it admits Session's egress to the edge
-  # and records the edge URL and CA path on the Deployment. The chart writes
-  # nothing into the runtime file. caBundleKey names the key in runtimeSecrets
-  # holding the PEM roots that verify the edge certificate.
+  # Reserved for the Session sender, which calls Casework directly through
+  # Casework's TLS ingress. Off by default. Enabling it admits egress to the
+  # ingress controller and records the peer and CA path on the Deployment. The
+  # chart writes nothing into the runtime file until the sender lands.
   caseworkSender:
     enabled: false
+    # https URL of Casework's ingress host.
+    peer: ""
+    # Key in runtimeSecrets holding the PEM roots that verify that ingress.
     caBundleKey: ""
+    # Egress rules, like networkPolicy.dependencyEgress, that admit the ingress
+    # controller serving the peer host.
+    egress: []
   gateway:
     # The standalone Envoy file the matching Session CLI generated and verified.
     config:

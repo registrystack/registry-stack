@@ -25,9 +25,6 @@ Session's check listener for the kubelet. */}}
 {{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" "session_check" "address" "127.0.0.1" "port" $checkPort) | fromYaml) }}
 {{- $relay := dict "static_resources" (dict "listeners" $listeners "clusters" $clusters) }}
 {{- $sender := .Values.session.caseworkSender }}
-{{- if and $sender.enabled (not (and .Values.casework.enabled .Values.casework.serve .Values.casework.sessionEdge.enabled)) }}
-{{- fail "session.caseworkSender needs casework.sessionEdge enabled on a served Casework in the same release." }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,8 +36,8 @@ metadata:
   {{- if $sender.enabled }}
   # For the Session sender's configuration. The chart passes neither to Session.
   annotations:
-    registrystack.org/casework-edge-url: {{ include "registry-stack.caseworkEdgeUrl" . | quote }}
-    registrystack.org/casework-edge-ca: {{ printf "/run/session-secrets/%s" $sender.caBundleKey | quote }}
+    registrystack.org/casework-sender-peer: {{ $sender.peer | quote }}
+    registrystack.org/casework-sender-ca: {{ printf "/run/session-secrets/%s" $sender.caBundleKey | quote }}
   {{- end }}
 spec:
   # Sessions live in memory in one process.
