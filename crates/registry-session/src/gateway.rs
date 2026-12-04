@@ -1006,10 +1006,16 @@ const SENDER_UNSENT_FLAGS: [&str; 4] = ["UF", "UH", "NC", "DF"];
 /// sender does when Casework fails after the call is sent.
 const SENDER_SENT_FLAGS: [&str; 4] = ["UR", "UC", "URX", "LR"];
 
-/// The flags Envoy sets on a 408 when a stream ends for time: idle, over its
-/// longest duration downstream, or over it upstream. On a sender call each can
-/// follow a call the sender has sent on.
+/// The flags Envoy sets when a stream ends for time: idle, over its longest
+/// duration downstream, or over it upstream. Envoy answers these with 504
+/// once the request has fully arrived and 408 before, so they take both a
+/// 504 and a 408 mapper. On a sender call each can follow a call the sender
+/// has sent on.
 const SENDER_STREAM_TIME_FLAGS: [&str; 3] = ["SI", "DT", "UMSDR"];
+
+/// The flags Envoy sets on a 504 for a sender call: the route timeout, and
+/// [`SENDER_STREAM_TIME_FLAGS`] once the request has fully arrived.
+const SENDER_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
 
 /// The policy the sender puts on every answer it gives, repeated on the
 /// gateway's busy answer for a sender call so that answer matches the
@@ -1038,7 +1044,8 @@ fn local_reply(sender: Option<&Sender>) -> String {
             "{order}, then the answer when a source-pair route finds the sender full, then the \
              answer when a source-pair route cannot reach the sender, then the answers when a \
              source-pair call fails after the sender may have sent it on: unreachable, then \
-             timed out by the route, then ended for time on the stream, then a protocol error"
+             timed out after the request arrived, then ended for time before it had, then a \
+             protocol error"
         )),
     };
     out.push_str("local_reply_config:\n  mappers:\n");
@@ -1085,7 +1092,7 @@ fn local_reply(sender: Option<&Sender>) -> String {
                 503,
                 &SENDER_SENT_FLAGS[..],
             ),
-            (ProblemKind::UpstreamTimeout, 504, &["UT"][..]),
+            (ProblemKind::UpstreamTimeout, 504, &SENDER_TIMEOUT_FLAGS[..]),
             (
                 ProblemKind::UpstreamTimeout,
                 408,
@@ -2953,12 +2960,13 @@ end
             .await
             .expect("body");
         let body: Value = serde_json::from_slice(&body).expect("JSON");
-        // Envoy's own timeouts on a sender call: the route timeout (504, UT),
-        // and an idle or over-long stream (408, SI, DT or UMSDR). Each may
-        // follow a call the sender has sent on, so a page must check the
+        // Envoy's own timeouts on a sender call: the route timeout (UT), and
+        // an idle or over-long stream (SI, DT or UMSDR), which Envoy answers
+        // with 504 once the request has fully arrived and 408 before. Each
+        // may follow a call the sender has sent on, so a page must check the
         // outcome.
         for (mapper, status, flags) in [
-            (&mappers[5], 504, json!(["UT"])),
+            (&mappers[5], 504, json!(["UT", "SI", "DT", "UMSDR"])),
             (&mappers[6], 408, json!(["SI", "DT", "UMSDR"])),
         ] {
             let filters = mapper
