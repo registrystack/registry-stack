@@ -1994,6 +1994,11 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "https://deferred.invalid"
         }
         other if other.starts_with("/modules/") && other.ends_with("/audience") => "person",
+        other
+            if other.starts_with("/modules/") && other.ends_with("/sourcePair/sourceAudience") =>
+        {
+            "urn:deferred"
+        }
         other if other.starts_with("/modules/") && other.ends_with("/sourcePair/peer") => {
             "https://deferred.invalid/"
         }
@@ -2564,6 +2569,20 @@ audit:
                 ),
             ]
         );
+    }
+
+    /// A source audience still to come from the environment loads offline
+    /// and is checked once it resolves.
+    #[test]
+    fn a_deferred_source_audience_skips_its_value_checks() {
+        let text = crate::config::source_pair_tests::paired().replace(
+            "      sourceAudience: person\n",
+            "      sourceAudience: ${SESSION_TEST_UNSET_SOURCE_AUDIENCE}\n",
+        );
+        assert_ne!(text, crate::config::source_pair_tests::paired());
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }
 
     #[test]

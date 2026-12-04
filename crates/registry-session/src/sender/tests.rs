@@ -1300,6 +1300,60 @@ async fn the_sender_shares_the_renewal_permits_with_the_check() {
 }
 
 #[tokio::test]
+async fn a_send_over_its_session_cap_is_busy_without_waiting_on_the_sessions_renewal() {
+    let harness = Harness::with(Options {
+        edit: Box::new(|text| {
+            text.replace(
+                "      peerTransport: controlled-loopback\n",
+                "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let cookie = harness.sign_in("staff");
+    harness.clock.advance(Duration::from_secs(301));
+    harness.issuer.close_gate();
+    let renewing = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
+    harness.issuer.refresh_started().await;
+    // The first send holds the session's one slot while it waits for the
+    // renewal: the next is refused at once, not queued behind it.
+    let started = tokio::time::Instant::now();
+    let busy = harness
+        .run(harness.get(&cookie, "/v1/review-tasks/next"))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the per-session cap is taken before any renewal wait"
+    );
+    assert_problem(&busy, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+    assert_eq!(busy.header("retry-after"), Some("1"));
+    harness.issuer.open_gate();
+    assert_sent(&renewing.await.expect("task"));
+    assert_eq!(harness.casework.arrived(), 1);
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_during_a_renewal_is_a_request_timeout() {
+    let harness = Harness::with(Options {
+        deadline: Duration::from_millis(500),
+        ..Options::default()
+    })
+    .await;
+    let cookie = harness.sign_in("staff");
+    harness.clock.advance(Duration::from_secs(301));
+    harness.issuer.close_gate();
+    let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
+    assert_problem(
+        &reply,
+        StatusCode::REQUEST_TIMEOUT,
+        "session.request-timeout",
+    );
+    assert_eq!(harness.casework.arrived(), 0);
+    harness.issuer.open_gate();
+}
+
+#[tokio::test]
 async fn an_expired_token_while_the_issuer_is_unreachable_answers_503() {
     let harness = Harness::new().await;
     let cookie = harness.sign_in("staff");

@@ -823,7 +823,10 @@ There is no generic Proposal read or source synchronisation in this integration.
 A reviewer page behind [the session service](../session/#send-casework-staff-calls-with-a-source-pair) needs no second token handling.
 With a `sourcePair` on the Casework module, the session service sends the calls that take a source credential to Casework itself.
 It attaches the reviewer's Casework token, their source-audience token and the source profile the runtime file sets for their sign-in kind.
-The page sends neither token nor the profile header, and the session service refuses a page that does.
+The page sends neither token nor the profile header.
+The session service refuses a page's own `Authorization` or `Registry-Source-Profile`.
+The generated gateway removes a page's `Registry-Source-Authorization` on every route, so the call goes on with the session's pair.
+The preview gateway refuses that header instead.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
 The session service refuses another spelling of the same call, and a `HEAD` on its `GET` path, with 403 `session.refused`.
 

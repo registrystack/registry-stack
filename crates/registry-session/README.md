@@ -207,7 +207,11 @@ For each request the sender:
    under [Ordinary Casework routes](#ordinary-casework-routes).
 2. refuses a browser `Authorization`, `Registry-Source-Authorization` or
    `Registry-Source-Profile`, a repeated header it reads, and a
-   `Content-Encoding`.
+   `Content-Encoding`. Behind a generated gateway a browser
+   `Registry-Source-Authorization` never reaches the sender: the gateway
+   removes it on every route, and the call goes on with the session's own
+   pair. The sender refuses one only when it is reached without that gateway,
+   and the preview gateway refuses one too.
 3. requires `Registry-Client: page` and `Sec-Fetch-Site` absent or
    `same-origin` on reads as well as writes, and on a write an `Origin`
    equal to `publicOrigin`.
@@ -216,11 +220,13 @@ For each request the sender:
    Otherwise 400 `session.refused` from the sender: the gateway routes by
    method and path, so a call with an unknown query name stays on the sender
    route and never falls back to the ordinary Casework route.
-5. reads the session (no live session: 401 before any body byte), requires
-   both tokens, and renews either through the check's own renewal when due.
-   A send counts as use of the session, as a check does.
-6. takes a slot of the session, then a global slot, each at once or 503
-   `session.busy` with `Retry-After: 1`, before any body byte is read.
+5. reads the session (no live session: 401 before any body byte), then
+   takes a slot of that session and a global slot, each at once or 503
+   `session.busy` with `Retry-After: 1`, before any renewal wait or body
+   byte. One session's waits below therefore hold no more of the shared
+   capacity than its own cap.
+6. requires both tokens, and renews either through the check's own renewal
+   when due. A send counts as use of the session, as a check does.
 7. reads a JSON body whole within `maximumRequestBytes`, on the calls that
    take one, without parsing it. The other calls take no body. Then, under
    the same deadline, it reads the session again, renewing a token that has
@@ -241,7 +247,10 @@ For each request the sender:
    (in a header as written, in the body as written or spelled with JSON
    string escapes),
    and in production is not marked `Registry-Posture: development`.
-   Otherwise the browser gets 502 `session.upstream-unavailable`. These are
+   Otherwise the browser gets 502 `session.upstream-unavailable`. The
+   sender does not parse JSON: it checks the declared content type and the
+   size, not that the body decodes. A Casework answer declared JSON that does
+   not decode reaches the page as sent, with Casework's status. These are
    rules on the answer: the call has already reached Casework, so a write
    refused here for its answer may have taken effect. Only
    `Content-Type`, `ETag`, `Retry-After`, `Content-Language` and
@@ -546,11 +555,19 @@ route. Each matches one call's method and exact path pattern and goes to the
 cookie kept, `Registry-Source-Authorization` removed in both directions,
 `Cache-Control: no-store`, every host filter off, no retry and
 a timeout of `deadlineSeconds` plus one second. A sender route keeps the
-answer marker. Casework's answers lose theirs at the sender. The local reply
-fragment gains a third mapper: when the gateway cannot reach the sender, or
-the sender cluster's circuit breaker overflows, the browser gets a marked 503
-`session.unavailable`. It matches the 25 calls by method and path, so a
-failure of the ordinary Casework route keeps its own answer.
+answer marker. Casework's answers lose theirs at the sender. The sender
+cluster's circuit breaker holds `maximumConcurrentSends` calls. The local
+reply fragment gains three mappers. When that cluster is full (`UO`), the
+browser gets the sender's own marked 503 `session.busy`, with `Retry-After: 1`
+and the sender's `nosniff` and content security policy. When the gateway does
+not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
+`session.unavailable`. When the call fails after the gateway sent it on (`UR`,
+`UC`, `URX`, `LR`), the browser gets a marked 502
+`session.upstream-unavailable`: the call may have reached Casework, so a write
+may have taken effect, and the TypeScript client reports a write's outcome
+as unknown. All three match
+the 25 calls by method and path, so a failure of the ordinary Casework route
+keeps its own answer.
 
 The fifth fragment, `runtime-layer.yaml`, is a static runtime layer named
 `registry-session` that sets `re2.max_program_size.error_level` to 1024. The
@@ -586,8 +603,20 @@ it does not try to model the rest of Envoy.
   with any port or a trailing dot). Every public manager gets the full check, HTTP/3
   listeners included. An internal manager must name exact internal domains, none of
   them the authority's host. It may route to module and page clusters, but it may
-  not name the check or sender cluster, or pick its cluster at request time, since
+  not name the check or sender cluster, pick its cluster at request time, or
+  put a virtual host's routes in a `matcher` the check cannot read, since
   either listener answers a session cookie with credentials.
+- **Private listener endpoints.** At the check or sender listener's port (as the
+  gateway reaches it or as it is bound), no other cluster may have an endpoint
+  that is a DNS name, a loopback or unspecified address, the listener's own
+  address or `gateway.service.host`, compared in canonical form (an
+  IPv4-mapped IPv6 address counts as its IPv4 address). For a listener bound to every address, no
+  address at that port passes. A `named_port` endpoint is refused everywhere.
+  The check reads only the gateway file. It cannot tell whether another literal
+  address belongs to the Session host, and it cannot see a NAT rule, port
+  mapping or proxy that forwards to the listeners, or the network itself.
+  Keeping both listeners unreachable except from the gateway stays an operator
+  duty.
 - **Path as sent.** Every connection manager whose routes name one of the service's
   clusters sets `normalize_path: false`, `merge_slashes: false` and
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`), written
@@ -605,7 +634,12 @@ it does not try to model the rest of Envoy.
   `raw_value`, a format read from a file). With a `sourcePair`, those levels may
   add only the literal headers `strict-transport-security`,
   `x-content-type-options`, `x-frame-options`, `referrer-policy` and
-  `content-security-policy` to the sender's answers, and remove none.
+  `content-security-policy` to the sender's answers, and remove none. The
+  last two may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
+  `append: true`) or added with `ADD_IF_ABSENT`, never with an overwrite
+  action, `append: false`, or both `append` and `append_action`. An appended
+  `x-content-type-options` must be `nosniff`. No request header added at those
+  levels may copy a credential header or hold a `raw_value`.
 - **Filter order.** The four filters (`registry-session.strip-source-authorization`,
   `registry-session.csrf`, `registry-session.check`,
   `registry-session.strip-cookies`) go at the head of the
@@ -615,8 +649,10 @@ it does not try to model the rest of Envoy.
 - **Local reply.** The generated mappers must be the first mappers of the
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
-  path under `/session/`, then, with a `sourcePair`, a 503 with an upstream failure
-  flag on a sender call. Envoy uses the first mapper that matches. A host route's
+  path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
+  sender call answered as `session.busy`, then a 503 with a flag for a sender
+  not reached, then a 503 with a flag for a failure after dispatch, answered as
+  a 502 `session.upstream-unavailable`. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
   the answer marker.
 - **Routes.** The generated routes go first, as generated and in order, in a

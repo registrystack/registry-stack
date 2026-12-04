@@ -339,7 +339,8 @@ Splice the fragments into your static Envoy configuration:
    Define the `registry` and `pages` upstream clusters that the runtime names.
 3. Add `clusters.yaml` to the host's cluster list.
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
-   Keep their generated order: failed check first, unreachable `/session/` route second, unreachable sender third when there is one.
+   Keep their generated order: failed check first, unreachable `/session/` route second.
+   With a source pair, three sender mappers follow: a full sender cluster, a sender not reached, then a sender call that failed after dispatch.
 5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
    No later layer may set `re2.max_program_size.error_level` lower.
 6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
@@ -391,8 +392,12 @@ It also refuses each of these:
 - a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
 - a later local reply mapper or a local reply body format that does the same
 - with a source pair, a response header those levels add to the sender's answers, unless it is a literal `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` or `content-security-policy` header
+- with a source pair, a `content-security-policy` or `x-content-type-options` header added there with an overwrite action, with `append: false`, or with both `append` and `append_action`
+- with a source pair, an appended `x-content-type-options` whose value is not `nosniff`
+- a request header added at the route configuration or virtual host level that copies a credential header or holds a `raw_value`
 - with a source pair, a response header those levels remove from the sender's answers
-- any other connection manager that names the check or sender cluster, or picks its cluster at request time
+- any other connection manager that names the check or sender cluster, picks its cluster at request time, or has a virtual host `matcher`
+- any other cluster with an endpoint that could be the check or sender listener (see [the security page](../../security/session/#operator-obligations))
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
@@ -404,7 +409,12 @@ A standalone file written by an earlier `registry-session` lacks the step 6 sett
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
     a_later_local_reply_mapper_that_copies_a_credential_is_refused,
     above_the_sender_routes_only_listed_literal_answer_headers_are_added,
-    an_internal_manager_may_not_reach_the_check_or_sender_listener;
+    an_internal_manager_may_not_reach_the_check_or_sender_listener,
+    PrivateListener, SENDER_SEALED_HEADERS,
+    a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused,
+    host_security_headers_leave_the_senders_own_policy_in_place,
+    a_request_header_above_the_routes_that_copies_a_credential_is_refused,
+    a_virtual_host_matcher_in_an_internal_manager_is_refused;
     crates/registry-session/src/main.rs. */}
 
 ## 4. Check the running service
@@ -448,7 +458,7 @@ The URI starts with `https://id.registrystack.org/problems/registry-platform/ses
 A product answer with the same status is still a product answer.
 
 {/* Evidence: crates/registry-session/src/check.rs Decision;
-    crates/registry-session/src/gateway.rs local_reply, unavailable_mapper, marker_removal_lines,
+    crates/registry-session/src/gateway.rs local_reply, problem_mapper, marker_removal_lines,
     the_local_reply_marks_an_unreachable_session_route_and_no_other;
     crates/registry-session/src/wire.rs ProblemKind, ANSWER_MARKER_HEADER. */}
 
@@ -568,6 +578,9 @@ modules:
 - `sourceProfiles` names the source profile for each sign-in kind.
   The module must list `signIns`, and the profiles must name exactly those kinds.
 - `peer` is Casework's origin as the service reaches it, with an optional base path ending in `/`.
+  The module's ordinary route must reach the same Casework path.
+  Its `upstream.prefixRewrite`, or the module prefix when there is none, must equal the peer's base path.
+  Otherwise the check reports `source-pair-rewrite-differs`.
 - `caBundleRef` names the PEM roots that verify an `https` peer.
   It is required for `https` and refused for `http`.
   The service never uses the system roots for this peer.
@@ -579,6 +592,7 @@ modules:
     every_admitted_kind_has_exactly_one_source_profile,
     the_source_audience_is_declared_distinct_and_not_another_products,
     the_peer_is_one_origin_with_an_optional_base_path,
+    rewrite_findings, the_paired_modules_ordinary_rewrite_keeps_the_senders_mapping,
     an_https_peer_needs_its_own_roots,
     the_sender_listener_comes_with_a_source_pair_and_stands_alone,
     the_gateway_reaches_the_sender_on_its_own_port;
@@ -630,6 +644,11 @@ A send over either cap answers 503 `session.busy` with `Retry-After: 1` at once,
 Every sent call, read or write, needs `Registry-Client: page` and `Sec-Fetch-Site` absent or `same-origin`.
 A write also needs an `Origin` equal to `publicOrigin`.
 The TypeScript page client sends these.
+A page sends no token and no source profile of its own.
+The sender refuses a browser `Authorization` or `Registry-Source-Profile` with 403 `session.refused`.
+The generated gateway removes a browser `Registry-Source-Authorization` on every route, so the sender never sees one.
+The call goes on with the session's own pair.
+The preview gateway refuses that header instead.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
 Casework also reads other spellings as the same call: upper-case hex, 32 hex digits, braces, `urn:uuid:` or a percent-encoded segment.
 The check refuses those with a marked 403 `session.refused`.
@@ -637,20 +656,29 @@ So is a `HEAD` on one of the calls' `GET` paths.
 A path that names none of the 25 calls keeps the ordinary Casework route.
 A query name the call does not define does not change the route: the sender refuses it with a marked 400 `session.refused`.
 
-{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules;
+{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules, no_credentials;
+    crates/registry-session/src/sender/tests.rs browser_credentials_are_refused_before_the_session_is_read;
+    crates/registry-session/src/gateway.rs http_filters, service_route_rules;
+    clients/typescript/preview/gateway.mjs sourceHeaders;
     crates/registry-session/src/check.rs every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair,
     a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair;
     crates/registry-session/src/sender/shapes.rs identifier_segment,
     identifiers_are_lower_case_hyphenated_uuids_only. */}
 
 Regenerate the gateway fragments after adding the block.
-The routes fragment gains one route per call before the Casework route, and the local reply fragment gains a mapper for an unreachable sender.
+The routes fragment gains one route per call before the Casework route, and the local reply fragment gains three mappers.
+A call that finds the gateway's sender cluster full gets the sender's own 503 `session.busy` with `Retry-After: 1`.
+The cluster's limit equals `maximumConcurrentSends`.
+A call that cannot reach the sender gets a marked 503 `session.unavailable`.
+A call that fails after the gateway sent it on, by a reset or a lost connection, gets a marked 502 `session.upstream-unavailable`.
+The call may have reached Casework then, so a write may have taken effect, and the TypeScript client reports a write's outcome as unknown.
 A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
 Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
 Without it, Envoy refuses to load the configuration.
 The standalone generator embeds it.
 
 {/* Evidence: crates/registry-session/src/gateway.rs runtime_layer, sender_routes, local_reply,
+    a_full_sender_cluster_answers_busy_as_the_sender_does,
     one_sender_route_per_shape_sits_just_before_the_casework_route,
     the_sender_patterns_come_with_a_runtime_layer_that_admits_them;
     crates/registry-session/tests/binary.rs envoy_validates_the_generated_standalone_configuration_with_a_source_pair. */}
@@ -659,6 +687,9 @@ The sender adds three problems a page can recognise, each with the answer marker
 It answers 408 `session.request-timeout` when the browser's body does not arrive in time, or when the deadline passes before the call is sent.
 Nothing reaches Casework then.
 It answers 502 `session.upstream-unavailable` when Casework cannot be reached or answers something the sender does not pass on.
+The sender does not parse JSON, in a request body or an answer.
+It checks the declared content type and the size, not that the body decodes.
+So a Casework answer declared JSON that does not decode reaches the page as sent, with Casework's status.
 It answers 504 `session.upstream-timeout` when Casework does not answer in time.
 It also answers `session.refused` with 400 for a malformed request, 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`.
 Casework's own answers reach the page unmarked.

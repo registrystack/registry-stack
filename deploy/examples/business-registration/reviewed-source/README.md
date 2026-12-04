@@ -21,9 +21,17 @@ has a `sourcePair`. For the Casework calls that need the source, the generated
 gateway routes the call to Session's sender listener (`senderListener`,
 `127.0.0.1:8122`). The sender adds `Registry-Source-Authorization` with the
 BReg token and `Registry-Source-Profile: reviewer`, chosen by the sign-in kind,
-and sends the call to Casework itself. No check response and no browser ever
-carries the BReg token. Every other Casework call takes the ordinary route
-with the Casework token only.
+and sends the call to Casework itself. No check response for a Casework call
+carries the BReg token, and no browser ever does. Every other Casework call
+takes the ordinary route with the Casework token only.
+
+The `registry` module also admits the reviewer's sign-in, on the same person
+audience, so a reviewer can read records in BReg. The check for those BReg calls
+attaches that same BReg token as BReg's `Authorization`, as it does for any
+module a sign-in may use. To keep the token out of every check response,
+remove `reviewer` from that module's `signIns` and admit the reviewer kind to
+no other module on the person audience: `sourceAudience` still makes the
+sign-in fetch the token for the sender.
 
 The sender reaches Casework at `http://127.0.0.1:8500/`, the edge's loopback
 relay to Casework, under `peerTransport: controlled-loopback`. That setting

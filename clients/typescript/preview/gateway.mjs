@@ -9,6 +9,9 @@ import { sourcePairShapes } from './source-pair.mjs'
 const maxResponseSize = 4 * 1024 * 1024
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
+// The session service's default send deadline, from a call's arrival to
+// Casework's answer.
+const sourcePairDeadline = 9_000
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
@@ -246,9 +249,9 @@ class SourcePairError extends RequestError {}
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 // The session service's problem kind and title for each status a source-pair call fails with.
 const sessionProblems = new Map([
-  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']], [413, ['refused', 'Forbidden']],
-  [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
-  [504, ['upstream-timeout', 'Upstream timeout']],
+  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']], [408, ['request-timeout', 'Request timeout']],
+  [413, ['refused', 'Forbidden']], [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
+  [503, ['unavailable', 'Session service unavailable']], [504, ['upstream-timeout', 'Upstream timeout']],
 ])
 
 function sendSessionProblem(response, status) {
@@ -457,6 +460,7 @@ export async function startPreviewGateway({
   publicDirectory,
   preview,
   functionKey,
+  sourcePairDeadlineMs = sourcePairDeadline,
 }) {
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
   const policy = previewPolicy(preview)
@@ -488,6 +492,10 @@ export async function startPreviewGateway({
       const value = upstream.headers.get(name)
       if (value !== null) result[name] = value
     }
+    // One well-formed trace context, so the page can tell the product's own
+    // empty answers apart. Repeated values arrive joined and fail the test.
+    const trace = upstream.headers.get('traceparent')
+    if (trace !== null && answerTraceContext.test(trace)) result.traceparent = trace
     response.writeHead(upstream.status, result).end(body)
   }
 
@@ -496,6 +504,19 @@ export async function startPreviewGateway({
   // and profile, the page's own query (the access profile included), and only
   // a JSON answer back.
   async function sendSourcePair(request, response, product, shape, path, rawQuery) {
+    // One deadline from the call's arrival: before dispatch it answers 408
+    // and sends nothing, after it 504, as the session service does.
+    const signal = AbortSignal.timeout(sourcePairDeadlineMs)
+    const beforeDispatch = work => {
+      const pending = Promise.resolve().then(work)
+      pending.catch(() => {})
+      return new Promise((resolve, reject) => {
+        const expired = () => reject(new SourcePairError(408, 'The request did not arrive in time'))
+        if (signal.aborted) return expired()
+        signal.addEventListener('abort', expired, { once: true })
+        pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', expired))
+      })
+    }
     const { headers } = request
     if (['authorization', ...sourceHeaders].some(name => headers[name] !== undefined)) {
       throw new SourcePairError(403, 'A page cannot send a credential')
@@ -509,17 +530,23 @@ export async function startPreviewGateway({
     const query = sourcePairQuery(shape, rawQuery)
     let body
     if (shape.jsonBody) {
-      const chunks = []
-      let length = 0
-      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-        length += chunk.length
-        if (length > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
-        chunks.push(chunk)
-      }
-      body = Buffer.concat(chunks)
+      body = await beforeDispatch(async () => {
+        const chunks = []
+        let length = 0
+        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+          length += chunk.length
+          if (length > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
+          chunks.push(chunk)
+        }
+        return Buffer.concat(chunks)
+      })
     }
-    const authorization = await product.authorization()
-    const sourceAuthorization = await product.sourcePair.authorization()
+    // A credential the preview cannot read: 503, as the session service
+    // answers when it holds no usable token.
+    const credentials = () => Promise.all([product.authorization(), product.sourcePair.authorization()]).catch(() => {
+      throw new SourcePairError(503, 'The preview could not read a credential')
+    })
+    const [authorization, sourceAuthorization] = await beforeDispatch(credentials)
     const outgoing = new Headers({
       authorization,
       'registry-source-authorization': sourceAuthorization,
@@ -527,7 +554,7 @@ export async function startPreviewGateway({
     })
     if (shape.jsonBody) outgoing.set('content-type', headers['content-type'])
     for (const [name, value] of copied) outgoing.set(name, value)
-    const signal = AbortSignal.timeout(timeout)
+    if (signal.aborted) throw new SourcePairError(408, 'The request did not arrive in time')
     let upstream
     try {
       upstream = await sendToPeer(product.origin + path + query, shape.method, Object.fromEntries(outgoing), body, signal)

@@ -128,6 +128,9 @@ struct Expected {
     /// gateway block and the runtime listeners write them, normalised by
     /// [`endpoint_host`].
     session_endpoints: Vec<(String, u64)>,
+    /// The check and sender listeners, which answer a session cookie with
+    /// credentials.
+    private_listeners: Vec<PrivateListener>,
     /// The host's own filters the generated routes switch off.
     host_filters: Vec<String>,
     /// The host filters some generated route keeps on.
@@ -212,6 +215,7 @@ impl Expected {
             runtime_layer,
             session_clusters: clusters.clone(),
             session_endpoints: session_endpoints(config),
+            private_listeners: private_listeners(config),
             clusters,
             host_filters: config
                 .gateway
@@ -233,11 +237,12 @@ impl Expected {
 }
 
 /// An endpoint address as compared with a Session listener's: an IP address
-/// in its canonical form, a name in lower case without a trailing dot.
+/// in its canonical form, with an IPv4-mapped IPv6 address as the IPv4
+/// address it reaches, a name in lower case without a trailing dot.
 fn endpoint_host(address: &str) -> String {
     address.parse::<IpAddr>().map_or_else(
         |_| address.trim_end_matches('.').to_ascii_lowercase(),
-        |ip| ip.to_string(),
+        |ip| ip.to_canonical().to_string(),
     )
 }
 
@@ -267,9 +272,76 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
     .into_iter()
     .flatten()
     {
-        endpoints.push((socket.ip().to_string(), u64::from(socket.port())));
+        endpoints.push((
+            socket.ip().to_canonical().to_string(),
+            u64::from(socket.port()),
+        ));
     }
     endpoints
+}
+
+/// A private Session listener, the check's or the sender's: the ports it is
+/// reached and bound at, the addresses that are its own (its bind address and
+/// the gateway block's host, when that is an address), and whether it is
+/// bound to every address of its host.
+struct PrivateListener {
+    ports: Vec<u64>,
+    addresses: Vec<IpAddr>,
+    wildcard: bool,
+}
+
+fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
+    let Some(gateway) = &config.gateway else {
+        return Vec::new();
+    };
+    let service = &gateway.service;
+    let host = service
+        .host
+        .as_str()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical());
+    [
+        Some((service.check_port.get(), config.check_listener.0)),
+        service
+            .sender_port
+            .map(|port| port.get())
+            .zip(config.sender_listener.map(|bind| bind.0)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(port, bind)| PrivateListener {
+        ports: vec![u64::from(port), u64::from(bind.port())],
+        addresses: [Some(bind.ip().to_canonical()), host]
+            .into_iter()
+            .flatten()
+            .collect(),
+        wildcard: bind.ip().is_unspecified(),
+    })
+    .collect()
+}
+
+impl PrivateListener {
+    /// Whether an endpoint at `address` and `port` could be this listener, as
+    /// far as the file shows. A name may resolve to it, loopback or the
+    /// unspecified address is its own host, and a wildcard listener answers on
+    /// every address of that host. Only another literal address on a host
+    /// whose listener is bound elsewhere is known to be apart.
+    fn could_be(&self, address: &str, port: u64) -> bool {
+        if !self.ports.contains(&port) {
+            return false;
+        }
+        match address.parse::<IpAddr>() {
+            Ok(ip) => {
+                let ip = ip.to_canonical();
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || self.wildcard
+                    || self.addresses.contains(&ip)
+            }
+            Err(_) => true,
+        }
+    }
 }
 
 /// Write a static Envoy configuration for a loopback deployment. The same
@@ -980,8 +1052,11 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
 /// second cluster pointed at a Session listener; the sender's receives session
 /// cookies. The Session clusters are as generated, and no other cluster has an
 /// endpoint at a Session listener's address and port or picks its endpoints
-/// where this check cannot see them. A host name that resolves to a Session
-/// listener's address is not seen: the endpoint is compared as written.
+/// where this check cannot see them. At the check or sender listener's port,
+/// no other cluster has an endpoint that could be that listener (see
+/// [`PrivateListener::could_be`]). What the file cannot show is not seen: a
+/// literal address that is another address of the listener's host, or a
+/// proxy or port mapping elsewhere that forwards to the listener.
 fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<String>) {
     let clusters = document
         .get("static_resources")
@@ -1020,6 +1095,33 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
             cluster.get("load_assignment").unwrap_or(&Value::Null),
             &mut addresses,
         );
+        if addresses
+            .iter()
+            .any(|address| address.get("named_port").is_some())
+        {
+            findings.push(format!(
+                "cluster {name} names an endpoint port (named_port), so this check cannot see \
+                 whether it reaches a Session listener: write port_value"
+            ));
+        }
+        if addresses.iter().any(|address| {
+            let host = text(address, "address").unwrap_or_default();
+            let port = address.get("port_value").and_then(status_value);
+            port.is_some_and(|port| {
+                expected
+                    .private_listeners
+                    .iter()
+                    .any(|listener| listener.could_be(host, port))
+            })
+        }) {
+            findings.push(format!(
+                "cluster {name} has an endpoint that could be the check or sender listener: a \
+                 name, a loopback or unspecified address, the listener's own address, or any \
+                 address when the listener is bound to all of them, at the listener's port. Only \
+                 the generated Session clusters may reach it, so put the host's endpoint on \
+                 another port or another literal address"
+            ));
+        }
         if addresses.iter().any(|address| {
             let host = text(address, "address").map(endpoint_host);
             let port = address.get("port_value").and_then(status_value);
@@ -1839,7 +1941,8 @@ fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
 /// does, but nothing in it may name the check or the sender cluster: those
 /// listeners answer a session cookie with credentials and trust the gateway
 /// in front of them to hold the generated routes. A route that picks its
-/// cluster at request time could reach either, so it is refused too.
+/// cluster at request time could reach either, so it is refused too, and so
+/// is a virtual host whose routes sit in a `matcher` this check cannot read.
 fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
     for cluster in [CHECK_CLUSTER, SENDER_CLUSTER] {
         if mentions(manager, cluster) {
@@ -1851,6 +1954,13 @@ fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
     }
     let configuration = manager.get("route_config").unwrap_or(&Value::Null);
     for host in array(configuration, "virtual_hosts") {
+        if host.get("matcher").is_some() {
+            findings.push(format!(
+                "virtual host {} has matcher, which this check cannot read: write its routes \
+                 inline",
+                name_of(host)
+            ));
+        }
         for route in array(host, "routes") {
             let Some(action) = route.get("route") else {
                 continue;
@@ -1985,6 +2095,23 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
         ));
     }
     if above_generated {
+        // A copy of a credential under another name is not removed where the
+        // original is, so it would reach upstreams and logs: the check has put
+        // the bearer in `authorization`, and the cookie stays for the sender.
+        for entry in array(value, "request_headers_to_add") {
+            if copies_credential(entry) {
+                findings.push(format!(
+                    "{place} adds the request header {} with a value that copies a credential \
+                     header, or holds text this check cannot read (raw_value), above the \
+                     generated routes",
+                    entry
+                        .pointer("/header/key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(unnamed)")
+                        .to_ascii_lowercase()
+                ));
+            }
+        }
         for header in added_headers(value, "request_headers_to_add") {
             if header == AUTHORIZATION_HEADER || header == COOKIE_HEADER {
                 findings.push(format!(
@@ -2050,6 +2177,48 @@ const SENDER_ANSWER_HEADERS: [&str; 5] = [
     "content-security-policy",
 ];
 
+/// The headers of [`SENDER_ANSWER_HEADERS`] the sender sets on every answer
+/// itself. Envoy applies a member's additions after the route's, to the
+/// sender's answer, so above the sender routes neither may replace the
+/// sender's value. A policy added beside it only tightens what the browser
+/// allows, as the browser applies every policy it gets, and a browser reads
+/// the first `x-content-type-options` value, so an appended one must be
+/// `nosniff` too.
+const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
+
+/// What a header addition does to a header the answer already has.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Addition {
+    /// Adds a value beside it (`APPEND_IF_EXISTS_OR_ADD`, the default, or
+    /// the legacy `append: true`).
+    Beside,
+    /// Leaves it alone (`ADD_IF_ABSENT`).
+    IfAbsent,
+    /// Replaces it, or says so in a way this check does not read: an
+    /// overwrite action, the legacy `append: false`, or both members at once.
+    Replaces,
+}
+
+fn addition(entry: &Value) -> Addition {
+    match (entry.get("append"), entry.get("append_action")) {
+        (None, None) | (Some(Value::Bool(true)), None) => Addition::Beside,
+        (None, Some(Value::String(action)))
+            if action.eq_ignore_ascii_case("APPEND_IF_EXISTS_OR_ADD") =>
+        {
+            Addition::Beside
+        }
+        (None, Some(Value::String(action))) if action.eq_ignore_ascii_case("ADD_IF_ABSENT") => {
+            Addition::IfAbsent
+        }
+        (None, Some(Value::Number(action))) => match action.as_u64() {
+            Some(0) => Addition::Beside,
+            Some(1) => Addition::IfAbsent,
+            _ => Addition::Replaces,
+        },
+        _ => Addition::Replaces,
+    }
+}
+
 /// The rules for the response headers a member above the generated routes
 /// changes, which every generated route inherits. No addition copies a
 /// credential header: the check puts the bearer in the request's
@@ -2082,6 +2251,19 @@ fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<Str
                  them only a literal {} may be added",
                 SENDER_ANSWER_HEADERS.join(", ")
             ));
+        } else if sender && SENDER_SEALED_HEADERS.contains(&key.as_str()) {
+            let action = addition(entry);
+            let weaker_nosniff = key == "x-content-type-options"
+                && action == Addition::Beside
+                && !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("nosniff"));
+            if action == Addition::Replaces || weaker_nosniff {
+                findings.push(format!(
+                    "{place} adds the response header {key} to the sender routes' answers in a \
+                     way that could replace or weaken the sender's own: append it \
+                     (APPEND_IF_EXISTS_OR_ADD, with nosniff for x-content-type-options) or add \
+                     it with ADD_IF_ABSENT, and never with an overwrite action or append: false"
+                ));
+            }
         }
     }
     if sender {
@@ -3056,6 +3238,9 @@ mod tests {
             (FIXTURE.to_owned(), "registry-session", 8120),
             (FIXTURE.to_owned(), "Registry-Session.", 8121),
             (FIXTURE.to_owned(), "10.0.0.5", 8121),
+            // The same IPv4 listener, written as an IPv4-mapped IPv6 address.
+            (FIXTURE.to_owned(), "::ffff:10.0.0.5", 8120),
+            (FIXTURE.to_owned(), "::FFFF:a00:5", 8120),
             (paired_text(), "registry-session", 8122),
             (paired_text(), "10.0.0.5", 8122),
         ] {
@@ -3074,6 +3259,59 @@ mod tests {
         clusters_of(&mut document).push(endpoint_cluster("side", "registry-session", 9000));
         clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8122));
         verified_against(&paired_text(), &document).expect("other endpoints pass");
+    }
+
+    #[test]
+    fn a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused() {
+        let paired = paired_text();
+        let wildcard = paired
+            .replacen("bind: 10.0.0.5:8120", "bind: 0.0.0.0:8120", 1)
+            .replacen(
+                "  tlsTermination: operator-controlled-upstream\n",
+                "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
+                1,
+            )
+            .replacen(
+                "checkListener: 10.0.0.5:8121\n",
+                "checkListener: 0.0.0.0:8121\n",
+                1,
+            );
+        for (runtime, address, port) in [
+            // A name may resolve to the listener, loopback included.
+            (&paired, "localhost", 8121),
+            (&paired, "session.localtest.me", 8122),
+            (&paired, "casework-relay.internal", 8121),
+            // The listener's own host, by loopback or the unspecified address.
+            (&paired, "127.0.0.1", 8121),
+            (&paired, "127.0.0.53", 8122),
+            (&paired, "::1", 8121),
+            (&paired, "::ffff:127.0.0.1", 8122),
+            (&paired, "0.0.0.0", 8121),
+            // A wildcard-bound listener answers on every address of its host.
+            (&wildcard, "10.0.0.9", 8121),
+        ] {
+            let mut document = assembled_from(runtime);
+            clusters_of(&mut document).push(endpoint_cluster("side", address, port));
+            let Err(GatewayError::Assembled(found)) = verified_against(runtime, &document) else {
+                panic!("{address}:{port} passed");
+            };
+            assert!(
+                found.iter().any(|finding| finding.contains("cluster side")
+                    && finding.contains("could be the check or sender listener")),
+                "{address}:{port}: {found:?}"
+            );
+        }
+        let mut document = assembled_from(&paired);
+        let mut named = endpoint_cluster("side", "10.0.0.6", 0);
+        named["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+            ["socket_address"] = json!({"address": "10.0.0.6", "named_port": "check"});
+        clusters_of(&mut document).push(named);
+        paired_refuses(&document, "cluster side");
+        // Another address at a private port, and a name at another port, pass.
+        let mut document = assembled_from(&paired);
+        clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8121));
+        clusters_of(&mut document).push(endpoint_cluster("named", "api.internal", 8120));
+        verified_against(&paired, &document).expect("separate endpoints pass");
     }
 
     #[test]
@@ -4220,10 +4458,12 @@ mod tests {
             manager(&mut document).pointer_mut(pointer).expect("level")
                 ["response_headers_to_add"] = json!([
                 {"header": {"key": "Strict-Transport-Security", "value": "max-age=63072000"}},
-                {"header": {"key": "x-content-type-options", "value": "nosniff"}},
+                {"header": {"key": "x-content-type-options", "value": "nosniff"},
+                 "append_action": "ADD_IF_ABSENT"},
                 {"header": {"key": "x-frame-options", "value": "DENY"}},
                 {"header": {"key": "referrer-policy", "value": "no-referrer"}},
-                {"header": {"key": "content-security-policy", "value": "default-src 'none'"}},
+                {"header": {"key": "content-security-policy", "value": "default-src 'none'"},
+                 "append_action": "ADD_IF_ABSENT"},
             ]);
             verified_against(&runtime, &document).expect("listed literal headers pass");
         }
@@ -4232,6 +4472,153 @@ mod tests {
         virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
             response_header("cache-control", "max-age=600");
         verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn host_security_headers_leave_the_senders_own_policy_in_place() {
+        let runtime = paired_text();
+        // The host's site-wide security headers, as a virtual host or route
+        // configuration commonly adds them.
+        let site = |csp: Value, nosniff: &str, nosniff_action: Value| {
+            let mut headers = vec![
+                json!({"header": {"key": "strict-transport-security", "value": "max-age=63072000"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                json!({"header": {"key": "x-frame-options", "value": "SAMEORIGIN"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                json!({"header": {"key": "referrer-policy", "value": "strict-origin"}}),
+            ];
+            for (key, value, action) in [
+                ("Content-Security-Policy", "default-src 'self'", csp),
+                ("x-content-type-options", nosniff, nosniff_action),
+            ] {
+                let mut entry = json!({"header": {"key": key, "value": value}});
+                if let Value::Object(action) = action {
+                    entry.as_object_mut().expect("entry").extend(action);
+                }
+                headers.push(entry);
+            }
+            Value::Array(headers)
+        };
+        let keeps = || json!({"append_action": "ADD_IF_ABSENT"});
+        let appends = || json!({"append_action": "APPEND_IF_EXISTS_OR_ADD"});
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            // Added only where absent, or beside the sender's: a browser
+            // applies every policy it gets, and reads the first nosniff.
+            for (csp, nosniff, nosniff_action) in [
+                (keeps(), "nosniff", keeps()),
+                (
+                    json!({"append_action": "add_if_absent"}),
+                    "off",
+                    json!({"append_action": 1}),
+                ),
+                (Value::Null, "nosniff", Value::Null),
+                (appends(), "NoSniff", json!({"append": true})),
+                (
+                    json!({"append": true}),
+                    "nosniff",
+                    json!({"append_action": 0}),
+                ),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action);
+                verified_against(&runtime, &document).expect(pointer);
+            }
+            for (name, csp, nosniff, nosniff_action) in [
+                (
+                    "content-security-policy",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS"}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append_action": 2}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append": false}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append": true, "append_action": "ADD_IF_ABSENT"}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "x-content-type-options",
+                    keeps(),
+                    "nosniff",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                ),
+                (
+                    "x-content-type-options",
+                    keeps(),
+                    "nosniff",
+                    json!({"append": false}),
+                ),
+                ("x-content-type-options", keeps(), "none", Value::Null),
+                ("x-content-type-options", keeps(), "sniff", appends()),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action.clone());
+                let found = paired_findings(&document);
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains(name) && finding.contains("ADD_IF_ABSENT")),
+                    "{pointer} {name} {nosniff} {nosniff_action}: {found:?}"
+                );
+            }
+        }
+        // Without a source pair the host's policy is the host's.
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+            response_header("content-security-policy", "default-src 'self'");
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn a_request_header_above_the_routes_that_copies_a_credential_is_refused() {
+        for runtime in [FIXTURE.to_owned(), paired_text()] {
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for header in [
+                    json!({"key": "x-copy", "value": "%REQ(authorization)%"}),
+                    json!({"key": "x-copy", "value": "%REQ(Cookie)%"}),
+                    json!({"key": "x-copy", "value": "%REQ(x-other?authorization)%"}),
+                    json!({"key": "x-copy", "raw_value": "JVJFUShjb29raWUpJQ=="}),
+                ] {
+                    let mut document = assembled_from(&runtime);
+                    manager(&mut document).pointer_mut(pointer).expect("level")
+                        ["request_headers_to_add"] = json!([{"header": header}]);
+                    let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                    else {
+                        panic!("{pointer} {header} passed");
+                    };
+                    assert!(
+                        found
+                            .iter()
+                            .any(|finding| finding.contains("request header x-copy")),
+                        "{pointer} {header}: {found:?}"
+                    );
+                }
+            }
+        }
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
+            json!([{"header": {"key": "x-request", "value": "%REQ(x-request-id)%"}}]);
+        verified_against(FIXTURE, &document).expect("another header passes");
     }
 
     #[test]
@@ -4317,6 +4704,26 @@ mod tests {
             &document,
             "weighted cluster 0 of route host-api of virtual host app picks its cluster at \
              request time (cluster_header)",
+        );
+    }
+
+    #[test]
+    fn a_virtual_host_matcher_in_an_internal_manager_is_refused() {
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
+        internal["filter_chains"][0]["filters"][0]["typed_config"]["route_config"]
+            ["virtual_hosts"][0]["matcher"] = json!({"matcher_tree": {
+                "input": {"name": "target", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                    "header_name": "x-target"}},
+                "exact_match_map": {"map": {"any": {"action": {"name": "route",
+                    "typed_config": {"@type": "type.googleapis.com/envoy.config.route.v3.Route",
+                        "match": {"prefix": "/"}, "route": {"cluster_header": "x-target"}}}}}}}});
+        listeners(&mut document).push(internal);
+        paired_refuses(
+            &document,
+            "listener internal: virtual host internal has matcher",
         );
     }
 

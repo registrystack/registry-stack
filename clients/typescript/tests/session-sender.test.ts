@@ -74,6 +74,32 @@ test('a read is tried again only once, and waits at most 2 seconds', async () =>
   assert.ok(waited >= 1900 && waited < 3000, String(waited))
 })
 
+test('a read whose Retry-After outlasts the time left is not tried again', async () => {
+  let calls = 0
+  const fetch: typeof globalThis.fetch = async () => { calls += 1; return senderAnswer('busy', { retryAfter: '2' }) }
+  const transport = new Transport({ baseUrl, fetch, timeoutMs: 1500 })
+  const started = Date.now()
+  const error = await failure(transport.call(read))
+  assert.deepEqual([error.reason, error.retryAfterSeconds, calls], ['busy', 2, 1])
+  assert.ok(Date.now() - started < 500)
+})
+
+test('the wait and the second attempt share the whole call\'s timeout', async () => {
+  let calls = 0
+  // The second attempt never answers; only the call's deadline ends it.
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    calls += 1
+    if (calls === 1) return senderAnswer('busy', { retryAfter: '1' })
+    return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }))
+  }
+  const transport = new Transport({ baseUrl, fetch, timeoutMs: 1500 })
+  const started = Date.now()
+  const error = await failure(transport.call(read))
+  const took = Date.now() - started
+  assert.deepEqual([error.reason, calls], ['timeout', 2])
+  assert.ok(took >= 1400 && took < 1900, String(took))
+})
+
 test('the caller\'s signal ends the wait before the second attempt', async () => {
   const { transport, calls } = server([() => senderAnswer('busy', { retryAfter: '2' })])
   const controller = new AbortController()

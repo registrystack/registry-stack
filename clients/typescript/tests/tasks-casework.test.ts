@@ -362,6 +362,26 @@ test('retrying the same draft deletion after its task could not be read again do
   assert.deepEqual(seen.map(r => r.method), ['DELETE', 'GET', 'GET', 'GET'])
 })
 
+test('a saved draft keeps its key, revision and result through a queued write that fails', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  for (const reported of [false, true]) {
+    const { commands, seen } = server({
+      [`PUT ${taskPath}/draft`]: [json(draft), stale()],
+      [`GET ${taskPath}`]: [lost(), json(moved), json(moved)],
+    })
+    const first = commands.saveDraft(held, { note: 'x' })
+    // An autosave with other text is queued behind the first save, reads the task again, and then fails.
+    const queued = commands.saveDraft(held, { note: 'xy' })
+    const error = await refusal(first, 'client.read-after-write')
+    await refusal(queued, 'precondition.failed')
+    const keyed = reported ? { idempotencyKey: error.idempotencyKey! } : {}
+    assert.deepEqual(await commands.saveDraft(held, { note: 'x' }, keyed), { draft, task: moved }, String(reported))
+    // Only the first save and the failed autosave went out.
+    assert.deepEqual(writes(seen).map(r => r.headers.get('if-match')), [`"${held.revision}"`, `"${moved.revision}"`], String(reported))
+    assert.equal(keyOf(writes(seen)[0]!), error.idempotencyKey, String(reported))
+  }
+})
+
 test('a different save after a lost follow-up read is a new request on the newer revision', async () => {
   const moved = { ...held, revision: held.revision + 1 }
   const { commands, seen } = server({

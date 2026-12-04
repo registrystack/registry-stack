@@ -25,7 +25,10 @@
   one of them (any hex case, 32 hex digits, braced, `urn:uuid:`,
   percent-encoded segments), so no check response carries the source
   credential. Task and request identifiers reach the sender only in
-  lower-case hyphenated form.
+  lower-case hyphenated form. The module's ordinary route must reach the
+  same Casework path as the sender: its `prefixRewrite`, or its prefix when
+  it has none, must equal the peer's base path, or the check reports
+  `platform.session-runtime.source-pair-rewrite-differs`.
 - The sender answers `session.busy` with `Retry-After: 1` at once over
   either send cap, before reading a body. Just before it sends, it reads the
   session again under the same deadline, renewing a token now due. A
@@ -43,22 +46,31 @@
   contains a token is refused and logged as `sender.token-echo`.
 - With a `sourcePair`, `registry-session gateway envoy` writes 25 sender
   routes before the Casework route, a `registry-session-sender` cluster
-  bounded by `maximumConcurrentSends`, a local reply mapper for an
-  unreachable sender, and a fifth fragment, `runtime-layer.yaml`, that raises
+  bounded by `maximumConcurrentSends`, local reply mappers that answer a full
+  sender cluster with the sender's own `session.busy`, a sender not reached
+  with `session.unavailable`, and a failure after dispatch with a 502
+  `session.upstream-unavailable`, and a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
   `--verify-assembled` checks the sender routes, and refuses a paired
   assembly whose last static layer setting that key sets it below the
   generated value. In every assembly it requires the generated Session
   clusters and refuses a host route or cluster that reaches a Session
-  listener, any other connection manager that names the check or sender
-  cluster, a change above the generated routes to a header the sender
+  listener, another cluster whose endpoint at the check or sender port could
+  be that listener (a DNS name, loopback, the unspecified address, the
+  listener's own address in canonical form, any address when it is bound to
+  all, or a `named_port`), any other connection manager that names the check
+  or sender cluster or has a virtual host `matcher`, a request header added
+  above the routes that copies a credential, a change above the generated routes to a header the sender
   reads, CDS, and clusters whose endpoints it cannot read. It also refuses a
   response header added above the routes, a later local reply mapper or a
   body format that copies `authorization`, `registry-source-authorization`,
   `cookie` or `set-cookie`, and, with a `sourcePair`, any change above the
   routes to the sender's answer headers other than five literal security
-  headers. The checked route inventory lists the sender's calls under
+  headers. `content-security-policy` and `x-content-type-options` may be
+  appended or added if absent, never overwritten, and an appended
+  `x-content-type-options` must be `nosniff`. The checked route inventory
+  lists the sender's calls under
   `senderRoutes`.
 - BREAKING: every connection manager that routes to a Session cluster must
   set `normalize_path: false`, `merge_slashes: false` and

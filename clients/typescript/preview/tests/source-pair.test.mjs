@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { sourcePairShapes } from '../source-pair.mjs'
 import { RegistryError, Transport } from '../../core.ts'
+import { readAuthorization } from '../config.mjs'
 import { Client as Casework } from '../../generated/casework.ts'
 import { caseworkCommands } from '../../tasks/casework.ts'
 
@@ -115,7 +116,7 @@ test('a submitted-only Casework inbox keeps the pinned profile and gets no sourc
   assert.equal(seen[0].headers['registry-source-profile'], undefined)
 })
 
-async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' })) {
+async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }), { paired = true, deadline, sourceAuthorization = () => bregToken } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-pair-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
@@ -124,7 +125,7 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     seen.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks).toString() })
-    const { status, headers, body } = answer(request)
+    const { status, headers, body } = await answer(request)
     response.writeHead(status, headers).end(body)
   })
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
@@ -133,10 +134,10 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
   routes.post.push('/v1/review-tasks/{taskId}/release')
   const gateway = await startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
-    preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', functionAuthorization: null,
+    preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', functionAuthorization: null, sourcePairDeadlineMs: deadline,
     products: { review: { origin: 'http://127.0.0.1:' + upstream.address().port, profile: 'permit-officer',
       authorization: () => caseworkToken, allows: compileRoutes(routes),
-      sourcePair: { profile: 'permit-reviewer', authorization: () => bregToken } } },
+      ...(paired ? { sourcePair: { profile: 'permit-reviewer', authorization: sourceAuthorization } } : {}) } },
   })
   t.after(() => gateway.close())
   const call = (method, path, { headers = {}, body } = {}) => fetch(gateway.origin + '/registry/review' + path, {
@@ -482,4 +483,80 @@ test('a shape has one address: HEAD on a read shape and other identifier spellin
     const answer = await call(method, path)
     assert.equal(answer.headers.get('registry-session-answer'), null, method + ' ' + path)
   }
+})
+
+test('without a source pair, the draft helper reads Casework\'s empty no-draft answer as no draft, and only one well-formed traceparent passes', async t => {
+  let next = { status: 404, headers: { traceparent }, body: '' }
+  const { origin, call } = await pairedGateway(t, () => next, { paired: false })
+  const reviews = caseworkCommands(new Casework(new Transport({ baseUrl: origin + '/registry/review' })))
+  assert.equal(await reviews.draft(task), null)
+  const draft = '/v1/review-tasks/' + task + '/draft'
+  assert.equal((await call('GET', draft)).headers.get('traceparent'), traceparent)
+  for (const value of [[traceparent, traceparent], '00-' + '0'.repeat(32) + '-b7ad6b7169203331-01', traceparent.toUpperCase()]) {
+    next = { status: 404, headers: { traceparent: value }, body: '' }
+    assert.equal((await call('GET', draft)).headers.get('traceparent'), null, String(value))
+  }
+})
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// The answer to a draft save whose body arrives in part and then stops.
+function stalledUpload(origin) {
+  const { host, port } = new URL(origin)
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), '127.0.0.1', () => {
+      socket.write(['PUT /registry/review/v1/review-tasks/' + task + '/draft HTTP/1.1', 'Host: ' + host, 'Connection: close',
+        'Origin: ' + origin, 'Registry-Client: page', 'Content-Type: application/json', 'Content-Length: 20', '', '{"body":'].join('\r\n'))
+    })
+    let text = ''
+    socket.on('data', chunk => { text += chunk })
+    socket.on('end', () => resolve(text))
+    socket.on('error', reject)
+  })
+}
+
+test('one deadline from the request\'s arrival covers the upload and credential reads, and passing it sends nothing', async t => {
+  const timedOut = (text, label) => {
+    assert.match(text, /^HTTP\/1\.1 408 /u, label)
+    assert.match(text, /registry-session-answer: 1/iu, label)
+    assert.match(text, /"code":"session\.request-timeout"/u, label)
+  }
+  const stalled = await pairedGateway(t, undefined, { deadline: 300 })
+  const started = Date.now()
+  timedOut(await stalledUpload(stalled.origin), 'upload')
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(stalled.seen.length, 0)
+  // A credential that takes longer than the time left.
+  const slow = await pairedGateway(t, undefined, { deadline: 300, sourceAuthorization: () => sleep(600).then(() => bregToken) })
+  const answer = await slow.call('GET', '/v1/review-tasks')
+  assert.equal(answer.status, 408)
+  assert.equal((await answer.json()).code, 'session.request-timeout')
+  await sleep(400)
+  assert.equal(slow.seen.length, 0)
+})
+
+test('Casework answering after the deadline is an upstream timeout', async t => {
+  const { call } = await pairedGateway(t, () => sleep(600).then(() => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' })),
+    { deadline: 300 })
+  const started = Date.now()
+  const answer = await call('GET', '/v1/review-tasks')
+  assert.equal(answer.status, 504)
+  assert.equal((await answer.json()).code, 'session.upstream-timeout')
+  assert.ok(Date.now() - started < 550)
+})
+
+test('a credential the preview cannot read is a marked unavailable answer the page recognises, and nothing is sent', async t => {
+  const missing = join(tmpdir(), 'registry-preview-missing-' + process.pid, 'source.authorization')
+  const { origin, call, seen } = await pairedGateway(t, undefined, { sourceAuthorization: () => readAuthorization(missing) })
+  const answer = await call('GET', '/v1/review-tasks')
+  assert.equal(answer.status, 503)
+  assert.equal(answer.headers.get('registry-session-answer'), '1')
+  assert.deepEqual(await answer.json(), { type: 'https://id.registrystack.org/problems/registry-platform/session/unavailable',
+    title: 'Session service unavailable', status: 503, code: 'session.unavailable' })
+  const error = await new Transport({ baseUrl: origin + '/registry/review' })
+    .call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
+    .then(() => assert.fail('expected a failure'), caught => caught)
+  assert.ok(error instanceof RegistryError)
+  assert.deepEqual([error.kind, error.status, error.outcomeUnknown], ['unreachable', 503, false])
+  assert.equal(seen.length, 0)
 })

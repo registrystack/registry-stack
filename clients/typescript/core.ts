@@ -637,19 +637,25 @@ export class Transport {
   }
 
   async call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
+    const started = Date.now()
     try {
       return await this.#call<T>(this.#base, this.profile, operation, values)
     } catch (error) {
       // A read the session part answered busy, with a Retry-After, is tried once more. A write is not:
-      // its caller retries under the same idempotency key.
+      // its caller retries under the same idempotency key. The wait and the second attempt fit in the
+      // time the call has left, or the read is not tried again.
       if (!(error instanceof RegistryError) || error.reason !== 'busy' || operation.mutating === true
           || error.retryAfterSeconds === undefined) throw error
-      await pause(Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs), values?.signal)
-      return this.#call<T>(this.#base, this.profile, operation, values)
+      const delay = Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs)
+      const left = this.#timeout - (Date.now() - started) - delay
+      if (left < 1) throw error
+      await pause(delay, values?.signal)
+      return this.#call<T>(this.#base, this.profile, operation, values, left)
     }
   }
 
-  async #call<T>(base: string, profile: string | undefined, operation: Operation, values: RequestValues = {}): Promise<Answer<T>> {
+  async #call<T>(base: string, profile: string | undefined, operation: Operation, values: RequestValues = {},
+    budget = this.#timeout): Promise<Answer<T>> {
     const deadline = new AbortController()
     // A JSON call has one deadline for the whole exchange. A byte transfer restarts it
     // while bytes move, so it fails only when the transfer stalls.
@@ -664,7 +670,7 @@ export class Transport {
       clearTimeout(timer)
       timer = setTimeout(() => deadline.abort(), Math.min(ms, longestTimer))
     }
-    wait(this.#timeout)
+    wait(budget)
     let response: ResponseHead | undefined
     let raw: Uint8Array | undefined
     let developmentPeer = false
