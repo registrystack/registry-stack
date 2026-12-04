@@ -32,11 +32,36 @@ recordTypes:
       titleField: applicant-name
       description: One benefit application.
     fields:
-      - {id: applicant-name, apiName: applicantName, type: string, required: true, minimumLength: 1, maximumLength: 200, classification: internal}
-      - {id: benefit-program, apiName: benefitProgram, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
-      - {id: requested-amount, apiName: requestedAmount, type: int64, required: true, classification: internal}
-      - {id: email, type: string, required: true, minimumLength: 3, maximumLength: 254, classification: internal}
-      - {id: notice-allowed, apiName: noticeAllowed, type: boolean, required: true, classification: internal}
+      - id: applicant-name
+        apiName: applicantName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: internal
+      - id: benefit-program
+        apiName: benefitProgram
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: requested-amount
+        apiName: requestedAmount
+        type: int64
+        required: true
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 3
+        maximumLength: 254
+        classification: internal
+      - id: notice-allowed
+        apiName: noticeAllowed
+        type: boolean
+        required: true
+        classification: internal
 
 accessProfiles:
   intake:

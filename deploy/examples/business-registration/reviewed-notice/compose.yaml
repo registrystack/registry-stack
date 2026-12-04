@@ -52,8 +52,10 @@ services:
       - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
     depends_on:
-      postgres: {condition: service_healthy}
-      issuer-ready: {condition: service_completed_successfully}
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
 
   coordinator-admin:
     <<: *native
@@ -65,7 +67,8 @@ services:
       - ${REFERENCE_CONFIG}/coordinator/admin:/run/coordinator:ro
       - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
     depends_on:
-      postgres: {condition: service_healthy}
+      postgres:
+        condition: service_healthy
 
   messaging:
     <<: *native
@@ -80,9 +83,12 @@ services:
       - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
     depends_on:
-      postgres: {condition: service_healthy}
-      issuer-ready: {condition: service_completed_successfully}
-      mail-relay: {condition: service_started}
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
+      mail-relay:
+        condition: service_started
 
   messaging-admin:
     <<: *native
@@ -94,7 +100,8 @@ services:
       - ${REFERENCE_CONFIG}/messaging/admin:/run/messaging:ro
       - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
     depends_on:
-      postgres: {condition: service_healthy}
+      postgres:
+        condition: service_healthy
 
   # A mail sink stands in for the institution's relay. It listens only on
   # the private namespace's loopback, which Messaging's loopback-plaintext

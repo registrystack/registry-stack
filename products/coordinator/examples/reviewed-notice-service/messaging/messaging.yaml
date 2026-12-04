@@ -7,14 +7,16 @@ project:
   id: application-notices
   version: "1"
 providers:
-  mail-relay: {type: smtp}
+  mail-relay:
+    type: smtp
 senderProfiles:
   transactional:
     channel: email
     provider: mail-relay
     sender: notices@example.invalid
 templates:
-  - {id: application-approved, version: "1"}
+  - id: application-approved
+    version: "1"
 accessProfiles:
   case-notices:
     principalClaim: sub
