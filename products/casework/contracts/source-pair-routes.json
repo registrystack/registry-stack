@@ -1,0 +1,367 @@
+{
+  "description": "The Casework human routes that accept a separate source credential (Registry-Source-Authorization with Registry-Source-Profile). Generated from products/casework/generated/registry-casework.openapi.json by products/casework/scripts/source-pair-routes.py. Casework's own admission table and the session service's sender table are both tested against this file.",
+  "shapes": [
+    {
+      "operationId": "applyReviewCaseload",
+      "method": "POST",
+      "path": "/v1/directory/caseload/apply",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "previewReviewCaseload",
+      "method": "POST",
+      "path": "/v1/directory/caseload/preview",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "applyReviewClockRecompute",
+      "method": "POST",
+      "path": "/v1/directory/clocks/recompute/apply",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "previewReviewClockRecompute",
+      "method": "POST",
+      "path": "/v1/directory/clocks/recompute/preview",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "getReviewClocks",
+      "method": "GET",
+      "path": "/v1/review-requests/{requestId}/clocks",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewHistory",
+      "method": "GET",
+      "path": "/v1/review-requests/{requestId}/history",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "addReviewNote",
+      "method": "POST",
+      "path": "/v1/review-requests/{requestId}/notes",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "listReviewTasks",
+      "method": "GET",
+      "path": "/v1/review-tasks",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit",
+        "marker",
+        "ownership",
+        "queue",
+        "reference",
+        "sort",
+        "subjectDigest",
+        "subjectId",
+        "subjectSource",
+        "subjectType",
+        "subjectVersion"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewTaskHoldings",
+      "method": "GET",
+      "path": "/v1/review-tasks/holdings",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit",
+        "marker",
+        "ownership",
+        "queue",
+        "reference",
+        "sort",
+        "subjectDigest",
+        "subjectId",
+        "subjectSource",
+        "subjectType",
+        "subjectVersion"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getNextReviewTask",
+      "method": "GET",
+      "path": "/v1/review-tasks/next",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit",
+        "marker",
+        "ownership",
+        "queue",
+        "reference",
+        "sort",
+        "subjectDigest",
+        "subjectId",
+        "subjectSource",
+        "subjectType",
+        "subjectVersion"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "listOwnReviewDecisions",
+      "method": "GET",
+      "path": "/v1/review-tasks/own-decisions",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit",
+        "queue"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "listSupervisoryReviewTasks",
+      "method": "GET",
+      "path": "/v1/review-tasks/supervision",
+      "query": [
+        "accessProfile",
+        "cursor",
+        "limit",
+        "queue",
+        "requestId"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewTask",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "askApplicant",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/asks",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "assignReviewTask",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/assign",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "claimReviewTask",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/claim",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewTaskContext",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/context",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "decideReviewTask",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/decisions",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "delegateReviewTask",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/delegate",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "deleteReviewDecisionDraft",
+      "method": "DELETE",
+      "path": "/v1/review-tasks/{taskId}/draft",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewDecisionDraft",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/draft",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "saveReviewDecisionDraft",
+      "method": "PUT",
+      "path": "/v1/review-tasks/{taskId}/draft",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "listReviewTaskGrants",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/task-grants",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "approveReviewTaskGrant",
+      "method": "POST",
+      "path": "/v1/review-tasks/{taskId}/task-grants",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "idempotency-key",
+        "if-match",
+        "traceparent"
+      ],
+      "jsonBody": true
+    },
+    {
+      "operationId": "previewReviewTaskTemplates",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/task-templates",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    }
+  ]
+}
