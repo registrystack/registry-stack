@@ -243,11 +243,13 @@ Set the tool and runtime paths for the products in your plan.
 
 If you also have a managed installation, point `--install-root` at an empty or unused directory for a source-only run.
 For example, run `rstack --install-root "$PWD/.rstack-source" dev check .`.
-When a managed release is selected, `rstack dev` refuses a conflicting binary path for a tool or runtime the command uses.
+With a managed release selected, project-based `dev check`, `dev start`, `dev issuer`, and `dev export-preview`
+refuse conflicting paths for the binaries they use.
+If the launcher cannot determine the project's products, it checks only the tool it selects to report the project error.
 Unset the variables named in the error to use the managed release.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs, dispatch_dev();
-    crates/registry-rstack/tests/dev.rs, managed_project_actions_refuse_conflicting_overrides_before_the_host_runs(), source_start_passes_one_argument_list_and_binary_set(). */}
+    crates/registry-rstack/tests/dev.rs, managed_project_actions_refuse_conflicting_overrides_before_the_host_runs(), managed_project_actions_check_only_the_fallback_host_tool_without_inventory(), source_start_passes_one_argument_list_and_binary_set(). */}
 
 | Product | Tool override | Runtime override |
 | --- | --- | --- |
