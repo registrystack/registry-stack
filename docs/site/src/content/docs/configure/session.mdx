@@ -538,6 +538,7 @@ modules:
     a_source_pair_on_the_casework_module_loads_with_its_defaults;
     crates/registry-session/src/config.rs RuntimeConfig, ModuleConfig, GatewayServiceConfig. */}
 
+- `signIns: [reviewer]` needs its own `reviewer` entry under the top-level `signIns`, with a `clientId`, `clientSecretRef` and `scopes`, as `citizen` has in the example above.
 - `sourceAudience` is the audience of the second token: `person` for `personAudience`, or an absolute URI.
   It must differ from the Casework audience.
   Every kind the module admits fetches that token at sign-in, even if no BReg route admits the kind.
