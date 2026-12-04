@@ -375,6 +375,26 @@ numeric loopback HTTPS public origin, so TLS mode suits a port-forward or a
 TCP pass-through. Behind an ingress controller that terminates TLS, generate
 without TLS and with the public HTTPS origin.
 
+### Casework session edge
+
+Session will call Casework directly, not through the gateway, over verified
+TLS. Casework has no TLS listener, so `casework.sessionEdge.enabled` adds an
+Envoy container to Casework's own Pod. It terminates TLS on port 8443 with the
+certificate in `casework.sessionEdge.tls.secretName` (keys `tls.crt` and
+`tls.key`) and forwards to Casework on Pod loopback. The certificate must name
+`<release>-registry-stack-casework.<namespace>.svc`. The Casework Service gains
+the `session-tls` port, and Casework's NetworkPolicy admits only the Session
+Pod to it. Only Envoy runs beside Casework. It needs Session served in the same
+release.
+
+`session.caseworkSender`, off by default, is the Session side. With
+`caBundleKey` naming the edge CA in `session.runtimeSecrets`, it admits
+Session's egress to the edge and records the edge URL and the CA path as
+Deployment annotations. The chart writes nothing into the Session runtime file:
+the sender's own keys arrive with the sender. Session's default memory request
+and limit (256 MiB and 512 MiB) leave room for the about 160 MiB the sender can
+hold in flight.
+
 `session.networkPolicy` admits ingress on port 8080 from the listed peers and
 egress to DNS, to each upstream target, and to `dependencyEgress`, which must
 admit the issuer. The application Pod admits only the Session Pod and reaches
