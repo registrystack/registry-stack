@@ -1874,7 +1874,46 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             quoted(&expected.authority)
         ));
     }
+    host_filter_overrides(configuration, findings);
     verify_routes(expected, configuration, findings);
+}
+
+/// The clusters of the check and sender listeners, which answer a session
+/// cookie with credentials and trust the gateway to hold the generated
+/// routes in front of them.
+const PRIVATE_CLUSTERS: [&str; 2] = [CHECK_CLUSTER, SENDER_CLUSTER];
+
+/// Refuses a per-route configuration of a host filter, at any level of the
+/// route configuration, that names the check or sender cluster: the host
+/// filter would call that listener outside the generated flow.
+fn host_filter_overrides(value: &Value, findings: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "typed_per_filter_config" {
+                    for (name, config) in child.as_object().into_iter().flatten() {
+                        for cluster in PRIVATE_CLUSTERS {
+                            if !name.starts_with(OWN_PREFIX) && mentions(config, cluster) {
+                                findings.push(format!(
+                                    "a per-route configuration of the host filter {name} names \
+                                     the cluster {cluster}, which only the generated routes and \
+                                     filters may reach"
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    host_filter_overrides(child, findings);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                host_filter_overrides(item, findings);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether a connection manager's routes name a Session cluster.
@@ -1944,7 +1983,7 @@ fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
 /// cluster at request time could reach either, so it is refused too, and so
 /// is a virtual host whose routes sit in a `matcher` this check cannot read.
 fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
-    for cluster in [CHECK_CLUSTER, SENDER_CLUSTER] {
+    for cluster in PRIVATE_CLUSTERS {
         if mentions(manager, cluster) {
             findings.push(format!(
                 "the connection manager names the cluster {cluster}, which only the generated \
@@ -2053,6 +2092,14 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
             findings.push(format!(
                 "the host filter {name} references {SOURCE_AUTHORIZATION_HEADER}, which only the session filters may handle"
             ));
+        }
+        for cluster in PRIVATE_CLUSTERS {
+            if mentions(filter, cluster) {
+                findings.push(format!(
+                    "the host filter {name} names the cluster {cluster}, which only the \
+                     generated routes and filters may reach"
+                ));
+            }
         }
         if expected.kept.iter().any(|kept| kept == name)
             && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
@@ -4051,6 +4098,85 @@ mod tests {
             json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "casework"}}]),
         ));
         verified_against(&runtime, &document).expect("an internal route to a product passes");
+    }
+
+    #[test]
+    fn a_host_filter_in_the_public_manager_may_not_reach_the_check_or_sender_listener() {
+        let runtime = paired_text();
+        let calls = |cluster: &str| {
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                   "http_service": {"server_uri": {"uri": "http://side", "cluster": cluster,
+                                                   "timeout": "1s"}}})
+        };
+        for cluster in ["registry-session-check", "registry-session-sender"] {
+            // A listed host filter whose own configuration calls the listener.
+            let mut document = assembled_from(&runtime);
+            let at = chain(&mut document)
+                .iter()
+                .position(|filter| filter["name"] == "envoy.filters.http.cors")
+                .expect("a host filter");
+            chain(&mut document)[at]["typed_config"] = calls(cluster);
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("envoy.filters.http.cors")
+                        && finding.contains(cluster)),
+                "chain {cluster}: {found:?}"
+            );
+            // The same call as a per-route override of a listed host filter.
+            let per_route = || {
+                json!({"envoy.filters.http.cors": {
+                    "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
+                    "config": calls(cluster)}})
+            };
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["typed_per_filter_config"] = per_route();
+                let found = paired_findings(&document);
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains("envoy.filters.http.cors")
+                            && finding.contains(cluster)),
+                    "{pointer} {cluster}: {found:?}"
+                );
+            }
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")["typed_per_filter_config"] = per_route();
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("envoy.filters.http.cors")
+                        && finding.contains(cluster)),
+                "route {cluster}: {found:?}"
+            );
+            let mut document = assembled_from(&runtime);
+            route(&mut document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
+                {"name": "api", "weight": 1, "typed_per_filter_config": per_route()},
+            ]}});
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("envoy.filters.http.cors")
+                        && finding.contains(cluster)),
+                "weighted {cluster}: {found:?}"
+            );
+        }
+        // A listed host filter that calls another service passes.
+        let mut document = assembled_from(&runtime);
+        let at = chain(&mut document)
+            .iter()
+            .position(|filter| filter["name"] == "envoy.filters.http.cors")
+            .expect("a host filter");
+        chain(&mut document)[at]["typed_config"] = calls("auth-side");
+        route(&mut document, "host-api")["typed_per_filter_config"] = json!({"envoy.filters.http.cors": {
+                "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
+                "config": calls("auth-side")}});
+        verified_against(&runtime, &document).expect("another service passes");
     }
 
     #[test]
