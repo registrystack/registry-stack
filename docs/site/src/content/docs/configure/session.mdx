@@ -339,7 +339,8 @@ Splice the fragments into your static Envoy configuration:
    Define the `registry` and `pages` upstream clusters that the runtime names.
 3. Add `clusters.yaml` to the host's cluster list.
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
-   Keep their generated order: failed check first, unreachable `/session/` route second, unreachable sender third when there is one.
+   Keep their generated order: failed check first, unreachable `/session/` route second.
+   With a source pair, a full sender cluster comes third and an unreachable sender fourth.
 5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
    No later layer may set `re2.max_program_size.error_level` lower.
 6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
@@ -391,8 +392,10 @@ It also refuses each of these:
 - a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
 - a later local reply mapper or a local reply body format that does the same
 - with a source pair, a response header those levels add to the sender's answers, unless it is a literal `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` or `content-security-policy` header
+- with a source pair, a `content-security-policy` or `x-content-type-options` header added there other than with `append_action: ADD_IF_ABSENT` and no `append`
 - with a source pair, a response header those levels remove from the sender's answers
 - any other connection manager that names the check or sender cluster, or picks its cluster at request time
+- any other cluster with an endpoint that could be the check or sender listener (see [the security page](../../security/session/#operator-obligations))
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
@@ -404,7 +407,10 @@ A standalone file written by an earlier `registry-session` lacks the step 6 sett
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
     a_later_local_reply_mapper_that_copies_a_credential_is_refused,
     above_the_sender_routes_only_listed_literal_answer_headers_are_added,
-    an_internal_manager_may_not_reach_the_check_or_sender_listener;
+    an_internal_manager_may_not_reach_the_check_or_sender_listener,
+    PrivateListener, SENDER_SEALED_HEADERS,
+    a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused,
+    host_security_headers_leave_the_senders_own_policy_in_place;
     crates/registry-session/src/main.rs. */}
 
 ## 4. Check the running service
@@ -652,13 +658,17 @@ A query name the call does not define does not change the route: the sender refu
     identifiers_are_lower_case_hyphenated_uuids_only. */}
 
 Regenerate the gateway fragments after adding the block.
-The routes fragment gains one route per call before the Casework route, and the local reply fragment gains a mapper for an unreachable sender.
+The routes fragment gains one route per call before the Casework route, and the local reply fragment gains two mappers.
+A call that finds the gateway's sender cluster full gets the sender's own 503 `session.busy` with `Retry-After: 1`.
+The cluster's limit equals `maximumConcurrentSends`.
+A call that cannot reach the sender gets a marked 503 `session.unavailable`.
 A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
 Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
 Without it, Envoy refuses to load the configuration.
 The standalone generator embeds it.
 
 {/* Evidence: crates/registry-session/src/gateway.rs runtime_layer, sender_routes, local_reply,
+    a_full_sender_cluster_answers_busy_as_the_sender_does,
     one_sender_route_per_shape_sits_just_before_the_casework_route,
     the_sender_patterns_come_with_a_runtime_layer_that_admits_them;
     crates/registry-session/tests/binary.rs envoy_validates_the_generated_standalone_configuration_with_a_source_pair. */}

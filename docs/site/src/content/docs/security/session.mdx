@@ -137,6 +137,14 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    The gateway reaches every Session listener over cleartext HTTP, so run them on the same host or in the same pod.
    The sender listener receives session cookies and request bodies on that hop.
    A private bind alone does not establish that restriction.
+   The assembled verifier checks only the gateway file.
+   At the check or sender port, it refuses another cluster's endpoint that is a DNS name or a loopback or unspecified address.
+   It also refuses the listener's own address and `gateway.service.host` there.
+   For a listener bound to every address, it refuses any address at that port.
+   It refuses `named_port` endpoints everywhere.
+   It cannot tell whether another literal address belongs to the Session host.
+   It cannot see a NAT rule, port mapping or proxy that forwards elsewhere to these listeners, or the network itself.
+   Keeping them unreachable except from the gateway stays your duty.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
    The verifier refuses a connection manager that rewrites the path before the generated routes match it.
@@ -144,6 +152,7 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    It refuses any other connection manager that can reach the check or sender listener.
    With a source pair, it refuses headers removed from the sender's answers above its routes.
    It refuses headers added there too, except a short list of literal security headers.
+   Of those, a content security policy or `x-content-type-options` may only be added where the answer has none, so the sender's own stays.
    For a checked standalone assembly, regenerate the assembly and re-export the inventory after
    every runtime change. The inventory describes every configured module and page and names one
    selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
