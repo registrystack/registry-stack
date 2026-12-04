@@ -4,12 +4,13 @@
 // override and the kit's plain manifests with this deployment's issuer,
 // namespaces, PostgreSQL host and required environment. It reads no secret
 // value and prints none.
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-const [receiptPath, kitDir, outputDir, agentCountText] = process.argv.slice(2);
-if (!receiptPath || !kitDir || !outputDir || !agentCountText) {
-  throw new Error("usage: render-deployment.mjs RECEIPT KIT_DIR OUTPUT_DIR AGENT_COUNT");
+const [receiptPath, kitDir, outputDir, agentCountText, frontGatewayPath] = process.argv.slice(2);
+if (!receiptPath || !kitDir || !outputDir || !agentCountText || !frontGatewayPath) {
+  throw new Error("usage: render-deployment.mjs RECEIPT KIT_DIR OUTPUT_DIR AGENT_COUNT FRONT_GATEWAY_ENVOY");
 }
 const agentCount = Number(agentCountText);
 
@@ -85,7 +86,23 @@ await render("edge.yaml", [
   [`${DEFAULT_HOST}\n`, `${issuerHost}\n`, 2],
 ]);
 await render("network-policy.yaml", [
-  [`namespace: ${DEFAULT_NAMESPACE}\n`, `namespace: ${namespace}\n`, 1],
+  [`namespace: ${DEFAULT_NAMESPACE}\n`, `namespace: ${namespace}\n`, 2],
+]);
+// The generated front gateway file is mounted unedited. Its digest on the Pod
+// template rolls the Pods when the file changes.
+const frontGatewayDigest = createHash("sha256").update(await readFile(frontGatewayPath)).digest("hex");
+await render("front-gateway.yaml", [
+  [`namespace: ${DEFAULT_NAMESPACE}\n`, `namespace: ${namespace}\n`, 3],
+  [
+    `thunderid-service.${DEFAULT_NAMESPACE}.svc.cluster.local\n`,
+    `thunderid-service.${namespace}.svc.cluster.local\n`,
+    1,
+  ],
+  [
+    "registrystack.org/front-gateway-sha256: unset\n",
+    `registrystack.org/front-gateway-sha256: "${frontGatewayDigest}"\n`,
+    1,
+  ],
 ]);
 await render("postgres-network-policy.yaml", [
   [`namespace: ${DEFAULT_POSTGRES_NAMESPACE}\n`, `namespace: ${postgresNamespace}\n`, 1],

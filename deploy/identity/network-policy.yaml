@@ -1,16 +1,43 @@
 # ThunderID serves plain HTTP on 8090 inside its namespace and TLS ends at the
-# ingress controller. Admit only that controller. Registry Stack Pods reach
-# ThunderID through its HTTPS origin at the ingress. Egress is unchanged.
-# Adjust the controller selectors to your installation.
+# ingress controller. The controller reaches only the issuer front gateway, and
+# only the front gateway reaches ThunderID. Registry Stack Pods reach ThunderID
+# through its HTTPS origin at the ingress. Adjust the controller selectors to
+# your installation.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: thunderid-ingress
   namespace: registry-identity-qualification
 spec:
-  podSelector: {}
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values:
+          - thunderid-front
   policyTypes:
     - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: thunderid-front
+      ports:
+        - protocol: TCP
+          port: 8090
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: thunderid-front
+  namespace: registry-identity-qualification
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: thunderid-front
+  policyTypes:
+    - Ingress
+    - Egress
   ingress:
     - from:
         - namespaceSelector:
@@ -19,6 +46,29 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: NotIn
+                values:
+                  - thunderid-front
       ports:
         - protocol: TCP
           port: 8090
