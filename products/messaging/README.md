@@ -180,8 +180,8 @@ MESSAGING_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-messagingctl --features postgres-test --test postgres_messages_cli
 products/messaging/scripts/test-dev.sh
 products/messaging/scripts/test-dev-shared-issuer.sh
-python3 products/platform/scripts/test-rstack-dev.py --bin-dir "$CARGO_TARGET_DIR/debug" \
-  --scratch-parent "$TMPDIR" --messaging
+uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+  --bin-dir "$CARGO_TARGET_DIR/debug" --scratch-parent "$TMPDIR" --messaging
 ```
 
 The checkpoint runs the database-free checks: dependency direction,

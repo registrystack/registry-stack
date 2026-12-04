@@ -181,7 +181,8 @@ Retained development lifecycle changes need Docker and a source-built
 `rstack`, `bregctl`, and `breg`. Run the BReg restart proof:
 
 ```sh
-python3 products/platform/scripts/test-rstack-dev.py --bin-dir target/debug --restart breg
+uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+  --bin-dir target/debug --restart breg
 ```
 
 The `breg-tutorial` CI job also runs each ignored example recovery test by its
