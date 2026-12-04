@@ -122,7 +122,7 @@ jobs:
               release_image_names="${selected_images% }"
             fi
           fi
-          reference_host_profiles='["breg","casework","workflow"]'
+          reference_host_profiles='["breg","casework","workflow","source"]'
           case "${REFERENCE_HOST_COORDINATOR}" in
             null | false) ;;
             true)
@@ -132,7 +132,7 @@ jobs:
                 echo "Coordinator reference host requires a Stack candidate with Session and Coordinator images" >&2
                 exit 1
               fi
-              reference_host_profiles='["breg","casework","workflow","coordinator"]'
+              reference_host_profiles='["breg","casework","workflow","source","coordinator"]'
               ;;
             *)
               echo "Coordinator reference host opt-in must be a JSON boolean" >&2
@@ -2749,7 +2749,8 @@ jobs:
       fail-fast: false
       matrix:
         # workflow proves the reviewed-notice service: BReg, Casework,
-        # Coordinator and Messaging from their candidate images. coordinator is
+        # Coordinator and Messaging from their candidate images. source proves
+        # Casework reading BReg live through Session's sender. coordinator is
         # the opt-in image-backed Coordinator proof.
         profile: ${{ fromJSON(needs.validate.outputs.reference_host_profiles) }}
     permissions:

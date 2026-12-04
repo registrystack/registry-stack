@@ -1208,7 +1208,10 @@ workflow then:
   package sealed from a separate production-posture schema test. The Casework
   browser checks that the same reviewer reads both products with one Session
   sign-in, verifies the two role refusals, and checks for browser Authorization
-  headers. When requested, the Coordinator profile runs `coordinator.test.mjs`
+  headers. The workflow profile runs the reviewed-notice service and the
+  source profile the reviewed-source service (Casework reading BReg live
+  through the Session sender) from the same attempt's images, with no
+  browser. When requested, the Coordinator profile runs `coordinator.test.mjs`
   from the exact staged source and uses the same attempt's sealed
   `coordinatorctl` and private Coordinator image. It runs the BReg browser
   journey and reads a synthetic Coordinator completion from the private
@@ -1222,8 +1225,8 @@ from the exact successful run attempt, and an authenticated GitHub CLI with
 read access to its attestations. On a disposable Linux amd64 Docker host with
 Node.js 24 and noninteractive sudo, choose a new absolute staging directory.
 The host needs the Compose v2 plugin, Chromium's system libraries and unused
-loopback ports 8443 and 9443. Set `PROFILE` to `breg`, `casework`, or
-`coordinator`. Run one profile at a time with a fresh stage and receipt path
+loopback ports 8443 and 9443. Set `PROFILE` to `breg`, `casework`,
+`workflow`, `source`, or `coordinator`. Run one profile at a time with a fresh stage and receipt path
 for each.
 
 ```sh

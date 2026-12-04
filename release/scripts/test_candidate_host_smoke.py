@@ -26,6 +26,8 @@ CASEWORK_OVERLAY = ROOT / "release/scripts/candidate-host-casework.compose.yaml"
 WORKFLOW_OVERLAY = ROOT / "release/scripts/candidate-host-workflow.compose.yaml"
 WORKFLOW_RUNNER = RECIPE / "tests/run-reviewed-notice.sh"
 WORKFLOW_IMAGES = ("breg", "registry-session", "casework", "coordinator", "messaging")
+SOURCE_RUNNER = RECIPE / "tests/run-reviewed-source.sh"
+SOURCE_IMAGES = ("breg", "registry-session", "casework")
 DIGEST = "sha256:" + "1" * 64
 
 
@@ -115,6 +117,26 @@ class CandidateHostSmokeTest(TestCase):
                 inputs.host_inputs({**manifest, "images": [
                     image for image in manifest["images"] if image["name"] != missing
                 ]}, "workflow")
+
+    def test_source_profile_stages_breg_casework_and_session_and_no_browser_client(self):
+        manifest = {
+            "release": {"version": "0.52.0"},
+            "images": [
+                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                for name in SOURCE_IMAGES
+            ],
+        }
+        paths, refs = inputs.host_inputs(manifest, "source")
+        self.assertEqual(refs, {name: candidate_ref(name) for name in SOURCE_IMAGES})
+        self.assertEqual(paths, {
+            name: f"{name}-v0.52.0-linux-amd64"
+            for name in ("rstack", "breg", "bregctl", "registry-session", "casework", "caseworkctl")
+        })
+        self.assertIn("products/breg/acceptance/reviewed-evidence-journey", inputs.SOURCE_PATHS)
+        with self.assertRaisesRegex(inputs.CandidateError, "casework"):
+            inputs.host_inputs({**manifest, "images": [
+                image for image in manifest["images"] if image["name"] != "casework"
+            ]}, "source")
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
         for name in ("breg", "registry-session", "casework", "coordinator"):
@@ -508,6 +530,15 @@ class CandidateHostSmokeTest(TestCase):
         self.assertIn('run+=(--pull never)', runner)
         self.assertIn("image_id \"$name\" \"$ref\"", runner)
 
+    def test_driver_routes_the_source_profile_to_its_own_runner(self):
+        driver = DRIVER.read_text()
+        self.assertIn("tests/run-reviewed-source.sh\" --candidate \"$@\"", driver)
+        runner = SOURCE_RUNNER.read_text()
+        self.assertIn('[[ "$(jq -er .profile "$binding")" == source ]]', runner)
+        self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', runner)
+        self.assertIn('run+=(--pull never)', runner)
+        self.assertIn("image_id \"$name\" \"$ref\"", runner)
+
     def test_driver_selects_rehearsal_mount_without_cli_override(self):
         driver = RUNNER.read_text()
         self.assertIn('export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"', driver)
@@ -597,9 +628,9 @@ class CandidateHostSmokeTest(TestCase):
         script = step["run"]
         selection = script[script.index("reference_host_profiles="):script.index('if [[ ! "${REQUEST_RELEASE_ID}"')]
         for opt_in, unit, images, expected in (
-            ("null", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow"]),
-            ("false", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow"]),
-            ("true", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "coordinator"]),
+            ("null", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source"]),
+            ("false", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source"]),
+            ("true", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source", "coordinator"]),
             ("true", "stack", "breg registry-session coordinator-other", None),
             ("true", "stack", "breg coordinator registry-session-other", None),
             ("true", "discovery", "breg registry-session coordinator", None),
