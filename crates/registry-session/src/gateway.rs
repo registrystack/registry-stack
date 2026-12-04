@@ -985,6 +985,17 @@ fn clusters(config: &RuntimeConfig, sender: Option<&Sender>) -> String {
 /// termination, retries exhausted, no cluster, DNS failure, and local reset.
 const UNREACHABLE_FLAGS: [&str; 9] = ["UF", "UH", "UO", "UR", "UC", "URX", "NC", "DF", "LR"];
 
+/// The flags of [`UNREACHABLE_FLAGS`] that mean a sender call never reached
+/// the sender, so nothing was sent on, apart from `UO`, which has its own
+/// busy answer.
+const SENDER_UNSENT_FLAGS: [&str; 4] = ["UF", "UH", "NC", "DF"];
+
+/// The flags of [`UNREACHABLE_FLAGS`] that can follow a sender call the
+/// sender has already sent on: a reset, a lost connection, retries spent, or
+/// a local reset. The write may have landed, so the gateway answers as the
+/// sender does when Casework fails after the call is sent.
+const SENDER_SENT_FLAGS: [&str; 4] = ["UR", "UC", "URX", "LR"];
+
 /// The policy the sender puts on every answer it gives, repeated on the
 /// gateway's busy answer for a sender call so that answer matches the
 /// sender's own.
@@ -995,8 +1006,10 @@ const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestor
 /// global cap) gets the answer the sender gives at that cap: a marked
 /// `session.busy` with `Retry-After: 1` and the sender's sealing headers, so a
 /// page retries it the same way whichever of the two refused it. That mapper
-/// comes before the sender's unavailable mapper, which Envoy would otherwise
-/// use for `UO` too.
+/// comes first among the sender's. A sender call that never reached the
+/// sender is `session.unavailable`; one that failed once the sender may have
+/// sent it on is a 502 `session.upstream-unavailable`, which a page reads as
+/// a write that may have landed.
 fn local_reply(sender: Option<&Sender>) -> String {
     let order = "local reply configuration, to splice into the host's HTTP connection manager as \
                  its first mappers, in this order: the answer when the check itself fails, then \
@@ -1005,7 +1018,8 @@ fn local_reply(sender: Option<&Sender>) -> String {
         None => header(order),
         Some(_) => header(&format!(
             "{order}, then the answer when a source-pair route finds the sender full, then the \
-             answer when a source-pair route cannot reach the sender"
+             answer when a source-pair route cannot reach the sender, then the answer when a \
+             source-pair call fails after the sender may have sent it on"
         )),
     };
     out.push_str("local_reply_config:\n  mappers:\n");
@@ -1033,9 +1047,19 @@ fn local_reply(sender: Option<&Sender>) -> String {
         problem_mapper(
             &mut out,
             ProblemKind::Unavailable,
-            &UNREACHABLE_FLAGS,
+            &SENDER_UNSENT_FLAGS,
             Some(&filter),
             &[],
+        );
+        problem_mapper(
+            &mut out,
+            ProblemKind::UpstreamUnavailable,
+            &SENDER_SENT_FLAGS,
+            Some(&filter),
+            &[
+                ("x-content-type-options", "nosniff"),
+                ("content-security-policy", SENDER_CONTENT_SECURITY_POLICY),
+            ],
         );
     }
     out
@@ -1082,8 +1106,8 @@ fn sender_filter(sender: &Sender) -> String {
 }
 
 /// A mapper that answers a 503 with one of `flags`, and, when given, a
-/// request that `request_filter` matches, with the marked problem `kind` and
-/// the `extra` headers.
+/// request that `request_filter` matches, with the marked problem `kind`, its
+/// status, and the `extra` headers.
 fn problem_mapper(
     out: &mut String,
     kind: ProblemKind,
@@ -1133,12 +1157,16 @@ fn problem_mapper(
             quoted(value)
         ));
     }
+    let status = kind.http_status();
+    if status != 503 {
+        out.push_str(&format!("      status_code: {status}\n"));
+    }
     out.push_str(&format!(
         "\x20     body_format_override:\n\
          \x20       json_format:\n\
          \x20         type: {problem_type}\n\
          \x20         title: {title}\n\
-         \x20         status: 503\n\
+         \x20         status: {status}\n\
          \x20         code: {code}\n\
          \x20       content_type: application/problem+json\n",
         problem_type = quoted(&kind.type_uri()),
@@ -2590,7 +2618,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 4);
+        assert_eq!(mappers.len(), 5);
         let sender = &mappers[3];
         let filters = sender
             .pointer("/filter/and_filter/filters")
@@ -2601,9 +2629,11 @@ end
             filters[0].pointer("/status_code_filter/comparison/value/default_value"),
             Some(&json!(503))
         );
+        // Only the failures that leave the call unsent: the busy mapper
+        // before it takes UO, the one after it the failures after dispatch.
         assert_eq!(
             filters[1].pointer("/response_flag_filter/flags"),
-            Some(&json!(UNREACHABLE_FLAGS))
+            Some(&json!(["UF", "UH", "NC", "DF"]))
         );
         assert_eq!(sender["headers_to_add"], mappers[0]["headers_to_add"]);
         assert_eq!(
@@ -2655,9 +2685,9 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 4);
+        assert_eq!(mappers.len(), 5);
         // Envoy uses the first mapper that matches: the busy answer comes
-        // before the sender's unavailable one, which also lists UO.
+        // before the sender's unavailable one.
         let busy = &mappers[2];
         let filters = busy
             .pointer("/filter/and_filter/filters")
@@ -2731,6 +2761,90 @@ end
             .expect("body");
         let body: Value = serde_json::from_slice(&body).expect("JSON");
         assert_eq!(busy["body_format_override"]["json_format"], body);
+    }
+
+    #[tokio::test]
+    async fn a_sender_call_that_fails_after_dispatch_is_answered_as_the_sender_does() {
+        let reply = fragment_of(&files(&paired_fixture()), "local-reply.yaml");
+        let mappers = reply
+            .pointer("/local_reply_config/mappers")
+            .and_then(Value::as_array)
+            .expect("mappers");
+        let failed = &mappers[4];
+        let filters = failed
+            .pointer("/filter/and_filter/filters")
+            .and_then(Value::as_array)
+            .expect("an and_filter");
+        assert_eq!(
+            filters[0].pointer("/status_code_filter/comparison/value/default_value"),
+            Some(&json!(503))
+        );
+        // A reset or a lost connection once the call is sent may follow a
+        // write that landed.
+        assert_eq!(
+            filters[1].pointer("/response_flag_filter/flags"),
+            Some(&json!(["UR", "UC", "URX", "LR"]))
+        );
+        assert_eq!(filters[2], mappers[3]["filter"]["and_filter"]["filters"][2]);
+        // The three sender mappers share out the unreachable flags.
+        let mut flags: Vec<&str> = mappers[2..]
+            .iter()
+            .flat_map(|mapper| {
+                mapper["filter"]["and_filter"]["filters"][1]["response_flag_filter"]["flags"]
+                    .as_array()
+                    .expect("flags")
+                    .iter()
+                    .map(|flag| flag.as_str().expect("flag"))
+            })
+            .collect();
+        flags.sort_unstable();
+        let mut unreachable = UNREACHABLE_FLAGS.to_vec();
+        unreachable.sort_unstable();
+        assert_eq!(flags, unreachable);
+
+        // The sender's own answer when Casework fails after the call is sent.
+        let service = crate::wire::problem(
+            ProblemKind::UpstreamUnavailable,
+            axum::http::StatusCode::BAD_GATEWAY,
+        );
+        assert_eq!(failed["status_code"], json!(502));
+        let mut added: Vec<(String, String)> = failed["headers_to_add"]
+            .as_array()
+            .expect("headers")
+            .iter()
+            .map(|entry| {
+                (
+                    text(&entry["header"], "key").expect("key").to_owned(),
+                    text(&entry["header"], "value").expect("value").to_owned(),
+                )
+            })
+            .collect();
+        added.sort();
+        let mut expected: Vec<(String, String)> = service
+            .headers()
+            .iter()
+            .filter(|(name, _)| *name != axum::http::header::CONTENT_TYPE)
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().expect("ascii").to_owned(),
+                )
+            })
+            .chain([
+                ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                (
+                    "content-security-policy".to_owned(),
+                    SENDER_CONTENT_SECURITY_POLICY.to_owned(),
+                ),
+            ])
+            .collect();
+        expected.sort();
+        assert_eq!(added, expected);
+        let body = axum::body::to_bytes(service.into_body(), 4096)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(failed["body_format_override"]["json_format"], body);
     }
 
     #[test]
