@@ -4,7 +4,10 @@
 import hashlib
 import io
 import json
+import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,20 +23,30 @@ VERSION = "0.53.0"
 TOOLS = ("rstack", "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl")
 FIPS_LIBRARY = "libaws_lc_fips_0_14_2_crypto.dylib"
 FIPS_BYTES = b"synthetic FIPS library"
+DIGEST = "sha256:" + "a" * 64
 
 
 class PublishedNoticePreparationTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.checkout = Path(scratch.name).resolve()
+        self.checkout = Path(scratch.name).resolve() / "source checkout"
+        self.checkout.mkdir()
         (self.checkout / "release").symlink_to(REPO / "release", target_is_directory=True)
         self.work = self.checkout / "tutorial-work"
         self.work.mkdir()
-        self.assets = self.checkout / "assets"
+        self.assets = self.checkout / "verified assets"
         self.assets.mkdir()
-        block = re.search(r"<<'PY'\n(.*?)\nPY\n", PAGE.read_text(), re.DOTALL)
-        self.assertIsNotNone(block, "The tutorial's published preparation Python block is missing")
+        self.manifest = self.assets / f"registry-stack-v{VERSION}-release-manifest.json"
+        self.manifest.write_text(json.dumps({
+            "release": {"version": VERSION},
+            "images": [{"name": "messaging", "digest": DIGEST}],
+        }))
+        block = re.search(
+            r'^```sh test-skip="published archive preparation uses downloaded release assets"\n'
+            r"(.*?)\n^```$", PAGE.read_text(), re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(block, "The tutorial's published preparation fence is missing")
         self.preparation = block.group(1)
 
     def write_assets(self, target, wheel_suffix, *, missing_fips=None):
@@ -61,7 +74,7 @@ class PublishedNoticePreparationTests(unittest.TestCase):
         ))
         return wheel
 
-    def prepare(self, system, machine):
+    def prepare(self, system, machine, *, previous=False):
         simulate_host = """\
 import platform
 import sys
@@ -69,25 +82,53 @@ import sys
 system, machine = sys.argv[1:3]
 platform.system = lambda: system
 platform.machine = lambda: machine
-sys.argv = ["-", *sys.argv[3:]]
+sys.argv = sys.argv[3:]
 exec(compile(sys.stdin.read(), "<published preparation>", "exec"))
 """
+        bash = shutil.which("bash")
+        mkdir = shutil.which("mkdir")
+        jq = shutil.which("jq")
+        self.assertTrue(bash and mkdir and jq, "The preparation fence needs bash, mkdir, and jq")
+        env = {
+            "LC_ALL": "C",
+            "PATH": os.pathsep.join(str(Path(path).parent) for path in (mkdir, jq)),
+            "REGISTRY_STACK_VERSION": VERSION,
+            "REGISTRY_STACK_ASSETS": str(self.assets),
+        }
+        if previous:
+            env.update(
+                COORDINATOR_TUTORIAL_BIN_DIR="/previous/native-tools",
+                REGISTRY_STACK_CLIENT="/previous/client.whl",
+                MESSAGING_IMAGE="previous-image",
+            )
+        shell = f"""\
+python3() {{
+  {shlex.quote(sys.executable)} -IB -c {shlex.quote(simulate_host)} {shlex.quote(system)} {shlex.quote(machine)} "$@"
+}}
+{self.preparation}
+status=$?
+printf '%s\\0' "${{COORDINATOR_TUTORIAL_BIN_DIR-<unset>}}" \\
+  "${{REGISTRY_STACK_CLIENT-<unset>}}" "${{MESSAGING_IMAGE-<unset>}}"
+exit "$status"
+"""
         return subprocess.run(
-            [sys.executable, "-IB", "-c", simulate_host, system, machine, VERSION, str(self.assets)],
+            [bash, "--noprofile", "--norc", "+e", "-s"],
             cwd=self.checkout,
-            input=self.preparation,
+            input=shell,
             capture_output=True,
             text=True,
-            env={"LC_ALL": "C"},
+            env=env,
             timeout=10,
         )
 
     def assert_prepared(self, result, wheel, *, macos):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
-        report = json.loads(result.stdout)
-        self.assertEqual(Path(report["clientWheel"]), wheel)
-        output = Path(report["tools"])
+        tools, client, image, end = result.stdout.split("\0")
+        self.assertEqual(end, "")
+        self.assertEqual(Path(client), wheel)
+        self.assertEqual(image, f"ghcr.io/registrystack/messaging@{DIGEST}")
+        output = Path(tools)
         self.assertTrue(output.is_relative_to(self.work))
         self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
@@ -98,6 +139,10 @@ exec(compile(sys.stdin.read(), "<published preparation>", "exec"))
         for tool in TOOLS:
             self.assertEqual(stat.S_IMODE((output / tool).stat().st_mode), 0o755)
         return output
+
+    def assert_preparation_failed(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "<unset>\0<unset>\0<unset>\0")
 
     def test_darwin_prepares_all_seven_tools_twice_in_one_checkout(self):
         wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
@@ -114,10 +159,9 @@ exec(compile(sys.stdin.read(), "<published preparation>", "exec"))
             with self.subTest(tool=tool):
                 self.write_assets("macos-arm64", "macosx_11_0_arm64", missing_fips=tool)
                 result = self.prepare("Darwin", "arm64")
-                self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{tool}-v{VERSION}-macos-arm64.tar.gz", result.stderr)
                 self.assertIn("is missing a required FIPS dylib", result.stderr)
-                self.assertEqual(result.stdout, "")
+                self.assert_preparation_failed(result)
 
         wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
         self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
@@ -126,13 +170,47 @@ exec(compile(sys.stdin.read(), "<published preparation>", "exec"))
         wheel = self.write_assets("linux-amd64", "manylinux_2_17_x86_64.manylinux2014_x86_64")
         wheel.write_bytes(b"wheel bytes that do not match SHA256SUMS")
 
-        result = self.prepare("Linux", "x86_64")
-        self.assertNotEqual(result.returncode, 0)
+        result = self.prepare("Linux", "x86_64", previous=True)
         self.assertEqual(result.stderr, f"Checksum mismatch: {wheel.name}\n")
-        self.assertEqual(result.stdout, "")
+        self.assert_preparation_failed(result)
         self.assertEqual(list(self.work.iterdir()), [])
 
         wheel.write_bytes(b"synthetic wheel")
+        self.assert_prepared(self.prepare("Linux", "x86_64"), wheel, macos=False)
+
+    def test_setup_failure_stops_before_python_and_leaves_no_paths(self):
+        self.write_assets("linux-amd64", "manylinux_2_17_x86_64.manylinux2014_x86_64")
+        self.work.rmdir()
+        self.work.touch()
+
+        result = self.prepare("Linux", "x86_64", previous=True)
+        self.assert_preparation_failed(result)
+        self.assertIn("mkdir:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_manifest_failure_leaves_no_paths_and_can_retry(self):
+        wheel = self.write_assets("linux-amd64", "manylinux_2_17_x86_64.manylinux2014_x86_64")
+        valid_manifest = self.manifest.read_text()
+        payload = json.loads(valid_manifest)
+        messaging = payload["images"][0]
+        manifests = {
+            "empty file": "",
+            "malformed JSON": "{",
+            "multiple documents": f"{valid_manifest}\n{valid_manifest}",
+            "wrong version": json.dumps({**payload, "release": {"version": "0.0.0"}}),
+            "missing image": json.dumps({**payload, "images": []}),
+            "duplicate image": json.dumps({**payload, "images": [messaging, messaging]}),
+            "missing digest": json.dumps({**payload, "images": [{"name": "messaging"}]}),
+            "invalid digest": json.dumps({**payload, "images": [{**messaging, "digest": "latest"}]}),
+        }
+        for case, manifest in manifests.items():
+            with self.subTest(case=case):
+                self.manifest.write_text(manifest)
+                result = self.prepare("Linux", "x86_64", previous=True)
+                self.assert_preparation_failed(result)
+                self.assertIn("manifest", result.stderr)
+
+        self.manifest.write_text(valid_manifest)
         self.assert_prepared(self.prepare("Linux", "x86_64"), wheel, macos=False)
 
 

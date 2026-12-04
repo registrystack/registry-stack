@@ -52,7 +52,7 @@ OrbStack with the Linux amd64 Messaging v0.43.0 image at
 
 Set `REGISTRY_STACK_VERSION` to the release version without the leading `v`
 and `REGISTRY_STACK_ASSETS` to the absolute path of the asset directory.
-The preparation checks the file hashes, gives the Linux binaries their
+Run the preparation block in Bash. It checks the file hashes, gives the Linux binaries their
 command names, and keeps the macOS FIPS libraries beside the executables.
 Each attempt prepares the tools in a fresh private directory under `tutorial-work`.
 The session starts Registry Stack's development issuer through `rstack dev issuer`,
@@ -60,11 +60,14 @@ which serves loopback ES256 keys and issues development-marked tokens for BReg,
 Casework, Coordinator, and the released Messaging container.
 
 ```sh test-skip="published archive preparation uses downloaded release assets"
-: "${REGISTRY_STACK_VERSION:?set the verified release version without the leading v}"
-: "${REGISTRY_STACK_ASSETS:?set the absolute verified artifact directory}"
-mkdir -p tutorial-work
-prepared_tools="$(
-  python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" <<'PY'
+prepare_reviewed_notice() {
+  unset -v COORDINATOR_TUTORIAL_BIN_DIR REGISTRY_STACK_CLIENT MESSAGING_IMAGE || return
+  local prepared_tools bin_dir client_wheel messaging_image
+  prepared_tools="$(
+    : "${REGISTRY_STACK_VERSION:?set the verified release version without the leading v}"
+    : "${REGISTRY_STACK_ASSETS:?set the absolute verified artifact directory}"
+    mkdir -p tutorial-work &&
+      python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" <<'PY'
 import hashlib, json, platform, shutil, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, "release/scripts")
@@ -117,22 +120,32 @@ for tool, path in zip(tools, files):
     (output / tool).chmod(0o755)
 print(json.dumps({"tools": str(output), "clientWheel": str(wheels[0])}))
 PY
-)"
-COORDINATOR_TUTORIAL_BIN_DIR="$(printf '%s\n' "$prepared_tools" | jq -er .tools)"
-REGISTRY_STACK_CLIENT="$(printf '%s\n' "$prepared_tools" | jq -er .clientWheel)"
+  )" || return
+  bin_dir="$(jq -er .tools <<<"$prepared_tools")" || return
+  client_wheel="$(jq -er .clientWheel <<<"$prepared_tools")" || return
+  messaging_image="$(
+    jq -ers --arg version "$REGISTRY_STACK_VERSION" '
+      select(length == 1) | .[0]
+      | select(.release.version == $version)
+      | [.images[] | select(.name == "messaging")]
+      | select(length == 1) | .[0].digest
+      | strings | select(test("^sha256:[0-9a-f]{64}$"; "s"))
+      | "ghcr.io/registrystack/messaging@" + .
+    ' "$REGISTRY_STACK_ASSETS/registry-stack-v${REGISTRY_STACK_VERSION}-release-manifest.json"
+  )" || {
+    printf '%s\n' 'Use the verified release manifest with one Messaging image digest for this version.' >&2
+    return 1
+  }
 
-release_manifest="$REGISTRY_STACK_ASSETS/registry-stack-v${REGISTRY_STACK_VERSION}-release-manifest.json"
-MESSAGING_IMAGE="$(
-  jq -er --arg version "$REGISTRY_STACK_VERSION" '
-    select(.release.version == $version)
-    | [.images[] | select(.name == "messaging")]
-    | select(length == 1)
-    | "ghcr.io/registrystack/messaging@" + .[0].digest
-  ' "$release_manifest"
-)"
+  COORDINATOR_TUTORIAL_BIN_DIR="$bin_dir"
+  REGISTRY_STACK_CLIENT="$client_wheel"
+  MESSAGING_IMAGE="$messaging_image"
+}
+prepare_reviewed_notice
 ```
 
-The last command reads the Messaging image digest for the selected release.
+If preparation fails, correct the paths or replace the mismatched release assets and rerun the block.
+Preparation reads the Messaging image digest from the verified manifest for the selected release.
 Docker pulls the Linux amd64 image for this local run.
 
 {/* Evidence: release/VERIFY.md, Verify release identity and image bindings;
