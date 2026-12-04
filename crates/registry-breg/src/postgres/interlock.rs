@@ -7,11 +7,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tokio_postgres::NoTls;
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::{Client, GenericClient, Transaction};
 use uuid::Uuid;
 
 use crate::event_destination::EventDestinationCompatibilityInventory;
-use crate::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
+use crate::field_encryption::{FieldEncryptionProvider, FieldEncryptionService, FieldKeyStore};
 use crate::generated_ddl::{DdlStatementKind, REFERENCE_LIFECYCLE_COLUMN};
 use crate::history_commit::{install_empty_history_baseline, install_history_commit_schema};
 use crate::history_migration::{
@@ -70,6 +70,7 @@ const FIELD_ENCRYPTION_JOURNAL_VERIFICATION_PAGE_SIZE: i64 = 16;
 /// page keeps at most about 32 MiB of plaintext in process before retaining
 /// only keyed 32-byte digests in the transaction-local database table.
 const FIELD_ENCRYPTION_DUPLICATE_PREFLIGHT_PAGE_SIZE: i64 = 512;
+const FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT: &str = "field_encryption_preflight_scan";
 
 /// The fixed finding reported when the live managed schema fingerprint differs
 /// from the one an expected package binds. Reconciliation retains the finding
@@ -135,6 +136,7 @@ pub(crate) struct ReviewedPackageExecutionRequest<'a> {
     pub plan: &'a ValidatedReviewedMigrationPlan,
     pub predecessor_baseline: Option<&'a CompiledRegistryMigrationBaseline>,
     pub predecessor_history_descriptor: Option<&'a HistorySchemaDescriptor>,
+    pub declares_encrypted_fields: bool,
     pub field_encryption: Option<ReviewedFieldEncryptionContext<'a>>,
     pub runtime_role: &'a SqlIdentifier,
     pub compiler_statements: &'a [PackageDdlStatement<'a>],
@@ -159,7 +161,6 @@ struct BlindIndexReindexPreflightRequest<'a> {
 /// The plan-wide field-encryption checks that run before the apply commits.
 struct FieldEncryptionPreflightRequest<'a> {
     registry: &'a CompiledRegistry,
-    target_package_revision: &'a str,
     plan: &'a ValidatedReviewedMigrationPlan,
     predecessor_baseline: Option<&'a CompiledRegistryMigrationBaseline>,
     field_encryption: Option<&'a ReviewedFieldEncryptionContext<'a>>,
@@ -530,6 +531,7 @@ impl DedicatedApplyConnection {
             plan,
             predecessor_baseline,
             predecessor_history_descriptor,
+            declares_encrypted_fields,
             field_encryption,
             runtime_role,
             compiler_statements,
@@ -546,21 +548,42 @@ impl DedicatedApplyConnection {
             return Err(PostgresKernelError::RegistryUnavailable);
         }
 
-        self.field_encryption_preflight(FieldEncryptionPreflightRequest {
-            registry,
-            target_package_revision,
-            plan,
-            predecessor_baseline,
-            field_encryption: field_encryption.as_ref(),
-            ledger,
-        })
+        // The first key belongs to this target. Keep it provisional until
+        // encryption preflight and the reviewed preconditions have passed.
+        let mut transaction = self.client.transaction().await?;
+        if declares_encrypted_fields {
+            let context = field_encryption
+                .as_ref()
+                .ok_or(PostgresKernelError::RegistryUnavailable)?;
+            Self::activate_field_encryption_key_state_in(
+                &transaction,
+                context,
+                registry,
+                target_package_revision,
+            )
+            .await?;
+        }
+        ensure_successor_history_ready_state(&transaction, current, predecessor_history_descriptor)
+            .await
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+        retain_descriptor(&transaction, registry, target_package_revision)
+            .await
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+        Self::field_encryption_preflight(
+            &mut transaction,
+            FieldEncryptionPreflightRequest {
+                registry,
+                plan,
+                predecessor_baseline,
+                field_encryption: field_encryption.as_ref(),
+                ledger,
+            },
+        )
         .await?;
-
-        self.ensure_successor_history_ready(current, predecessor_history_descriptor)
+        Self::execute_reviewed_assertion_phase(&transaction, plan, ledger, prior_tables, false)
             .await?;
+        transaction.commit().await?;
 
-        self.execute_reviewed_assertion_phase(plan, ledger, prior_tables, false)
-            .await?;
         self.execute_reviewed_compiler_steps(
             compiler_statements,
             ledger,
@@ -666,13 +689,12 @@ impl DedicatedApplyConnection {
                             .as_ref()
                             .ok_or(PostgresKernelError::RegistryUnavailable)?;
                         if step.descriptor.is_blind_index_reindex() {
-                            let service = self
-                                .initialize_field_encryption_service(
-                                    context,
-                                    registry,
-                                    target_package_revision,
-                                )
-                                .await?;
+                            let service = Self::open_field_encryption_service(
+                                &self.client,
+                                context,
+                                registry,
+                            )
+                            .await?;
                             let reindexed =
                                 reindexed_blind_index_fields(registry, entity_id, step)?;
                             let table = &registry
@@ -713,13 +735,9 @@ impl DedicatedApplyConnection {
                             .descriptor
                             .history
                             .ok_or(PostgresKernelError::RegistryUnavailable)?;
-                        let service = self
-                            .initialize_field_encryption_service(
-                                context,
-                                registry,
-                                target_package_revision,
-                            )
-                            .await?;
+                        let service =
+                            Self::open_field_encryption_service(&self.client, context, registry)
+                                .await?;
                         let covered = covered_field_encryption_fields(
                             registry,
                             predecessor_baseline,
@@ -776,26 +794,26 @@ impl DedicatedApplyConnection {
             )
             .await?;
         }
-        self.execute_reviewed_assertion_phase(plan, ledger, candidate_tables, true)
+        let transaction = self.client.transaction().await?;
+        Self::execute_reviewed_assertion_phase(&transaction, plan, ledger, candidate_tables, true)
             .await?;
+        transaction.commit().await?;
         Ok(ReviewedExecutionOutcome::Complete)
     }
 
     async fn execute_reviewed_assertion_phase(
-        &mut self,
+        transaction: &Transaction<'_>,
         plan: &ValidatedReviewedMigrationPlan,
         ledger: &MigrationLedgerEntry,
         tables: &[String],
         postconditions: bool,
     ) -> Result<()> {
-        let transaction = self.client.transaction().await?;
-        let phase = migration_phase_state(&transaction, ledger).await?;
+        let phase = migration_phase_state(transaction, ledger).await?;
         if if postconditions {
             phase.postconditions_complete
         } else {
             phase.preconditions_complete
         } {
-            transaction.commit().await?;
             return Ok(());
         }
         if postconditions && !phase.preconditions_complete {
@@ -807,15 +825,15 @@ impl DedicatedApplyConnection {
             .first()
             .ok_or(PostgresKernelError::RegistryUnavailable)?;
         set_local_migration_timeouts(
-            &transaction,
+            transaction,
             first.descriptor.lock_timeout_ms,
             first.descriptor.statement_timeout_ms,
         )
         .await?;
-        set_force_row_security(&transaction, tables, false).await?;
+        set_force_row_security(transaction, tables, false).await?;
         for migration in plan.migrations() {
             set_local_migration_timeouts(
-                &transaction,
+                transaction,
                 migration.descriptor.lock_timeout_ms,
                 migration.descriptor.statement_timeout_ms,
             )
@@ -826,16 +844,15 @@ impl DedicatedApplyConnection {
                 &migration.pre_assertions
             };
             for assertion in assertions {
-                execute_boolean_assertion(&transaction, assertion).await?;
+                execute_boolean_assertion(transaction, assertion).await?;
             }
         }
-        set_force_row_security(&transaction, tables, true).await?;
+        set_force_row_security(transaction, tables, true).await?;
         if postconditions {
-            record_postconditions_complete(&transaction, ledger).await?;
+            record_postconditions_complete(transaction, ledger).await?;
         } else {
-            record_preconditions_complete(&transaction, ledger).await?;
+            record_preconditions_complete(transaction, ledger).await?;
         }
-        transaction.commit().await?;
         Ok(())
     }
 
@@ -1115,50 +1132,60 @@ impl DedicatedApplyConnection {
         target_package_revision: &str,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
+        Self::activate_field_encryption_key_state_in(
+            &self.client,
+            context,
+            registry,
+            target_package_revision,
+        )
+        .await
+    }
+
+    async fn activate_field_encryption_key_state_in(
+        store: &impl FieldKeyStore,
+        context: &ReviewedFieldEncryptionContext<'_>,
+        registry: &CompiledRegistry,
+        target_package_revision: &str,
+    ) -> Result<()> {
         FieldEncryptionService::activate(
             context.provider,
             registry.registry_id(),
             target_package_revision,
             context.secrets,
-            &self.client,
+            store,
         )
         .await
         .map(drop)
         .map_err(|_| PostgresKernelError::RegistryUnavailable)
     }
 
-    /// Open the already-activated field-encryption key for one backfill step.
-    /// The package-level apply path above has created or verified the singleton
-    /// row before any reviewed step can run.
-    async fn initialize_field_encryption_service(
-        &self,
+    /// Open the singleton selected by package apply so preflight and backfill
+    /// verify that the configured provider can read the stored key.
+    async fn open_field_encryption_service(
+        store: &impl FieldKeyStore,
         context: &ReviewedFieldEncryptionContext<'_>,
         registry: &CompiledRegistry,
-        _target_package_revision: &str,
     ) -> Result<FieldEncryptionService> {
         FieldEncryptionService::open_existing(
             context.provider,
             registry.registry_id(),
             context.secrets,
-            &self.client,
+            store,
         )
         .await
         .map_err(|_| PostgresKernelError::RegistryUnavailable)
     }
 
-    /// Run every check that can refuse a field-encryption step, across every
-    /// step of the plan, before the apply commits anything: ahead of the
-    /// compiler DDL, the pre-assertions, and the read-view drop. A refusal
-    /// here leaves the active catalog and every ledger step as the target pin
-    /// left them, so reconcile can revert the target. A step the ledger
-    /// records complete is skipped, so a resume checks only remaining work.
+    /// Run field-encryption preflight for all remaining steps before the
+    /// reviewed preconditions, compiler DDL, and read-view drop. A refusal
+    /// rolls back first-key selection by this attempt, leaving earlier
+    /// checkpoints intact. A resume skips steps the ledger records complete.
     async fn field_encryption_preflight(
-        &mut self,
+        transaction: &mut Transaction<'_>,
         request: FieldEncryptionPreflightRequest<'_>,
     ) -> Result<()> {
         let FieldEncryptionPreflightRequest {
             registry,
-            target_package_revision,
             plan,
             predecessor_baseline,
             field_encryption,
@@ -1183,21 +1210,14 @@ impl DedicatedApplyConnection {
                 if ledger_step.kind != MigrationLedgerStepKind::FieldEncryptionBackfill {
                     return Err(PostgresKernelError::RegistryUnavailable);
                 }
-                let transaction = self.client.transaction().await?;
-                let progress = step_progress(&transaction, ledger, ledger_step).await?;
-                transaction.commit().await?;
+                let progress = step_progress(transaction, ledger, ledger_step).await?;
                 if progress.complete {
                     continue;
                 }
                 let context = field_encryption.ok_or(PostgresKernelError::RegistryUnavailable)?;
                 if service.is_none() {
                     service = Some(
-                        self.initialize_field_encryption_service(
-                            context,
-                            registry,
-                            target_package_revision,
-                        )
-                        .await?,
+                        Self::open_field_encryption_service(transaction, context, registry).await?,
                     );
                 }
                 let service = service
@@ -1210,14 +1230,17 @@ impl DedicatedApplyConnection {
                     .physical_table;
                 if step.descriptor.is_blind_index_reindex() {
                     let reindexed = reindexed_blind_index_fields(registry, entity_id, step)?;
-                    self.blind_index_reindex_preflight(BlindIndexReindexPreflightRequest {
-                        service,
-                        table,
-                        reindexed: &reindexed,
-                        step_id: &ledger_step.step_id,
-                        progress,
-                        max_total_rows: *max_total_rows,
-                    })
+                    Self::blind_index_reindex_preflight(
+                        transaction,
+                        BlindIndexReindexPreflightRequest {
+                            service,
+                            table,
+                            reindexed: &reindexed,
+                            step_id: &ledger_step.step_id,
+                            progress,
+                            max_total_rows: *max_total_rows,
+                        },
+                    )
                     .await?;
                     continue;
                 }
@@ -1231,9 +1254,13 @@ impl DedicatedApplyConnection {
                     entity_id,
                     step,
                 )?;
-                self.refuse_retained_plaintext_proposal_snapshots(history_choice, &covered)
-                    .await?;
-                self.field_encryption_duplicate_preflight(service, table, &covered)
+                Self::refuse_retained_plaintext_proposal_snapshots(
+                    transaction,
+                    history_choice,
+                    &covered,
+                )
+                .await?;
+                Self::field_encryption_duplicate_preflight(transaction, service, table, &covered)
                     .await?;
             }
         }
@@ -1245,7 +1272,7 @@ impl DedicatedApplyConnection {
     /// names record ids only, never field values, and caps the named set so a
     /// bulk collision cannot flood an operator surface.
     async fn field_encryption_duplicate_preflight(
-        &mut self,
+        parent: &mut Transaction<'_>,
         service: &FieldEncryptionService,
         table: &str,
         covered: &[FieldEncryptionCoveredField<'_>],
@@ -1270,7 +1297,11 @@ impl DedicatedApplyConnection {
              LIMIT $2",
             table.quoted()
         );
-        let transaction = self.client.transaction().await?;
+        // Roll back scan-local temporary tables and settings without
+        // discarding the provisional field key in the parent transaction.
+        let transaction = parent
+            .savepoint(FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT)
+            .await?;
         // The migration role owns the table, but every prior step leaves FORCE
         // ROW LEVEL SECURITY on, which would subject this read to the default
         // deny and hide the rows whose duplicates must refuse the step.
@@ -1352,9 +1383,14 @@ impl DedicatedApplyConnection {
         }
         set_force_row_security(&transaction, &[table.as_str().to_owned()], true).await?;
         transaction
-            .commit()
+            .rollback()
             .await
             .map_err(|_| PostgresKernelError::Connection)?;
+        parent
+            .batch_execute(&format!(
+                "RELEASE SAVEPOINT {FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT}"
+            ))
+            .await?;
         Ok(())
     }
 
@@ -1364,7 +1400,7 @@ impl DedicatedApplyConnection {
     /// partway with mixed digests. A collision names the first colliding field's
     /// record ids only, never field values, and caps the named set.
     async fn blind_index_reindex_preflight(
-        &mut self,
+        parent: &mut Transaction<'_>,
         request: BlindIndexReindexPreflightRequest<'_>,
     ) -> Result<()> {
         let BlindIndexReindexPreflightRequest {
@@ -1375,7 +1411,9 @@ impl DedicatedApplyConnection {
             progress,
             max_total_rows,
         } = request;
-        let transaction = self.client.transaction().await?;
+        let transaction = parent
+            .savepoint(FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT)
+            .await?;
         let scan = scan_blind_index_reindex(
             &transaction,
             service,
@@ -1413,9 +1451,14 @@ impl DedicatedApplyConnection {
             });
         }
         transaction
-            .commit()
+            .rollback()
             .await
             .map_err(|_| PostgresKernelError::Connection)?;
+        parent
+            .batch_execute(&format!(
+                "RELEASE SAVEPOINT {FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT}"
+            ))
+            .await?;
         Ok(())
     }
 
@@ -1558,14 +1601,13 @@ impl DedicatedApplyConnection {
     /// a plaintext-to-envelope boundary. Refuse before the first chunk commits,
     /// while the operator-facing preflight counts identify what must be cleared.
     async fn refuse_retained_plaintext_proposal_snapshots(
-        &mut self,
+        transaction: &Transaction<'_>,
         history_choice: ReviewedFieldEncryptionHistory,
         covered: &[FieldEncryptionCoveredField<'_>],
     ) -> Result<()> {
         if history_choice != ReviewedFieldEncryptionHistory::RetainPlaintextHistory {
             return Ok(());
         }
-        let transaction = self.client.transaction().await?;
         for field in covered {
             let retained: bool = transaction
                 .query_one(
@@ -1625,7 +1667,6 @@ impl DedicatedApplyConnection {
                 );
             }
         }
-        transaction.commit().await?;
         Ok(())
     }
 
@@ -2611,12 +2652,22 @@ impl DedicatedApplyConnection {
         progress
     }
 
+    /// Reads only whether first-key custody was committed by this activation.
+    pub(crate) async fn has_target_field_encryption_key(
+        &self,
+        ledger: &MigrationLedgerEntry,
+    ) -> Result<bool> {
+        ensure_verified_package_session(self.locked, self.verified_migration_role)?;
+        ledger.validate()?;
+        has_target_field_encryption_key_in(&self.client, ledger).await
+    }
+
     /// Abandons a pinned maintenance target, after proving in the same
     /// transaction that the live managed catalog is still exactly the active
-    /// package's. The active identity is left unchanged and the target's
-    /// ledger row is closed as reverted, so a later apply of the same package
-    /// is a separate activation with its own id and never resumes the
-    /// abandoned one.
+    /// package's and the target has neither committed reviewed steps nor
+    /// selected the first field-encryption key. The active identity is left
+    /// unchanged and the target's ledger row is closed as reverted, so a later
+    /// apply of the same package is a separate activation with its own id.
     pub(crate) async fn revert_failed_package(
         &mut self,
         current: &ExpectedRegistryIdentity,
@@ -2641,10 +2692,11 @@ impl DedicatedApplyConnection {
         }
         let transaction = self.client.transaction().await?;
         verify_open_activation(&transaction, ledger).await?;
-        if ledger.migration_kind == MigrationKind::Reviewed
+        if (ledger.migration_kind == MigrationKind::Reviewed
             && reviewed_migration_progress_in(&transaction, ledger)
                 .await?
-                .durable_step_progress
+                .durable_step_progress)
+            || has_target_field_encryption_key_in(&transaction, ledger).await?
         {
             return Err(PostgresKernelError::RegistryUnavailable);
         }
@@ -2703,6 +2755,32 @@ impl DedicatedApplyConnection {
         self.connection_task.abort();
         Ok(())
     }
+}
+
+async fn has_target_field_encryption_key_in(
+    client: &impl GenericClient,
+    ledger: &MigrationLedgerEntry,
+) -> Result<bool> {
+    let key_table_exists: bool = client
+        .query_one(
+            "SELECT pg_catalog.to_regclass('registry_internal.registry_field_encryption_keys') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .try_get(0)?;
+    if !key_table_exists {
+        return Ok(false);
+    }
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM registry_internal.registry_field_encryption_keys
+                 WHERE activated_package_revision = $1::uuid::text
+             )",
+            &[&ledger.activation_id],
+        )
+        .await?
+        .try_get(0)?)
 }
 
 async fn reviewed_migration_progress_in(
