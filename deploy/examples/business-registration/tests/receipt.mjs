@@ -45,14 +45,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const recordedRequests = await readBrowserAuthorizationRecords(edgePath, maxBrowserEvidenceRows)
     const evidence = receipt.browserAuthorization
     assertBrowserAuthorizationEvidence({ ...evidence, recordedRequests })
-    // Lifecycle events may still arrive between browser finalization and edge shutdown.
+    // Lifecycle events may still be appended between browser finalization and edge shutdown.
     if (recordedRequests.length !== evidence.recordedRequests.length
       || recordedRequests.some((row, index) => {
         const prior = evidence.recordedRequests[index]
         return row.id !== prior.id || row.route !== prior.route || row.method !== prior.method
-          || (prior.upstreamHeaders && !row.upstreamHeaders)
-          || (prior.downstreamFinished && !row.downstreamFinished)
-          || (prior.downstreamClosed && !row.downstreamClosed)
+          || prior.events.some((event, position) => event !== row.events[position])
       })) {
       throw new BrowserAuthorizationError('Browser edge records changed after browser finalization.')
     }
