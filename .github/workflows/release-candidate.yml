@@ -2828,6 +2828,7 @@ jobs:
               echo "Candidate coordinatorctl must report the sealed release version" >&2
               exit 1
             fi
+            node --test "${stage}/source/deploy/examples/business-registration/tests/coordinator.test.mjs"
           fi
           bash "${stage}/source/release/scripts/candidate-host-smoke.sh" \
             "${stage}" "${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps

@@ -50,7 +50,7 @@ function fixture(statuses = [{ ...identity, state: 'running' }, finished], refus
 
 test('requires a separate authenticated read of the exact completed run', async () => {
   const { calls, run } = fixture()
-  assert.deepEqual(await run(), { workflow_id: workflow, workflow_revision: workflowRevision, run_id: runId, state: 'finished' })
+  assert.deepEqual(await run(), finished)
   assert.deepEqual(calls, [
     ['GET', '/ready', false],
     ['GET', '/v1/workflows/' + workflow, true],
@@ -69,9 +69,11 @@ test('refuses mismatched, unauthenticated, ambiguous or nonterminal evidence', a
   ]) {
     await assert.rejects(fixture([{ ...finished, ...change }]).run, /different run/u)
   }
-  for (const change of [{ outcome: 'other' }, { output: {} }, { uncertain: true }, { restoreReviewRequired: true }]) {
+  for (const change of [{ outcome: 'other' }, { output: {} }, { output: { issuer, extra: true } },
+    { uncertain: true }, { restoreReviewRequired: true }]) {
     await assert.rejects(fixture([{ ...finished, ...change }]).run, /expected completion/u)
   }
+  assert.deepEqual(await fixture([{ ...finished, extraRuntimeData: 'excluded' }]).run(), finished)
   await assert.rejects(fixture([{ ...finished, state: 'failed' }]).run, /state failed/u)
   const { calls, run } = fixture([{ ...identity, state: 'running' }])
   await assert.rejects(run, /completion deadline/u)

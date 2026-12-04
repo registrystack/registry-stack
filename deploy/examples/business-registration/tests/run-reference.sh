@@ -444,10 +444,13 @@ fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
 if [[ "$profile" == coordinator ]]; then
   phase 'read back an authenticated Coordinator completion'
-  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-receipt.json"
-  jq -es 'length == 1 and (.[0] | .workflow_id == "reference-coordinator" and .state == "finished"
-    and (.run_id | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-    and (.workflow_revision | test("^sha256:[0-9a-f]{64}$")))' "$scratch/coordinator-receipt.json" >/dev/null
+  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"
+  jq -es 'select(length == 1) | .[0] |
+    select(.workflow == "reference-coordinator" and .state == "finished"
+      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
+      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
+    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
+    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
 fi
 
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
@@ -535,6 +538,9 @@ if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")
 fi
 if "$candidate"; then
+  if [[ "$profile" == coordinator ]]; then
+    coordinator_receipt+=(--slurpfile coordinator_runtime "$scratch/coordinator-runtime.json")
+  fi
   phase 'assemble candidate receipt'
   gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
@@ -543,7 +549,9 @@ if "$candidate"; then
     --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
     . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
          gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}
-    | if .profile == "coordinator" then . + {coordinator:$ARGS.named.coordinator[0]} else . end' \
+    | if .profile == "coordinator" then
+        . + {coordinator:$ARGS.named.coordinator[0], coordinator_runtime:$ARGS.named.coordinator_runtime[0]}
+      else . end' \
     "$binding" >"$proof_path"
 elif [[ "$profile" == coordinator ]]; then
   proof_path="$scratch/proof.json"

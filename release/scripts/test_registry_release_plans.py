@@ -1439,6 +1439,7 @@ version = "1.0.0"
         self.assertNotIn("--measurement-bootstrap", request_help.stdout)
         self.assertIn("--wait-for-ci", request_help.stdout)
         self.assertIn("--wait", request_help.stdout)
+        self.assertIn("--coordinator-reference-host", request_help.stdout)
         public_help = run("verify-public", "--help")
         self.assertEqual(0, public_help.returncode, public_help.stderr)
         self.assertIn("--tag", public_help.stdout)
