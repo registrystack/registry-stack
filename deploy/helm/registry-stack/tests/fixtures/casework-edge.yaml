@@ -1,0 +1,31 @@
+# Layered over one-host.yaml: Casework served beside Session, with the TLS
+# edge Session's direct Casework calls will use.
+casework:
+  enabled: true
+  serve: true
+  image:
+    repository: ghcr.io/registrystack/casework
+    digest: sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  runtimeConfig:
+    configMapName: casework-runtime
+  runtimeSecrets:
+    secretName: casework-runtime-inputs
+  package:
+    existingClaim: casework-package
+    expectedDigest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  audit:
+    existingClaim: casework-audit
+  networkPolicy:
+    ingress:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-system
+  sessionEdge:
+    enabled: true
+    tls:
+      secretName: casework-session-edge-tls
+
+session:
+  caseworkSender:
+    enabled: true
+    caBundleKey: casework-edge-ca.pem
