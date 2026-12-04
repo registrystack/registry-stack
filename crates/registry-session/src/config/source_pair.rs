@@ -386,7 +386,13 @@ fn source_audience_findings(
         ));
         return;
     };
-    if config.module_audience(module) == Some(source) {
+    // A module audience still to come from the environment is compared once
+    // it does, not through its stand-in.
+    let module_pointer = |index: usize| format!("/modules/{index}/audience");
+    let own = base
+        .strip_suffix("/sourcePair")
+        .map(|module| format!("{module}/audience"));
+    if !own.as_deref().is_some_and(defers) && config.module_audience(module) == Some(source) {
         findings.push(Finding::new(
             "platform.session-runtime.source-audience-not-distinct",
             &pointer,
@@ -399,8 +405,9 @@ fn source_audience_findings(
     if pair.source_audience == ModuleAudience::Person {
         return;
     }
-    let shared = config.modules.iter().any(|other| {
+    let shared = config.modules.iter().enumerate().any(|(index, other)| {
         !matches!(other.product, Some(ModuleProduct::Breg))
+            && !defers(&module_pointer(index))
             && config.module_audience(other) == Some(source)
     });
     if shared {
@@ -846,6 +853,20 @@ pub(crate) mod tests {
             pair.source_profile("citizen").unwrap().as_str(),
             "proposal-supervisor"
         );
+    }
+
+    /// A module audience still to come from the environment is compared with
+    /// the source audience once it resolves, not through its stand-in.
+    #[test]
+    fn a_deferred_casework_audience_is_compared_once_it_resolves() {
+        let text = paired().replace(
+            "    audience: https://casework.example/api\n",
+            "    audience: ${SESSION_TEST_UNSET_CASEWORK_AUDIENCE}\n",
+        );
+        assert_ne!(text, paired());
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }
 
     #[test]
