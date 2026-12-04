@@ -321,7 +321,8 @@ def discover_docker(environment):
     program = shutil.which("docker", path=environment.get("PATH", os.defpath))
     if not program:
         raise RuntimeError("Docker CLI is unavailable")
-    program = str(Path(program).resolve())
+    # Multicall launchers such as OrbStack select Docker by the invoked basename.
+    program = str(Path(program).absolute())
     # With no CLI flags, Docker gives a nonempty DOCKER_HOST precedence over
     # DOCKER_CONTEXT. Otherwise inspect the context that Docker selects.
     host = environment.get("DOCKER_HOST")

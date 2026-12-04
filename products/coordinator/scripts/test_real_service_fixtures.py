@@ -709,6 +709,46 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertEqual(probe.kwargs["env"], {"DOCKER_CONFIG": "/synthetic/config"})
                 self.assertEqual(normal.kwargs["env"], environment)
 
+    def test_docker_preserves_symlink_launcher_through_delegation(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as daemon:
+            journey = self.journey(directory)
+            journey.bin = journey.root / "bin"
+            journey.bin.mkdir()
+            receipts = native.container_receipts(journey.root, journey.invocation)
+            receipts.mkdir()
+            launchers = journey.root / "launchers"
+            launchers.mkdir()
+            endpoint = journey.root / "engine.sock"
+            daemon.bind(str(endpoint))
+            alias = journey.root / "docker.sock"
+            alias.symlink_to(endpoint)
+            host = f"unix://{endpoint.resolve()}"
+            multicall = launchers / "multicall"
+            native.durable_write(multicall,
+                '#!/bin/sh\n'
+                '[ "${0##*/}" = docker ] || exit 1\n'
+                f'host={shlex.quote(host)}\n'
+                f'context_host={shlex.quote(f"unix://{alias}")}\n'
+                'case "$*" in\n'
+                '  "context inspect --format {{.Endpoints.docker.Host}}") printf "%s\\n" "$context_host" ;;\n'
+                '  "info --format {{.ID}}") printf "engine-a\\n" ;;\n'
+                '  "--host $host info --format {{.ID}}") printf "engine-a\\n" ;;\n'
+                '  "--host $host version") printf "synthetic Docker\\n" ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n', mode=0o700)
+            launcher = launchers / "docker"
+            launcher.symlink_to(multicall)
+            native.durable_write(launchers / "python3",
+                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -B "$@"\n', mode=0o700)
+            journey.env = {"PATH": str(launchers), "DOCKER_CONTEXT": "synthetic"}
+
+            environment = journey.pin_docker()
+            self.assertEqual(native.docker_binding(receipts),
+                             {"program": str(launcher), "host": host, "engine": "engine-a"})
+            result = subprocess.run([journey.bin / "docker", "version"], env=environment,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "synthetic Docker\n", ""))
+
     def test_delegated_docker_refuses_changed_engine_before_exec(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as daemon:
             receipts = Path(directory)
