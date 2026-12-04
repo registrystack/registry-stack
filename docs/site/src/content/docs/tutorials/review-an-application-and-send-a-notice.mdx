@@ -146,7 +146,8 @@ prepare_reviewed_notice
 
 If preparation fails, correct the paths or replace the mismatched release assets and rerun the block.
 Preparation reads the Messaging image digest from the verified manifest for the selected release.
-Docker pulls the Linux amd64 image for this local run.
+The session pulls the Linux amd64 image when it starts.
+It uses the same local Unix socket and Docker engine for the pull and the rest of the session.
 
 {/* Evidence: release/VERIFY.md, Verify release identity and image bindings;
     products/coordinator/examples/reviewed-notice/session.py, messaging_image_tools. */}
@@ -161,7 +162,6 @@ for tool in rstack breg bregctl casework caseworkctl coordinator coordinatorctl;
   test -x "$COORDINATOR_TUTORIAL_BIN_DIR/$tool"
 done
 export PATH="$COORDINATOR_TUTORIAL_BIN_DIR:$PATH"
-docker pull --platform linux/amd64 "$MESSAGING_IMAGE"
 ```
 
 The session's `--released-clients` option reads BReg and admits the run through
@@ -209,12 +209,13 @@ Declare development for the client commands in this terminal so they accept the 
 ```sh
 export REGISTRY_STACK_POSTURE=development
 mkdir -p tutorial-work
+reviewed_notice_session="${REVIEWED_NOTICE_SESSION_DIR:-tutorial-work/reviewed-notice}"
 uv run --quiet --project products/coordinator/examples/reviewed-notice --locked \
   --with "${REGISTRY_STACK_CLIENT:-registry-stack-client==$REGISTRY_STACK_VERSION}" \
   products/coordinator/examples/reviewed-notice/session.py start \
   --released-clients --messaging-image "$MESSAGING_IMAGE" \
   --bin-dir "$COORDINATOR_TUTORIAL_BIN_DIR" \
-  --session-dir tutorial-work/reviewed-notice > tutorial-work/session.json
+  --session-dir "$reviewed_notice_session" > tutorial-work/session.json
 jq '{status, workflow}' tutorial-work/session.json
 ```
 
@@ -224,6 +225,10 @@ jq '{status, workflow}' tutorial-work/session.json
   "workflow": "reviewed-notice"
 }
 ```
+
+If startup fails, check `"$reviewed_notice_session/session.json"` for `cleanupStatus`.
+When it is `complete`, correct the reported problem, set `REVIEWED_NOTICE_SESSION_DIR`
+to a fresh path under `tutorial-work`, and repeat the start block.
 
 `session.json` holds service addresses and owner-only token file paths. Keep them in variables,
 and copy the Coordinator token out of its header file for `coordinatorctl`:
@@ -309,7 +314,7 @@ Before you decide, restart Coordinator. The run is durable state, not a running 
 
 ```sh
 python3 products/coordinator/examples/reviewed-notice/session.py restart-coordinator \
-  --session-dir tutorial-work/reviewed-notice > "$session"
+  --session-dir "$reviewed_notice_session" > "$session"
 coordinator_url="$(jq -r .coordinatorApi "$session")"
 jq .coordinatorRestarts "$session"
 ```
@@ -345,9 +350,9 @@ Use the same commands if an expired token causes a `401` response.
 
 ```sh
 python3 products/coordinator/examples/reviewed-notice/session.py refresh-tokens \
-  --session-dir tutorial-work/reviewed-notice
+  --session-dir "$reviewed_notice_session"
 python3 products/coordinator/examples/reviewed-notice/session.py status \
-  --session-dir tutorial-work/reviewed-notice > "$session"
+  --session-dir "$reviewed_notice_session" > "$session"
 staff_headers="$(jq -r .staffHeaderFile "$session")"
 (umask 077 && sed -n 's/^Authorization: Bearer //p' \
   "$(jq -r .coordinatorHeaderFile "$session")" > tutorial-work/coordinator.token)
@@ -397,12 +402,19 @@ or a rejection would each have finished without calling Messaging.
 
 ## Stop the session
 
-The script removes only the containers and sessions it created:
+Stop the session to remove its owned containers and stop its local services.
 
 ```sh
 python3 products/coordinator/examples/reviewed-notice/session.py stop \
-  --session-dir tutorial-work/reviewed-notice
+  --session-dir "$reviewed_notice_session"
 ```
+
+If the supervisor exits before confirming cleanup, `stop` reports incomplete
+cleanup and preserves the session directory. Inspect its private state and logs
+before starting another session.
+
+{/* Evidence: products/coordinator/examples/reviewed-notice/session.py, signal_supervisor, serve;
+    products/coordinator/scripts/test-real-services.py, cleanup, cleanup_containers. */}
 
 ## Next
 

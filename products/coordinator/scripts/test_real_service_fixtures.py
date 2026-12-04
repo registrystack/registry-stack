@@ -218,6 +218,8 @@ class NativeFixtureContracts(unittest.TestCase):
         journey.log_index = 0
         with tempfile.TemporaryDirectory() as directory:
             journey.root = Path(directory)
+            journey.invocation = "a" * 32
+            native.initialize_launches(journey.root, journey.invocation)
             casework = {
                 "ok": True,
                 "command": "dev-token",
@@ -352,34 +354,92 @@ class NativeFixtureContracts(unittest.TestCase):
 
 
 class OwnedCleanupTests(unittest.TestCase):
-    def test_worker_launch_remains_unconfirmed_when_its_receipt_is_lost(self):
+    def journey(self, directory):
+        journey = native.Journey.__new__(native.Journey)
+        journey.root, journey.invocation = Path(directory), "a" * 32
+        journey.children, journey.env, journey.proxies = {}, {}, []
+        native.initialize_launches(journey.root, journey.invocation)
+        return journey
+
+    def record(self, journey, **fields):
+        launches = native.read_launches(journey.root, journey.invocation)
+        launches.update(fields)
+        native.write_launches(journey.root, journey.invocation, launches)
+
+    def rstack_run(self, journey, run):
+        path = journey.root / "rstack-runs" / run
+        native.private(path / "worker.lock", "")
+        return path, native.record_rstack_run(journey.root, journey.invocation, run)
+
+    def test_explicit_docker_host_wins_over_context_for_both_engine_probes(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as daemon:
+            endpoint = Path(directory) / "engine.sock"
+            daemon.bind(str(endpoint))
+            host = f"unix://{endpoint}"
+            environment = {"DOCKER_CONTEXT": "other", "DOCKER_HOST": host}
+            result = subprocess.CompletedProcess([], 0, "engine-a\n", "")
+            with patch.object(native.shutil, "which", return_value=DOCKER_COMMAND[0]), \
+                    patch.object(native.subprocess, "run", return_value=result) as run:
+                self.assertEqual(native.discover_docker(environment), dict(DOCKER_BINDING, host=host))
+            self.assertCountEqual(
+                [(item.args[0], item.kwargs["env"]) for item in run.call_args_list],
+                [
+                    ([DOCKER_COMMAND[0], "info", "--format", "{{.ID}}"], environment),
+                    ([DOCKER_COMMAND[0], "--host", host, "info", "--format", "{{.ID}}"], {}),
+                ],
+            )
+            with patch.object(native.shutil, "which", return_value=DOCKER_COMMAND[0]), \
+                    patch.object(native.subprocess, "run", side_effect=[
+                        result, subprocess.CompletedProcess([], 0, "engine-b\n", ""),
+                    ]):
+                with self.assertRaisesRegex(RuntimeError, "selected different engines"):
+                    native.discover_docker(environment)
+
+    def test_durable_container_intent_survives_a_missing_launch_directory(self):
+        invocation = "a" * 32
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            invocation, worker = "a" * 32, "b" * 32
-            native.initialize_launches(root, invocation)
-            self.assertTrue(native.workers_exited(root, invocation))
-            native.write_launches(root, invocation, {"workers": [worker], "runs": [], "issuer": None})
-            self.assertFalse(native.workers_exited(root, invocation))
-            done = native.worker_receipts(root, invocation) / (worker + ".done")
-            done.touch()
-            self.assertTrue(native.workers_exited(root, invocation))
+            receipts = native.container_receipts(root, invocation)
+            receipts.mkdir()
+            native.durable_write(receipts / "mailpit.intent", "")
+            with patch.object(native.subprocess, "run") as run:
+                self.assertTrue(native.cleanup_containers(root, invocation, {}))
+            run.assert_not_called()
 
-    def test_lost_worker_proof_refuses_before_stopping_other_workers(self):
+    def test_sync_tool_timeout_leaves_unconfirmed_exit_before_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             journey = native.Journey.__new__(native.Journey)
             journey.root, journey.invocation = Path(directory), "a" * 32
             native.initialize_launches(journey.root, journey.invocation)
+            journey.children, journey.env = {}, {}
+
+            def timeout(*args, **kwargs):
+                self.assertEqual(native.read_launches(journey.root, journey.invocation)["tool"], "psql")
+                raise subprocess.TimeoutExpired("synthetic tool", 1)
+
+            with patch.object(native.subprocess, "run", side_effect=timeout), \
+                    self.assertRaisesRegex(RuntimeError, "psql.*completion is unconfirmed"):
+                journey.run_tool(["psql"], timeout=1)
+            with patch.object(native, "cleanup_containers") as containers, \
+                    self.assertRaisesRegex(RuntimeError, "psql.*completion is unconfirmed"):
+                journey.cleanup(False)
+            containers.assert_not_called()
+
+    def test_worker_launch_without_its_child_handle_remains_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            self.record(journey, workers=["b" * 32])
+            with self.assertRaisesRegex(RuntimeError, "worker ownership is unconfirmed"):
+                journey.cleanup(False)
+
+    def test_lost_worker_proof_refuses_before_stopping_other_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
             lost, live = "b" * 32, "c" * 32
-            receipts = native.worker_receipts(journey.root, journey.invocation)
-            (receipts / (live + ".pending")).touch()
-            native.write_launches(journey.root, journey.invocation, {
-                "workers": [lost, live], "runs": [], "issuer": None,
-            })
-            guard = Mock()
-            guard.poll.return_value = None
-            journey.children = {guard: receipts / (live + ".done")}
+            self.record(journey, workers=[lost, live])
+            journey.children = {Mock(): live}
             journey.stop = Mock()
-            with self.assertRaisesRegex(RuntimeError, "native worker exit is unconfirmed"):
+            with self.assertRaisesRegex(RuntimeError, "worker ownership is unconfirmed"):
                 journey.cleanup(False)
             journey.stop.assert_not_called()
 
@@ -398,68 +458,62 @@ class OwnedCleanupTests(unittest.TestCase):
 
             with patch.object(journey, "pin_docker", return_value={}), \
                     patch.object(native.subprocess, "run", side_effect=no_reply):
-                with self.assertRaises(subprocess.TimeoutExpired):
+                with self.assertRaisesRegex(RuntimeError, "rstack tool completion is unconfirmed"):
                     journey.ctl("rstack", "dev", "issuer", journey.root / "project", track_run=True)
             with self.assertRaisesRegex(RuntimeError, "issuer launch is unconfirmed"):
                 native.confirmed_issuer(native.read_launches(journey.root, journey.invocation))
 
     def test_absent_rstack_run_needs_a_released_issuer_lock_before_other_teardown(self):
         with tempfile.TemporaryDirectory() as directory:
-            journey = native.Journey.__new__(native.Journey)
-            journey.root, journey.invocation = Path(directory), "a" * 32
-            journey.env, journey.proxies, journey.children = {}, [], {}
+            journey = self.journey(directory)
             journey.ctl = Mock()
-            native.initialize_launches(journey.root, journey.invocation)
-            (journey.root / "rstack-runs").mkdir()
-            lock_path = native.worker_receipts(journey.root, journey.invocation) / "issuer.lock"
-            lock_path.touch()
-            native.write_launches(journey.root, journey.invocation, {"workers": [], "runs": [], "issuer": {
-                "kind": "rstack", "id": "b" * 32, "confirmed": True,
-                "lock": native.issuer_lock_identity(lock_path.stat()),
-            }})
+            run = "b" * 32
+            run_dir, receipt = self.rstack_run(journey, run)
+            run_dir.rename(run_dir.with_name("stopped"))
+            lock_path = native.worker_receipts(journey.root, journey.invocation) / (run + ".lock")
+            self.record(journey, issuer={"kind": "rstack", "confirmed": True, **receipt})
             with patch.object(native, "cleanup_containers", return_value=[]) as docker, lock_path.open("r+") as held:
+                with self.assertRaisesRegex(RuntimeError, "missing before confirmed stop"):
+                    journey.cleanup(False)
+                self.record(journey, issuer={"kind": "rstack", "confirmed": True, "stopped": True, **receipt})
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                with patch.object(native.time, "monotonic", side_effect=(0, 6)):
-                    with self.assertRaisesRegex(RuntimeError, "issuer exit is unconfirmed"):
-                        journey.cleanup(False)
+                with self.assertRaisesRegex(RuntimeError, "rstack run exit is unconfirmed"):
+                    journey.cleanup(False)
                 docker.assert_not_called()
                 fcntl.flock(held, fcntl.LOCK_UN)
                 journey.cleanup(False)
-            docker.assert_called_once()
+            self.assertEqual(docker.call_count, 2)
             journey.ctl.assert_not_called()
 
-    def test_reaped_guard_with_no_exit_receipt_still_fails_stop(self):
-        journey = native.Journey.__new__(native.Journey)
+    def test_reaped_child_with_no_launch_intent_still_fails_stop(self):
         child = Mock()
         with tempfile.TemporaryDirectory() as directory:
-            journey.children = {child: Path(directory) / ("a" * 32 + ".done")}
-            with self.assertRaisesRegex(RuntimeError, "native worker exit is unconfirmed"):
+            journey = self.journey(directory)
+            journey.children = {child: "b" * 32}
+            with self.assertRaisesRegex(RuntimeError, "worker ownership is unconfirmed"):
                 journey.stop(child)
-        child.wait.assert_called_once_with(timeout=25)
+        child.terminate.assert_not_called()
+        child.wait.assert_not_called()
 
     def test_unconfirmed_worker_or_issuer_prevents_other_teardown(self):
         for issue in ("worker", "issuer launch", "issuer receipt", "issuer stop"):
             with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
-                journey = native.Journey.__new__(native.Journey)
-                journey.root = Path(directory)
-                journey.invocation, journey.env = "a" * 32, {}
-                journey.proxies, journey.children = [Mock()], {}
+                journey = self.journey(directory)
+                journey.proxies = [Mock()]
                 journey.issuer_root = journey.root / "thunderid"
                 journey.issuer_command, journey.ctl = Mock(), Mock()
-                native.initialize_launches(journey.root, journey.invocation)
                 issuer_id = "00000000-0000-4000-8000-000000000001"
                 issuer = {"kind": "thunderid", "id": issuer_id, "confirmed": issue != "issuer launch"}
                 if issue == "issuer stop":
                     native.private(journey.issuer_root / "fixture.json", {"id": issuer_id})
                     journey.issuer_command.side_effect = RuntimeError("synthetic stop failure")
                 workers = ["b" * 32] if issue == "worker" else []
-                native.write_launches(journey.root, journey.invocation, {
-                    "workers": workers, "runs": ["c" * 32], "issuer": issuer,
-                })
-                with patch.object(native, "cleanup_containers") as containers:
+                run_dir, receipt = self.rstack_run(journey, "c" * 32)
+                self.record(journey, workers=workers, runs=[receipt], issuer=issuer)
+                with patch.object(native, "cleanup_containers", return_value=[]) as containers:
                     with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
                         journey.cleanup(False)
-                containers.assert_not_called()
+                self.assertEqual(containers.call_count, int(issue == "issuer stop"))
                 journey.ctl.assert_not_called()
                 journey.proxies[0].close.assert_not_called()
                 if issue != "issuer stop":
@@ -467,10 +521,13 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], issuer)
                 if issue == "issuer stop":
                     journey.issuer_command.side_effect = None
-                    journey.ctl.return_value = 0
+                    def stop(*args, **kwargs):
+                        run_dir.rename(run_dir.with_name("stopped"))
+                        return 0
+                    journey.ctl.side_effect = stop
                     with patch.object(native, "cleanup_containers", return_value=[]) as containers:
                         journey.cleanup(False)
-                    containers.assert_called_once()
+                    self.assertEqual(containers.call_count, 2)
                     journey.ctl.assert_called_once_with("rstack", "dev", "stop", "c" * 32, "--clean", success=False)
 
     def test_docker_refuses_an_unsupported_endpoint_before_daemon_access(self):
@@ -493,18 +550,19 @@ class OwnedCleanupTests(unittest.TestCase):
                 environment = {"DOCKER_CONFIG": "/synthetic/config"}
                 if context:
                     environment["DOCKER_CONTEXT"] = context
-                    environment["DOCKER_HOST"] = "ssh://synthetic.invalid"
                 replies = [subprocess.CompletedProcess([], 0, f"unix://{alias}\n", ""),
+                           subprocess.CompletedProcess([], 0, "engine-a\n", ""),
                            subprocess.CompletedProcess([], 0, "engine-a\n", "")]
                 with patch.object(native.shutil, "which", return_value=DOCKER_COMMAND[0]), \
                         patch.object(native.subprocess, "run", side_effect=replies) as run:
                     self.assertEqual(native.discover_docker(environment), dict(DOCKER_BINDING, host=host))
-                discovery, probe = run.call_args_list
-                self.assertEqual(discovery.args[0][:3], [DOCKER_COMMAND[0], "context", "inspect"])
-                if context:
-                    self.assertEqual(discovery.args[0][-2:], ["--", context])
+                discovery, probe, normal = run.call_args_list
+                self.assertEqual(discovery.args[0], [DOCKER_COMMAND[0], "context", "inspect", "--format",
+                                                    "{{.Endpoints.docker.Host}}"])
+                self.assertEqual(discovery.kwargs["env"], environment)
                 self.assertEqual(probe.args[0], [DOCKER_COMMAND[0], "--host", host, "info", "--format", "{{.ID}}"])
                 self.assertEqual(probe.kwargs["env"], {"DOCKER_CONFIG": "/synthetic/config"})
+                self.assertEqual(normal.kwargs["env"], environment)
 
     def test_delegated_docker_refuses_changed_engine_before_exec(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as daemon:
@@ -519,9 +577,9 @@ class OwnedCleanupTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Docker engine changed"):
                     native.run_owned_docker(receipts, ["start", "a" * 64])
                 execute.assert_not_called()
-                native.run_owned_docker(receipts, ["start", "a" * 64])
+                native.run_owned_docker(receipts, ["port", "a" * 64, "5432/tcp"])
             execute.assert_called_once_with(DOCKER_COMMAND[0],
-                [DOCKER_COMMAND[0], "--host", host, "start", "a" * 64], {})
+                [DOCKER_COMMAND[0], "--host", host, "port", "a" * 64, "5432/tcp"], {})
             self.assertEqual(environment["DOCKER_CONTEXT"], "other")
 
     def test_cleanup_rechecks_the_engine_between_inspection_and_remove(self):
@@ -529,8 +587,8 @@ class OwnedCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             receipts = native.container_receipts(root, invocation)
-            (receipts / "mailpit").mkdir(parents=True)
-            (receipts / "mailpit/id").write_text(container)
+            receipts.mkdir()
+            native.container_launch(receipts, "mailpit").write_text(container)
             native.durable_json(receipts / "engine", DOCKER_BINDING)
             with patch.object(native, "docker_socket", return_value=(DOCKER_BINDING["host"], [1, 2])), \
                     patch.object(native, "docker_engine", side_effect=("engine-a", "engine-b")), \
@@ -555,6 +613,7 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertIn(f"coordinator-{invocation}-mailpit", options)
                 receipt = Path(options[options.index("--cidfile") + 1])
                 self.assertEqual(receipt.parent.parent, native.container_receipts(journey.root, invocation))
+                self.assertTrue(receipt.parent.with_suffix(".intent").is_file())
                 receipt.write_text(container)
                 return (container + "\n").encode()
 
@@ -562,18 +621,95 @@ class OwnedCleanupTests(unittest.TestCase):
             with patch.object(journey, "docker", side_effect=docker), patch.object(journey, "pin_docker"):
                 self.assertEqual(journey.create_container("mailpit", "synthetic-image"), container)
 
+    def test_refused_docker_preflight_leaves_no_container_or_rstack_launch_intent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.bin, journey.rstack_install_root = journey.root / "bin", journey.root / "install"
+            journey.log_index = 0
+            receipts = native.container_receipts(journey.root, journey.invocation)
+            receipts.mkdir()
+            with patch.object(journey, "pin_docker", side_effect=RuntimeError("local Unix socket")), \
+                    patch.object(native.subprocess, "run") as invoke:
+                with self.assertRaisesRegex(RuntimeError, "local Unix socket"):
+                    journey.create_container("mailpit", "synthetic-image")
+                with self.assertRaisesRegex(RuntimeError, "local Unix socket"):
+                    journey.ctl("rstack", "dev", "issuer", "project", track_run=True)
+            invoke.assert_not_called()
+            self.assertEqual(list(receipts.iterdir()), [])
+            self.assertIsNone(native.read_launches(journey.root, journey.invocation)["issuer"])
+
+    def test_synchronous_image_tool_records_launch_before_delegating_to_docker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            receipts = native.container_receipts(journey.root, journey.invocation)
+            receipts.mkdir()
+            native.durable_json(receipts / "engine", DOCKER_BINDING)
+
+            def execute(program, command, environment):
+                self.assertEqual(program, DOCKER_COMMAND[0])
+                self.assertEqual(command[:5], [*DOCKER_COMMAND, "run", "--rm"])
+                cidfile = Path(command[command.index("--cidfile") + 1])
+                self.assertTrue(cidfile.parent.with_suffix(".intent").is_file())
+                self.assertEqual(cidfile.parent.parent, receipts)
+                self.assertEqual(command[-2:], ["synthetic-image", "check"])
+
+            with patch.object(native, "verified_docker", return_value=(DOCKER_COMMAND, {})), \
+                    patch.object(native.os, "execve", side_effect=execute):
+                native.run_image_tool(receipts, journey.invocation, ["synthetic-image", "check"])
+            with patch.object(native.subprocess, "run") as invoke:
+                self.assertEqual(native.cleanup_containers(journey.root, journey.invocation, {}),
+                                 ["Docker container creation is unconfirmed"])
+            invoke.assert_not_called()
+
+    def test_exited_docker_attachment_still_requires_container_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.bin = journey.root / "bin"
+            journey.messaging_image = "synthetic-image"
+            (journey.root / "logs").mkdir()
+            receipts = native.container_receipts(journey.root, journey.invocation)
+            receipts.mkdir()
+            native.durable_json(receipts / "engine", DOCKER_BINDING)
+            container = "c" * 64
+            child = Mock()
+            child.poll.return_value = 0
+
+            def create(name, *options):
+                self.assertEqual(name, "messaging-service")
+                self.assertEqual(options[-3:], ("--runtime-config", "runtime.yaml", "serve"))
+                native.container_launch(receipts, name).write_text(container)
+                return container
+
+            with patch.object(journey, "create_container", side_effect=create), \
+                    patch.object(native, "verified_docker", return_value=(DOCKER_COMMAND, {})), \
+                    patch.object(native.subprocess, "Popen", return_value=child) as popen, \
+                    patch.object(native.subprocess, "run", side_effect=[
+                        SimpleNamespace(returncode=0, stdout=f"{container} {journey.invocation}"),
+                        SimpleNamespace(returncode=0, stdout=f"{container} {journey.invocation}"),
+                        SimpleNamespace(returncode=0),
+                    ]) as run:
+                journey.spawn("messaging", "runtime.yaml", "messaging")
+                journey.cleanup(True)
+            self.assertEqual(popen.call_args.args[0], [*DOCKER_COMMAND, "start", "--attach", container])
+            self.assertEqual(run.call_args.args[0], [*DOCKER_COMMAND, "rm", "--force", "--volumes", container])
+            child.terminate.assert_not_called()
+
     def test_cleanup_only_removes_full_ids_with_exact_invocation_and_engine(self):
         invocation, stale = "a" * 32, "b" * 32
         owned, foreign, reused, absent = (letter * 64 for letter in "cdef")
-        for engine in ("engine-a", "other-engine"):
-            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as directory:
+        for issue in ("none", "label mismatch", "id mismatch", "engine mismatch"):
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 receipts = native.container_receipts(root, invocation)
-                for label, container in zip(("owned", "foreign", "reused", "absent"),
-                                            (owned, foreign, reused, absent), strict=True):
-                    (receipts / label).mkdir(parents=True)
-                    (receipts / label / "id").write_text(container)
+                receipts.mkdir()
+                native.container_launch(receipts, "owned").write_text(owned)
+                native.container_launch(receipts, "absent").write_text(absent)
+                if issue == "label mismatch":
+                    native.container_launch(receipts, "foreign").write_text(foreign)
+                if issue == "id mismatch":
+                    native.container_launch(receipts, "unconfirmed").write_text(reused)
                 native.durable_json(receipts / "engine", DOCKER_BINDING)
+                engine = "other-engine" if issue == "engine mismatch" else "engine-a"
 
                 def docker(args, **kwargs):
                     target = args[-1]
@@ -590,73 +726,78 @@ class OwnedCleanupTests(unittest.TestCase):
                         patch.object(native.subprocess, "run", side_effect=docker) as run:
                     failures = native.cleanup_containers(root, invocation, {})
                 removals = [item.args[0] for item in run.call_args_list if "rm" in item.args[0]]
-                if engine == "engine-a":
+                if issue == "none":
                     self.assertEqual(removals, [[*DOCKER_COMMAND, "rm", "--force", "--volumes", owned]])
-                    self.assertEqual(len(failures), 2)
+                    self.assertEqual(failures, [])
                     self.assertTrue(any(f"id={absent}" in item.args[0] for item in run.call_args_list))
                 else:
-                    run.assert_not_called()
+                    self.assertEqual(removals, [])
                     self.assertTrue(failures)
+                    if issue == "engine mismatch":
+                        run.assert_not_called()
 
     def test_interrupted_container_creation_keeps_cleanup_incomplete(self):
         invocation = "a" * 32
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             receipts = native.container_receipts(root, invocation)
-            (receipts / "mailpit").mkdir(parents=True)
+            receipts.mkdir()
+            native.container_launch(receipts, "mailpit")
             with patch.object(native.subprocess, "run") as run:
                 self.assertTrue(native.cleanup_containers(root, invocation, {}))
             run.assert_not_called()
 
-    def test_guard_records_exit_only_after_its_own_child_is_reaped(self):
+    def test_restart_reaps_the_exact_child_and_records_the_next_launch(self):
         with tempfile.TemporaryDirectory() as directory:
-            pending = Path(directory) / ("1" * 32 + ".pending")
-            pending.touch()
-            child = Mock()
-            child.poll.return_value = None
-            def wait(**kwargs):
-                self.assertTrue(pending.exists())
-                child.returncode = 0
-                return 0
-            child.wait.side_effect = wait
-            with patch.object(native.subprocess, "Popen", return_value=child), \
-                    patch.object(native.select, "select", return_value=([0], [], [])):
-                native.watch_worker(pending, ["synthetic-worker"])
-            child.terminate.assert_called_once_with()
-            child.wait.assert_called_once_with(timeout=15)
-            self.assertFalse(pending.exists())
-            self.assertTrue(pending.with_suffix(".done").is_file())
+            journey = self.journey(directory)
+            journey.bin = journey.root / "bin"
+            (journey.root / "logs").mkdir()
+            first, second = Mock(), Mock()
+            first.poll.return_value = None
 
-    def test_lost_guard_preserves_pending_receipt_when_wait_fails(self):
+            def launch(*args, **kwargs):
+                attempts = native.read_launches(journey.root, journey.invocation)["workers"]
+                self.assertEqual(len(attempts), len(journey.children) + 1)
+                return first if len(attempts) == 1 else second
+
+            with patch.object(native.subprocess, "Popen", side_effect=launch):
+                self.assertIs(journey.spawn("coordinator", "runtime.yaml", "coordinator"), first)
+                journey.stop(first)
+                self.assertIs(journey.spawn("coordinator", "runtime.yaml", "restarted"), second)
+            first.terminate.assert_called_once_with()
+            first.wait.assert_called_once_with(timeout=25)
+            second.terminate.assert_not_called()
+
+    def test_native_wait_failure_preserves_launch_intent_and_refuses_other_teardown(self):
         with tempfile.TemporaryDirectory() as directory:
-            pending = Path(directory) / ("1" * 32 + ".pending")
-            pending.touch()
+            journey = self.journey(directory)
             child = Mock()
             child.poll.return_value = None
             child.wait.side_effect = subprocess.TimeoutExpired("synthetic-worker", 1)
-            with patch.object(native.subprocess, "Popen", return_value=child), \
-                    patch.object(native.select, "select", return_value=([0], [], [])):
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    native.watch_worker(pending, ["synthetic-worker"])
-            self.assertTrue(pending.is_file())
-            self.assertFalse(pending.with_suffix(".done").exists())
+            intent = "b" * 32
+            self.record(journey, workers=[intent])
+            journey.children = {child: intent}
+            with patch.object(native, "cleanup_containers", return_value=[]) as docker, \
+                    self.assertRaisesRegex(RuntimeError, "worker exit is unconfirmed"):
+                journey.cleanup(False)
+            docker.assert_called_once_with(journey.root, journey.invocation, {}, verify_only=True)
+            self.assertEqual(native.read_launches(journey.root, journey.invocation)["workers"], [intent])
 
     def test_failed_journey_recovers_then_cleans_its_managed_run(self):
-        journey = native.Journey.__new__(native.Journey)
-        journey.proxies, journey.children = [], {}
-        journey.invocation, journey.env = "a" * 32, {}
         owned_run = "b" * 32
         calls = []
-
-        def ctl(*args, **kwargs):
-            calls.append(args)
-            return int(len(calls) == 1)
-
-        journey.ctl = ctl
         with tempfile.TemporaryDirectory() as directory:
-            journey.issuer_root = journey.root = Path(directory)
-            native.initialize_launches(journey.root, journey.invocation)
-            native.write_launches(journey.root, journey.invocation, {"workers": [], "runs": [owned_run], "issuer": None})
+            journey = self.journey(directory)
+            run_dir, receipt = self.rstack_run(journey, owned_run)
+            self.record(journey, runs=[receipt])
+
+            def stop(*args, **kwargs):
+                calls.append(args)
+                if args[-1] == "--recover":
+                    run_dir.rename(run_dir.with_name("stopped"))
+                return int(len(calls) == 1)
+
+            journey.ctl = stop
             with patch.object(native, "cleanup_containers", return_value=[]):
                 journey.cleanup(False)
         self.assertEqual(calls, [
@@ -666,20 +807,11 @@ class OwnedCleanupTests(unittest.TestCase):
         ])
 
     def test_dev_issuer_run_stops_without_clean_flag(self):
-        journey = native.Journey.__new__(native.Journey)
-        journey.proxies, journey.children = [], {}
-        journey.invocation, journey.env = "a" * 32, {}
         run = "b" * 32
         with tempfile.TemporaryDirectory() as directory:
-            journey.issuer_root = journey.root = Path(directory)
-            native.initialize_launches(journey.root, journey.invocation)
-            run_dir = journey.root / "rstack-runs" / run
-            native.private(run_dir / "worker.lock", "")
-            lock = native.worker_receipts(journey.root, journey.invocation) / "issuer.lock"
-            os.link(run_dir / "worker.lock", lock)
-            native.write_launches(journey.root, journey.invocation, {"workers": [], "runs": [], "issuer": {
-                "kind": "rstack", "confirmed": True, "id": run, "lock": native.issuer_lock_identity(lock.stat()),
-            }})
+            journey = self.journey(directory)
+            run_dir, receipt = self.rstack_run(journey, run)
+            self.record(journey, issuer={"kind": "rstack", "confirmed": True, **receipt})
             calls = []
 
             def ctl(*args, **kwargs):
@@ -709,8 +841,8 @@ class OwnedCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             receipts = native.container_receipts(root, invocation)
-            (receipts / "messagingctl").mkdir(parents=True)
-            (receipts / "messagingctl/id").write_text("1" * 64)
+            receipts.mkdir()
+            native.container_launch(receipts, "messagingctl").write_text("1" * 64)
             native.durable_json(receipts / "engine", DOCKER_BINDING)
             with patch.object(native, "docker_socket", return_value=(DOCKER_BINDING["host"], [1, 2])), \
                     patch.object(native, "docker_engine", return_value="engine-a"), \

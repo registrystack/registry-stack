@@ -39,7 +39,14 @@ def write_private(path, value):
                    "w", encoding="utf-8") as stream:
         json.dump(value, stream, indent=2)
         stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
     temporary.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def read_state(session_dir):
@@ -71,14 +78,10 @@ def take_lock(lock):
         return False
 
 
-def checkpoint_cleanup(state_path, journey, **updates):
+def update_state(state_path, **updates):
     current = {"supervisorPid": os.getpid()}
     if state_path.exists():
         current.update(json.loads(state_path.read_text(encoding="utf-8")))
-    current.update({
-        "cleanupStatus": "pending",
-        "ownedBinDir": str(journey.bin),
-    })
     current.update(updates)
     write_private(state_path, current)
 
@@ -101,67 +104,6 @@ def cleanup_failed(session_dir, state, failures):
     raise SystemExit("reviewed-notice cleanup is incomplete; inspect its private session state")
 
 
-def retry_cleanup(session_dir, state, *, wait_seconds=0):
-    invocation = invocation_id(state)
-    owned = session_dir / "owned"
-    if not invocation or "ownedContainers" in state or owned.is_symlink():
-        cleanup_failed(session_dir, state, ["missing or invalid invocation ownership"])
-    fixture = load_fixture()
-    deadline = time.monotonic() + wait_seconds
-    try:
-        while not fixture.workers_exited(owned, invocation):
-            if time.monotonic() >= deadline:
-                cleanup_failed(session_dir, state, ["native worker exit is unconfirmed"])
-            time.sleep(0.2)
-        launches = fixture.read_launches(owned, invocation)
-        issuer = fixture.confirmed_issuer(launches)
-        runs = fixture.confirmed_runs(owned, launches)
-        if issuer is not None:
-            if issuer.get("kind") != "rstack":
-                cleanup_failed(session_dir, state, ["issuer ownership is unconfirmed"])
-            fixture.dev_issuer_paths(owned, invocation, issuer)
-    except (OSError, RuntimeError) as error:
-        cleanup_failed(session_dir, state, [str(error)])
-    bin_dir = owned / "bin"
-    install_root = owned / "rstack-install"
-    if runs or issuer is not None:
-        if state.get("ownedBinDir") != str(bin_dir) or bin_dir.is_symlink():
-            cleanup_failed(session_dir, state, ["invalid owned rstack directory"])
-        for name in ("rstack", "breg", "bregctl"):
-            executable = bin_dir / name
-            if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
-                cleanup_failed(session_dir, state, ["missing or invalid owned executable " + name])
-        try:
-            install_root.mkdir(mode=0o700, exist_ok=True)
-            if install_root.is_symlink() or any(install_root.iterdir()):
-                cleanup_failed(session_dir, state, ["invalid owned rstack install root"])
-        except OSError:
-            cleanup_failed(session_dir, state, ["invalid owned rstack install root"])
-    environment = dict(
-        os.environ,
-        RSTACK_DEV_STATE_DIR=str(owned / "rstack-runs"),
-        RSTACK_BREG_BIN=str(bin_dir / "breg"),
-        RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"),
-    )
-    def stop_run(run, *options):
-        scoped = fixture.delegated_docker_environment(owned, invocation, environment)
-        command = [str(bin_dir / "rstack"), "--format", "json", "--install-root", str(install_root),
-                   "dev", "stop", run, *options]
-        return subprocess.run(command, capture_output=True, timeout=120, env=scoped).returncode
-
-    try:
-        if issuer is not None:
-            fixture.stop_dev_issuer(owned, invocation, issuer, stop_run)
-        for run in reversed(runs):
-            fixture.clean_managed_run(run, stop_run)
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
-        cleanup_failed(session_dir, state, ["rstack cleanup is unconfirmed"])
-    failures = fixture.cleanup_containers(owned, invocation, environment)
-    if failures:
-        cleanup_failed(session_dir, state, failures)
-    finish_cleanup(session_dir, state, [])
-
-
 def start(args):
     session_dir = args.session_dir.resolve()
     state_path = session_dir / STATE
@@ -171,7 +113,9 @@ def start(args):
         state = read_state(session_dir)
         if supervisor_running(session_dir, state):
             raise SystemExit(f"a reviewed-notice session already runs at {session_dir}")
-        raise SystemExit(f"a reviewed-notice session already exists at {session_dir}; use a fresh --session-dir")
+        if state.get("cleanupStatus") == "complete":
+            raise SystemExit(f"reviewed-notice cleanup completed at {session_dir}. Use a fresh --session-dir")
+        raise SystemExit(f"reviewed-notice cleanup is incomplete at {session_dir}. Inspect its private session state")
     session_dir.mkdir(parents=True, mode=0o700)
     invocation = uuid.uuid4().hex
     command = [sys.executable, str(Path(__file__).resolve()), "_serve",
@@ -238,16 +182,18 @@ def signal_command(args, name):
 
 
 def signal_supervisor(session_dir, name, args, lock, invocation):
-    def recover():
+    def confirm_cleanup():
         latest = read_state(session_dir)
         if invocation_id(latest) != invocation:
             raise SystemExit("the reviewed-notice session invocation changed")
         if latest.get("cleanupStatus") != "complete":
-            retry_cleanup(session_dir, latest, wait_seconds=min(args.command_timeout, 25))
+            if latest.get("cleanupStatus") == "failed":
+                raise SystemExit("reviewed-notice cleanup is incomplete; inspect its private session state")
+            cleanup_failed(session_dir, latest, ["supervisor exited without confirming cleanup"])
 
     if take_lock(lock):
         if name == "stop":
-            recover()
+            confirm_cleanup()
             return
         raise SystemExit("the reviewed-notice supervisor is not running")
     control = session_dir / "control"
@@ -261,13 +207,17 @@ def signal_supervisor(session_dir, name, args, lock, invocation):
         if done.exists():
             if name == "restart":
                 status(args)
+            if name == "stop":
+                confirm_cleanup()
             return
         if take_lock(lock):
             if name == "stop":
-                recover()
+                confirm_cleanup()
                 return
             raise SystemExit("the reviewed-notice supervisor stopped before completing the command")
         time.sleep(0.2)
+    if name == "stop":
+        raise SystemExit("reviewed-notice cleanup is unconfirmed; inspect its private session state")
     raise SystemExit(f"the reviewed-notice supervisor did not complete {name} in time")
 
 
@@ -279,22 +229,16 @@ def messaging_image_tools(journey, image):
     scratch = journey.root / "tmp"
     scratch.mkdir(mode=0o700)
     journey.env["TMPDIR"] = str(scratch)
+    journey.messaging_image = image
+    journey.pin_docker()
+    journey.docker("pull", "--platform", "linux/amd64", image)
     receipts = journey.root / ("containers-" + journey.invocation)
-    labels = journey.docker_launch_options()
-    for tool in ("messaging", "messagingctl"):
-        command = [*labels, "--platform", "linux/amd64", "--network", "host",
-                   "--user", f"{os.getuid()}:{os.getgid()}",
-                   "--mount", f"type=bind,source={journey.root},target={journey.root}",
-                   "--env", "REGISTRY_STACK_POSTURE=development",
-                   "--entrypoint", "/usr/local/bin/" + tool, image]
-        path = journey.bin / tool
-        template = shlex.quote(str(receipts / (tool + ".XXXXXXXX")))
-        path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n"
-                        f"launch=$(mktemp -d {template})\n"
-                        f'exec {shlex.quote(str(journey.bin / "docker"))} run --rm '
-                        f'--name "coordinator-{journey.invocation}-${{launch##*/}}" '
-                        '--cidfile "$launch/id" ' + shlex.join(command) + ' "$@"\n')
-        path.chmod(0o700)
+    command = [sys.executable, str(SCRIPTS / "test-real-services.py"), "--run-image-tool",
+               str(receipts), journey.invocation, *journey.docker_launch_options(),
+               *journey.messaging_image_options("messagingctl")]
+    path = journey.bin / "messagingctl"
+    path.write_text("#!/usr/bin/env bash\nset -euo pipefail\nexec " + shlex.join(command) + ' "$@"\n')
+    path.chmod(0o700)
 
 
 def serve(args):
@@ -308,10 +252,12 @@ def serve(args):
     current["supervisorPid"] = os.getpid()
     write_private(state_path, current)
     journey = None
+    owned_created = False
     succeeded = False
     try:
         owned = session_dir / "owned"
         owned.mkdir(mode=0o700)
+        owned_created = True
         journey_type = fixture.Journey
         if args.released_clients:
             from released_client import prepare_input, start_run
@@ -332,7 +278,6 @@ def serve(args):
         journey = journey_type(owned, args.bin_dir.resolve(), 2,
             require_reviewed_notice_starter=not args.released_clients,
             required_binaries=binaries, use_dev_issuer=True, invocation=args.invocation)
-        checkpoint_cleanup(state_path, journey)
         if args.messaging_image:
             messaging_image_tools(journey, args.messaging_image)
         coordinator_database, _, _ = journey.tls_database("coordinator-database", superuser=True)
@@ -386,8 +331,10 @@ def serve(args):
         run_id = journey.start(owner, coordinator_url, "tutorial-reviewed-notice", prepared, "reviewed-notice")
         deadline = time.monotonic() + 60
         while (run := journey.inspect(owner, coordinator_url, run_id)["run"])["step"] != "await-review":
-            assert run["state"] == "running", f"run stopped at {run['step']}: {run['failureCode']}"
-            assert time.monotonic() < deadline, "run did not reach its review wait"
+            if run["state"] != "running":
+                raise RuntimeError(f"run stopped at {run['step']}: {run['failureCode']}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("run did not reach its review wait")
             time.sleep(0.2)
         staff_header = Path(journey.token_file("staff")["headerFile"])
         producer_header = Path(journey.token_file("coordinator-producer")["headerFile"])
@@ -402,7 +349,7 @@ def serve(args):
             "coordinatorHeaderFile": str(producer_header), "ownerProject": str(owner),
             "messagingRuntime": str(messaging_runtime),
         }
-        checkpoint_cleanup(state_path, journey, **state)
+        update_state(state_path, **state)
         control = session_dir / "control"
         control.mkdir(mode=0o700, exist_ok=True)
         while True:
@@ -413,13 +360,12 @@ def serve(args):
                 coordinator = journey.spawn("coordinator", runtime, "coordinator-reviewed-notice-tutorial-restarted")
                 journey.ready(coordinator, coordinator_url)
                 state["coordinatorRestarts"] += 1
-                checkpoint_cleanup(state_path, journey,
-                                   coordinatorRestarts=state["coordinatorRestarts"])
+                update_state(state_path, coordinatorRestarts=state["coordinatorRestarts"])
                 (control / "restart.request").unlink(missing_ok=True)
                 (control / "restart.done").touch(mode=0o600)
             if (control / "refresh.request").exists():
-                checkpoint_cleanup(
-                    state_path, journey,
+                update_state(
+                    state_path,
                     staffHeaderFile=journey.token_file("staff")["headerFile"],
                     coordinatorHeaderFile=journey.token_file("coordinator-producer")["headerFile"],
                 )
@@ -435,7 +381,6 @@ def serve(args):
         write_private(state_path, current)
     finally:
         if journey is not None:
-            checkpoint_cleanup(state_path, journey)
             try:
                 journey.cleanup(True)
             except Exception as error:
@@ -444,6 +389,9 @@ def serve(args):
             if succeeded:
                 current["status"] = "stopped"
             finish_cleanup(session_dir, current, [])
+        elif owned_created:
+            # Construction freezes tools and writes journals before the first launch.
+            finish_cleanup(session_dir, read_state(session_dir), [])
     if not succeeded:
         raise SystemExit("reviewed-notice session failed; inspect its private session state")
 

@@ -2,12 +2,10 @@
 """Regression tests for the reviewed-notice tutorial session owner."""
 
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shlex
 import stat
-import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest.mock
@@ -25,13 +23,7 @@ def load_session():
     return module
 
 
-def current_journal(session, root, *, runs=(), issuer=None, **fields):
-    owned = root / "owned"
-    fixture = session.load_fixture()
-    owned.mkdir(exist_ok=True)
-    fixture.initialize_launches(owned, INVOCATION)
-    fixture.write_launches(owned, INVOCATION, {"workers": [], "runs": list(runs), "issuer": issuer})
-    fixture.container_receipts(owned, INVOCATION).mkdir()
+def current_journal(session, root, **fields):
     with session.supervisor_lock(root, INVOCATION, create=True):
         pass
     state = {"invocationId": INVOCATION, "supervisorPid": 99, **fields}
@@ -40,27 +32,28 @@ def current_journal(session, root, *, runs=(), issuer=None, **fields):
 
 
 class ReviewedNoticeSessionStartupTests(unittest.TestCase):
-    def test_pinned_messaging_tool_can_exchange_issuer_files_inside_the_owned_mount(self):
+    def test_pinned_messaging_tool_pulls_and_mounts_issuer_files_on_the_owned_engine(self):
         session = load_session()
+        fixture = session.load_fixture()
         image = "ghcr.io/registrystack/messaging@sha256:" + "a" * 64
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "owned"
-            journey = SimpleNamespace(root=root, bin=root / "bin", env={}, invocation=INVOCATION,
-                                      docker_launch_options=lambda: [
-                                          "--label", f"org.registrystack.invocation={INVOCATION}",
-                                      ])
+            journey = fixture.Journey.__new__(fixture.Journey)
+            journey.root, journey.bin, journey.env, journey.invocation = root, root / "bin", {}, INVOCATION
             journey.bin.mkdir(parents=True)
+            journey.pin_docker = unittest.mock.Mock()
+            journey.docker = unittest.mock.Mock()
 
             session.messaging_image_tools(journey, image)
 
+            journey.docker.assert_called_once_with("pull", "--platform", "linux/amd64", image)
             wrapper = journey.bin / "messagingctl"
             command = shlex.split(wrapper.read_text().splitlines()[-1])
-            self.assertEqual(command[:3], ["exec", str(journey.bin / "docker"), "run"])
+            self.assertEqual(command[3:6], [
+                "--run-image-tool", str(fixture.container_receipts(root, INVOCATION)), INVOCATION,
+            ])
             self.assertEqual(command[-4:], ["--entrypoint", "/usr/local/bin/messagingctl", image, "$@"])
-            self.assertEqual(command[command.index("--cidfile") + 1], "$launch/id")
             self.assertIn(f"org.registrystack.invocation={INVOCATION}", command)
-            self.assertEqual(command[command.index("--name") + 1],
-                             f"coordinator-{INVOCATION}-${{launch##*/}}")
             mount = command[command.index("--mount") + 1]
             self.assertEqual(mount, f"type=bind,source={root},target={root}")
             scratch = Path(journey.env["TMPDIR"])
@@ -162,236 +155,82 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
             self.assertFalse((root / "control/stop.done").exists())
 
-    def test_missing_supervisor_lock_refuses_all_recovery_operations(self):
+    def test_missing_supervisor_lock_refuses_all_cleanup_operations(self):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             session.write_private(root / session.STATE, {"invocationId": INVOCATION, "supervisorPid": 99})
-            with unittest.mock.patch.object(session, "retry_cleanup") as retry, \
-                    unittest.mock.patch.object(session.os, "kill") as kill:
+            with unittest.mock.patch.object(session.subprocess, "run") as run:
                 with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
                     session.signal_command(SimpleNamespace(session_dir=root), "stop")
-            retry.assert_not_called()
-            kill.assert_not_called()
+            run.assert_not_called()
 
-    def test_dead_supervisor_requires_same_invocation_native_exit_receipts(self):
+    def test_finished_stop_is_repeatable_without_opening_the_launch_directory(self):
         session = load_session()
-        fixture = session.load_fixture()
-        invocation = INVOCATION
-        for disposition in ("done", "pending", "lost receipt", "wrong invocation", "missing journal"):
-            with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current_journal(session, root, status="stopped", cleanupStatus="complete")
+            args = SimpleNamespace(session_dir=root)
+            with unittest.mock.patch.object(session, "load_fixture") as load:
+                session.signal_command(args, "stop")
+                session.signal_command(args, "stop")
+            load.assert_not_called()
+            self.assertEqual(session.read_state(root)["cleanupStatus"], "complete")
+
+    def test_stop_with_no_supervisor_preserves_pending_state_and_does_not_invoke_tools(self):
+        session = load_session()
+        for state in ("starting", "ready", "failed"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
+                current_journal(session, root, status=state, cleanupStatus="pending")
                 owned = root / "owned"
                 owned.mkdir()
-                receipt_invocation = invocation if disposition != "wrong invocation" else "b" * 32
-                if disposition != "missing journal":
-                    fixture.initialize_launches(owned, receipt_invocation)
-                    worker = "1" * 32
-                    fixture.write_launches(owned, receipt_invocation, {"workers": [worker], "runs": [], "issuer": None})
-                    if disposition != "lost receipt":
-                        receipts = fixture.worker_receipts(owned, receipt_invocation)
-                        suffix = "pending" if disposition == "pending" else "done"
-                        (receipts / (worker + "." + suffix)).touch()
-                fixture.container_receipts(owned, invocation).mkdir(parents=True)
-                state = {"invocationId": invocation, "supervisorPid": 99, "ownedRuns": []}
-                if disposition == "done":
-                    session.retry_cleanup(root, state)
-                    self.assertTrue((root / "control/stop.done").exists())
-                else:
-                    with unittest.mock.patch.object(session.subprocess, "run") as run:
-                        with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
-                            session.retry_cleanup(root, state)
-                        run.assert_not_called()
-                    self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
-                    self.assertFalse((root / "control/stop.done").exists())
+                evidence = owned / "diagnostics"
+                evidence.write_text("synthetic diagnostics")
 
-    def test_dead_supervisor_recovers_with_the_frozen_breg_tools(self):
-        session = load_session()
-        fixture = session.load_fixture()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bin_dir = root / "owned/bin"
-            bin_dir.mkdir(parents=True)
-            install_root = root / "owned/rstack-install"
-            install_root.mkdir()
-            for name in ("rstack", "breg", "bregctl"):
-                (bin_dir / name).touch(mode=0o700)
-            issuer, managed = "1" * 32, "2" * 32
-            worker = root / "owned/rstack-runs" / issuer
-            fixture.private(worker / "worker.lock", "")
-            current_journal(session, root, status="failed", cleanupStatus="failed",
-                            ownedBinDir=str(bin_dir), runs=[managed], issuer={
-                                "kind": "rstack", "id": issuer, "confirmed": True,
-                                "lock": fixture.issuer_lock_identity((worker / "worker.lock").stat()),
-                            })
-            os.link(worker / "worker.lock", fixture.worker_receipts(root / "owned", INVOCATION) / "issuer.lock")
-            args = SimpleNamespace(session_dir=root, command_timeout=1)
-            codes = iter((1, 0, 1, 0, 0))
-
-            def rstack(command, **kwargs):
-                status = next(codes)
-                if command[-2:] == [issuer, "--recover"]:
-                    worker.rename(worker.with_name("stopped"))
-                return subprocess.CompletedProcess(command, status)
-
-            with unittest.mock.patch.dict(session.os.environ, {
-                        "HOME": str(root / "test-home"),
-                        "RSTACK_BREG_BIN": "/synthetic/other-breg",
-                        "RSTACK_BREGCTL_BIN": "/synthetic/other-bregctl",
-                    }, clear=True), \
-                    unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
-                    unittest.mock.patch.object(fixture, "delegated_docker_environment", side_effect=lambda *args: args[-1]), \
-                    unittest.mock.patch.object(session.subprocess, "run", side_effect=rstack) as run:
-                session.signal_command(args, "stop")
-
-            expected_commands = [
-                (issuer,), (issuer, "--recover"),
-                (managed, "--clean"), (managed, "--recover"), (managed, "--clean"),
-            ]
-            self.assertEqual(run.call_count, len(expected_commands))
-            for actual, options in zip(run.call_args_list, expected_commands, strict=True):
-                self.assertEqual(actual.args, ([
-                    str(bin_dir / "rstack"), "--format", "json", "--install-root", str(install_root),
-                    "dev", "stop", *options,
-                ],))
-                self.assertEqual(actual.kwargs["timeout"], 120)
-                self.assertTrue(actual.kwargs["capture_output"])
-                environment = actual.kwargs["env"]
-                self.assertEqual(environment["HOME"], str(root / "test-home"))
-                self.assertEqual(environment["RSTACK_DEV_STATE_DIR"], str(root / "owned/rstack-runs"))
-                self.assertEqual(environment["RSTACK_BREG_BIN"], str(bin_dir / "breg"))
-                self.assertEqual(environment["RSTACK_BREGCTL_BIN"], str(bin_dir / "bregctl"))
-            self.assertEqual(list(install_root.iterdir()), [])
-            self.assertFalse((root / "test-home").exists())
-            self.assertEqual(session.read_state(root)["cleanupStatus"], "complete")
-            self.assertTrue((root / "control/stop.done").is_file())
-
-    def test_run_cleanup_refuses_missing_or_unowned_executables(self):
-        session = load_session()
-        for problem in ("missing breg", "nonexecutable bregctl", "symlinked bregctl",
-                        "directory rstack", "foreign bin", "symlinked bin"):
-            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                bin_dir = root / "owned/bin"
-                bin_dir.parent.mkdir()
-                tools = root / "other-bin" if problem in ("foreign bin", "symlinked bin") else bin_dir
-                tools.mkdir()
-                for name in ("rstack", "breg", "bregctl"):
-                    executable = tools / name
-                    if problem == f"missing {name}":
-                        continue
-                    if problem == f"directory {name}":
-                        executable.mkdir()
-                    elif problem == f"symlinked {name}":
-                        target = root / "other-tool"
-                        target.touch(mode=0o700)
-                        executable.symlink_to(target)
-                    else:
-                        executable.touch(mode=0o600 if problem == f"nonexecutable {name}" else 0o700)
-                if problem == "symlinked bin":
-                    bin_dir.symlink_to(tools, target_is_directory=True)
-                state = current_journal(session, root, ownedBinDir=str(tools if problem == "foreign bin" else bin_dir),
-                                        runs=["2" * 32])
-
-                with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
-                        unittest.mock.patch.object(session.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
-                    with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
-                        session.retry_cleanup(root, state)
-                self.assertEqual(run.call_count, 0)
-                retained = session.read_state(root)
-                self.assertEqual(retained["cleanupStatus"], "failed")
-                self.assertIn("owned", retained["cleanupError"])
-                self.assertFalse((root / "control/stop.done").exists())
-
-    def test_retry_refuses_an_install_root_with_a_generation_or_symlink(self):
-        session = load_session()
-        for symlink in (False, True):
-            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                bin_dir = root / "owned/bin"
-                bin_dir.mkdir(parents=True)
-                for name in ("rstack", "breg", "bregctl"):
-                    (bin_dir / name).touch(mode=0o700)
-                install_root = root / "owned/rstack-install"
-                if symlink:
-                    other = root / "other-install"
-                    other.mkdir()
-                    install_root.symlink_to(other, target_is_directory=True)
-                else:
-                    install_root.mkdir()
-                    (install_root / "current").touch()
-                state = current_journal(session, root, ownedBinDir=str(bin_dir), runs=["2" * 32])
-
-                with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
+                with unittest.mock.patch.object(session, "load_fixture") as load, \
                         unittest.mock.patch.object(session.subprocess, "run") as run:
                     with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
-                        session.retry_cleanup(root, state)
-                self.assertEqual(run.call_count, 0)
-                self.assertIn("owned rstack install root", session.read_state(root)["cleanupError"])
+                        session.signal_command(SimpleNamespace(session_dir=root), "stop")
+                load.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(evidence.read_text(), "synthetic diagnostics")
+                self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
+                self.assertIn("without confirming cleanup", session.read_state(root)["cleanupError"])
+                self.assertFalse((root / "control/stop.done").exists())
 
-    def test_dead_failed_session_retries_and_records_completed_cleanup(self):
+    def test_repeat_stop_preserves_the_supervisors_reported_failure(self):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            current_journal(session, root, status="failed", cleanupStatus="failed")
-            args = SimpleNamespace(session_dir=root, command_timeout=1)
-            with unittest.mock.patch.object(session.os, "kill") as kill:
-                session.signal_command(args, "stop")
-            kill.assert_not_called()
-            state = json.loads((root / session.STATE).read_text(encoding="utf-8"))
-            self.assertEqual(state["cleanupStatus"], "complete")
-            self.assertTrue((root / "control/stop.done").is_file())
+            current_journal(session, root, status="failed", cleanupStatus="failed",
+                            cleanupError="synthetic unconfirmed tool completion")
+            with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                session.signal_command(SimpleNamespace(session_dir=root), "stop")
+            self.assertEqual(session.read_state(root)["cleanupError"], "synthetic unconfirmed tool completion")
 
-    def test_stop_retries_cleanup_when_the_supervisor_dies_while_waiting(self):
+    def test_stop_waits_for_the_live_supervisors_cleanup_result(self):
         session = load_session()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            current_journal(session, root, status="failed", cleanupStatus="failed")
-            args = SimpleNamespace(session_dir=root, command_timeout=1)
-            with unittest.mock.patch.object(session, "take_lock", side_effect=[False, True]), \
-                    unittest.mock.patch.object(session, "retry_cleanup") as retry:
-                session.signal_command(args, "stop")
-            retry.assert_called_once()
-            self.assertEqual(retry.call_args.args[1]["cleanupStatus"], "failed")
+        for complete in (False, True):
+            with self.subTest(complete=complete), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                current_journal(session, root, status="ready", cleanupStatus="pending")
+                args = SimpleNamespace(session_dir=root, command_timeout=1)
 
-    def test_retry_refuses_rstack_work_with_an_unconfirmed_launch(self):
-        session = load_session()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            state = current_journal(session, root, status="failed", cleanupStatus="failed",
-                                    runs=["2" * 32], issuer={"kind": "rstack", "confirmed": False})
-            with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
-                    unittest.mock.patch.object(session.subprocess, "run") as run:
-                with self.assertRaises(SystemExit):
-                    session.retry_cleanup(root, state)
-            run.assert_not_called()
-            retained = json.loads((root / session.STATE).read_text(encoding="utf-8"))
-            self.assertEqual(retained["cleanupStatus"], "failed")
-            self.assertEqual("issuer launch is unconfirmed", retained["cleanupError"])
-            self.assertFalse((root / "control/stop.done").exists())
+                def supervisor():
+                    self.assertTrue((root / "control/stop.request").exists())
+                    if complete:
+                        session.finish_cleanup(root, session.read_state(root), [])
+                    return True
 
-    def test_retry_refuses_all_teardown_when_the_issuer_exit_receipt_is_lost(self):
-        session = load_session()
-        fixture = session.load_fixture()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            owned = root / "owned"
-            bin_dir = owned / "bin"
-            bin_dir.mkdir(parents=True)
-            for name in ("rstack", "breg", "bregctl"):
-                (bin_dir / name).touch(mode=0o700)
-            (owned / "rstack-runs").mkdir()
-            state = current_journal(session, root, ownedBinDir=str(bin_dir), runs=["2" * 32],
-                                    issuer={"kind": "rstack", "id": "1" * 32, "confirmed": True, "lock": [1, 2]})
-            with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
-                    unittest.mock.patch.object(fixture, "cleanup_containers") as docker, \
-                    unittest.mock.patch.object(session.subprocess, "run") as run:
-                with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
-                    session.retry_cleanup(root, state)
-            run.assert_not_called()
-            docker.assert_not_called()
-            self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
-            self.assertFalse((root / "control/stop.done").exists())
+                with unittest.mock.patch.object(session, "take_lock", side_effect=[False, False, True]), \
+                        unittest.mock.patch.object(session.time, "sleep", side_effect=lambda _: supervisor()):
+                    if complete:
+                        session.signal_command(args, "stop")
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                            session.signal_command(args, "stop")
+                self.assertEqual(session.read_state(root)["cleanupStatus"], "complete" if complete else "failed")
 
 
 if __name__ == "__main__":
