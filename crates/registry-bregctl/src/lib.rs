@@ -17740,6 +17740,27 @@ mod tests {
     }
 
     #[test]
+    fn older_initiator_recovery_uses_the_upgrade_remedy() {
+        let report = review_recovery_failure(
+            "review-recovery resubmit",
+            ReviewRecoveryCliError::Ineligible {
+                reason: "initiator-upgrade",
+                state: "failed".into(),
+                code: Some("operator-closed".into()),
+            },
+        );
+        let encoded = serde_json::to_string(&report).unwrap();
+        for expected in [
+            "review-recovery.submission.ineligible",
+            "initiator-upgrade",
+            "previous matching Registry Stack release",
+            "finish or cancel the affected work",
+        ] {
+            assert!(encoded.contains(expected));
+        }
+    }
+
+    #[test]
     fn package_changed_recovery_directs_the_requester_to_fresh_review_or_cancel() {
         for command in [
             "review-recovery resubmit",

@@ -1106,6 +1106,231 @@ async fn activation_blocked_resubmit_names_package_change_instead_of_resending()
 }
 
 #[tokio::test]
+async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
+    use registry_breg::{
+        migration::MigrationError,
+        review_store::{
+            check_review_initiator_upgrade, verify_retained_bindings, RetainedReviewBindingError,
+        },
+    };
+
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = reviewed_fixture(&authority, false).await;
+    let id = submitted(&fixture, "upgrade-failed-review").await;
+    let db = &fixture.database.admin;
+    let snapshot = || async {
+        db.query_one(
+            "SELECT to_jsonb(s), to_jsonb(w)
+               FROM registry_internal.registry_proposal_review_submissions s
+               JOIN registry_internal.registry_proposal_state w USING (action_id, proposal_id)
+              WHERE s.proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+    };
+    let current = snapshot().await.get::<_, Value>(0)["create_request"].clone();
+    let mut previous = current.clone();
+    previous["initiator"] =
+        json!({"issuer":"https://previous.example.test","subject":"older-human"});
+    let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
+    for code in [
+        "result-poll-attempts-exhausted",
+        "submission-recovery-expired",
+        "operator-closed",
+    ] {
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET state='failed',last_error_code=$2,create_request=$3,attempt_count=3,
+                    result_poll_attempts=2
+              WHERE proposal_id=$1",
+            &[&id, &code, &previous],
+        )
+        .await
+        .unwrap();
+        let before = snapshot().await;
+        assert_eq!(
+            check_review_initiator_upgrade(&fixture.pool).await,
+            Err(MigrationError::ReviewInitiatorUpgrade),
+            "{code}"
+        );
+        assert_eq!(
+            verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+                .await,
+            Err(RetainedReviewBindingError::ReviewInitiatorUpgrade),
+            "{code}"
+        );
+        let audit_start = fixture.database.activation_audit_entries().len();
+        let ReviewRecoveryError::Ineligible {
+            reason,
+            state,
+            code: stored_code,
+        } = operator
+            .resubmit(scope(id))
+            .await
+            .expect_err("the older request cannot be resent")
+        else {
+            panic!("resubmit must name why recovery is refused");
+        };
+        assert_eq!(reason.as_str(), "initiator-upgrade");
+        assert_eq!(state, "failed");
+        assert_eq!(stored_code.as_deref(), Some(code));
+        let after = snapshot().await;
+        for column in 0..2 {
+            assert_eq!(
+                after.get::<_, Value>(column),
+                before.get::<_, Value>(column)
+            );
+        }
+        let audit = fixture.database.activation_audit_entries();
+        let entries = &audit[audit_start..];
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(entries[1]["phase"], "response");
+        assert_eq!(entries[1]["record"]["outcome"], "refused");
+        assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+    }
+
+    db.execute(
+        "UPDATE registry_internal.registry_proposal_review_submissions
+            SET create_request=$2 WHERE proposal_id=$1",
+        &[&id, &current],
+    )
+    .await
+    .unwrap();
+    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
+    let after: Value = snapshot().await.get(0);
+    assert_eq!(after["create_request"], current);
+    assert_eq!(after["attempt_count"], 0);
+    assert_eq!(after["result_poll_attempts"], 0);
+    assert!(authority.state.creates.lock().unwrap().is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
+    use registry_breg::review_store::{check_review_initiator_upgrade, verify_retained_bindings};
+
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = reviewed_fixture(&authority, false).await;
+    let proposal = submitted_proposal(&fixture, "upgrade-terminal-review").await;
+    let id = Uuid::parse_str(proposal.id()).unwrap();
+    let db = &fixture.database.admin;
+    db.execute(
+        "UPDATE registry_internal.registry_proposal_review_submissions
+            SET state='failed',create_request=create_request || $2::jsonb,
+                producer_id='previous-producer'
+          WHERE proposal_id=$1",
+        &[&id, &json!({"initiator":{"issuer":"https://previous.example.test","subject":"older-human"}})],
+    )
+    .await
+    .unwrap();
+    let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
+    for (state, version, withdrawn, blocked, code, reason) in [
+        (
+            "submitted",
+            1_i64,
+            false,
+            None,
+            "remote-refused",
+            "submission-state",
+        ),
+        ("submitted", 1, true, None, "operator-closed", "withdrawn"),
+        (
+            "submitted",
+            1,
+            false,
+            Some("package-changed"),
+            "operator-closed",
+            "package-changed",
+        ),
+        (
+            "submitted",
+            2,
+            false,
+            None,
+            "operator-closed",
+            "proposal-not-submitted",
+        ),
+        (
+            "cancelled",
+            1,
+            false,
+            None,
+            "operator-closed",
+            "proposal-not-submitted",
+        ),
+    ] {
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET state=$2,submission_version=$3,blocked_reason=$4 WHERE proposal_id=$1",
+            &[&id, &state, &version, &blocked],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET withdrawn=$2,last_error_code=$3 WHERE proposal_id=$1",
+            &[&id, &withdrawn, &code],
+        )
+        .await
+        .unwrap();
+        check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+        verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+            .await
+            .unwrap();
+        let ReviewRecoveryError::Ineligible { reason: actual, .. } = operator
+            .resubmit(scope(id))
+            .await
+            .expect_err("this review is not eligible")
+        else {
+            panic!("resubmit must preserve the existing refusal");
+        };
+        assert_eq!(actual.as_str(), reason);
+    }
+    let terminal = fixture
+        .http
+        .client
+        .read_proposal(&proposal)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        terminal.state(),
+        registry_breg_client::BRegProposalState::Cancelled
+    );
+
+    db.execute(
+        "UPDATE registry_internal.registry_proposal_state SET state='submitted' WHERE proposal_id=$1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO registry_internal.registry_proposal_review_results
+            (action_id, proposal_id, submission_version, authority, result_id, result, status,
+             completed_at, available_until)
+         SELECT action_id, proposal_id, submission_version, authority, $2, '{}'::jsonb, 'approved',
+                transaction_timestamp(), transaction_timestamp()+interval '1 day'
+           FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",
+        &[&id, &Uuid::new_v4()],
+    )
+    .await
+    .unwrap();
+    check_review_initiator_upgrade(&fixture.pool).await.unwrap();
+    let ReviewRecoveryError::Ineligible { reason, .. } = operator
+        .resubmit(scope(id))
+        .await
+        .expect_err("the completed review cannot be resent")
+    else {
+        panic!("resubmit must preserve the recorded-result refusal");
+    };
+    assert_eq!(reason.as_str(), "result-recorded");
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     let authority = Authority::start(true, true).await;
     let (fixture, source) = automatic_fixture(&authority).await;
