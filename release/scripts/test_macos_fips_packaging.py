@@ -365,6 +365,28 @@ path.write_text(body.replace(old, new))
                         archive, self.root / f"plain-extract-{name}", asset
                     )
 
+    def test_fips_extractor_names_the_missing_library_in_a_plain_archive(self) -> None:
+        binary = self.root / "evidence"
+        self._macho(binary, "/usr/lib/libSystem.B.dylib")
+        notice = self.root / "NOTICE"
+        notice.write_text("Registry Stack notices\n")
+        asset = "evidence-v0.53.0-macos-arm64"
+        archive = self.root / f"{asset}.tar.gz"
+        MODULE.archive_plain_macos_binary(
+            binary=binary, asset_name=asset, notice=notice, output=archive
+        )
+        destination = self.root / "missing-fips"
+
+        with self.assertRaises(MODULE.PackagingError) as error:
+            MODULE.extract_macos_binary_archive(archive, destination, asset)
+
+        self.assertEqual(
+            str(error.exception),
+            f"macOS binary archive {archive.name} is missing a required FIPS dylib "
+            "(libaws_lc_fips_*.dylib)",
+        )
+        self.assertFalse(destination.exists())
+
     def test_extractor_refuses_noncanonical_or_unsafe_members(self) -> None:
         asset = "evidence-v0.33.0-macos-arm64"
         cases = {

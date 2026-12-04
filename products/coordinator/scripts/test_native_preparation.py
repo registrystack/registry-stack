@@ -7,6 +7,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -228,28 +231,113 @@ class NativePreparationTests(unittest.TestCase):
             os.umask(previous_umask)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReleasedArchiveTests(unittest.TestCase):
-    def test_released_flat_fips_library_stays_beside_frozen_executable(self):
+    def test_each_released_executable_relaunches_with_its_own_frozen_libraries(self):
+        names = ("rstack", "breg", "coordinator")
+        library_name = "libaws_lc_fips_0_14_2_crypto.dylib"
+        with tempfile.TemporaryDirectory(prefix="reader's fixture ") as directory:
+            root = Path(directory)
+            binaries = root / "released"
+            bundles = binaries / ".bundles"
+            bundles.mkdir(parents=True)
+            (binaries / "rstack").write_bytes(b"#!/bin/sh\nprintf '%s\\n' rstack \"$@\"\n")
+            for name in names[1:]:
+                bundle = bundles / name
+                bundle.mkdir()
+                (binaries / name).write_bytes(b"host command wrapper")
+                (bundle / name).write_text(
+                    f'#!/bin/sh\nprintf "%s\\n" {name} "$@"\ncat "${{0%/*}}/{library_name}"\n'
+                )
+                (bundle / library_name).write_text(f"signed library for {name}\n")
+                (bundle / "unrelated.dylib").write_bytes(b"excluded")
+            owned = root / "owned"
+            owned.mkdir()
+            environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(native, "source_digest", return_value="same"), \
+                    patch.object(native.sys, "platform", "darwin"), \
+                    patch.object(native.socket, "socket") as listener:
+                listener.return_value.getsockname.return_value = ("127.0.0.1", 1)
+                journey = native.Journey(owned, binaries, 2, required_binaries=names,
+                                         require_reviewed_notice_starter=False, use_dev_issuer=True)
+
+            frozen = owned / "native-binaries"
+            self.assertEqual({path.name for path in frozen.iterdir()}, set(names))
+            self.assertEqual((frozen / "rstack").read_bytes(), (binaries / "rstack").read_bytes())
+            expected_library_digests = {}
+            for name in names[1:]:
+                bundle = frozen / name
+                source = bundles / name
+                self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o700)
+                self.assertEqual({path.name for path in bundle.iterdir()}, {name, library_name})
+                binary = bundle / name
+                library = bundle / library_name
+                self.assertEqual(binary.read_bytes(), (source / name).read_bytes())
+                self.assertEqual(library.read_bytes(), (source / library_name).read_bytes())
+                self.assertEqual(journey.binary_digests[name], native.file_digest(binary))
+                expected_library_digests[f"{name}/{library_name}"] = native.file_digest(library)
+                for path in (binary, library):
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o500)
+                wrapper = journey.bin / name
+                self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o700)
+                self.assertEqual(wrapper.read_text(), f'#!/bin/sh\nexec {shlex.quote(str(binary))} "$@"\n')
+                for argument in ("first launch", "restart"):
+                    result = subprocess.run([wrapper, argument], env=journey.env,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, b"")
+                    self.assertEqual(result.stdout, f"{name}\n{argument}\nsigned library for {name}\n".encode())
+                    (source / library_name).write_bytes(b"edited preparation bytes")
+                    (source / name).write_bytes(b"edited executable")
+            self.assertEqual(journey.library_digests, expected_library_digests)
+
+    def test_release_runner_links_freeze_libraries_from_the_original_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binaries = root / "runner-bin"
+            binaries.mkdir()
+            archive = root / "extracted"
+            archive.mkdir()
+            binary = archive / "coordinator-release"
+            binary.write_bytes(b"synthetic executable")
+            library = archive / "libaws_lc_fips_0_14_2_crypto.dylib"
+            library.write_bytes(b"archive library")
+            (binaries / "coordinator").symlink_to(binary)
+            (binaries / library.name).write_bytes(b"shared runner library")
+            owned = root / "owned"
+            owned.mkdir()
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(native, "source_digest", return_value="same"), \
+                    patch.object(native.sys, "platform", "darwin"), \
+                    patch.object(native.socket, "socket") as listener:
+                listener.return_value.getsockname.return_value = ("127.0.0.1", 1)
+                native.Journey(owned, binaries, 2, required_binaries=["coordinator"],
+                               require_reviewed_notice_starter=False, use_dev_issuer=True)
+            frozen = owned / "native-binaries/coordinator"
+            self.assertEqual((frozen / "coordinator").read_bytes(), binary.read_bytes())
+            self.assertEqual((frozen / library.name).read_bytes(), library.read_bytes())
+
+    def test_release_freezing_refuses_nonregular_adjacent_libraries(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binaries = root / "released"
-            binaries.mkdir()
-            (binaries / "coordinator").write_bytes(b"released executable")
-            (binaries / "journey-issuer").write_bytes(b"local issuer fixture")
-            library = binaries / "libaws_lc_fips_0_14_2_crypto.dylib"
-            library.write_bytes(b"released runtime library")
-            (binaries / "unrelated.dylib").write_bytes(b"excluded")
+            bundle = binaries / ".bundles/coordinator"
+            bundle.mkdir(parents=True)
+            (bundle / "coordinator").write_bytes(b"synthetic executable")
+            library = bundle / "libaws_lc_fips_0_14_2_crypto.dylib"
+            library.symlink_to(bundle / "coordinator")
             owned = root / "owned"
             owned.mkdir()
-            with patch.object(native, "source_digest", return_value="same"), \
-                    patch.object(native.sys, "platform", "darwin"):
-                journey = native.Journey(owned, binaries, 2,
-                    required_binaries=["coordinator"], require_reviewed_notice_starter=False)
-            frozen = owned / "native-binaries" / library.name
-            self.assertEqual(frozen.read_bytes(), library.read_bytes())
-            self.assertEqual(journey.library_digests[library.name], native.file_digest(library))
-            self.assertFalse((owned / "native-binaries/unrelated.dylib").exists())
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(native, "source_digest", return_value="same"), \
+                    patch.object(native.sys, "platform", "darwin"), \
+                    patch.object(native.socket, "socket") as listener, \
+                    self.assertRaisesRegex(RuntimeError, "released runtime library must be a regular file"):
+                native.Journey(owned, binaries, 2, required_binaries=["coordinator"],
+                               require_reviewed_notice_starter=False, use_dev_issuer=True)
+            listener.assert_not_called()
+            self.assertFalse((owned / "bin/coordinator").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
