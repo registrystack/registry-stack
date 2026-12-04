@@ -988,7 +988,7 @@ fn config_refused_key_sources_answer_503_service_unavailable() {
         let check = error.failed_check();
         assert_eq!(check, FailedCheck::KeySourceUnavailable, "{error:?}");
         assert_eq!(
-            crate::runtime::refusal_problem_for_check(check),
+            crate::runtime::refusal_code_for_check(check).problem(),
             ProblemCode::ServiceUnavailable,
             "{error:?}"
         );
@@ -999,7 +999,7 @@ fn config_refused_key_sources_answer_503_service_unavailable() {
 fn every_failed_check_maps_through_refusal_class() {
     use registry_platform_authcommon::RefusalClass;
     for check in FailedCheck::ALL {
-        let problem = crate::runtime::refusal_problem_for_check(check);
+        let problem = crate::runtime::refusal_code_for_check(check).problem();
         let expected = match check.class() {
             RefusalClass::Credential => ProblemCode::AuthenticationFailed,
             RefusalClass::Admission => ProblemCode::NotAuthorized,
