@@ -133,8 +133,8 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
  * newer one. Writes on one task run one at a time, so an autosave that passes the copy it loaded does not fail
  * as stale. When a write landed but the task could not be read again, the next write reads it first. If that
  * next write is the same draft save or deletion, on a copy no newer than the one it was sent on, it was already
- * saved: the command only reads the task again and keeps the first attempt's revision and key. That holds through
- * another write queued in between that fails; one that succeeds ends the attempt.
+ * saved: the command only reads the task again and keeps the first attempt's revision and key. That holds for every
+ * such retry and through another write queued in between that fails; a write that succeeds ends the attempt.
  */
 export function caseworkCommands(client: CaseworkClient, options: { accessProfile?: string } = {}): CaseworkCommands {
   const profile = options.accessProfile === undefined ? {} : { accessProfile: options.accessProfile }
@@ -143,7 +143,8 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
   const own = new Map<string, number>()
   // Tasks whose write landed but whose read failed: their revision is not known.
   const untrusted = new Set<string>()
-  // The draft write that landed before such a failed read, so retrying the same write only reads again.
+  // The draft write that landed before such a failed read, per task, so every retry of the same write only
+  // reads again. A recovering read keeps it; the next write that succeeds on the task ends it.
   const landed = new Map<string, LandedWrite>()
   const tails = new Map<string, Promise<void>>()
 
@@ -193,15 +194,25 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
     return write
   }
 
-  /** The read that follows a write whose answer lacks the task. If it fails the write stands, and the error says so. */
-  async function readAfterWrite(taskId: string, write: LandedWrite, signal?: AbortSignal): Promise<ReviewTask> {
+  function keepLanded(taskId: string, write: LandedWrite) {
+    landed.delete(taskId)
+    landed.set(taskId, write)
+    if (landed.size > cacheLimit) landed.delete(landed.keys().next().value!)
+  }
+
+  /**
+   * The read that follows a write whose answer lacks the task. If it fails the write stands, and the error says so.
+   * A recovering read, for a retry of a write that already landed, keeps that write for the next retry.
+   */
+  async function readAfterWrite(taskId: string, write: LandedWrite, signal?: AbortSignal, recovering = false): Promise<ReviewTask> {
     const { idempotencyKey } = write
     try {
-      return remember(await read(taskId, signal))
+      const task = await read(taskId, signal)
+      return recovering ? refreshed(task) : remember(task)
     } catch (cause) {
       if (!(cause instanceof RegistryError)) throw cause
       untrusted.add(taskId)
-      landed.set(taskId, write)
+      keepLanded(taskId, write)
       const error = clientError({
         kind: 'unreachable', reason: cause.reason, status: cause.status, idempotencyKey, outcomeUnknown: false,
         problem: { code: 'client.read-after-write', taskId, detail: 'The change was saved, but the latest copy of the task could not be read. Read the task again.' },
@@ -307,7 +318,7 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
     saveDraft: (task, body, opts = {}) => serial(task.taskId, async () => {
       const sentBody = { body }
       const saved = landedWrite('save-draft', task, sentBody, opts)
-      if (saved !== undefined) return { draft: saved.answer as ReviewTaskDraft, task: await readAfterWrite(task.taskId, saved, opts.signal) }
+      if (saved !== undefined) return { draft: saved.answer as ReviewTaskDraft, task: await readAfterWrite(task.taskId, saved, opts.signal, true) }
       const values = await sent('save-draft', task, sentBody, opts)
       const { data: draft } = await guarded('saveReviewDecisionDraft', client.call('saveReviewDecisionDraft', { ...values, body: sentBody }))
       return { draft, task: await readAfterWrite(task.taskId, landedFrom('save-draft', sentBody, values, draft), opts.signal) }
@@ -315,7 +326,7 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
 
     deleteDraft: (task, opts = {}) => serial(task.taskId, async () => {
       const deleted = landedWrite('delete-draft', task, undefined, opts)
-      if (deleted !== undefined) return readAfterWrite(task.taskId, deleted, opts.signal)
+      if (deleted !== undefined) return readAfterWrite(task.taskId, deleted, opts.signal, true)
       const values = await sent('delete-draft', task, undefined, opts)
       await guarded('deleteReviewDecisionDraft', client.call('deleteReviewDecisionDraft', values))
       return readAfterWrite(task.taskId, landedFrom('delete-draft', undefined, values, null), opts.signal)
