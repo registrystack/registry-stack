@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Serve the business-registration preview from the chart on a throwaway K3s
+# cluster (k3d). BReg, Session, its gateway and the page and function host run
+# in the cluster. The issuer and the database are the Compose reference host's
+# own ThunderID and PostgreSQL, started from its compose.yaml, and the cluster
+# node joins their networks. The Session runtime file is the Compose recipe's
+# session.yaml, unchanged, and the gateway is generated from it with the same
+# arguments as the Compose recipe. Linux amd64 with Docker, Node.js 24, kubectl
+# and passwordless sudo.
+
+refuse() {
+  printf 'Chart cluster run refused. %s\n' "$1" >&2
+  exit 1
+}
+
+phase() {
+  printf 'Chart cluster phase: %s\n' "$1" >&2
+}
+
+artifacts=${1:?Pass the absolute directory holding rstack, registry-session, breg and bregctl}
+playwright=${2:?Pass the absolute Playwright module path}
+yaml=${3:?Pass the absolute YAML module path}
+receipt=${4:?Pass a new absolute path for the receipt}
+[[ "$artifacts" == /* && "$playwright" == /* && "$yaml" == /* && "$receipt" == /* ]] ||
+  refuse 'Pass absolute paths.'
+[[ ! -e "$receipt" && ! -L "$receipt" ]] || refuse 'Pass a new receipt path.'
+[[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || refuse 'Use a Linux amd64 host.'
+[[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
+for tool in docker kubectl jq openssl curl sha256sum; do
+  command -v "$tool" >/dev/null || refuse "Install $tool."
+done
+for bin in rstack registry-session breg bregctl; do
+  [[ -x "$artifacts/$bin" ]] || refuse "Missing executable $bin."
+done
+sudo -n true || refuse 'Run with passwordless sudo for disposable input ownership.'
+
+here=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")
+chart=$(realpath -- "$here/../..")
+repo=$(realpath -- "$chart/../../..")
+recipe="$repo/deploy/examples/business-registration"
+client="$repo/clients/typescript"
+
+# Pinned tools and images. The K3s release is the one deploy/bin/bootstrap-k3s.sh installs.
+k3d_version=v5.9.0
+k3d_sha256=06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+k3s_image=docker.io/rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+ubuntu_image=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+busybox_repository=docker.io/library/busybox
+busybox_digest=sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+envoy_repository=docker.io/envoyproxy/envoy
+envoy_digest=sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+
+export REFERENCE_UID REFERENCE_GID
+REFERENCE_UID=$(id -u)
+REFERENCE_GID=$(id -g)
+[[ "$REFERENCE_UID" != 0 ]] || refuse 'Run as a nonroot operator.'
+umask 077
+
+suffix=$(openssl rand -hex 4)
+project=chart-one-host-$suffix
+cluster=one-host-$suffix
+registry=one-host-registry-$suffix
+registry_port=5123
+namespace=one-host
+release=reference
+scratch=$(realpath -- "$(mktemp -d)")
+export REFERENCE_ARTIFACTS="$artifacts"
+export REFERENCE_CONFIG="$scratch/input"
+export REFERENCE_HOST_CLIENT="$scratch/host-client"
+export BUSINESS_BUNDLE="$scratch/bundle"
+export BUSINESS_BUNDLE_SHA256=preparing
+# Compose interpolates the Session digest. The cluster run never starts the
+# Compose Session; the chart runs the CI-profile executable in its own image.
+REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
+export REFERENCE_SESSION_DIGEST
+export RSTACK_BREG_BIN="$artifacts/breg"
+export RSTACK_BREGCTL_BIN="$artifacts/bregctl"
+export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
+export KUBECONFIG="$scratch/kubeconfig"
+unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
+compose=(docker compose --env-file /dev/null --project-name "$project"
+  --file "$recipe/compose.yaml" --file "$recipe/compose.local.yaml" --file "$here/identity.compose.yaml")
+run=("${compose[@]}" run -T --rm)
+tools="$scratch/tools"
+k3d="$tools/k3d"
+built_images=()
+forward_pid=
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$forward_pid" ]]; then kill "$forward_pid" 2>/dev/null || true; fi
+  if ((status != 0)) && [[ -s "$KUBECONFIG" ]]; then
+    kubectl -n "$namespace" get pods -o wide || true
+    kubectl -n "$namespace" describe pods | tail -n 120 || true
+    for pod in $(kubectl -n "$namespace" get pods -o name 2>/dev/null); do
+      kubectl -n "$namespace" logs --all-containers --prefix --tail 60 "$pod" | head -c 20000 || true
+    done
+  fi
+  phase 'tear down cluster, registry and Compose project'
+  if [[ -x "$k3d" ]]; then
+    "$k3d" cluster delete "$cluster" || status=1
+    "$k3d" registry delete "k3d-$registry" || status=1
+  fi
+  bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
+  "${compose[@]}" --profile setup down --volumes --remove-orphans || status=1
+  if ((${#built_images[@]})); then docker image rm "${built_images[@]}" || status=1; fi
+  if ((status == 0)); then
+    sudo -n chown -R --no-dereference "$REFERENCE_UID:$REFERENCE_GID" "$scratch" &&
+      python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$scratch" || status=1
+    phase 'complete'
+  else
+    printf 'Chart cluster run failed. Private inputs are in %s.\n' "$scratch" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+phase 'install pinned Helm and k3d'
+bash "$repo/deploy/bin/install-helm.sh" "$tools"
+helm="$tools/helm"
+curl --fail --silent --show-error --location --proto '=https' --output "$k3d" \
+  "https://github.com/k3d-io/k3d/releases/download/$k3d_version/k3d-linux-amd64"
+printf '%s  %s\n' "$k3d_sha256" "$k3d" | sha256sum --check --strict --quiet
+chmod 0755 "$k3d"
+
+phase 'export the preview and its host client'
+preview="$scratch/preview"
+cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
+archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
+node --input-type=module - "$repo" "$preview" "$scratch/$archive" <<'JS'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [repo, preview, path] = process.argv.slice(2)
+const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
+  join(repo, 'products/platform/scripts/prepare-service-preview-locks.mjs')))
+await stagePreviewClient(preview, await previewClientArchive(path), { pin: true })
+JS
+npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
+"$artifacts/rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"
+BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+
+phase 'prepare synthetic inputs as the Compose recipe does'
+install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
+install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked}
+ca="$scratch/reference-ca"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Chart cluster smoke CA' \
+  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+  -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
+issue() {
+  local directory=$1 name=$2 san=$3
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
+    -keyout "$directory/$name.key" -out "$scratch/$name.csr" 2>>"$scratch/tls.log"
+  openssl x509 -req -in "$scratch/$name.csr" -CA "$ca.pem" -CAkey "$ca.key" -days 2 \
+    -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$san") \
+    -out "$directory/$name.crt" 2>>"$scratch/tls.log"
+}
+issue "$REFERENCE_CONFIG/app-tls" app IP:127.0.0.1
+issue "$REFERENCE_CONFIG/issuer-tls" issuer DNS:identity.reference.test
+issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
+chmod 0755 "$REFERENCE_CONFIG/trust"
+node "$recipe/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
+node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
+
+phase 'generate the Session runtime file and gateway from the Compose source'
+one_host="$scratch/one-host"
+python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
+  --source "$recipe/session.yaml" --listen 127.0.0.1:8443 \
+  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key --output "$one_host"
+cmp "$one_host/session.yaml" "$recipe/session.yaml" || refuse 'The chart runtime file differs from the Compose source.'
+
+phase 'start PostgreSQL and package BReg'
+for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
+  "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" \
+    >"$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
+done
+sudo -n chown -R 999:999 "$REFERENCE_CONFIG/postgres"
+sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
+"${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+rehearse() {
+  "${run[@]}" --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro" --volume "$scratch/rehearsal:/run/rehearsal" \
+    --volume "$preview/project:/run/project:ro" breg-admin "$@"
+}
+install -d "$scratch/rehearsal"
+rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
+rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+  --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
+rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
+  --output /run/rehearsal/build --format json >"$scratch/package.json"
+package_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/package.json")
+cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
+
+phase 'generate and start the issuer'
+generated="$scratch/identity"
+"$artifacts/rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" \
+  --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
+  --breg-production --expected-issuer https://identity.reference.test:9443 --output "$generated"
+install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
+install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
+install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
+install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, config, generated] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const read = async path => parse(await readFile(path, 'utf8'))
+const base = await read(join(config, 'thunderid/bootstrap.yaml'))
+const deployment = await read(join(generated, 'deployment.yaml'))
+await writeFile(join(config, 'thunderid/deployment.yaml'),
+  stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }))
+JS
+# The same runtime file passes the identity receipt check too.
+"$artifacts/registry-session" --runtime-config "$one_host/session.yaml" check --posture production \
+  --deny-warnings --identity-receipt "$REFERENCE_CONFIG/thunderid/identity-receipt.json"
+thunderid_inputs=("$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets})
+sudo -n chown -R 10001:10001 "${thunderid_inputs[@]}"
+sudo -n chmod -R u=rwX,go= "${thunderid_inputs[@]}"
+"${run[@]}" thunderid-setup
+"${compose[@]}" up --detach --wait --wait-timeout 90 thunderid identity-gateway edge
+
+phase 'activate the BReg package'
+"${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
+  --admin-url-file /run/breg/secrets/admin-database-url
+"${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml \
+  --package /run/breg/package --expected-digest "$package_digest"
+
+phase 'build the CI-profile images and the host image'
+"$k3d" registry create "$registry" --port "127.0.0.1:$registry_port"
+# Prints the pushed digest. The caller records the tag for cleanup.
+push() {
+  local name=$1 reference
+  docker tag "$2" "127.0.0.1:$registry_port/one-host/$name:ci"
+  docker push --quiet "127.0.0.1:$registry_port/one-host/$name:ci" >/dev/null
+  reference=$(docker image inspect "127.0.0.1:$registry_port/one-host/$name:ci" |
+    jq -er --arg prefix "127.0.0.1:$registry_port/one-host/$name@" '.[0].RepoDigests[] | select(startswith($prefix))')
+  printf '%s\n' "${reference##*@}"
+}
+native_image() {
+  local name=$1 context="$scratch/image-$1"
+  install -d "$context"
+  install -m 0755 "$artifacts/$name" "$context/$name"
+  docker build --quiet --tag "one-host-$name-$suffix" --file - "$context" >/dev/null <<EOF
+FROM $ubuntu_image
+COPY $name /usr/local/bin/$name
+ENTRYPOINT ["/usr/local/bin/$name"]
+EOF
+  built_images+=("one-host-$name-$suffix")
+}
+native_image breg
+native_image registry-session
+docker build --quiet --tag "one-host-host-$suffix" --build-context host-client="$REFERENCE_HOST_CLIENT" "$recipe" >/dev/null
+built_images+=("one-host-host-$suffix")
+host_digest=$(docker run --rm --network none --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+  "one-host-host-$suffix" --digest /run/bundle)
+[[ "$host_digest" == "$BUSINESS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
+breg_digest=$(push breg "one-host-breg-$suffix")
+session_digest=$(push session "one-host-registry-session-$suffix")
+host_image_digest=$(push host "one-host-host-$suffix")
+built_images+=("127.0.0.1:$registry_port/one-host/"{breg,session,host}:ci)
+
+phase 'create the cluster on the issuer and database networks'
+"$k3d" cluster create "$cluster" --image "$k3s_image" --network "${project}_ingress" --no-lb \
+  --registry-use "k3d-$registry:$registry_port" --k3s-arg '--disable=traefik@server:0' --wait --timeout 180s \
+  --kubeconfig-update-default=false --kubeconfig-switch-context=false
+"$k3d" kubeconfig get "$cluster" >"$KUBECONFIG"
+node_container="k3d-$cluster-server-0"
+docker network connect "${project}_database" "$node_container"
+container_ip() {
+  docker inspect --format "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" \
+    "$("${compose[@]}" ps --quiet "$1")"
+}
+edge_ip=$(container_ip edge "${project}_ingress")
+postgres_ip=$(container_ip postgres "${project}_database")
+[[ "$edge_ip" =~ ^[0-9.]+$ && "$postgres_ip" =~ ^[0-9.]+$ ]] || refuse 'Could not read the issuer and database addresses.'
+
+phase 'stage the claims and inputs'
+kubectl create namespace "$namespace"
+kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restricted
+volume_root=/var/lib/one-host
+docker exec "$node_container" mkdir -p "$volume_root"
+docker cp "$REFERENCE_CONFIG/breg/admin/package" "$node_container:$volume_root/breg-package"
+docker cp "$BUSINESS_BUNDLE" "$node_container:$volume_root/bundle"
+docker exec "$node_container" sh -ec "
+  mkdir -m 0700 $volume_root/breg-audit $volume_root/session-audit
+  chown -R 65532:65532 $volume_root/breg-package $volume_root/breg-audit $volume_root/session-audit
+  chown -R 1000:1000 $volume_root/bundle
+  chmod -R go-w $volume_root/breg-package $volume_root/bundle"
+for claim in breg-package breg-audit session-audit bundle; do
+  access=ReadWriteOnce
+  kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: $namespace-$claim
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [$access]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: $namespace, name: $claim}
+  hostPath: {path: $volume_root/$claim, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $claim
+  namespace: $namespace
+spec:
+  accessModes: [$access]
+  storageClassName: ""
+  volumeName: $namespace-$claim
+  resources: {requests: {storage: 1Gi}}
+EOF
+done
+# BReg's runtime file binds the chart's fixed paths. Everything else is the Compose recipe's.
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG/breg/admin/runtime.yaml" "$scratch/breg-runtime.yaml" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [yaml, source, target] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const runtime = parse(await readFile(source, 'utf8'))
+runtime.listener.bind = '0.0.0.0:8080'
+runtime.secretProviders.file.root = '/etc/breg-secrets'
+runtime.package.root = '/var/lib/breg/package'
+runtime.audit.path = '/var/log/breg/audit.jsonl'
+await writeFile(target, stringify(runtime))
+JS
+secrets="$REFERENCE_CONFIG/breg/admin/secrets"
+kubectl -n "$namespace" create configmap breg-runtime --from-file=runtime.yaml="$scratch/breg-runtime.yaml"
+kubectl -n "$namespace" create secret generic breg-runtime-inputs \
+  --from-file="$secrets/runtime-database-url" --from-file="$secrets/database-ca" \
+  --from-file="$secrets/audit-key" --from-file="$secrets/cursor-key" \
+  --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
+kubectl -n "$namespace" create configmap one-host-gateway \
+  --from-file=session.yaml="$one_host/session.yaml" --from-file=envoy.json="$one_host/envoy.json"
+kubectl -n "$namespace" create secret generic session-runtime-inputs \
+  --from-file="$REFERENCE_CONFIG/session/secrets/registrar-client" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/audit-key" \
+  --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
+kubectl -n "$namespace" create secret generic session-gateway-tls \
+  --from-file=app.crt="$REFERENCE_CONFIG/app-tls/app.crt" --from-file=app.key="$REFERENCE_CONFIG/app-tls/app.key"
+
+phase 'install the chart'
+jq -n \
+  --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
+  --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
+  --arg registry "k3d-$registry:$registry_port/one-host" \
+  --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
+  --arg package_digest "$package_digest" --arg bundle_digest "$BUSINESS_BUNDLE_SHA256" \
+  --arg edge "$edge_ip" --arg postgres "$postgres_ip" '
+  def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
+  def egress($ip; $port): {to: {ipBlock: {cidr: ($ip + "/32")}}, ports: [{protocol: "TCP", port: $port}]};
+  {
+    staging: {image: {repository: $busybox, digest: $busybox_digest}},
+    envoy: {image: {repository: $envoy, digest: $envoy_digest}},
+    breg: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/breg"), digest: $breg_digest},
+      runtimeConfig: {configMapName: "breg-runtime"},
+      runtimeSecrets: {secretName: "breg-runtime-inputs"},
+      caBundleKey: "https-ca.pem",
+      package: {existingClaim: "breg-package", expectedDigest: $package_digest},
+      audit: {existingClaim: "breg-audit"},
+      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
+      networkPolicy: {dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)]}
+    },
+    session: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/session"), digest: $session_digest},
+      runtimeConfig: {configMapName: "one-host-gateway"},
+      runtimeSecrets: {secretName: "session-runtime-inputs"},
+      caBundleKey: "https-ca.pem",
+      audit: {existingClaim: "session-audit"},
+      gateway: {config: {configMapName: "one-host-gateway"}, tls: {secretName: "session-gateway-tls"}},
+      upstreams: [
+        {cluster: "registry", listenPort: 8100, target: "breg"},
+        {cluster: "pages", listenPort: 8200, target: "pages"},
+        {cluster: "functions", listenPort: 8300, target: "functions"}
+      ],
+      hostAliases: [issuer],
+      networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
+    },
+    application: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/host"), digest: $host_digest},
+      bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest}
+    }
+  }' >"$scratch/values.json"
+"$helm" install "$release" "$chart" --namespace "$namespace" --values "$scratch/values.json" \
+  --wait --timeout 5m
+
+phase 'smoke through the gateway'
+session_deployment="deployment/$release-registry-stack-session"
+kubectl -n "$namespace" port-forward --address 127.0.0.1 "$session_deployment" 8443:8080 >"$scratch/port-forward.log" 2>&1 &
+forward_pid=$!
+deadline=$((SECONDS + 30))
+until curl --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem" --max-time 2 \
+  --output /dev/null https://127.0.0.1:8443/session/me; do
+  kill -0 "$forward_pid" 2>/dev/null || refuse 'The port-forward stopped.'
+  ((SECONDS < deadline)) || refuse 'The gateway did not answer through the port-forward.'
+  sleep 1
+done
+# The Compose recipe's own probe: issuer routes, signed-out refusals (401
+# session.expired), the sign-in redirect and the undeclared function.
+bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
+node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$BUSINESS_BUNDLE" >"$scratch/browser.json"
+
+phase 'write the receipt'
+gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
+jq --arg bundle "$BUSINESS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
+  --arg k3s "$k3s_image" '{
+    cluster: {k3s: $k3s},
+    sessionRuntimeEqualsCompose: true,
+    gatewaySha256: $gateway,
+    previewBundleSha256: $bundle,
+    packageDigest: $package,
+    browser: .
+  }' "$scratch/browser.json" >"$scratch/receipt.json"
+(set -C && cat "$scratch/receipt.json" >"$receipt")
+cat "$receipt"
