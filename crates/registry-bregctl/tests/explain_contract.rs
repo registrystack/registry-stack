@@ -426,19 +426,36 @@ fn model_declares_derivation_on_derived_fields_only() {
 #[test]
 fn model_field_types_describe_unprojected_text_without_a_query_join() {
     let project = tempfile::tempdir().unwrap();
-    let source = std::fs::read_to_string(
-        fixture_path("products/breg/examples/minimal").join("registry.yaml"),
+    let example =
+        std::fs::read(fixture_path("products/breg/examples/minimal").join("registry.yaml"))
+            .unwrap();
+    let mut source: Value = serde_norway::from_slice(&example).unwrap();
+    for path in [
+        "/recordTypes/contact/fields",
+        "/actions/register-contact/inputs",
+    ] {
+        let name = source
+            .pointer_mut(path)
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .iter_mut()
+            .find(|field| field["id"] == "name")
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        assert_eq!(name.remove("minimumLength"), Some(json!(1)));
+        name.insert("type".to_owned(), json!("text"));
+    }
+    let permission = &mut source["accessProfiles"]["directory-editor"]["permissions"]["records"][0];
+    assert_eq!(permission["recordType"], "contact");
+    let readable = permission["readableFields"].as_array_mut().unwrap();
+    assert!(readable.contains(&json!("name")));
+    readable.retain(|field| field != "name");
+    std::fs::write(
+        project.path().join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
     )
-    .unwrap()
-    .replace(
-        "id: name, type: string, required: true, minimumLength: 1",
-        "id: name, type: text, required: true",
-    )
-    .replace(
-        "readableFields: [name, email, jurisdiction]",
-        "readableFields: [email, jurisdiction]",
-    );
-    std::fs::write(project.path().join("registry.yaml"), source).unwrap();
+    .unwrap();
     let model = explain("model", project.path());
     let fields = model["recordTypes"][0]["fields"].as_array().unwrap();
     let field = |id: &str| fields.iter().find(|field| field["id"] == id).unwrap();

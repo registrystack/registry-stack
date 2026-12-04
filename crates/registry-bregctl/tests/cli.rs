@@ -979,19 +979,18 @@ acceptances:
 /// passes with a hygiene finding whose next step names both choices.
 #[test]
 fn check_warns_when_a_record_condition_binds_a_refresh_profile() {
-    let example = fs::read_to_string(external_views_example().join("registry.yaml")).unwrap();
-    let jurisdiction = "      - {id: jurisdiction, type: string, required: true, maximumLength: 40, classification: internal}\n  licensed-business:";
-    assert_eq!(example.matches(jurisdiction).count(), 1);
-    let source = example.replace(
-        jurisdiction,
-        "      - {id: jurisdiction, type: string, required: true, maximumLength: 40, classification: internal}
-    disclosureConditions:
-      hide-protected:
-        when: [{type: field-equals, field: jurisdiction, value: protected}]
-        withhold: record
-        exemptProfiles: [fixture-editor, staff-refresh]
-  licensed-business:",
-    );
+    let example = fs::read(external_views_example().join("registry.yaml")).unwrap();
+    let mut source: Value = serde_norway::from_slice(&example).unwrap();
+    let licence = &mut source["recordTypes"]["licence"];
+    assert!(licence.get("disclosureConditions").is_none());
+    licence["disclosureConditions"] = json!({
+        "hide-protected": {
+            "when": [{"type": "field-equals", "field": "jurisdiction", "value": "protected"}],
+            "withhold": "record",
+            "exemptProfiles": ["fixture-editor", "staff-refresh"]
+        }
+    });
+    let source = serde_norway::to_string(&source).unwrap();
     let project = TestProject::from_registry_source(source.as_bytes());
     let output = bregctl(&["--format", "json", "check", path(project.path())]);
     assert!(output.status.success(), "{output:?}");
