@@ -127,10 +127,10 @@
   with `platform.provision.transport-unsupported`.
 - Scheduling counts responses carrying a fresh authority refusal, by check, in
   `scheduling_request_refusals_total{check}` on the metrics listener,
-  published at zero for every check. Each recorded refusal writes one
-  `request refused` line with `failed_check` and the request's trace id, at
-  most five lines per check per minute. That line replaces the
-  authentication refusal line that carried a `stage` field. The logging change
+  published at zero for every check. The rate-limited log includes
+  `failed_check` and the request’s trace ID. It uses `request refused`,
+  with `task grant refused` for a development task grant status peer.
+  These diagnostics replace the authentication refusal line that carried a `stage` field. The logging change
   leaves refusal statuses, headers and production bodies as they were. Replaying a stored receipt
   under the same idempotency key leaves refusal telemetry unchanged. A grant or access token that lapses while a
   commitment waits inside the capacity transaction counts under
