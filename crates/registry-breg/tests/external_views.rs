@@ -70,6 +70,13 @@ fn compile(source: &str) -> Result<registry_breg::CompiledRegistry, registry_bre
     compile_project(&project, &[], CompileProfile::Authoring)
 }
 
+fn live_project() -> String {
+    PROJECT
+        .replace("mode: indexed", "mode: live")
+        .replace("    cacheTtlSeconds: 600\n", "")
+        .replace("              filterableFields: [label]\n", "")
+}
+
 fn rejects(source: &str, expected: &str) {
     let refusal = compile(source).expect_err("invalid external authoring is refused");
     assert!(
@@ -105,11 +112,7 @@ fn external_views_are_compiled_separately_from_owned_fields_and_permissions() {
 #[test]
 fn both_external_projection_modes_require_explicit_readable_fields() {
     let indexed = PROJECT.to_owned();
-    let live = PROJECT
-        .replace("mode: indexed", "mode: live")
-        .replace("    cacheTtlSeconds: 600\n", "")
-        .replace("              filterableFields: [label]\n", "");
-    for source in [indexed, live] {
+    for source in [indexed, live_project()] {
         compile(&source).expect("an explicit external field list compiles");
         let ceiling = source.replace(
             "readableFields: [label]",
@@ -126,6 +129,28 @@ fn both_external_projection_modes_require_explicit_readable_fields() {
             "{error:?}"
         );
     }
+}
+
+#[cfg(all(feature = "runtime", feature = "tooling"))]
+#[test]
+fn predecessor_catalog_excludes_a_successor_only_projection_store() {
+    use registry_breg::package::CompiledRegistryMigrationBaseline;
+    use registry_breg::postgres::ExpectedManagedCatalog;
+
+    let predecessor = compile(&live_project()).expect("the live projection compiles");
+    let successor = compile(PROJECT).expect("the indexed projection compiles");
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled("fixture", &predecessor);
+    let predecessor_catalog = ExpectedManagedCatalog::compiled(&predecessor);
+    assert_ne!(
+        ExpectedManagedCatalog::compiled(&successor),
+        predecessor_catalog
+    );
+
+    let reconstructed = successor.with_migration_baseline_schema(&baseline);
+    assert_eq!(
+        ExpectedManagedCatalog::compiled(&reconstructed),
+        predecessor_catalog
+    );
 }
 
 #[test]

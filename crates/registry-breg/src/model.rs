@@ -2202,9 +2202,10 @@ impl CompiledRegistry {
     }
 
     /// This registry with the schema-bearing inventories of a retained
-    /// migration baseline: its entities, physical names, actions, and the DDL
-    /// this generator emits for them. A successor plan is computed from the
-    /// baseline, so this is the schema the plan runs over, even when the
+    /// migration baseline. Its entities, physical names, and actions determine
+    /// generated DDL, and its External Views determine whether the catalog
+    /// includes indexed projection storage. A successor plan is computed from
+    /// the baseline, so this is the schema the plan runs over, even when the
     /// predecessor's sources compile to more engine-owned objects under this
     /// compiler.
     #[cfg(all(feature = "runtime", feature = "tooling"))]
@@ -2214,6 +2215,7 @@ impl CompiledRegistry {
     ) -> Self {
         Self {
             entities: baseline.entities.clone(),
+            external_views: baseline.external_views.clone(),
             physical_names: baseline.physical_names.clone(),
             action_inventory: baseline.actions.clone(),
             ddl: crate::generated_ddl::generate_ddl_with_actions(
