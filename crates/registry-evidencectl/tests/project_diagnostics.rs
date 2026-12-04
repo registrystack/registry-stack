@@ -6,9 +6,17 @@ use std::{fs, path::Path, process::Command};
 
 use serde_json::Value;
 
-fn run(command: &str, project: &Path, evidence_bin: Option<&Path>) -> (Option<i32>, Value) {
+fn run(
+    command: &str,
+    working_directory: &Path,
+    project: &Path,
+    evidence_bin: Option<&Path>,
+) -> (Option<i32>, Value) {
     let mut process = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
-    process.args(["--format", "json", command]);
+    process
+        .current_dir(working_directory)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["--format", "json", command]);
     if let Some(evidence_bin) = evidence_bin {
         process
             .env_remove("RSTACK_GENERATION_DIR")
@@ -57,29 +65,31 @@ const PACK: &str = "adapter-packs/synthetic-register/pack.yaml";
 #[test]
 fn a_directory_without_evidence_yaml_is_refused_naming_the_path_given() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let project = temporary.path().join("old-layout");
-    fs::create_dir(&project).unwrap();
+    let relative = Path::new("old-layout");
+    let absolute = temporary.path().join(relative);
+    fs::create_dir(&absolute).unwrap();
     let missing_bin = temporary.path().join("missing-evidence");
-    for (command, evidence_bin) in [("check", None), ("test", Some(missing_bin.as_path()))] {
-        let (code, report) = run(command, &project, evidence_bin);
-        assert_eq!(code, Some(1), "{command}: {report}");
-        let diagnostic = first_diagnostic(&report);
-        assert_eq!(diagnostic["code"], "evidence.project.not-found", "{report}");
-        let shown = report.to_string();
-        assert!(
-            diagnostic["source"]["file"]
-                .as_str()
-                .is_some_and(|file| file.starts_with(project.to_str().unwrap())
-                    && file.ends_with("evidence.yaml")),
-            "{shown}"
-        );
-        assert!(!shown.contains("snapshot"), "{shown}");
-        let action = diagnostic["suggestedAction"].as_str().unwrap();
-        assert!(action.contains("evidencectl init"), "{action}");
-        if command == "test" {
-            // `test` also runs a deployment directory, which it knows by its
-            // runtime.yaml, so the action names that shape too.
-            assert!(action.contains("runtime.yaml"), "{action}");
+    for project in [absolute.as_path(), relative] {
+        let expected_file = project.join("evidence.yaml");
+        for (command, evidence_bin) in [("check", None), ("test", Some(missing_bin.as_path()))] {
+            let (code, report) = run(command, temporary.path(), project, evidence_bin);
+            assert_eq!(code, Some(1), "{command}: {report}");
+            let diagnostic = first_diagnostic(&report);
+            assert_eq!(diagnostic["code"], "evidence.project.not-found", "{report}");
+            assert_eq!(
+                diagnostic["source"]["file"].as_str(),
+                Some(expected_file.to_str().unwrap()),
+                "{command}: {report}"
+            );
+            let shown = report.to_string();
+            assert!(!shown.contains("snapshot"), "{shown}");
+            let action = diagnostic["suggestedAction"].as_str().unwrap();
+            assert!(action.contains("evidencectl init"), "{action}");
+            if command == "test" {
+                // `test` also runs a deployment directory, which it knows by its
+                // runtime.yaml, so the action names that shape too.
+                assert!(action.contains("runtime.yaml"), "{action}");
+            }
         }
     }
 }
@@ -88,7 +98,7 @@ fn a_directory_without_evidence_yaml_is_refused_naming_the_path_given() {
 fn an_unparseable_pack_is_refused_at_the_pack_file() {
     let project = standalone_copy();
     fs::write(project.path().join(PACK), "apiVersion: [unterminated\n").unwrap();
-    let (code, report) = run("check", project.path(), None);
+    let (code, report) = run("check", project.path(), project.path(), None);
     assert_eq!(code, Some(1), "{report}");
     let diagnostic = first_diagnostic(&report);
     assert_ne!(diagnostic["code"], "evidence.check.failed", "{report}");
@@ -110,7 +120,7 @@ fn a_pack_with_an_unknown_key_is_refused_at_that_key() {
         authored.replacen("{\n", "{\n  \"bogusKey\": 1,\n", 1),
     )
     .unwrap();
-    let (code, report) = run("check", project.path(), None);
+    let (code, report) = run("check", project.path(), project.path(), None);
     assert_eq!(code, Some(1), "{report}");
     let diagnostic = first_diagnostic(&report);
     assert_ne!(diagnostic["code"], "evidence.check.failed", "{report}");
@@ -134,7 +144,7 @@ fn an_unknown_source_route_is_refused_at_the_route_naming_the_declared_ones() {
         authored.replacen("route: person\n", "route: no-such-route\n", 1),
     )
     .unwrap();
-    let (code, report) = run("check", project.path(), None);
+    let (code, report) = run("check", project.path(), project.path(), None);
     assert_eq!(code, Some(1), "{report}");
     let diagnostic = first_diagnostic(&report);
     assert_eq!(
