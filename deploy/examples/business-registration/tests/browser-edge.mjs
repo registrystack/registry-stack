@@ -57,11 +57,13 @@ export function createBrowserHeaderRecorder(path) {
         }
       }
       const id = `${scope}-${counts[scope] + 1}`
-      if (!append({ id, headerNames, ...classifyBrowserRequest(scope, target, method) })) return null
+      const request = classifyBrowserRequest(scope, target, method)
+      if (!append({ id, headerNames, ...request })) return null
       counts[scope]++
       rows++
       return {
         id,
+        ...request,
         note(event) {
           if (!isBrowserEdgeEvent(event)) {
             failed = true
@@ -162,6 +164,9 @@ export async function startBrowserEdge(config, upstreamPorts, listenPorts, onFai
           }
           if (id) headers.push(browserEvidenceHeader, id, 'cache-control', 'no-store')
           outgoing.writeHead(response.statusCode, response.statusMessage, headers)
+          // The issuer can navigate away while its metadata body is still in flight.
+          // Send the recorded response ID as soon as the upstream headers arrive.
+          if (evidence?.route === 'flow-meta' && evidence.method === 'GET') outgoing.flushHeaders()
           response.pipe(outgoing)
         })
         upstream.on('socket', socket => {
