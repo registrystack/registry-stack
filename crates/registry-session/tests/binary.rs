@@ -807,6 +807,60 @@ fn gateway_inventory_describes_the_sender_routes() {
     assert!(stderr.contains("Session sockets"), "{stderr}");
 }
 
+/// The standalone gateway sends the sender routes to the very socket the
+/// service binds its sender listener on: the loaded `senderListener`.
+#[test]
+fn the_standalone_sender_cluster_is_the_listener_the_service_binds() {
+    use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
+    use registry_session::config::RuntimeConfig;
+
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, paired_standalone_runtime()).expect("runtime");
+    let assembly = root.path().join("envoy.json");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args(PAIRED_UPSTREAMS),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&assembly).expect("assembly")).expect("JSON");
+    let cluster = document
+        .pointer("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array)
+        .expect("clusters")
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-sender")
+        .expect("the sender cluster");
+    let socket = cluster
+        .pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address")
+        .expect("the sender endpoint");
+    let routed: std::net::SocketAddr = format!(
+        "{}:{}",
+        socket["address"].as_str().expect("address"),
+        socket["port_value"]
+    )
+    .parse()
+    .expect("a numeric socket");
+
+    let (loaded, _) = RuntimeConfig::load_without_substitution(
+        &runtime,
+        DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        },
+    )
+    .expect("the runtime file loads");
+    let bound = loaded
+        .config
+        .sender_listener
+        .map(registry_platform_config::ListenerBind::socket_addr)
+        .expect("a sender listener");
+    assert_eq!(routed, bound);
+}
+
 fn generate_standalone(runtime: &std::path::Path, config: &std::path::Path) {
     let output = runtime_command(runtime)
         .args(["gateway", "envoy", "--standalone-out"])

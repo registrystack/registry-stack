@@ -862,6 +862,47 @@ pub(crate) mod tests {
         );
     }
 
+    /// The check refuses a sender shape only on a module that has a source
+    /// pair. A Casework module without one keeps its ordinary checked route
+    /// on the same path.
+    #[tokio::test]
+    async fn only_a_module_with_a_source_pair_refuses_its_sender_shapes_at_the_check() {
+        let path = "/check/api/casework/v1/review-tasks";
+        let plain = Harness::new();
+        let cookie = plain.sign_in("staff");
+        let reply = plain
+            .call("GET", path, &[("cookie", &plain.cookie_header(&cookie))])
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+            1
+        );
+        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
+
+        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
+        let cookie = paired.sign_in("staff");
+        let reply = paired
+            .call("GET", path, &[("cookie", &paired.cookie_header(&cookie))])
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
+        assert!(reply.authorization().is_none());
+        // A Casework path outside the shapes is still checked on the paired module.
+        let reply = paired
+            .call(
+                "GET",
+                "/check/api/casework/v1/review-policies",
+                &[("cookie", &paired.cookie_header(&cookie))],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.authorization(),
+            Some(paired.bearer(&cookie, CASEWORK))
+        );
+    }
+
     #[tokio::test]
     async fn source_selection_stops_at_the_check_before_renewal() {
         let document = include_str!("../tests/gateway/runtime.yaml");
