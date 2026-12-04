@@ -1210,7 +1210,9 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        .await
+        .unwrap();
     assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
     let after: Value = snapshot().await.get(0);
     assert_eq!(after["create_request"], current);
@@ -1304,7 +1306,9 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        .await
+        .unwrap();
     let (package, active) = activate(&fixture, &source, &authority).await;
     let (http, _) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
@@ -1369,7 +1373,9 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        .await
+        .unwrap();
     verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
         .await
         .unwrap();
@@ -1481,11 +1487,13 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     let mut accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
     assert_eq!(job(&fixture, id).await["binding"], json!(accepted));
 
-    assert!(
-        run_review_authority_once_for_test(&fixture.pool, &authority.registry, &fixture.mutations)
-            .await
-            .unwrap()
-    );
+    assert!(run_review_authority_once_for_test(
+        &fixture.pool,
+        &authority.registry,
+        &fixture.mutations
+    )
+    .await
+    .unwrap());
     assert_eq!(
         job(&fixture, id).await["error"],
         "result-unknown-to-authority"
@@ -1524,9 +1532,14 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     );
     *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
-    let ReviewRecoveryError::Ineligible { reason, state, code } =
-        operator.resubmit(scope(id)).await.unwrap_err()
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        .await
+        .unwrap();
+    let ReviewRecoveryError::Ineligible {
+        reason,
+        state,
+        code,
+    } = operator.resubmit(scope(id)).await.unwrap_err()
     else {
         panic!("a provider refusal ends submission recovery even with a retained acceptance");
     };
@@ -1637,7 +1650,10 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     let (http, mutations) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
     let requests = authority.state.requests.load(Ordering::SeqCst);
-    assert_eq!(requests, 3, "only the original create, poll and recovery ran");
+    assert_eq!(
+        requests, 3,
+        "only the original create, poll and recovery ran"
+    );
     assert!(
         run_review_authority_once_for_test(&fixture.pool, &authority.registry, &mutations)
             .await
@@ -1792,7 +1808,9 @@ async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await.unwrap();
+    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        .await
+        .unwrap();
     let ReviewRecoveryError::Ineligible { reason, .. } = operator
         .resubmit(scope(id))
         .await
