@@ -64,6 +64,11 @@ POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
 MAILPIT_IMAGE = ("ghcr.io/axllent/mailpit:v1.31.2"
                  "@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d")
 DOCKER_INVOCATION_LABEL = "org.registrystack.invocation"
+# Scope statement logging to each credential-bearing psql connection. Keep
+# ordinary server error messages and the logging settings of other sessions.
+PASSWORD_SETUP_PGOPTIONS = ("-c log_statement=none -c log_min_error_statement=panic "
+                            "-c log_min_duration_statement=-1 -c log_min_duration_sample=-1 "
+                            "-c log_transaction_sample_rate=0")
 # Synthetic server and root certificate extensions for that database. Casework
 # verifies the server by its IP address against the pinned root.
 DATABASE_TLS = """[req]
@@ -431,8 +436,11 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
 
     def docker(*args, timeout=30):
         command, scoped = verified_docker(binding, environment)
-        return subprocess.run([*command, *args], env=scoped, capture_output=True,
-                              text=True, timeout=timeout)
+        result = subprocess.run([*command, *args], env=scoped, capture_output=True,
+                                text=True, timeout=timeout)
+        if result.returncode < 0:
+            raise RuntimeError("Docker cleanup command completion is unconfirmed")
+        return result
 
     def absent(container):
         listing = docker("container", "ls", "--all", "--no-trunc", "--filter",
@@ -591,11 +599,14 @@ def subject(token):
 
 
 def database_environment(database, base):
+    # libpq does not expand a URI supplied through PGDATABASE. Pass its
+    # parts through private environment values, never credentials in argv.
     parts = urllib.parse.urlsplit(database)
     parameters = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT",
                   "sslkey": "PGSSLKEY", "connect_timeout": "PGCONNECT_TIMEOUT", "application_name": "PGAPPNAME"}
     query = urllib.parse.parse_qsl(parts.query)
-    assert all(key in parameters for key, _ in query), "disposable URLs cannot override search_path"
+    if any(key not in parameters for key, _ in query):
+        raise RuntimeError("disposable database URL has unsupported query settings")
     env = {key: value for key, value in base.items() if not key.startswith("PG")}
     env.update(PGHOST=parts.hostname, PGPORT=str(parts.port or 5432),
                PGDATABASE=urllib.parse.unquote(parts.path.lstrip("/")), PGCONNECT_TIMEOUT="5")
@@ -840,6 +851,7 @@ class Journey:
     dev_issuer_run = None
     issuer_fixture = None
     messaging_image = None
+    active_tool = None
 
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
                  required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False,
@@ -973,22 +985,40 @@ class Journey:
             listener.close()
         self.urls = {key: f"http://127.0.0.1:{port}" for key, port in self.ports.items()}
 
+    def settled_launches(self):
+        # A failed journal write can still leave a readable file. Also require
+        # this supervisor to have observed the command and recorded its exit.
+        if self.active_tool is not None:
+            raise RuntimeError(f"{self.active_tool} tool completion is unconfirmed")
+        return settled_tool_launches(self.root, self.invocation)
+
     def run_tool(self, command, **options):
-        launches = settled_tool_launches(self.root, self.invocation)
+        launches = self.settled_launches()
         tool = Path(command[0]).name
+        self.active_tool = tool
         launches["tool"] = tool
         write_launches(self.root, self.invocation, launches)
         try:
             result = subprocess.run(command, **options)
         except FileNotFoundError:
-            launches["tool"] = None
-            write_launches(self.root, self.invocation, launches)
-            raise RuntimeError(f"{tool} tool is unavailable") from None
+            result = None
         except (OSError, subprocess.TimeoutExpired):
             # A CLI can leave delegated work behind after an interrupted call.
             raise RuntimeError(f"{tool} tool completion is unconfirmed") from None
-        launches["tool"] = None
-        write_launches(self.root, self.invocation, launches)
+        if result is not None and result.returncode < 0:
+            raise RuntimeError(f"{tool} tool completion is unconfirmed")
+        try:
+            if read_launches(self.root, self.invocation) != launches:
+                raise RuntimeError("native launch journal changed during command")
+            launches["tool"] = None
+            write_launches(self.root, self.invocation, launches)
+            if read_launches(self.root, self.invocation) != launches:
+                raise RuntimeError("native launch journal did not record completion")
+        except (OSError, RuntimeError):
+            raise RuntimeError(f"{tool} tool completion is unconfirmed") from None
+        self.active_tool = None
+        if result is None:
+            raise RuntimeError(f"{tool} tool is unavailable")
         return result
 
     def ctl(self, binary, *args, success=True, track_run=False):
@@ -1244,8 +1274,7 @@ class Journey:
                 f"REVOKE ALL ON DATABASE {label} FROM PUBLIC;\n"
                 f"GRANT CONNECT ON DATABASE {label} TO {mig_role}, {run_role};\n"
             )
-            self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                        "-U", "postgres", "-d", "postgres", stdin=create_sql.encode(), redact=(mig_pw, run_pw))
+            self.docker_password_setup(container, create_sql, redact=(mig_pw, run_pw))
             schema_sql = "CREATE EXTENSION btree_gist;\n" + "".join(
                 f'CREATE SCHEMA "{schema}" AUTHORIZATION {mig_role};\nREVOKE ALL ON SCHEMA "{schema}" FROM PUBLIC;\n'
                 for schema in breg_schemas
@@ -1588,7 +1617,7 @@ class Journey:
         return child
 
     def stop(self, child):
-        launches = settled_tool_launches(self.root, self.invocation)
+        launches = self.settled_launches()
         if self.children.get(child) not in launches["workers"]:
             raise RuntimeError("worker ownership is unconfirmed")
         try:
@@ -1681,7 +1710,8 @@ class Journey:
                 assert current["application"]["submissionVersion"] == binding["submissionVersion"]
                 assert current["application"]["effectDigest"] == binding["effectDigest"]
                 break
-            assert current["state"] == "submitted" and time.monotonic() < deadline, "the no-review mutation did not apply"
+            if current["state"] != "submitted" or time.monotonic() >= deadline:
+                raise RuntimeError("the no-review mutation did not apply")
             time.sleep(0.1)
         return http("GET", self.urls["breg"] +
                     f"/v1/records/applications/{application}?accessProfile=seeder",
@@ -1717,7 +1747,7 @@ class Journey:
         raise AssertionError("coordinator did not settle within fixture deadline")
 
     def cleanup(self, success):
-        launches = settled_tool_launches(self.root, self.invocation)
+        launches = self.settled_launches()
         if set(launches["workers"]) != set(self.children.values()):
             raise RuntimeError("worker ownership is unconfirmed")
         issuer = confirmed_issuer(launches)
@@ -1845,7 +1875,8 @@ class Journey:
             item = next((row for row in page["items"] if row["state"] == "open" and row["subject"]["id"] == submitted["id"]), None)
             if item is not None:
                 break
-            assert time.monotonic() < deadline, "BReg's exact review submission never reached Casework"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("BReg's exact review submission never reached Casework")
             time.sleep(0.2)
         task_url = self.urls["casework"] + "/v1/review-tasks/" + item["taskId"]
         http("POST", task_url + "/claim?accessProfile=staff", human, headers={**human_headers,
@@ -1964,11 +1995,13 @@ class Journey:
         password = uuid.uuid4().hex + uuid.uuid4().hex
         # The owned disposable role is created through stdin, with no credential
         # in argv or a captured SQL echo. It cannot migrate or activate.
+        environment = database_environment(database, self.env)
+        environment["PGOPTIONS"] = PASSWORD_SETUP_PGOPTIONS
         result = self.run_tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"],
             input=f"CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';\n".encode(),
-            env=database_environment(database, self.env), capture_output=True, timeout=15)
+            env=environment, capture_output=True, timeout=15)
         if result.returncode != 0:
-            raise RuntimeError("owned split Coordinator role creation failed")
+            raise RuntimeError("owned split Coordinator role creation failed; check disposable database privileges and connectivity")
         parts = urllib.parse.urlsplit(database)
         host = parts.hostname
         if ":" in host:
@@ -2174,8 +2207,8 @@ class Journey:
         self.log_index += 1
         binding = docker_binding(container_receipts(self.root, self.invocation))
         command, environment = verified_docker(binding, self.env)
-        result = subprocess.run([*command, *map(str, args)], input=stdin, env=environment,
-                                capture_output=True, timeout=120)
+        result = self.run_tool([*command, *map(str, args)], input=stdin, env=environment,
+                               capture_output=True, timeout=120)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
         if redact:
             secrets_to_redact = (redact,) if isinstance(redact, str) else redact
@@ -2187,6 +2220,11 @@ class Journey:
         if result.returncode != 0:
             raise RuntimeError(f"docker {args[0]} failed; inspect private {log}")
         return result.stdout
+
+    def docker_password_setup(self, container, statements, *, redact):
+        self.docker("exec", "--env", f"PGOPTIONS={PASSWORD_SETUP_PGOPTIONS}", "-i", container,
+                    "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
+                    stdin=statements.encode(), redact=redact)
 
     def pin_docker(self):
         receipts = container_receipts(self.root, self.invocation)
@@ -2258,8 +2296,8 @@ class Journey:
         binding = docker_binding(container_receipts(self.root, self.invocation))
         while True:
             command, environment = verified_docker(binding, self.env)
-            result = subprocess.run([*command, "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                                    env=environment, capture_output=True, timeout=30)
+            result = self.run_tool([*command, "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                                   env=environment, capture_output=True, timeout=30)
             if result.returncode == 0:
                 break
             if time.monotonic() >= deadline:
@@ -2271,18 +2309,19 @@ class Journey:
         role = "casework_review"
         password = secrets.token_hex(32)
         # The superuser works over the container's local socket. The role's
-        # password reaches psql through stdin only and is redacted from its log.
+        # password reaches psql through stdin only. The setup connection limits
+        # server statement logging, and the command log redacts the password.
         statements = ("ALTER SYSTEM SET ssl = 'on';\n"
                       "ALTER SYSTEM SET ssl_cert_file = '/tmp/journey-server.pem';\n"
                       "ALTER SYSTEM SET ssl_key_file = '/tmp/journey-server.key';\n"
                       "SELECT pg_reload_conf();\n"
                       f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{password}';\n"
                       f"CREATE DATABASE casework OWNER {role};\n")
-        self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-                    "-d", "postgres", stdin=statements.encode(), redact=password)
+        self.docker_password_setup(container, statements, redact=password)
         deadline = time.monotonic() + 30
         while self.docker("exec", container, "psql", "-X", "-A", "-t", "-U", "postgres", "-c", "SHOW ssl").strip() != b"on":
-            assert time.monotonic() < deadline, "the journey database did not enable TLS"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the journey database did not enable TLS")
             time.sleep(0.2)
         username, credential = ("postgres", postgres_password) if superuser else (role, password)
         return (f"postgresql://{username}:{credential}@127.0.0.1:{port}/casework",
@@ -2304,12 +2343,14 @@ class Journey:
             except (OSError, urllib.error.URLError):
                 # Connection failures are expected while the owned container starts.
                 pass
-            assert time.monotonic() < deadline, "Mailpit did not become ready"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Mailpit did not become ready")
             time.sleep(0.2)
         return smtp_port, api
 
     def mailpit_messages(self):
-        assert self.mailpit_url, "Mailpit must be started before its mailbox is read"
+        if not self.mailpit_url:
+            raise RuntimeError("Mailpit must be started before its mailbox is read")
         with urllib.request.urlopen(self.mailpit_url + "/api/v1/messages", timeout=10) as response:
             return json.load(response)["messages"]
 
@@ -2424,7 +2465,8 @@ class Journey:
         for _, run in runs.values():
             while (status := self.inspect(owner, url, run)["run"])["step"] != "await-review":
                 assert status["state"] == "running", f"a reviewed-notice run stopped before its wait ({status['failureCode']})"
-                assert time.monotonic() < deadline, "a reviewed-notice run never reached its wait"
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("a reviewed-notice run never reached its wait")
                 time.sleep(0.2)
             assert status["state"] == "running"
         print("Reviewed-notice runs submitted current BReg applications and wait for review.", flush=True)
@@ -2438,7 +2480,8 @@ class Journey:
         deadline = time.monotonic() + 30
         while (timeout_status := self.inspect(owner, url, timeout_run)["run"])["step"] != "await-review":
             assert timeout_status["state"] == "running"
-            assert time.monotonic() < deadline, "the short-timeout run never reached its review wait"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the short-timeout run never reached its review wait")
             time.sleep(0.05)
         timeout_started = time.monotonic()
         timeout_status, _ = self.drive(owner, url, timeout_run)
@@ -2488,7 +2531,8 @@ class Journey:
         settled = {"operator-cancel": operator_status["run"], "timeout": timeout_status["run"]}
         deadline = time.monotonic() + 120
         while len(settled) < len(runs):
-            assert time.monotonic() < deadline, "a completion event did not wake its run before the fallback read"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("a completion event did not wake its run before the fallback read")
             for outcome, (_, run) in runs.items():
                 status = self.inspect(owner, url, run)["run"]
                 if outcome not in settled and status["state"] != "running":
@@ -2514,7 +2558,8 @@ class Journey:
         while not delivered:
             delivered = [item for item in self.mailpit_messages() if item["ID"] not in mailbox_before]
             assert len(delivered) <= 1, "suppressed review outcomes must not deliver mail"
-            assert time.monotonic() < deadline, "the accepted notice did not reach local Mailpit"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the accepted notice did not reach local Mailpit")
             if not delivered:
                 time.sleep(0.2)
         assert delivered[0]["To"][0]["Address"] == "approve@example.invalid"
@@ -2572,20 +2617,7 @@ class Journey:
         database = os.environ["COORDINATOR_MESSAGING_TEST_DATABASE_URL"]
         parts = urllib.parse.urlsplit(database)
         query = urllib.parse.parse_qsl(parts.query)
-        # libpq does not expand a URI supplied through PGDATABASE. Pass its
-        # parts through private environment values, never credentials in argv.
-        parameters = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT",
-                      "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY",
-                      "connect_timeout": "PGCONNECT_TIMEOUT", "application_name": "PGAPPNAME"}
-        assert all(key in parameters for key, _ in query), "use a disposable URL without unsupported query settings or search_path overrides"
-        pg_env = {key: value for key, value in self.env.items() if not key.startswith("PG")}
-        pg_env.update(PGHOST=parts.hostname, PGPORT=str(parts.port or 5432),
-                      PGDATABASE=urllib.parse.unquote(parts.path.lstrip("/")), PGCONNECT_TIMEOUT="5")
-        if parts.username is not None:
-            pg_env["PGUSER"] = urllib.parse.unquote(parts.username)
-        if parts.password is not None:
-            pg_env["PGPASSWORD"] = urllib.parse.unquote(parts.password)
-        pg_env.update({parameters[key]: value for key, value in query})
+        pg_env = database_environment(database, self.env)
         schema = "coordinator_messaging_" + uuid.uuid4().hex
         result = self.run_tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q", "-c", f"CREATE SCHEMA {schema}"],
                                env=pg_env, capture_output=True, timeout=15)
@@ -2621,7 +2653,8 @@ class Journey:
         self.ctl("messagingctl", "apply", "--runtime-config", runtime)
         child = self.spawn("messaging", runtime, "messaging")
         for _ in range(100):
-            assert child.poll() is None, "Messaging exited; inspect its private log"
+            if child.poll() is not None:
+                raise RuntimeError("Messaging exited; inspect its private log")
             try:
                 socket.create_connection(("127.0.0.1",port),timeout=0.1).close()
                 break
@@ -2642,7 +2675,7 @@ def main():
     parser.add_argument("--build-manifest", type=Path, help="Private source and binary digest evidence from the native build")
     parser.add_argument("--work-dir", type=Path, help="New owner-only directory for retained private diagnostics")
     parser.add_argument("--wait-seconds", type=int, default=961,
-                        help="Actual durable wait; less than 901 is a smoke check only")
+                        help="Actual durable wait in seconds (1 to 1800, default 961). Below 901 is a smoke check only")
     args = parser.parse_args()
     os.umask(0o077)
     if args.prepare:
@@ -2650,20 +2683,24 @@ def main():
             parser.error("--prepare cannot be combined with --build-manifest or --work-dir")
         prepare_native(args.prepare)
         return
+    if not 1 <= args.wait_seconds <= 1800:
+        parser.error("--wait-seconds must be between 1 and 1800")
+    database_keys = ("COORDINATOR_TEST_DATABASE_URL", "COORDINATOR_MESSAGING_TEST_DATABASE_URL")
+    for key in database_keys:
+        if not os.environ.get(key):
+            parser.error(f"set {key} to a disposable local database")
+        try:
+            database = urllib.parse.urlsplit(os.environ[key])
+            local = database.hostname == "localhost" or ipaddress.ip_address(database.hostname).is_loopback
+            valid = database.scheme in ("postgres", "postgresql") and local and bool(database.path.strip("/"))
+        except ValueError:
+            valid = False
+        if not valid:
+            parser.error(f"{key} must identify a disposable database on loopback")
+    if os.environ[database_keys[0]] == os.environ[database_keys[1]]:
+        parser.error("use distinct disposable database URLs")
     if args.bin_dir is None:
         args.bin_dir = Path(cargo_metadata(os.environ)["target_directory"]) / "debug"
-    assert 1 <= args.wait_seconds <= 1800
-    for key in ["COORDINATOR_TEST_DATABASE_URL", "COORDINATOR_MESSAGING_TEST_DATABASE_URL"]:
-        assert os.environ.get(key), f"set {key} to a disposable local database"
-        database = urllib.parse.urlsplit(os.environ[key])
-        try:
-            local = database.hostname == "localhost" or ipaddress.ip_address(database.hostname).is_loopback
-        except ValueError:
-            local = False
-        assert database.scheme in ("postgres", "postgresql") and local and database.path.strip("/"), \
-            f"{key} must identify a disposable database on loopback"
-    assert os.environ["COORDINATOR_TEST_DATABASE_URL"] != os.environ["COORDINATOR_MESSAGING_TEST_DATABASE_URL"]
-    os.umask(0o077)
     root = args.work_dir
     if root:
         root = root.parent.resolve() / root.name

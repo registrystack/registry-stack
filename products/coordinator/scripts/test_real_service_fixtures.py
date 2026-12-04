@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Focused contract boundaries for the maintained native service journey."""
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,9 @@ from types import SimpleNamespace
 SCRIPTS = Path(__file__).resolve().parent
 DOCKER_COMMAND = ["/synthetic/docker", "--host", "unix:///synthetic/docker.sock"]
 DOCKER_BINDING = {"program": DOCKER_COMMAND[0], "host": DOCKER_COMMAND[-1], "engine": "engine-a"}
+PASSWORD_SETUP_OPTIONS = ("-c log_statement=none -c log_min_error_statement=panic "
+                          "-c log_min_duration_statement=-1 -c log_min_duration_sample=-1 "
+                          "-c log_transaction_sample_rate=0")
 spec = importlib.util.spec_from_file_location("coordinator_native_journey", SCRIPTS / "test-real-services.py")
 native = importlib.util.module_from_spec(spec)
 sys.path.insert(0, str(SCRIPTS))
@@ -423,6 +428,86 @@ class OwnedCleanupTests(unittest.TestCase):
             with patch.object(native, "cleanup_containers") as containers, \
                     self.assertRaisesRegex(RuntimeError, "psql.*completion is unconfirmed"):
                 journey.cleanup(False)
+            containers.assert_not_called()
+
+    def test_signalled_docker_command_refuses_cleanup_even_with_a_container_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.log_index = 0
+            receipts = native.container_receipts(journey.root, journey.invocation)
+            receipts.mkdir()
+            container = "c" * 64
+            native.container_launch(receipts, "mailpit").write_text(container)
+            with patch.object(native, "docker_binding", return_value=DOCKER_BINDING), \
+                    patch.object(native, "verified_docker", return_value=(DOCKER_COMMAND, {})), \
+                    patch.object(native.subprocess, "run", return_value=subprocess.CompletedProcess([], -15, b"", b"")), \
+                    self.assertRaisesRegex(RuntimeError, "docker tool completion is unconfirmed"):
+                journey.docker("start", container)
+            self.assertEqual(native.read_launches(journey.root, journey.invocation)["tool"], "docker")
+            with patch.object(journey, "check_containers") as containers, \
+                    self.assertRaisesRegex(RuntimeError, "docker tool completion is unconfirmed"):
+                journey.cleanup(False)
+            containers.assert_not_called()
+
+    def test_sync_tool_requires_the_exact_journal_to_record_completion(self):
+        for change in (None, {"tool": None}, {"workers": ["b" * 32]}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                journal = journey.root / f"launches-{journey.invocation}.json"
+
+                def complete(*args, **kwargs):
+                    if change is None:
+                        journal.unlink()
+                    else:
+                        self.record(journey, **change)
+                    return subprocess.CompletedProcess([], 0)
+
+                with patch.object(native.subprocess, "run", side_effect=complete), \
+                        self.assertRaisesRegex(RuntimeError, "completion is unconfirmed"):
+                    journey.run_tool(["psql"])
+                with patch.object(journey, "check_containers") as containers, \
+                        self.assertRaisesRegex(RuntimeError, "completion is unconfirmed"):
+                    journey.cleanup(False)
+                containers.assert_not_called()
+                if change is None:
+                    self.assertFalse(journal.exists())
+                else:
+                    launches = native.read_launches(journey.root, journey.invocation)
+                    self.assertEqual({key: launches[key] for key in change}, change)
+
+    def test_sync_tool_clears_observed_normal_exit_even_on_command_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            for status in (0, 1):
+                with patch.object(native.subprocess, "run", return_value=subprocess.CompletedProcess([], status)):
+                    self.assertEqual(journey.run_tool(["psql"]).returncode, status)
+                self.assertIsNone(native.read_launches(journey.root, journey.invocation)["tool"])
+            with patch.object(journey, "check_containers") as containers:
+                journey.cleanup(False)
+            self.assertEqual(containers.call_args_list, [call(verify_only=True), call()])
+
+    def test_sync_tool_requires_a_durable_completion_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            write = native.write_launches
+
+            def unsettled(root, invocation, launches):
+                write(root, invocation, launches)
+                if launches["tool"] is None:
+                    raise OSError("synthetic journal sync failure")
+
+            with patch.object(native, "write_launches", side_effect=unsettled), \
+                    patch.object(native.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                    self.assertRaisesRegex(RuntimeError, "psql tool completion is unconfirmed"):
+                journey.run_tool(["psql"])
+            self.assertIsNone(native.read_launches(journey.root, journey.invocation)["tool"])
+            child = Mock()
+            with patch.object(journey, "check_containers") as containers:
+                with self.assertRaisesRegex(RuntimeError, "psql tool completion is unconfirmed"):
+                    journey.stop(child)
+                with self.assertRaisesRegex(RuntimeError, "psql tool completion is unconfirmed"):
+                    journey.cleanup(False)
+            child.terminate.assert_not_called()
             containers.assert_not_called()
 
     def test_worker_launch_without_its_child_handle_remains_unconfirmed(self):
@@ -836,7 +921,10 @@ class OwnedCleanupTests(unittest.TestCase):
     def test_an_unavailable_container_listing_does_not_hide_cleanup_failure(self):
         self.assertTrue(self.cleanup_image_receipt(listing_status=1))
 
-    def cleanup_image_receipt(self, listing_status):
+    def test_signalled_cleanup_inspection_cannot_count_as_container_absence(self):
+        self.assertTrue(self.cleanup_image_receipt(listing_status=0, inspect_status=-15))
+
+    def cleanup_image_receipt(self, listing_status, inspect_status=1):
         invocation = "a" * 32
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -847,19 +935,16 @@ class OwnedCleanupTests(unittest.TestCase):
             with patch.object(native, "docker_socket", return_value=(DOCKER_BINDING["host"], [1, 2])), \
                     patch.object(native, "docker_engine", return_value="engine-a"), \
                     patch.object(native.subprocess, "run", side_effect=[
-                        SimpleNamespace(returncode=1), SimpleNamespace(returncode=listing_status, stdout=""),
+                        SimpleNamespace(returncode=inspect_status), SimpleNamespace(returncode=listing_status, stdout=""),
                     ]) as run:
                 failures = native.cleanup_containers(root, invocation, {})
             self.assertTrue(all("rm" not in item.args[0] for item in run.call_args_list))
             return failures
 
     def test_docker_redacts_multiple_role_passwords_from_command_logs(self):
-        journey = native.Journey.__new__(native.Journey)
-        journey.env = {}
-        journey.invocation = "a" * 32
-        journey.log_index = 0
         with tempfile.TemporaryDirectory() as directory:
-            journey.root = Path(directory)
+            journey = self.journey(directory)
+            journey.log_index = 0
             fake = SimpleNamespace(
                 returncode=1,
                 stdout=b"migration=mig-secret-1\n",
@@ -878,6 +963,100 @@ class OwnedCleanupTests(unittest.TestCase):
             self.assertNotIn("mig-secret-1", log)
             self.assertNotIn("run-secret-2", log)
             self.assertEqual(log.count("<redacted>"), 2)
+
+    def test_tls_setup_uses_protected_psql_and_a_bounded_tls_check(self):
+        for tls_ready in (True, False):
+            with self.subTest(tls_ready=tls_ready), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                container = "c" * 64
+
+                def tool(command, **kwargs):
+                    if command[:2] == ["openssl", "req"] and "-x509" in command:
+                        Path(command[command.index("-out") + 1]).write_text("synthetic certificate")
+                    return subprocess.CompletedProcess(command, 0)
+
+                def docker(*args, **kwargs):
+                    if args[-1] == "SHOW ssl":
+                        return b"on\n" if tls_ready else b"off\n"
+                    if kwargs.get("stdin"):
+                        self.assertIn(f"PGOPTIONS={PASSWORD_SETUP_OPTIONS}", args)
+                        self.assertLess(args.index("--env"), args.index(container))
+                        self.assertTrue(b"CREATE ROLE casework_review" in kwargs["stdin"])
+                    return b""
+
+                with patch.object(journey, "run_tool", side_effect=tool), \
+                        patch.object(journey, "docker", side_effect=docker) as invoke, \
+                        patch.object(journey, "create_container", return_value=container), \
+                        patch.object(native, "free_ports", return_value=(5432,)), \
+                        patch.object(native, "docker_binding", return_value=DOCKER_BINDING), \
+                        patch.object(native, "verified_docker", return_value=(DOCKER_COMMAND, {})), \
+                        patch.object(native.time, "monotonic", side_effect=[0, 0, 30]), \
+                        patch.object(native.time, "sleep", side_effect=RuntimeError("unexpected retry")):
+                    if tls_ready:
+                        url, certificate, identity = journey.tls_database("fixture")
+                        self.assertEqual(native.urllib.parse.urlsplit(url).hostname, "127.0.0.1")
+                        self.assertEqual((certificate, identity), ("synthetic certificate", container))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "journey database did not enable TLS"):
+                            journey.tls_database("fixture")
+                self.assertEqual(sum(bool(item.kwargs.get("stdin")) for item in invoke.call_args_list), 1)
+
+    def test_mailpit_readiness_failure_is_bounded(self):
+        journey = native.Journey.__new__(native.Journey)
+        with patch.object(journey, "create_container", return_value="c" * 64), \
+                patch.object(journey, "docker"), patch.object(native, "free_ports", return_value=(2525, 8080)), \
+                patch.object(native.urllib.request, "urlopen", side_effect=OSError), \
+                patch.object(native.time, "monotonic", side_effect=[0, 60]), \
+                patch.object(native.time, "sleep", side_effect=RuntimeError("unexpected retry")), \
+                self.assertRaisesRegex(RuntimeError, "Mailpit did not become ready"):
+            journey.mailpit()
+
+    def test_split_role_psql_sets_server_statement_log_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.env = {"PGOPTIONS": "inherited options", "PGSERVICE": "inherited service"}
+            with patch.dict(os.environ, {"COORDINATOR_TEST_DATABASE_URL": "postgres://localhost/coordinator"}, clear=True), \
+                    patch.object(journey, "ctl", return_value={"packageDigest": "test"}), \
+                    patch.object(journey, "run_tool", return_value=subprocess.CompletedProcess([], 1)) as psql, \
+                    self.assertRaisesRegex(RuntimeError, "owned split Coordinator role creation failed"):
+                journey.coordinator_service(None, "deferred-appointment", journey.root, {}, 8080, "fixture")
+            self.assertEqual(psql.call_args.args[0], ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"])
+            environment = psql.call_args.kwargs["env"]
+            self.assertEqual(environment.get("PGOPTIONS"), PASSWORD_SETUP_OPTIONS)
+            self.assertNotIn("PGSERVICE", environment)
+            self.assertTrue(psql.call_args.kwargs["input"].startswith(b"CREATE ROLE"))
+
+    def test_database_environment_refuses_url_options_instead_of_setting_them(self):
+        with self.assertRaisesRegex(RuntimeError, "unsupported query settings"):
+            native.database_environment("postgres://localhost/coordinator?options=-csearch_path=foreign", {})
+
+    def test_native_cli_rejects_unsafe_arguments_before_running_tools(self):
+        coordinator = "COORDINATOR_TEST_DATABASE_URL"
+        messaging = "COORDINATOR_MESSAGING_TEST_DATABASE_URL"
+        valid = {coordinator: "postgres://localhost/coordinator", messaging: "postgres://127.0.0.1/messaging"}
+        for options, environment, message in (
+            (["--wait-seconds", "0"], valid, "--wait-seconds must be between 1 and 1800"),
+            ([], {}, f"set {coordinator} to a disposable local database"),
+            ([], valid | {messaging: "postgres://example.invalid/messaging"}, f"{messaging} must identify"),
+            ([], valid | {messaging: valid[coordinator]}, "use distinct disposable database URLs"),
+        ):
+            with self.subTest(message=message):
+                self.assert_cli_refuses(options, environment, message)
+
+    def assert_cli_refuses(self, options, environment, message):
+        previous_umask = os.umask(0o077)
+        try:
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(sys, "argv", ["test-real-services.py", *options]), \
+                    patch.object(native, "cargo_metadata") as cargo, patch.object(native, "Journey") as launch, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                native.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+            cargo.assert_not_called()
+            launch.assert_not_called()
+        finally:
+            os.umask(previous_umask)
 
 
 if __name__ == "__main__":
