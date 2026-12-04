@@ -1081,7 +1081,10 @@ class OwnedCleanupTests(unittest.TestCase):
                     if kwargs.get("stdin"):
                         self.assertIn(f"PGOPTIONS={PASSWORD_SETUP_OPTIONS}", args)
                         self.assertLess(args.index("--env"), args.index(container))
-                        self.assertTrue(b"CREATE ROLE casework_review" in kwargs["stdin"])
+                        self.assertTrue(
+                            b"CREATE ROLE casework_review" in kwargs["stdin"],
+                            "TLS database setup did not create the Casework review role",
+                        )
                     return b""
 
                 with patch.object(journey, "run_tool", side_effect=tool), \
