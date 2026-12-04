@@ -105,6 +105,27 @@ pub(crate) fn identifier_segment(segment: &str) -> bool {
         })
 }
 
+/// The shape a call of `method` to `relative`, the path below the source-pair
+/// module's prefix with no query, is, if any. The method is compared as
+/// written, so `get` or `HEAD` matches no shape. Each fixed segment is
+/// compared byte for byte and each identifier must be a lower-case
+/// hyphenated UUID, so no other spelling of a shape's path matches.
+pub(crate) fn matching(method: &str, relative: &str) -> Option<&'static Shape> {
+    let written: Vec<&str> = relative.strip_prefix('/')?.split('/').collect();
+    SHAPES.iter().find(|shape| {
+        let template: Vec<&str> = shape.path[1..].split('/').collect();
+        shape.method == method
+            && template.len() == written.len()
+            && template.iter().zip(&written).all(|(expected, segment)| {
+                if expected.starts_with('{') {
+                    identifier_segment(segment)
+                } else {
+                    expected == segment
+                }
+            })
+    })
+}
+
 /// Whether the route prefix `relative`, written below the source-pair module's
 /// prefix (it starts with `/`), holds the path of any shape for some identifier.
 /// It follows the gateway's prefix rule: a prefix that ends with `/` holds the

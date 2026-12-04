@@ -23,7 +23,7 @@ fn main() -> ExitCode {
                 "code": kind.code(),
                 "title": kind.title(),
                 "description": kind.description(),
-                "httpStatuses": [kind.http_status()],
+                "httpStatuses": kind.http_statuses(),
             })
         })
         .collect();

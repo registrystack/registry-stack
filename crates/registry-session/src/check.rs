@@ -183,6 +183,11 @@ impl<G: Grants> Checker<G> {
         self
     }
 
+    /// The session store the check reads.
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
     /// Decide the request the gateway forwarded: `target` is the path with
     /// query as the gateway sent it, `/check` prefix included.
     pub async fn decide(&self, method: &Method, target: &str, headers: &HeaderMap) -> Decision {
@@ -202,9 +207,14 @@ impl<G: Grants> Checker<G> {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
         };
-        let decision = self
-            .decide_route(route, method, stripped, headers, deadline)
-            .await;
+        // A call the sender sends is never checked: the gateway routes it to
+        // the sender, and a check reaching for one means a route out of place.
+        let decision = if crate::sender::sender_call(config, method.as_str(), path).is_some() {
+            Decision::Refused
+        } else {
+            self.decide_route(route, method, stripped, headers, deadline)
+                .await
+        };
         tracing::info!(
             outcome = decision.outcome(),
             module = label,
@@ -632,7 +642,7 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use axum::body::Body;
@@ -1831,7 +1841,7 @@ mod tests {
     /// keeps every callsite enabled, so what a test asserts on does not depend on
     /// which tests ran beside it. The values a test asserts the logs lack are
     /// random per test, so other tests' lines cannot match them.
-    fn captured_logs() -> String {
+    pub(crate) fn captured_logs() -> String {
         static BUFFER: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
             std::sync::OnceLock::new();
         #[derive(Clone)]
