@@ -5,13 +5,16 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { workspaceReleaseTag } from './toolsets.mjs';
+
 const execFileAsync = promisify(execFile);
 const runner = resolve(dirname(fileURLToPath(import.meta.url)), '../run-tutorial.mjs');
+const repoRoot = resolve(dirname(runner), '../../..');
 
 async function withPage(body, fn) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'tutorial-runner-test.')));
@@ -758,6 +761,108 @@ test('a session that cannot be stopped keeps the work directory and fails the jo
     assert.match(output, /stop refused/u);
     assert.match(output, /keeping \/\S+: stop the sessions it holds, then remove it/u);
     assert.equal((await readdir(temp)).length, 1);
+  });
+});
+
+const reviewedNoticeJourney =
+  '## Start\n\n' +
+  fence('sh', 'mkdir -p products/coordinator/examples/reviewed-notice') +
+  fence('python title="products/coordinator/examples/reviewed-notice/session.py" test-file', [
+    'import os, sys',
+    'from pathlib import Path',
+    'assert sys.argv[1:3] == ["stop", "--session-dir"]',
+    'session = Path(sys.argv[3])',
+    'state_dir = Path(os.environ["RSTACK_DEV_STATE_DIR"])',
+    'assert (state_dir / "fixture-run").is_file()',
+    'assert (session / "session.json").read_text().strip() == \'{"status":"starting"}\'',
+    'Path(os.environ["REVIEWED_NOTICE_TEST_STOP_LOG"]).write_text(str(session))',
+    'if os.environ["REVIEWED_NOTICE_TEST_STOP_FAIL"] == "1":',
+    '    raise SystemExit("fixture stop refused")',
+  ].join('\n')) +
+  fence('sh', [
+    'reviewed_notice_session="${REVIEWED_NOTICE_SESSION_DIR:-tutorial-work/reviewed-notice}"',
+    'mkdir -p "$reviewed_notice_session"',
+    'touch "$RSTACK_DEV_STATE_DIR/fixture-run"',
+    'printf \'{"status":"starting"}\\n\' >"$reviewed_notice_session/session.json"',
+    'echo "fixture receipt written"',
+  ].join('\n'));
+
+async function fakeReviewedNoticeEnvironment(dir) {
+  const tmp = join(dir, 'tmp');
+  const packages = join(dir, 'packages');
+  const callerSession = join(dir, 'caller session');
+  await Promise.all([mkdir(tmp), mkdir(packages), mkdir(callerSession)]);
+  await writeFile(join(callerSession, 'session.json'), 'caller receipt\n');
+  const version = workspaceReleaseTag(repoRoot).slice(1);
+  await writeFile(join(packages, `registry_stack_client-${version}-py3-none-any.whl`), '');
+  const bin = join(dir, 'fake-tool');
+  await writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  return {
+    TMPDIR: tmp,
+    RSTACK_BIN: bin,
+    COORDINATOR_BIN: bin,
+    COORDINATORCTL_BIN: bin,
+    BREG_BIN: bin,
+    BREGCTL_BIN: bin,
+    CASEWORK_BIN: bin,
+    CASEWORKCTL_BIN: bin,
+    REGISTRY_CLIENT_PACKAGES_DIR: packages,
+    RSTACK_DEV_STATE_DIR: join(dir, 'caller-rstack-dev'),
+    REVIEWED_NOTICE_SESSION_DIR: callerSession,
+    REVIEWED_NOTICE_TEST_STOP_LOG: join(dir, 'stopped.log'),
+    REVIEWED_NOTICE_TEST_STOP_FAIL: '0',
+  };
+}
+
+test('a reviewed-notice stop failure retains the runner-owned receipt', async () => {
+  await withPage(reviewedNoticeJourney, async ({ dir, page }) => {
+    const env = await fakeReviewedNoticeEnvironment(dir);
+    const { code, output } = await run(['--toolset', 'coordinator', page], { ...env, REVIEWED_NOTICE_TEST_STOP_FAIL: '1' });
+    assert.equal(code, 1, output);
+    assert.match(output, /tutorial PASS/u);
+    assert.match(output, /fixture stop refused/u);
+    assert.match(output, /keeping \/\S+: stop the sessions it holds, then remove it/u);
+    const roots = await readdir(env.TMPDIR);
+    assert.equal(roots.length, 1);
+    const root = join(env.TMPDIR, roots[0]);
+    const session = join(root, 'reader', 'tutorial-work', 'reviewed-notice');
+    assert.equal(await readFile(env.REVIEWED_NOTICE_TEST_STOP_LOG, 'utf8'), session);
+    assert.equal(await readFile(join(session, 'session.json'), 'utf8'), '{"status":"starting"}\n');
+    assert.equal(await readFile(join(env.REVIEWED_NOTICE_SESSION_DIR, 'session.json'), 'utf8'), 'caller receipt\n');
+  });
+});
+
+test('interrupting a reviewed-notice replay stops its owned session despite a caller override', async () => {
+  const body = reviewedNoticeJourney + fence('sh', 'sleep 10');
+  await withPage(body, async ({ dir, page }) => {
+    const env = await fakeReviewedNoticeEnvironment(dir);
+    const child = spawn(process.execPath, [runner, '--toolset', 'coordinator', page], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let signaled = false;
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
+      if (!signaled && output.includes('\nfixture receipt written\n')) {
+        signaled = true;
+        child.kill('SIGTERM');
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      output += chunk;
+    });
+    const code = await new Promise((resolvePromise, reject) => {
+      child.once('error', reject);
+      child.once('close', resolvePromise);
+    });
+    assert.equal(code, 130, output);
+    assert.match(output, /tutorial interrupted/u);
+    assert.match(output, /stopped the reviewed-notice tutorial session/u);
+    const session = await readFile(env.REVIEWED_NOTICE_TEST_STOP_LOG, 'utf8');
+    assert.match(relative(env.TMPDIR, session), /^tutorial-run\.[^/]+\/reader\/tutorial-work\/reviewed-notice$/u);
+    assert.equal(await readFile(join(env.REVIEWED_NOTICE_SESSION_DIR, 'session.json'), 'utf8'), 'caller receipt\n');
+    assert.deepEqual(await readdir(env.TMPDIR), []);
   });
 });
 

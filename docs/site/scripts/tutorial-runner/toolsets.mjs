@@ -553,6 +553,10 @@ const coordinatorProduct = productToolset({
   devRuns: true,
 });
 
+function reviewedNoticeSessionDir(readerDir) {
+  return join(readerDir, 'tutorial-work', 'reviewed-notice');
+}
+
 const coordinator = {
   ...coordinatorProduct,
 
@@ -562,17 +566,18 @@ const coordinator = {
     return {
       ...devEnv,
       COORDINATOR_TUTORIAL_BIN_DIR: context.binDir,
+      REVIEWED_NOTICE_SESSION_DIR: reviewedNoticeSessionDir(context.readerDir),
       ...coordinatorTutorialEnvironment(context.repoRoot, packages),
     };
   },
 
   async teardown(context) {
     let helperStopped = true;
-    const state = join(context.readerDir, 'tutorial-work', 'reviewed-notice', 'session.json');
-    if (existsSync(state)) {
+    const sessionDir = reviewedNoticeSessionDir(context.readerDir);
+    if (existsSync(join(sessionDir, 'session.json'))) {
       const helper = join(context.readerDir, 'products', 'coordinator', 'examples', 'reviewed-notice', 'session.py');
       const stateDir = join(dirname(context.readerDir), 'rstack-dev');
-      const stop = spawnSync('python3', [helper, 'stop', '--session-dir', dirname(state)], {
+      const stop = spawnSync('python3', [helper, 'stop', '--session-dir', sessionDir], {
         encoding: 'utf8',
         env: { ...process.env, RSTACK_DEV_STATE_DIR: stateDir },
       });
