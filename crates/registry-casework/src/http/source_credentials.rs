@@ -83,6 +83,11 @@ fn target(method: &Method, path: &str) -> Option<Target> {
         return None;
     }
     let id = Uuid::parse_str(parts[3]).ok()?;
+    // A trailing slash is not the resource itself: `/v1/review-tasks/{id}/` names
+    // no operation, so it never admits a source pair.
+    if parts.get(4) == Some(&"") {
+        return None;
+    }
     let suffix = parts.get(4).copied().unwrap_or("");
     if parts[2] == "review-tasks" && parts.len() <= 5 {
         let kind = if method == Method::GET && suffix.is_empty() {
@@ -507,6 +512,123 @@ mod tests {
             for method in [Method::GET, Method::POST] {
                 assert!(target(&method, &path).is_none());
             }
+        }
+    }
+
+    /// The shared shape file is the contract the session service's sender is tested
+    /// against. Over the closed universe of operations in the committed OpenAPI
+    /// document, `target()` admits an operation if and only if the file lists it, and
+    /// the file's query names are the operation's.
+    #[test]
+    fn target_admits_exactly_the_shared_source_pair_shapes() {
+        let openapi: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../products/casework/generated/registry-casework.openapi.json"
+        ))
+        .unwrap();
+        let shape_file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../products/casework/contracts/source-pair-routes.json"
+        ))
+        .unwrap();
+        let names = |values: &serde_json::Value| -> Vec<String> {
+            let mut names: Vec<String> = values
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let mut listed = std::collections::BTreeMap::new();
+        for shape in shape_file["shapes"].as_array().unwrap() {
+            let key = (
+                shape["method"].as_str().unwrap().to_owned(),
+                shape["path"].as_str().unwrap().to_owned(),
+            );
+            assert!(
+                listed.insert(key.clone(), names(&shape["query"])).is_none(),
+                "duplicate shape {key:?}"
+            );
+        }
+        assert_eq!(listed.len(), 25);
+
+        let id = "00000000-0000-4000-8000-000000000001";
+        let mut operations = 0;
+        for (template, item) in openapi["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                let Ok(method) = Method::from_bytes(method.to_ascii_uppercase().as_bytes()) else {
+                    continue;
+                };
+                if !operation.is_object() {
+                    continue;
+                }
+                operations += 1;
+                let path = template
+                    .split('/')
+                    .map(|segment| {
+                        if segment.starts_with('{') {
+                            id
+                        } else {
+                            segment
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let key = (method.as_str().to_owned(), template.clone());
+                let admitted = target(&method, &path).is_some();
+                assert_eq!(
+                    admitted,
+                    listed.contains_key(&key),
+                    "{method} {template}: target() and the shape file disagree"
+                );
+                if let Some(query) = listed.get(&key) {
+                    let mut expected: Vec<String> = operation["parameters"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|parameter| parameter["in"] == "query")
+                        .map(|parameter| parameter["name"].as_str().unwrap().to_owned())
+                        .collect();
+                    expected.sort();
+                    assert_eq!(query, &expected, "{method} {template}: query names");
+                }
+            }
+        }
+        assert!(operations > listed.len());
+        for (method, template) in listed.keys() {
+            assert!(
+                openapi["paths"][template][method.to_ascii_lowercase()].is_object(),
+                "{method} {template} is listed but not in the OpenAPI document"
+            );
+        }
+
+        // Near misses of listed shapes: a wrong method, a trailing slash, an extra or
+        // missing segment, a malformed identifier, and a different prefix.
+        for (method, path) in [
+            (Method::HEAD, "/v1/review-tasks".to_owned()),
+            (Method::POST, "/v1/review-tasks/next".to_owned()),
+            (Method::GET, "/v1/review-tasks/".to_owned()),
+            (Method::GET, "/v1/review-tasks/next/".to_owned()),
+            (Method::GET, "/v1/directory/caseload/preview".to_owned()),
+            (Method::POST, "/v1/directory/caseload".to_owned()),
+            (Method::POST, "/v1/directory/caseload/apply/x".to_owned()),
+            (Method::GET, "/v2/review-tasks".to_owned()),
+            (Method::GET, "v1/review-tasks".to_owned()),
+            (Method::GET, format!("/v1/review-tasks/{id}/")),
+            (Method::GET, format!("/v1/review-tasks/{id}/context/x")),
+            (Method::GET, format!("/v1/review-tasks/{id}/claim")),
+            (Method::PATCH, format!("/v1/review-tasks/{id}/draft")),
+            (Method::PUT, format!("/v1/review-tasks/{id}/decisions")),
+            (
+                Method::GET,
+                "/v1/review-tasks/not-a-uuid/context".to_owned(),
+            ),
+            (Method::GET, format!("/v1/review-requests/{id}")),
+            (Method::POST, format!("/v1/review-requests/{id}/history")),
+            (Method::GET, format!("/v1/review-requests/{id}/history/x")),
+            (Method::GET, format!("/v1/review-results/{id}/history")),
+        ] {
+            assert!(target(&method, &path).is_none(), "{method} {path}");
         }
     }
 
