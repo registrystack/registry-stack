@@ -19,7 +19,8 @@
     "crates/registry-platform-config/src/caller_issuers.rs",
     "crates/registry-platform-config/src/destination.rs",
     "crates/registry-render/src/runtime.rs",
-    "crates/registry-session/src/config.rs"
+    "crates/registry-session/src/config.rs",
+    "crates/registry-session/src/config/source_pair.rs"
   ],
   "diagnostics": [
     {
@@ -311,6 +312,14 @@
       "condition": "The service reads scopes from a claim other than scope",
       "crates": [
         "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.session-sender-controlled-loopback",
+      "key": "peerTransport",
+      "condition": "Reviewers' tokens go to Casework over plain HTTP on a loopback address, trusting every process that can bind or read it",
+      "crates": [
+        "registry-session"
       ]
     },
     {
