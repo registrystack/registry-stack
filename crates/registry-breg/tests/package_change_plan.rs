@@ -1090,6 +1090,15 @@ fn reordered_fields_preserve_storage_statements_and_rebuild_read_views() {
             .statements
             .iter()
             .filter(|statement| statement.kind != DdlStatementKind::View)));
+    let append_views = first_plan
+        .statements
+        .iter()
+        .filter(|statement| statement.kind == DdlStatementKind::View)
+        .collect::<Vec<_>>();
+    assert_eq!(append_views.len(), 1);
+    assert_eq!(append_views[0].id, "entity.asset.source-view");
+    assert!(append_views[0].sql.starts_with("CREATE OR REPLACE VIEW "));
+
     let views = second_plan
         .statements
         .iter()
@@ -2542,10 +2551,21 @@ fn derived_build_request(
     request
 }
 
+const ASSET_CODE_FIELD: &str =
+    r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"}"#;
+const ASSET_RANK_FIELD: &str = r#"{"id":"rank","type":"int64","classification":"internal"}"#;
+const ASSET_OWNER_FIELD: &str =
+    r#"{"id":"owner","type":"string","maximumLength":255,"classification":"internal"}"#;
+const ASSET_COLOR_FIELD: &str =
+    r#"{"id":"color","type":"string","maximumLength":16,"classification":"internal"}"#;
+const ASSET_SITE_FIELD: &str =
+    r#"{"id":"site","type":"reference","target":"site","classification":"internal"}"#;
+const BASE_ASSET_FIELDS: &[&str] = &[ASSET_CODE_FIELD, ASSET_RANK_FIELD, ASSET_OWNER_FIELD];
+
 fn module_bytes(variant: Variant) -> Vec<u8> {
     let asset = match variant {
         Variant::OptionalField => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"color","type":"string","maximumLength":16,"classification":"internal"}"#,
+            &[BASE_ASSET_FIELDS, &[ASSET_COLOR_FIELD]].concat(),
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2553,7 +2573,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::RequiredField => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"batch","type":"string","maximumLength":16,"required":true,"classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"batch","type":"string","maximumLength":16,"required":true,"classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2561,7 +2584,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::RequiredAndOptionalFields => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"batch","type":"string","maximumLength":16,"required":true,"classification":"internal"},{"id":"color","type":"string","maximumLength":16,"classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"batch","type":"string","maximumLength":16,"required":true,"classification":"internal"},{"id":"color","type":"string","maximumLength":16,"classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2569,7 +2595,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::ReferenceConstraintIndex => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"site","type":"reference","target":"site","classification":"internal"}"#,
+            &[BASE_ASSET_FIELDS, &[ASSET_SITE_FIELD]].concat(),
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             r#","constraints":[{"type":"unique","id":"code-unique","fields":["code"]}]"#,
@@ -2577,7 +2603,12 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::ReferenceConstraintIndexReordered => asset_entity(
-            r#"{"id":"site","type":"reference","target":"site","classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"code","type":"string","maximumLength":8,"classification":"internal"}"#,
+            &[
+                ASSET_SITE_FIELD,
+                ASSET_RANK_FIELD,
+                ASSET_CODE_FIELD,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["list","get","create"],"writableFields":["code","owner"],"readableFields":["code"]"#,
             r#","constraints":[{"fields":["code"],"id":"code-unique","type":"unique"}]"#,
@@ -2585,7 +2616,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::FieldRemoved => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"}"#,
+            &[ASSET_CODE_FIELD, ASSET_OWNER_FIELD],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2593,7 +2624,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::TypeChanged => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"string","maximumLength":8,"classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"string","maximumLength":8,"classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2601,7 +2635,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::PlaintextSecret => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"secret","type":"string","maximumLength":64,"classification":"restricted"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"secret","type":"string","maximumLength":64,"classification":"restricted"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2609,7 +2646,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::EncryptedStructuredSecret => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"secret","type":"structured","maximumBytes":1024,"schema":{"type":"object","additionalProperties":false},"classification":"restricted","encrypted":true}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"secret","type":"structured","maximumBytes":1024,"schema":{"type":"object","additionalProperties":false},"classification":"restricted","encrypted":true}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2617,7 +2657,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::RouteChanged => asset_entity(
-            base_asset_fields(),
+            BASE_ASSET_FIELDS,
             r#""route":"equipment""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2625,7 +2665,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::EntityClassificationChanged => asset_entity(
-            base_asset_fields(),
+            BASE_ASSET_FIELDS,
             r#""route":"assets","classification":"restricted""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2633,7 +2673,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::ClassificationChanged => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"restricted"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"restricted"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2641,7 +2684,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::AuthorizationChanged => asset_entity(
-            base_asset_fields(),
+            BASE_ASSET_FIELDS,
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"subject","rowBoundaries":[{"field":"owner","claim":"subject","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2649,7 +2692,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::MutationModeChanged => asset_entity_with_mode(
-            base_asset_fields(),
+            BASE_ASSET_FIELDS,
             r#""route":"assets""#,
             "mutable",
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
@@ -2658,7 +2701,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::TemporalChanged => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"required":true,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"required":true,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code","valid-from","valid-to"],"writableFields":["code","valid-from","valid-to","owner"]"#,
             r#","constraints":[{"type":"temporal-non-overlap","id":"code-time","scopeFields":["code"],"startField":"valid-from","endField":"valid-to"}]"#,
@@ -2666,7 +2712,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             r#","temporal":{"startField":"valid-from","endField":"valid-to"}"#,
         ),
         Variant::TemporalRoleBase => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code","valid-from","valid-to"],"writableFields":["code","valid-from","valid-to","owner"]"#,
             "",
@@ -2674,7 +2723,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::TemporalRoleChanged => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal","validTimeRole":"valid-from"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal","validTimeRole":"valid-from"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code","valid-from","valid-to"],"writableFields":["code","valid-from","valid-to","owner"]"#,
             "",
@@ -2682,7 +2734,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::RankRequired => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","required":true,"classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","required":true,"classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2690,7 +2745,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::ReferenceTargetBase => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"home-site","type":"reference","target":"site","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"home-site","type":"reference","target":"site","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2698,7 +2756,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::ReferenceTargetChanged => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"home-site","type":"reference","target":"location","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"home-site","type":"reference","target":"location","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2706,7 +2767,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             "",
         ),
         Variant::MetadataOnlyBase => asset_entity(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"},{"id":"valid-from","type":"date","required":true,"classification":"internal"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code","valid-from","valid-to"],"writableFields":["code","valid-from","valid-to","owner"]"#,
             "",
@@ -2714,7 +2778,10 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             r#","hooks":[{"phase":"after","id":"asset-created","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"package-change-events"}}]"#,
         ),
         Variant::MetadataOnlyChanged => asset_entity_with_mode(
-            r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"restricted"},{"id":"valid-from","type":"date","required":true,"classification":"internal","validTimeRole":"valid-from"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+            &[
+                r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"restricted"},{"id":"valid-from","type":"date","required":true,"classification":"internal","validTimeRole":"valid-from"},{"id":"valid-to","type":"date","classification":"internal"}"#,
+                ASSET_OWNER_FIELD,
+            ],
             r#""route":"equipment","classification":"restricted","accessRequirements":{"requiredScopes":["asset:read"]}"#,
             "mutable",
             r#""principalClaim":"subject","rowBoundaries":[{"field":"owner","claim":"subject","operator":"equals"}],"requiredScopes":["asset:read"],"operations":["create","get","list"],"readableFields":["code","valid-from","valid-to"],"writableFields":["code","valid-from","valid-to","owner"]"#,
@@ -2723,7 +2790,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             r#","hooks":[{"phase":"after","id":"asset-created","trigger":"created","projection":["code","rank"],"handler":{"type":"url","destinationId":"package-change-events"}}]"#,
         ),
         Variant::Base | Variant::NewEntity => asset_entity(
-            base_asset_fields(),
+            BASE_ASSET_FIELDS,
             r#""route":"assets""#,
             r#""requiredScopes":"unrestricted","principalClaim":"principal","rowBoundaries":[{"field":"owner","claim":"principal","operator":"equals"}],"operations":["create","get","list"],"readableFields":["code"],"writableFields":["code","owner"]"#,
             "",
@@ -2751,12 +2818,8 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
     .into_bytes()
 }
 
-fn base_asset_fields() -> &'static str {
-    r#"{"id":"code","type":"string","maximumLength":8,"classification":"internal"},{"id":"rank","type":"int64","classification":"internal"}"#
-}
-
 fn asset_entity(
-    fields: &str,
+    fields: &[&str],
     route: &str,
     access: &str,
     constraints: &str,
@@ -2775,7 +2838,7 @@ fn asset_entity(
 }
 
 fn asset_entity_with_mode(
-    fields: &str,
+    fields: &[&str],
     route: &str,
     mutation_mode: &str,
     access: &str,
@@ -2784,7 +2847,8 @@ fn asset_entity_with_mode(
     temporal: &str,
 ) -> String {
     format!(
-        r#""asset":{{"primaryDataset":"neutral-registry",{route},"mutationMode":"{mutation_mode}","fields":[{fields},{{"id":"owner","type":"string","maximumLength":255,"classification":"internal"}}]{constraints}{indexes},"accessProfiles":{{"reader":{{{access}}}}}{temporal}}}"#
+        r#""asset":{{"primaryDataset":"neutral-registry",{route},"mutationMode":"{mutation_mode}","fields":[{fields}]{constraints}{indexes},"accessProfiles":{{"reader":{{{access}}}}}{temporal}}}"#,
+        fields = fields.join(",")
     )
 }
 
