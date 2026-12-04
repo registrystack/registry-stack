@@ -22,6 +22,7 @@ REPO = HERE.parents[3]
 SCRIPTS = REPO / "products/coordinator/scripts"
 STATE = "session.json"
 LOCK_UNAVAILABLE = "the reviewed-notice supervisor lock is unavailable. Supervisor status is unconfirmed."
+START_LOCK_UNAVAILABLE = "the reviewed-notice session directory lock is unavailable. Cannot start the session."
 
 
 def load_fixture():
@@ -71,14 +72,14 @@ def supervisor_lock(session_dir, invocation, *, create=False):
     return os.fdopen(os.open(session_dir / ("supervisor-" + invocation + ".lock"), flags, 0o600), "r+b")
 
 
-def take_lock(lock):
+def take_lock(lock, *, unavailable=LOCK_UNAVAILABLE):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
     except BlockingIOError:
         return False
     except OSError:
-        raise SystemExit(LOCK_UNAVAILABLE) from None
+        raise SystemExit(unavailable) from None
 
 
 def update_state(state_path, **updates):
@@ -115,11 +116,8 @@ def cleanup_outcome(state):
     return "Cleanup is unconfirmed."
 
 
-def start(args):
-    session_dir = args.session_dir.resolve()
+def launch_supervisor(args, session_dir):
     state_path = session_dir / STATE
-    if args.messaging_image and not re.fullmatch(r"ghcr\.io/registrystack/messaging@sha256:[0-9a-f]{64}", args.messaging_image):
-        raise SystemExit("Messaging image must use its exact published GHCR digest")
     if state_path.exists():
         state = read_state(session_dir)
         if supervisor_running(session_dir, state):
@@ -127,7 +125,8 @@ def start(args):
         if state.get("cleanupStatus") == "complete":
             raise SystemExit(f"reviewed-notice cleanup completed at {session_dir}. Use a fresh --session-dir")
         raise SystemExit(f"{cleanup_outcome(state)} Inspect the private reviewed-notice session state.")
-    session_dir.mkdir(parents=True, mode=0o700)
+    if any(session_dir.iterdir()):
+        raise SystemExit(f"the reviewed-notice session directory is not empty at {session_dir}. Use a fresh --session-dir")
     invocation = uuid.uuid4().hex
     command = [sys.executable, str(Path(__file__).resolve()), "_serve",
                "--session-dir", str(session_dir), "--bin-dir", str(args.bin_dir.resolve()),
@@ -144,6 +143,26 @@ def start(args):
         child = subprocess.Popen([*command, "--lock-fd", str(lock.fileno())],
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                  start_new_session=True, pass_fds=(lock.fileno(),))
+    return invocation, child
+
+
+def start(args):
+    session_dir = args.session_dir.resolve()
+    if args.messaging_image and not re.fullmatch(r"ghcr\.io/registrystack/messaging@sha256:[0-9a-f]{64}", args.messaging_image):
+        raise SystemExit("Messaging image must use its exact published GHCR digest")
+    session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Lock the directory itself through launch. Only the invocation lock follows the supervisor.
+    try:
+        start_lock = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise SystemExit(START_LOCK_UNAVAILABLE) from None
+    try:
+        if not take_lock(start_lock, unavailable=START_LOCK_UNAVAILABLE):
+            raise SystemExit(f"a reviewed-notice start is already in progress at {session_dir}")
+        invocation, child = launch_supervisor(args, session_dir)
+    finally:
+        os.close(start_lock)
+
     deadline = time.monotonic() + args.start_timeout
     while True:
         remaining = deadline - time.monotonic()

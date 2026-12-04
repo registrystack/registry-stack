@@ -33,6 +33,50 @@ def current_journal(session, root, **fields):
 
 
 class ReviewedNoticeSessionStartupTests(unittest.TestCase):
+    def test_competing_start_cannot_claim_the_same_session(self):
+        session = load_session()
+        for precreated in (False, True):
+            with self.subTest(precreated=precreated), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "session"
+                if precreated:
+                    root.mkdir()
+                args = session.parser().parse_args(["start", "--session-dir", str(root)])
+                state_path = root / session.STATE
+                write_private = session.write_private
+                child = unittest.mock.Mock()
+
+                def write_starting(path, state):
+                    if write.call_count == 1:
+                        # The second launcher arrives after preflight and before the journal.
+                        with self.assertRaisesRegex(SystemExit, "a reviewed-notice start is already in progress"):
+                            session.start(args)
+                        self.assertFalse(state_path.exists())
+                        launch.assert_not_called()
+                    write_private(path, state)
+
+                def spawn(*_args, **_kwargs):
+                    state = state_path.read_bytes()
+                    with self.assertRaisesRegex(SystemExit, "a reviewed-notice start is already in progress"):
+                        session.start(args)
+                    self.assertEqual(state_path.read_bytes(), state)
+                    return child
+
+                def poll():
+                    session.update_state(state_path, status="ready")
+
+                child.poll.side_effect = poll
+                with unittest.mock.patch.object(session, "write_private", side_effect=write_starting) as write, \
+                        unittest.mock.patch.object(session.subprocess, "Popen", side_effect=spawn) as launch, \
+                        unittest.mock.patch("builtins.print") as output:
+                    session.start(args)
+
+                launch.assert_called_once()
+                output.assert_called_once()
+                state = session.read_state(root)
+                command = launch.call_args.args[0]
+                self.assertEqual(state["invocationId"], command[command.index("--invocation") + 1])
+                self.assertEqual(state["status"], "ready")
+
     def test_start_reports_cleanup_after_supervisor_exit_or_at_the_deadline(self):
         session = load_session()
         cases = (
@@ -102,7 +146,8 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                             pass
                     session.write_private(root / session.STATE, state)
                     args = SimpleNamespace(session_dir=root, messaging_image=None)
-                    with unittest.mock.patch.object(session.fcntl, "flock", side_effect=OSError), \
+                    flock_failure = [None, OSError] if name == "start" else OSError
+                    with unittest.mock.patch.object(session.fcntl, "flock", side_effect=flock_failure), \
                             unittest.mock.patch.object(session.subprocess, "Popen") as launch, \
                             unittest.mock.patch("builtins.print") as output:
                         with self.assertRaisesRegex(SystemExit, r"lock is unavailable\. Supervisor status is unconfirmed"):
