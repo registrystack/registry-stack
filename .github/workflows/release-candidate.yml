@@ -53,6 +53,7 @@ jobs:
       exclude_discovery: ${{ steps.request.outputs.exclude_discovery }}
       manifest: ${{ steps.request.outputs.manifest }}
       image_names: ${{ steps.request.outputs.image_names }}
+      reference_host_profiles: ${{ steps.request.outputs.reference_host_profiles }}
     steps:
       - name: Checkout protected workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +78,7 @@ jobs:
           REQUEST_RELEASE_ID: ${{ github.event.client_payload.release_id }}
           REQUEST_SOURCE_SHA: ${{ github.event.client_payload.source_sha }}
           REQUEST_ID: ${{ github.event.client_payload.request_id }}
+          REFERENCE_HOST_COORDINATOR: ${{ toJSON(github.event.client_payload.coordinator_reference_host) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -120,6 +122,23 @@ jobs:
               release_image_names="${selected_images% }"
             fi
           fi
+          reference_host_profiles='["breg","casework"]'
+          case "${REFERENCE_HOST_COORDINATOR}" in
+            null | false) ;;
+            true)
+              if [[ "${REQUEST_UNIT}" != stack ||
+                " ${release_image_names} " != *" registry-session "* ||
+                " ${release_image_names} " != *" coordinator "* ]]; then
+                echo "Coordinator reference host requires a Stack candidate with Session and Coordinator images" >&2
+                exit 1
+              fi
+              reference_host_profiles='["breg","casework","coordinator"]'
+              ;;
+            *)
+              echo "Coordinator reference host opt-in must be a JSON boolean" >&2
+              exit 1
+              ;;
+          esac
           if [[ ! "${REQUEST_RELEASE_ID}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
             echo "release_id is invalid" >&2
             exit 1
@@ -252,6 +271,7 @@ jobs:
             echo "tag=${tag}"
             echo "manifest=${manifest}"
             echo "image_names=${release_image_names}"
+            echo "reference_host_profiles=${reference_host_profiles}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Validate manifests, pins, recipes, and scanner policy fixtures
@@ -2728,7 +2748,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework]
+        profile: ${{ fromJSON(needs.validate.outputs.reference_host_profiles) }}
     permissions:
       actions: read
       attestations: read
@@ -2797,8 +2817,25 @@ jobs:
         run: |
           set -euo pipefail
           stage="${RUNNER_TEMP}/reference-host-inputs"
+          profile="$(jq -er '.profile' "${stage}/inputs.json")"
+          if [[ "${profile}" == coordinator ]]; then
+            input_sha256="$(sha256sum "${stage}/inputs.json")"
+            version="$(jq -er '.release.version' "${stage}/inputs.json")"
+            tool_sha256="$(jq -er '.assets.coordinatorctl.sha256 | select(test("^[a-f0-9]{64}$"))' "${stage}/inputs.json")"
+            printf '%s  %s\n' "${tool_sha256}" "${stage}/coordinatorctl" | sha256sum --check --strict --quiet
+            if ! tool_version="$(timeout --kill-after=1s 5s "${stage}/coordinatorctl" --version)" ||
+              [[ "${tool_version}" != "coordinatorctl ${version}" ]]; then
+              echo "Candidate coordinatorctl must report the sealed release version" >&2
+              exit 1
+            fi
+          fi
           bash "${stage}/source/release/scripts/candidate-host-smoke.sh" \
             "${stage}" "${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps
+          if [[ "${profile}" == coordinator ]]; then
+            sha256sum --check --strict --quiet <<<"${input_sha256}"
+            python3 release/scripts/candidate_host_inputs.py verify-coordinator-receipt \
+              --stage "${stage}" --receipt "${RUNNER_TEMP}/candidate-host-receipt.json"
+          fi
 
       - name: Retain the checked reference host receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
