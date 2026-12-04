@@ -156,11 +156,13 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    It also refuses a host filter in the public manager that names either listener's cluster.
    It holds a host filter's per-route configuration to the rules for the filter itself, and refuses `upstream_http_filters` on any router.
    With a source pair, it is closed around the sender routes: their virtual host, route configuration, connection manager and router may set only listed members.
-   Any other member is refused, even a harmless one, so keep it on a separate virtual host.
+   Any other member is refused, even a harmless one.
+   A refused virtual host member belongs on a separate virtual host, and a refused manager member, local reply mapper or `body_format` on a separate listener.
    There, it also refuses a host filter that runs code (Lua, Wasm, Go or a dynamic module).
    It refuses a host local reply mapper and a local reply `body_format` there too.
    The gateway seals the sender's answers and its six generated sender mappers with `nosniff` and the sender's content security policy.
-   Some other answers on a sender route stay unsealed, all without data from Casework.
+   The generated routes and mappers do not seal other answers on a sender route, none of which carries data from Casework.
+   A literal security header the host adds where absent may still apply to them, once Envoy has matched the route.
    These include the cross-site 403, Envoy's 408 before dispatch, and codec refusals such as 400 or 431.
    They also include an overload 503 and a 500 from a failed source-authorization filter.
    With a source pair, it refuses headers removed from the sender's answers above its routes.
