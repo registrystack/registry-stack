@@ -928,6 +928,13 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
             verify_route_shapes(configuration, place, &mut findings);
         }
         if !can_serve(manager, &expected.authority) {
+            let mut found = Vec::new();
+            verify_private_manager(manager, &mut found);
+            findings.extend(
+                found
+                    .into_iter()
+                    .map(|finding| format!("{place}: {finding}")),
+            );
             continue;
         }
         served = true;
@@ -1697,6 +1704,51 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         ));
     }
     verify_routes(expected, configuration, findings);
+}
+
+/// The rules for a connection manager that cannot serve the public authority.
+/// Its routes may reach the module and page clusters, as an internal hop
+/// does, but nothing in it may name the check or the sender cluster: those
+/// listeners answer a session cookie with credentials and trust the gateway
+/// in front of them to hold the generated routes. A route that picks its
+/// cluster at request time could reach either, so it is refused too.
+fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
+    for cluster in [CHECK_CLUSTER, SENDER_CLUSTER] {
+        if mentions(manager, cluster) {
+            findings.push(format!(
+                "the connection manager names the cluster {cluster}, which only the generated \
+                 routes and filters of a manager that serves the public authority may reach"
+            ));
+        }
+    }
+    let configuration = manager.get("route_config").unwrap_or(&Value::Null);
+    for host in array(configuration, "virtual_hosts") {
+        for route in array(host, "routes") {
+            let Some(action) = route.get("route") else {
+                continue;
+            };
+            let weighted = action
+                .get("weighted_clusters")
+                .map_or(&[][..], |weighted| array(weighted, "clusters"));
+            for member in [
+                "cluster_header",
+                "cluster_specifier_plugin",
+                "inline_cluster_specifier_plugin",
+            ] {
+                if action.get(member).is_some()
+                    || weighted.iter().any(|cluster| cluster.get(member).is_some())
+                {
+                    findings.push(format!(
+                        "route {} of virtual host {} picks its cluster at request time \
+                         ({member}), so this check cannot see whether it reaches the check or \
+                         sender listener",
+                        name_of(route),
+                        name_of(host)
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// The service's filters first, as generated; every other filter but the
@@ -3508,6 +3560,76 @@ mod tests {
             json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "documents"}}]),
         ));
         verified_against(FIXTURE, &document).expect("passes");
+    }
+
+    #[test]
+    fn an_internal_manager_may_not_reach_the_check_or_sender_listener() {
+        let runtime = paired_text();
+        for (cluster, action) in [
+            (
+                "registry-session-check",
+                json!({"cluster": "registry-session-check"}),
+            ),
+            (
+                "registry-session-sender",
+                json!({"cluster": "registry-session-sender"}),
+            ),
+            (
+                "registry-session-sender",
+                json!({"weighted_clusters": {"clusters": [
+                    {"name": "documents", "weight": 1},
+                    {"name": "registry-session-sender", "weight": 1},
+                ]}}),
+            ),
+        ] {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
+            ));
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.starts_with("listener internal")
+                        && finding.contains(cluster)),
+                "{cluster}: {found:?}"
+            );
+        }
+        for action in [
+            json!({"cluster_header": "x-cluster"}),
+            json!({"weighted_clusters": {"clusters": [{"cluster_header": "x-cluster", "weight": 1}]}}),
+        ] {
+            let mut document = assembled_from(&runtime);
+            listeners(&mut document).push(listener(
+                "internal",
+                json!(["documents.internal"]),
+                json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
+            ));
+            paired_refuses(&document, "cluster_header");
+        }
+        // A host filter of its own that calls the check listener.
+        let mut document = assembled_from(&runtime);
+        let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
+        let check = chain(&mut document)[2].clone();
+        internal["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"]
+            .as_array_mut()
+            .expect("chain")
+            .insert(
+                0,
+                json!({"name": "internal.check", "typed_config": check["typed_config"]}),
+            );
+        listeners(&mut document).push(internal);
+        paired_refuses(&document, "registry-session-check");
+        // Internal routes to product clusters stay the host's.
+        let mut document = assembled_from(&runtime);
+        listeners(&mut document).push(listener(
+            "internal",
+            json!(["documents.internal"]),
+            json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "casework"}}]),
+        ));
+        verified_against(&runtime, &document).expect("an internal route to a product passes");
     }
 
     #[test]
