@@ -220,11 +220,13 @@ For each request the sender:
    Otherwise 400 `session.refused` from the sender: the gateway routes by
    method and path, so a call with an unknown query name stays on the sender
    route and never falls back to the ordinary Casework route.
-5. reads the session (no live session: 401 before any body byte), requires
-   both tokens, and renews either through the check's own renewal when due.
-   A send counts as use of the session, as a check does.
-6. takes a slot of the session, then a global slot, each at once or 503
-   `session.busy` with `Retry-After: 1`, before any body byte is read.
+5. reads the session (no live session: 401 before any body byte), then
+   takes a slot of that session and a global slot, each at once or 503
+   `session.busy` with `Retry-After: 1`, before any renewal wait or body
+   byte. One session's waits below therefore hold no more of the shared
+   capacity than its own cap.
+6. requires both tokens, and renews either through the check's own renewal
+   when due. A send counts as use of the session, as a check does.
 7. reads a JSON body whole within `maximumRequestBytes`, on the calls that
    take one, without parsing it. The other calls take no body. Then, under
    the same deadline, it reads the session again, renewing a token that has
