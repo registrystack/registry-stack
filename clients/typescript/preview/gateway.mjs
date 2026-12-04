@@ -68,12 +68,16 @@ export function compileRoutes(routes = {}) {
 // only that actor's credential files, and for each product only the routes the
 // actor declares for its kind. Functions run under the actor's own BReg
 // credential, and an actor without one serves no function route. A Casework
-// product also carries the actor's BReg credential and profile as the source
-// pair its review routes need.
+// product the run marks `sourcePair` (its context provider reads current
+// source data with the reviewer's own BReg credential) also carries the
+// actor's BReg credential and profile as the source pair its review routes
+// need. A submitted-only project gets none, as its collection routes refuse it.
 export function actorGatewayOptions(artifact, actors) {
   const policy = previewPolicy(artifact.preview)
   const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
   kinds.set(artifact.product.id, 'breg')
+  const paired = new Set((artifact.routeProducts ?? [])
+    .filter(product => product.kind === 'casework' && product.sourcePair === true).map(product => product.id))
   const none = compileRoutes({})
   return actors.map(actor => {
     const routes = policy.actors.get(actor.name)
@@ -85,7 +89,7 @@ export function actorGatewayOptions(artifact, actors) {
         profile: product.profile,
         authorization: () => readAuthorization(product.authorizationFile),
         allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
-        ...(kind === 'casework' && breg ? { sourcePair: {
+        ...(paired.has(id) && breg ? { sourcePair: {
           profile: breg.profile,
           authorization: () => readAuthorization(breg.authorizationFile),
         } } : {}),
