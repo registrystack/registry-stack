@@ -443,7 +443,7 @@ For protected calls in a page:
   The client reports each as `kind: 'unreachable'` and `reason: 'busy'`, keeps the problem, and sets `retryAfterSeconds` from `Retry-After`.
   `describeError` says the service is busy or unavailable.
 - A read answered with a `Retry-After` is tried once more after that delay, at most 2 seconds later.
-  The wait and the second attempt count against the same `timeoutMs` as the first, and a read whose wait would use up the time left is not tried again.
+  The wait and the second attempt count against the same `timeoutMs` as the first, and the read is not tried again when its wait would use up the time left, or ended after it.
   The call's `signal` ends the wait.
 - A write is not tried again by the client.
   Retry it under the same `idempotencyKey`, which the task helpers keep.

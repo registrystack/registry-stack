@@ -100,6 +100,19 @@ test('the wait and the second attempt share the whole call\'s timeout', async ()
   assert.ok(took >= 1400 && took < 1900, String(took))
 })
 
+test('a busy pause that ends late leaves no time for a second attempt', async () => {
+  let calls = 0
+  const fetch: typeof globalThis.fetch = async () => {
+    calls += 1
+    // The pause's timer fires only after the call's deadline, as on a busy page.
+    setTimeout(() => { const until = Date.now() + 700; while (Date.now() < until) { /* hold the event loop */ } }, 900)
+    return senderAnswer('busy', { retryAfter: '1' })
+  }
+  const transport = new Transport({ baseUrl, fetch, timeoutMs: 1500 })
+  const error = await failure(transport.call(read))
+  assert.deepEqual([error.reason, calls], ['busy', 1])
+})
+
 test('the caller\'s signal ends the wait before the second attempt', async () => {
   const { transport, calls } = server([() => senderAnswer('busy', { retryAfter: '2' })])
   const controller = new AbortController()
