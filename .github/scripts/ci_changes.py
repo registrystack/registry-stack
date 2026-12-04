@@ -239,8 +239,14 @@ CI_BINARY_PACKAGES = (
     "registry-bregctl",
     "registry-casework",
     "registry-caseworkctl",
+    "registry-coordinator",
+    "registry-messaging",
+    "registry-messagingctl",
 )
-CI_BINARIES = ("rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl")
+CI_BINARIES = (
+    "rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl",
+    "coordinator", "coordinatorctl", "messaging", "messagingctl",
+)
 CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster")
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
@@ -2019,10 +2025,13 @@ def classify(
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
             "registry-session", "registry-breg", "registry-bregctl",
             "registry-casework", "registry-caseworkctl",
+            "registry-coordinator", "registry-messaging", "registry-messagingctl",
         }))
         or any(matches(
             path,
             "deploy/examples/business-registration/**",
+            "products/coordinator/examples/reviewed-notice/**",
+            "products/coordinator/examples/reviewed-notice-service/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
             "products/casework/examples/standalone-decision/**",
