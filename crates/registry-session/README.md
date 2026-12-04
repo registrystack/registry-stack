@@ -183,7 +183,7 @@ modules:
 | `peerTransport` | `verified-tls` (default) or `controlled-loopback`: plain `http` to a numeric loopback address such as `127.0.0.1` or `[::1]`, never a name. |
 | `deadlineSeconds` | One deadline over each send, from the request's arrival to the end of Casework's answer. 1 to 60, default 9. The generated route waits one second more. |
 | `maximumRequestBytes` | The largest request body the sender reads. Up to 1048576, default 262144. |
-| `maximumConcurrentSends` | Sends in flight across every session. Up to 256, default 32. Over it, `session.busy` at once. |
+| `maximumConcurrentSends` | Sends in flight across every session. Up to 64, default 32. Over it, `session.busy` at once. |
 | `maximumConcurrentSendsPerSession` | Sends in flight for one session, at most the global cap. Up to 32, default 8. Over it, the send waits up to 2 seconds, then `session.busy`. |
 | `senderListener` (top level) | Required with a `sourcePair`, refused without one. Follows the check listener's exposure rules and differs from both other listeners. |
 | `gateway.service.senderPort` | The port the gateway reaches `senderListener` on. Required with a `sourcePair`, refused without one, and distinct from `publicPort` and `checkPort`. |
@@ -307,8 +307,8 @@ not go through Envoy. Keep them pointing at the same Casework.
 
 Each send in flight can hold its request body and Casework's answer: at most
 `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB). That is about
-136 MiB at the defaults, and about 1.25 GiB at the largest values the file
-accepts (256 sends of 1 MiB bodies). Set the container's memory limit above
+136 MiB at the defaults, and about 320 MiB at the largest values the file
+accepts (64 sends of 1 MiB bodies). Set the container's memory limit above
 the figure for your values, with room for the session store.
 
 ### A Casework call can end the session
