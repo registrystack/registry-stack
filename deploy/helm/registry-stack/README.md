@@ -7,17 +7,15 @@ on your own infrastructure.
 
 ## Supported releases
 
-The chart was tested against the v0.52.0 Registry Stack images and is not part
-of any release artifact. That test installed BReg on a K3s cluster with the
-ThunderID reference issuer and ran its smoke checks and a registrar token round
-trip. Casework, Evidence and App Kit were checked only by rendering. Registry
-Session, its gateway and the page and function host were checked by rendering
-and by one local K3s run of the Session Pod with the v0.52.0 `registry-session`
-executable. CI serves the business-registration preview through them on a
-K3s cluster from each commit's own binaries, not from a release.
+The chart targets the v0.52.0 Registry Stack images and is not part of any
+release artifact. Every component is rendered and contract-tested, and the
+Session Pod had one local K3s run with the v0.52.0 `registry-session`
+executable. A CI job serves the business-registration
+preview on a K3s cluster from each commit's own binaries, not from a release;
+its result will be recorded here once it has passed.
 Adopters pin every image by digest from the release manifest of the version
-they run. The chart `appVersion` stays 0.52.0 until a later release is tested,
-so it does not follow newer releases automatically.
+they run. The chart `appVersion` stays 0.52.0 until the chart targets a later
+release, so it does not follow newer releases automatically.
 
 This chart deploys eight independently controlled workloads:
 
