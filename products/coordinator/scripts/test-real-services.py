@@ -634,10 +634,25 @@ class Journey:
         # Compile the original project so the compiler can resolve its referenced assets.
         workflow_id = self.ctl("coordinatorctl", "explain", "--project", coordinator_project).get("workflow")
         assert isinstance(workflow_id, str) and workflow_id, "coordinatorctl explain did not report a workflow ID"
+        issuer = "https://dev-issuer.local.test"
         private(coord_dir / "runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
             "kind": "CoordinatorRuntimeConfig",
-            "connections": {},
+            # Identity facts validate this binding's shape. The served runtime
+            # binds the actual endpoints and exported credentials after registration.
+            "connections": {"applications": {
+                "type": "breg",
+                "baseUrl": self.urls["breg"],
+                "profile": "follow-up-reader",
+                "authorization": {
+                    "tokenEndpoint": self.urls["issuer"] + "/oauth2/token",
+                    "clientId": "application-reader",
+                    "clientAssertionAudience": issuer,
+                    "signingKeyRef": "secret:file/bootstrap-breg-assertion-key",
+                    "resource": self.issuer_resource,
+                    "scopes": ["records:get"],
+                },
+            }},
             "deployment": {"authentication": {"accessProfiles": {
                 "coordinator-producer": {
                     "requesterClients": ["coordinator-producer"],
@@ -654,7 +669,7 @@ class Journey:
             "kind": "CaseworkRuntimeConfig",
             "taskAuthority": {
                 "issuer": AUTHORITY,
-                "exchangeAudience": "https://dev-issuer.local.test",
+                "exchangeAudience": issuer,
                 "signingKeyRef": "secret:file/task-authority-signing-key",
                 "statusClients": {"status-client": self.issuer_resource},
             },
@@ -699,7 +714,7 @@ class Journey:
         private(issuer_dir / "dev.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
             "kind": "RStackDev",
-            "issuer": "https://dev-issuer.local.test",
+            "issuer": issuer,
             "journeyFile": "dev-journeys.yaml",
             "products": {
                 "breg": {"projects": {"breg": {"path": "breg"}}},

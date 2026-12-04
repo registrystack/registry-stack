@@ -26,6 +26,43 @@ finally:
 
 class NativeFixtureContracts(unittest.TestCase):
 
+    def test_dev_issuer_bootstrap_declares_only_the_breg_reader_connection(self):
+        project = native.REPO / "products/coordinator/examples/reviewed-notice"
+        with tempfile.TemporaryDirectory() as directory:
+            journey = native.Journey.__new__(native.Journey)
+            journey.root = Path(directory)
+            journey.bin = journey.root / "bin"
+            journey.env = {}
+            journey.urls = {"breg": "http://127.0.0.1:8123", "issuer": "http://127.0.0.1:8124"}
+            journey.issuer_resource = "urn:example:bootstrap:breg"
+            journey.casework_resource = native.CASEWORK_RESOURCE
+            journey.use_dev_issuer = True
+            owner = journey.root / "owner"
+            owner.mkdir()
+            (owner / "registry.yaml").write_text("{}\n")
+
+            issuer_dir = journey.root / "dev-issuer"
+            with patch.object(journey, "ctl", side_effect=[
+                {"workflow": "reviewed-notice"},
+                {"run_id": "issuer-run", "issuer": "http://127.0.0.1:8125", "clients": {}},
+            ]):
+                journey.start_dev_issuer(owner, project)
+
+            runtime = json.loads((issuer_dir / "coordinator/runtime.yaml").read_text())
+            self.assertEqual(runtime["connections"], {"applications": {
+                "type": "breg",
+                "baseUrl": "http://127.0.0.1:8123",
+                "profile": "follow-up-reader",
+                "authorization": {
+                    "tokenEndpoint": "http://127.0.0.1:8124/oauth2/token",
+                    "clientId": "application-reader",
+                    "clientAssertionAudience": "https://dev-issuer.local.test",
+                    "signingKeyRef": "secret:file/bootstrap-breg-assertion-key",
+                    "resource": "urn:example:bootstrap:breg",
+                    "scopes": ["records:get"],
+                },
+            }})
+
     def test_dev_issuer_uses_the_compiled_workflow_id_for_yaml_and_json(self):
         source = native.REPO / "products/coordinator/examples/reviewed-notice"
         issuer_report = {"run_id": "issuer-run", "issuer": "https://issuer.example.invalid", "clients": {}}
