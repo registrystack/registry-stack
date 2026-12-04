@@ -25,9 +25,9 @@ use crate::proposal_messages::Side;
 use crate::proposal_prepare::{self, ProposalTargetSnapshot};
 use crate::proposal_store::{self, ProposalDocument};
 use crate::proposal_workflow::{
-    ApplicationId, ApplicationResultLink, EntityId, ObservedTarget, PreparedApplication,
-    ProposalDigest, ProposalState, RecordId, RecordRevision, TrustedActorRef, TrustedTimestamp,
-    TrustedTransitionContext,
+    validate_frozen_submit_guards, ApplicationId, ApplicationResultLink, EntityId,
+    FrozenSubmitGuard, ObservedTarget, PreparedApplication, ProposalDigest, ProposalState,
+    RecordId, RecordRevision, TrustedActorRef, TrustedTimestamp, TrustedTransitionContext,
 };
 use messages::hold_proposal_response;
 pub(crate) use messages::thread_of;
@@ -95,6 +95,53 @@ fn check_current_proposal_grant(authority: &ProposalAuthority) -> Result<(), Mut
         return Err(MutationError::PreconditionFailed);
     }
     Ok(())
+}
+
+fn submit_guard_results(
+    action: &CompiledAction,
+    authority: &ProposalAuthority,
+) -> Result<Vec<FrozenSubmitGuard>, MutationError> {
+    use crate::contract::ActorKindSource;
+    use registry_platform_authcommon::FailedCheck;
+
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return Err(MutationError::InvalidRequest);
+    };
+    let Some(guards) = &proposal.submit_guards else {
+        return Ok(Vec::new());
+    };
+    let refused = || MutationError::AuthorizationRefused(FailedCheck::Operation);
+    let grant = crate::api::proposals::select_proposal_grant(
+        proposal,
+        authority.common.access_profile(),
+        ProposalOperation::Submit,
+        crate::api::proposals::PartySelection::Exact(authority.party),
+    )
+    .ok_or_else(refused)?;
+    if !matches!(
+        grant.actor_kind,
+        Some(ActorKindSource::Human | ActorKindSource::Service)
+    ) || grant.task_grant.is_some()
+        || authority.task_grant.is_some()
+        || grant.required_scopes.is_empty() && grant.requester_clients.is_empty()
+        || guards.identity.is_empty()
+        || grant.attests.len() != guards.identity.len()
+    {
+        return Err(refused());
+    }
+    guards
+        .identity
+        .iter()
+        .map(|guard| {
+            let attestation = grant
+                .attests
+                .iter()
+                .find(|attestation| attestation.guard == guard.id)
+                .ok_or_else(refused)?;
+            FrozenSubmitGuard::attested(&guard.id, &guard.label, &attestation.source_label)
+                .map_err(|_| refused())
+        })
+        .collect()
 }
 
 async fn require_proposal_target_snapshot(
@@ -1580,6 +1627,13 @@ impl MutationTransaction {
         } else {
             None
         };
+        let submit_guards = if input.operation
+            == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Submit)
+        {
+            submit_guard_results(action, input.authority)?
+        } else {
+            Vec::new()
+        };
         let (binding, binding_revision) = self
             .proposal_document_binding(tx, registry, &input, existing.as_ref())
             .await?;
@@ -2017,6 +2071,7 @@ impl MutationTransaction {
                         prepared.proposal = prepared
                             .proposal
                             .with_attachments(attachments)
+                            .and_then(|proposal| proposal.with_submit_guards(submit_guards))
                             .map_err(workflow_error)?;
                         for target in &prepared.targets {
                             let entity = registry
@@ -3954,7 +4009,7 @@ impl MutationTransaction {
         let version = i64::from(version);
         let Some(submission) = tx
             .query_opt(
-                "SELECT effect_digest, erased_at IS NOT NULL
+                "SELECT effect_digest, erased_at IS NOT NULL, snapshot -> 'submitGuards'
                  FROM registry_internal.registry_proposal_submissions
                  WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",
                 &[&document.action_id, &document.proposal_id, &version],
@@ -3965,17 +4020,17 @@ impl MutationTransaction {
             return Err(MutationError::PreconditionFailed);
         };
         let erased: bool = submission.get(1);
-        let workflow = if document.header.current_proposal_erased {
-            None
-        } else {
+        let workflow = if document.header.state != "draft"
+            && document.header.submission_version == version
+            && !document.header.current_proposal_erased
+        {
             Some(proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?)
+        } else {
+            None
         };
         let frozen = workflow
             .as_ref()
-            .and_then(|workflow| workflow.current_proposal())
-            .filter(|_| {
-                document.header.state != "draft" && document.header.submission_version == version
-            });
+            .and_then(|workflow| workflow.current_proposal());
         let review = tx
             .query_opt(
                 "SELECT status,result_id,
@@ -4038,6 +4093,16 @@ impl MutationTransaction {
             "effectDigest":submission.get::<_,String>(0),
             "review":review,"application":application
         });
+        // Read attestation metadata from the requested version's own snapshot.
+        // Do not load another version's subject, frozen answers, or attestation.
+        if let Some(guards) = submission.get::<_, Option<Value>>(2) {
+            let guards: Vec<FrozenSubmitGuard> =
+                serde_json::from_value(guards).map_err(|_| MutationError::Unavailable)?;
+            validate_frozen_submit_guards(&guards).map_err(|_| MutationError::Unavailable)?;
+            if !guards.is_empty() {
+                value["submitGuards"] = json!(guards);
+            }
+        }
         if let Some(decision) =
             review_decision(tx, &document.action_id, document.proposal_id, version).await?
         {

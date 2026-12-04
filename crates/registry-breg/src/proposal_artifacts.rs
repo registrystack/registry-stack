@@ -18,6 +18,14 @@ pub(crate) fn append_proposal_openapi(
     let forms_enabled = actions.actions.iter().any(|action| {
         matches!(&action.execution, CompiledActionExecution::Proposal { proposal } if !proposal.additional_forms.is_empty())
     });
+    // The live caller-filtered document keeps the optional historic receipt
+    // member after a successor removes every guard. Sealed generated OpenAPI
+    // adds it only when this package can write guarded submissions, preserving
+    // the exact predecessor artifact for unguarded packages.
+    let submit_guards_enabled = visible.is_some()
+        || actions.actions.iter().any(|action| {
+            matches!(&action.execution, CompiledActionExecution::Proposal { proposal } if proposal.submit_guards.is_some())
+        });
     let mut form_profiles = BTreeSet::new();
     let mut form_inputs = Vec::new();
     let mut message_profiles = BTreeSet::new();
@@ -463,7 +471,7 @@ pub(crate) fn append_proposal_openapi(
             );
             submission["parameters"].as_array_mut().unwrap().push(json!({"name":"submission_version","in":"path","required":true,"schema":{"type":"integer","minimum":1,"maximum":u32::MAX}}));
             submission["responses"]["200"]["content"]["application/json"]["schema"] =
-                proposal_submission_schema();
+                proposal_submission_schema(submit_guards_enabled);
             submission["responses"]["410"] = json!({"description":"The submission's review result and application receipt are no longer retained"});
             merge_operation(
                 paths,
@@ -738,7 +746,7 @@ fn task_context_request_schema() -> Value {
     }})
 }
 
-fn proposal_submission_schema() -> Value {
+fn proposal_submission_schema(submit_guards_enabled: bool) -> Value {
     let review = json!({"type":"object","additionalProperties":false,"required":["state"],"properties":{
         "state":{"enum":["pending","approved","rejected","changes-requested","answered","cancelled","superseded","expired"]},
         "resultId":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},
@@ -753,7 +761,19 @@ fn proposal_submission_schema() -> Value {
         "applicationId":{"type":"string","format":"uuid"}
     }});
     append_application_actor_schema(&mut applied_receipt);
-    json!({"type":"object","additionalProperties":false,
+    let submit_guard = json!({
+        "type":"object",
+        "additionalProperties":false,
+        "required":["id","kind","basis","label","sourceLabel"],
+        "properties":{
+            "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+            "kind":{"const":"identity"},
+            "basis":{"const":"attested"},
+            "label":{"type":"string"},
+            "sourceLabel":{"type":"string"}
+        }
+    });
+    let mut schema = json!({"type":"object","additionalProperties":false,
         "required":["id","actionId","submissionVersion","current","effectDigest","review","application"],
         "properties":{"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},
             "submissionVersion":{"type":"integer","minimum":1,"maximum":u32::MAX},
@@ -762,7 +782,15 @@ fn proposal_submission_schema() -> Value {
             "review":{"anyOf":[review,{"type":"null"}]},
             "application":{"anyOf":[applied_receipt,application_status,{"type":"null"}]},
             "decision":crate::artifacts::proposal_decision_schema(),
-            "handoffRefusal":crate::artifacts::proposal_handoff_refusal_schema()}})
+            "handoffRefusal":crate::artifacts::proposal_handoff_refusal_schema()}});
+    if submit_guards_enabled {
+        schema["properties"]["submitGuards"] = json!({
+            "type":"array","minItems":1,
+            "maxItems":crate::contract::MAXIMUM_SUBMIT_IDENTITY_GUARDS,
+            "items":submit_guard
+        });
+    }
+    schema
 }
 
 fn proposal_get_schema() -> Value {
@@ -1258,7 +1286,7 @@ mod tests {
 
     #[test]
     fn submission_application_actor_requires_an_applied_receipt() {
-        let schema = &proposal_submission_schema()["properties"]["application"];
+        let schema = &proposal_submission_schema(false)["properties"]["application"];
         let actor = format!("hmac-sha256:{}", "b".repeat(64));
 
         assert!(accepts(
@@ -1279,5 +1307,40 @@ mod tests {
                 "appliedAt":"2026-10-16T01:02:03Z",
             }),
         ));
+    }
+
+    #[test]
+    fn submission_schema_accepts_only_bounded_attested_submit_guard_receipts() {
+        let schema = proposal_submission_schema(true);
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let mut submission = json!({
+            "id":"00000000-0000-4000-8000-000000000001",
+            "actionId":"register-applicant",
+            "submissionVersion":1,
+            "current":true,
+            "effectDigest":format!("sha256:{}", "a".repeat(64)),
+            "review":null,
+            "application":null,
+            "submitGuards":[{
+                "id":"applicant-identity",
+                "kind":"identity",
+                "basis":"attested",
+                "label":"Applicant identity",
+                "sourceLabel":"National eID"
+            }]
+        });
+        assert!(validator.is_valid(&submission));
+
+        submission["submitGuards"][0]["applicant"] = json!("must-not-be-disclosed");
+        assert!(!validator.is_valid(&submission));
+        submission["submitGuards"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("applicant");
+        submission["submitGuards"] = json!([]);
+        assert!(!validator.is_valid(&submission));
     }
 }

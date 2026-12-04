@@ -2010,6 +2010,47 @@ async fn submission_read_carries_only_an_allowlisted_handoff_refusal() {
 }
 
 #[tokio::test]
+async fn submission_read_preserves_attested_submit_guards_and_ignores_additive_members() {
+    let fixture = Fixture::start().await;
+    let held = fixture.proposal(proposal("submitted")).await;
+    fixture.answer(json!({
+        "id":ID,
+        "actionId":"correct",
+        "submissionVersion":1,
+        "current":true,
+        "effectDigest":DIGEST,
+        "review":null,
+        "application":null,
+        "submitGuards":[{
+            "id":"applicant-identity",
+            "kind":"identity",
+            "basis":"attested",
+            "label":"Applicant identity",
+            "sourceLabel":"National eID",
+            "futureMember":{"private":"discarded"}
+        }],
+        "futureMember":{"private":"discarded"}
+    }));
+
+    let read = fixture
+        .client
+        .read_proposal_submission(&held, 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        serde_json::to_value(read).unwrap()["submitGuards"],
+        json!([{
+            "id":"applicant-identity",
+            "kind":"identity",
+            "basis":"attested",
+            "label":"Applicant identity",
+            "sourceLabel":"National eID"
+        }])
+    );
+}
+
+#[tokio::test]
 async fn answer_commands_bind_the_selected_ask_and_validate_before_tokens_or_io() {
     use registry_breg_client::BRegProposalAnswerRequest;
     let fixture = Fixture::start().await;
