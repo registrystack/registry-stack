@@ -902,7 +902,8 @@ fn check_refuses_retired_codelist_in_the_authored_asset() {
             "concept":"urn:example:concepts:allowed",
             "type":"controlled-code",
             "codelist":relative,
-            "codelistVersion":"2026-01"
+            "codelistVersion":"2026-01",
+            "maximumBytes":16
         });
     });
     fs::write(
