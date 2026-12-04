@@ -11,18 +11,20 @@ use registry_breg::migration_reconcile::{
 use registry_breg::mutation::install_mutation_schema;
 use registry_breg::package::{VerifiedPackage, VerifiedPredecessorPackage};
 use registry_breg::postgres::{
-    initialize_registry_state_for_catalog_test, RegistryStateTestIdentity,
+    initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
+use tokio_postgres::Client;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     let database = TestDatabase::create(1).await;
-    let (migration, task) = database.connect_migration().await;
+    let (mut migration, task) = database.connect_migration().await;
     let registry = compile_fixture_registry(PlanChoice::Schema);
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
-    let (predecessor, current) = install_v051_predecessor(&migration, &database, &registry).await;
+    let (predecessor, current) =
+        install_v051_predecessor(&mut migration, &database, &registry).await;
     let legacy = v051_predecessor_catalog_for_test(&registry);
     // A metadata-only successor has the same Registry DDL. Even when it
     // declares the legacy fingerprint, the target cannot use that inventory.
@@ -196,7 +198,7 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     let database = TestDatabase::create(1).await;
-    let (migration, task) = database.connect_migration().await;
+    let (mut migration, task) = database.connect_migration().await;
     let registry = compile_fixture_registry(PlanChoice::Schema);
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -206,7 +208,8 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
         managed_schema_fingerprint(&migration, &database.runtime_role, &target_catalog)
             .await
             .unwrap();
-    let (predecessor, current) = install_v051_predecessor(&migration, &database, &registry).await;
+    let (predecessor, current) =
+        install_v051_predecessor(&mut migration, &database, &registry).await;
     let (_archive, target) =
         metadata_only_successor(&predecessor, target_fingerprint.clone(), registry);
     let activation_id = pin_failed_successor(&migration, &database, &predecessor, &target).await;
@@ -332,11 +335,56 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
 }
 
 async fn install_v051_predecessor(
-    migration: &impl GenericClient,
+    migration: &mut Client,
     database: &TestDatabase,
     registry: &registry_breg::CompiledRegistry,
 ) -> (VerifiedPredecessorPackage, ExpectedRegistryIdentity) {
-    // Reconstruct the v0.51 Proposal storage in this disposable database.
+    // Measure the archived shape without disturbing initialization of the
+    // empty history baseline that a real predecessor activation would have.
+    let measure = migration.transaction().await.unwrap();
+    restore_v051_proposal_storage(&measure).await;
+    let legacy = v051_predecessor_catalog_for_test(registry);
+    let sealed = managed_schema_fingerprint(&measure, &database.runtime_role, &legacy)
+        .await
+        .expect("the reconstructed v0.51 catalog verifies");
+    assert!(matches!(
+        managed_schema_fingerprint(
+            &measure,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(registry),
+        )
+        .await,
+        Err(registry_breg::postgres::PostgresKernelError::CatalogInvariant(_)),
+    ));
+    measure.rollback().await.unwrap();
+
+    let archive = PackageFixture::build(None, sealed.clone(), PlanChoice::Schema);
+    let predecessor = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
+    let mut current = initialize_compiled_registry_state_for_test(
+        migration,
+        &database.runtime_role,
+        registry,
+        RegistryStateTestIdentity {
+            package_id: predecessor.package_id(),
+            database_id: DATABASE,
+            label: predecessor.package_digest(),
+        },
+    )
+    .await
+    .unwrap();
+    restore_v051_proposal_storage(migration).await;
+    assert_eq!(
+        managed_schema_fingerprint(migration, &database.runtime_role, &legacy)
+            .await
+            .unwrap(),
+        sealed,
+    );
+    set_recorded_fingerprint(migration, &sealed).await;
+    current.schema_fingerprint = sealed;
+    (predecessor, current)
+}
+
+async fn restore_v051_proposal_storage(migration: &impl GenericClient) {
     migration
         .batch_execute(
             "DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
@@ -349,35 +397,6 @@ async fn install_v051_predecessor(
         )
         .await
         .unwrap();
-    let legacy = v051_predecessor_catalog_for_test(registry);
-    let sealed = managed_schema_fingerprint(migration, &database.runtime_role, &legacy)
-        .await
-        .expect("the reconstructed v0.51 catalog verifies");
-    assert!(matches!(
-        managed_schema_fingerprint(
-            migration,
-            &database.runtime_role,
-            &ExpectedManagedCatalog::compiled(registry),
-        )
-        .await,
-        Err(registry_breg::postgres::PostgresKernelError::CatalogInvariant(_)),
-    ));
-
-    let archive = PackageFixture::build(None, sealed, PlanChoice::Schema);
-    let predecessor = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
-    let current = initialize_registry_state_for_catalog_test(
-        migration,
-        &database.runtime_role,
-        &legacy,
-        RegistryStateTestIdentity {
-            package_id: predecessor.package_id(),
-            database_id: DATABASE,
-            label: predecessor.package_digest(),
-        },
-    )
-    .await
-    .unwrap();
-    (predecessor, current)
 }
 
 fn metadata_only_successor(
@@ -425,7 +444,7 @@ async fn pin_failed_successor(
 ) -> Uuid {
     let activation_id = Uuid::new_v4();
     // Seed a pinned attempt directly so these tests isolate reconciliation
-    // from the successor apply transaction and exercises no unfinished DDL.
+    // from the successor apply transaction and exercise no unfinished DDL.
     migration
         .execute(
             "INSERT INTO registry_internal.registry_migrations (
