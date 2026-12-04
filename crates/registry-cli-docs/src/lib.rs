@@ -89,7 +89,8 @@ fn breg_reference() -> CommandReference {
 /// The shared walker omits commands named `help` because Clap normally adds
 /// one synthetically, while `rstack` disables that command and defines its own.
 fn rstack_reference() -> CommandReference {
-    let command = registry_rstack::command();
+    let mut command = registry_rstack::command();
+    command.build();
     let (help_index, help) = command
         .get_subcommands()
         .filter(|subcommand| !subcommand.is_hide_set())
@@ -102,7 +103,22 @@ fn rstack_reference() -> CommandReference {
         help_index,
         command_reference(help, Some(&reference.invocation), None),
     );
+    limit_launcher_format_to_one(&mut reference);
     reference
+}
+
+fn limit_launcher_format_to_one(command: &mut CommandReference) {
+    // The launcher rejects duplicate --format options before Clap parses them.
+    if let Some(format) = command
+        .options
+        .iter_mut()
+        .find(|option| option.display == "--format <FORMAT>")
+    {
+        format.repeatable = false;
+    }
+    for subcommand in &mut command.subcommands {
+        limit_launcher_format_to_one(subcommand);
+    }
 }
 
 /// The committed catalog snapshot the docs site renders, beside this crate's
@@ -288,12 +304,103 @@ mod tests {
         ] {
             assert!(!find_command(&catalog.binaries, invocation).usage.is_empty());
         }
-        let root = find_command(&catalog.binaries, "rstack");
-        assert!(root.options.iter().any(|option| {
-            option.display == "--format <FORMAT>"
-                && option.default_values == ["human"]
-                && option.possible_values == ["human", "json"]
-        }));
+        for invocation in ["rstack", "rstack help", "rstack dev check"] {
+            let command = find_command(&catalog.binaries, invocation);
+            assert!(
+                command.options.iter().any(|option| {
+                    option.display == "--format <FORMAT>"
+                        && !option.repeatable
+                        && option.default_values == ["human"]
+                        && option.possible_values == ["human", "json"]
+                }),
+                "{invocation}"
+            );
+        }
+        let help = find_command(&catalog.binaries, "rstack help");
+        assert_eq!(help.usage, "rstack help [OPTIONS] [PRODUCT]");
+        for option in [
+            "--install-root <INSTALL_ROOT>",
+            "--bin-dir <BIN_DIR>",
+            "--asset-dir <ASSET_DIR>",
+            "-h, --help",
+        ] {
+            assert!(
+                help.options
+                    .iter()
+                    .any(|argument| argument.display == option),
+                "{option}"
+            );
+        }
+        let completions = find_command(&catalog.binaries, "rstack completions");
+        assert!(!completions
+            .options
+            .iter()
+            .any(|option| option.display.starts_with("--format ")));
+        assert!(completions
+            .long_about
+            .as_deref()
+            .is_some_and(|about| about.contains("rstack completions zsh")));
+        for invocation in ["rstack install", "rstack uninstall"] {
+            let command = find_command(&catalog.binaries, invocation);
+            assert!(
+                command.long_about.as_deref().is_some_and(|about| {
+                    about.contains("one or more component names or `--all`")
+                }),
+                "{invocation}"
+            );
+        }
+    }
+
+    #[test]
+    fn provision_references_document_the_shared_mode_requirement() {
+        let catalog = catalog();
+        for invocation in [
+            "adapterctl provision",
+            "adapterctl job provision",
+            "coordinatorctl provision",
+            "documentsctl provision",
+        ] {
+            let command = find_command(&catalog.binaries, invocation);
+            assert!(command.options.iter().any(|option| {
+                option.display == "--print-sql"
+                    && option.description.contains("Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.")
+            }), "{invocation}");
+        }
+    }
+
+    #[test]
+    fn coordinator_reference_describes_execution_requirements() {
+        let catalog = catalog();
+        for (verb, requirements) in [
+            (
+                "serve",
+                ["Supply `--runtime-config <FILE>`", "Omit `--format`"],
+            ),
+            (
+                "check",
+                [
+                    "`--project`, `--runtime-config`, or both",
+                    "`--explain` requires `--project`",
+                ],
+            ),
+            (
+                "provision",
+                [
+                    "Supply `--runtime-config <FILE>`",
+                    "before or after `provision`",
+                ],
+            ),
+        ] {
+            let invocation = format!("coordinatorctl {verb}");
+            let command = find_command(&catalog.binaries, &invocation);
+            let description = command.long_about.as_deref().expect("command description");
+            for requirement in requirements {
+                assert!(
+                    description.contains(requirement),
+                    "{invocation}: {description}"
+                );
+            }
+        }
     }
 
     #[test]
