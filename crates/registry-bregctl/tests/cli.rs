@@ -5051,11 +5051,33 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
 
     let registry =
         fs::read_to_string(destination.join("registry.yaml")).expect("derived project reads");
-    assert!(registry.contains("id: household-registry"));
-    assert!(registry.contains("conceptUri: https://publicschema.org/Person"));
-    assert!(registry.contains("route: group-memberships"));
-    assert!(registry
-        .contains("{id: person, type: reference, target: person, classification: restricted}"));
+    let registry_value: Value = serde_norway::from_str(&registry).expect("derived project is YAML");
+    assert_eq!(registry_value["project"]["id"], "household-registry");
+    assert!(registry_value["manifestProjection"]["entities"]
+        .as_array()
+        .expect("manifest entities")
+        .iter()
+        .any(|entity| entity["conceptUri"] == "https://publicschema.org/Person"));
+    assert_eq!(
+        registry_value["recordTypes"]["group-membership"]["route"],
+        "group-memberships"
+    );
+    let membership_fields = registry_value["recordTypes"]["group-membership"]["fields"]
+        .as_array()
+        .expect("group membership fields");
+    let person_reference = membership_fields
+        .iter()
+        .find(|field| field["id"] == "person")
+        .expect("person reference");
+    assert_eq!(
+        person_reference,
+        &json!({
+            "id": "person",
+            "type": "reference",
+            "target": "person",
+            "classification": "restricted"
+        })
+    );
     assert!(!registry.contains("generic-registry"));
     let initialized_project =
         parse_project_yaml(registry.as_bytes()).expect("derived project parses");
@@ -5187,15 +5209,36 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
     assert!(!project.path().join("build").exists());
     let journeys =
         fs::read_to_string(destination.join("tests/journeys.yaml")).expect("derived journeys read");
-    assert!(journeys.contains("scopes: [registry:household-registry:operate]"));
-    assert!(journeys.contains("person: {recordCapture: example-person}"));
+    let journeys_value: Value =
+        serde_norway::from_str(&journeys).expect("derived journeys are YAML");
+    let steps = journeys_value["journeys"][0]["steps"]
+        .as_array()
+        .expect("derived journey steps");
+    assert!(steps.iter().any(|step| {
+        step["claims"]["scopes"] == json!(["registry:household-registry:operate"])
+    }));
+    let membership_create = steps
+        .iter()
+        .find(|step| step["id"] == "create-group-membership")
+        .expect("membership create step");
+    assert_eq!(
+        membership_create["request"]["data"]["person"]["recordCapture"],
+        "example-person"
+    );
     assert!(!journeys.contains("token"));
     let selection =
         fs::read_to_string(destination.join("model/selection.yaml")).expect("selection echo reads");
-    assert!(selection.contains(
-        "\napiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\nkind: BRegModelSelection\n"
-    ));
-    assert!(selection.contains("concept: GroupMembership"));
+    let selection: Value = serde_norway::from_str(&selection).expect("selection echo is YAML");
+    assert_eq!(
+        selection["apiVersion"],
+        "id.registrystack.org/formats/breg/model-selection/v1alpha1"
+    );
+    assert_eq!(selection["kind"], "BRegModelSelection");
+    assert!(selection["recordTypes"]
+        .as_array()
+        .expect("selected record types")
+        .iter()
+        .any(|record_type| record_type["concept"] == "GroupMembership"));
 }
 
 /// An initialized project whose canonical base IRI is the reserved
@@ -5478,9 +5521,21 @@ recordTypes:
     assert!(initialized.status.success(), "{initialized:?}");
     let report = json_stdout(&initialized);
     let registry = fs::read_to_string(first.join("registry.yaml")).unwrap();
-    assert!(registry.contains("conceptUri: https://publicschema.org/ProfessionalLicense"));
-    assert!(registry.contains("type: reference, target: person"));
     let source: Value = serde_norway::from_str(&registry).unwrap();
+    assert!(source["manifestProjection"]["entities"]
+        .as_array()
+        .expect("manifest entities")
+        .iter()
+        .any(|entity| { entity["conceptUri"] == "https://publicschema.org/ProfessionalLicense" }));
+    let practice_fields = source["recordTypes"]["practice-role"]["fields"]
+        .as_array()
+        .expect("practice role fields");
+    let person_reference = practice_fields
+        .iter()
+        .find(|field| field["id"] == "person")
+        .expect("person reference");
+    assert_eq!(person_reference["type"], "reference");
+    assert_eq!(person_reference["target"], "person");
     for (entity_id, field_id, required) in [
         (
             "professional-license",
@@ -5634,11 +5689,27 @@ recordTypes:
 
     assert!(output.status.success(), "{output:?}");
     let registry = fs::read_to_string(destination.join("registry.yaml")).expect("project reads");
-    assert!(registry.contains("route: locations"));
-    assert!(registry.contains(
-        "{id: latitude, type: decimal, precision: 18, scale: 6, classification: internal}"
-    ));
-    assert!(!registry.contains("vocabulary-code"));
+    let registry: Value = serde_norway::from_str(&registry).expect("derived project is YAML");
+    let location = &registry["recordTypes"]["location"];
+    assert_eq!(location["route"], "locations");
+    let fields = location["fields"].as_array().expect("location fields");
+    let latitude = fields
+        .iter()
+        .find(|field| field["id"] == "latitude")
+        .expect("latitude field");
+    assert_eq!(
+        latitude,
+        &json!({
+            "id": "latitude",
+            "type": "decimal",
+            "precision": 18,
+            "scale": 6,
+            "classification": "internal"
+        })
+    );
+    assert!(fields
+        .iter()
+        .all(|field| field["type"] != "vocabulary-code"));
 
     fs::write(
         &selection,

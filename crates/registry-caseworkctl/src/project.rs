@@ -115,7 +115,8 @@ reviewPolicies:
   decision:
     version: "1"
     purpose: answer
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: answer
         queue: decisions
@@ -129,8 +130,12 @@ reviewPolicies:
       additionalProperties: false
       required: [summary, reference]
       properties:
-        summary: {type: string, maxLength: 160}
-        reference: {type: string, maxLength: 120}
+        summary:
+          type: string
+          maxLength: 160
+        reference:
+          type: string
+          maxLength: 120
     outcomes:
       confirmed:
         label: Confirm
@@ -149,7 +154,8 @@ trustedProducers:
     subject: b75315b2-5854-70f3-8867-511dd771a6da
     sourceNamespaces: [standalone]
     reviewPolicies: [decision]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30
 "#;
 
 const STANDALONE_FIXTURE: &str = r#"# yaml-language-server: $schema=../.casework/schemas/fixture.schema.json
@@ -1263,6 +1269,33 @@ mod display_integrity_tests {
         assert_eq!(
             plan["people"]["requester"]["subject"].as_str(),
             Some(producer.subject.as_str())
+        );
+    }
+
+    #[test]
+    fn standalone_starter_uses_block_mappings_for_adopter_authored_objects() {
+        let root = crate::canonical_tempdir();
+        let project = root.path().join("project");
+        init(&project, "standalone-decision").unwrap();
+
+        let authored = fs::read_to_string(project.join("casework.yaml")).unwrap();
+        for flow_mapping in ["context: {", "summary: {", "reference: {", "retention: {"] {
+            assert!(
+                !authored.contains(flow_mapping),
+                "{flow_mapping}:\n{authored}"
+            );
+        }
+        assert!(
+            authored.contains("context:\n      mode: submitted"),
+            "{authored}"
+        );
+        assert!(
+            authored.contains("summary:\n          type: string\n          maxLength: 160"),
+            "{authored}"
+        );
+        assert!(
+            authored.contains("retention:\n      receiptRetentionDays: 30"),
+            "{authored}"
         );
     }
 

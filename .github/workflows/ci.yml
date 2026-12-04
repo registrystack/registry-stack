@@ -3293,7 +3293,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 products/platform/scripts/test-rstack-dev.py \
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --scratch-parent "${RUNNER_TEMP}" \
             --restart breg
@@ -3365,6 +3365,11 @@ jobs:
         # database and verifies public binaries plus Rust/Node/Python facades.
         run: products/casework/scripts/check-review-journeys.sh
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+
       - name: Install docs dependencies
         working-directory: docs/site
         # The tutorial runner needs only pure-JS packages. Skipping install
@@ -3409,7 +3414,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p registry-rstack
-          python3 products/platform/scripts/test-rstack-dev.py \
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --postgres-bin-dir /usr/lib/postgresql/18/bin \
             --scratch-parent "${RUNNER_TEMP}" \
@@ -3420,7 +3425,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p registry-evidence -p registry-evidencectl --bins
-          python3 products/platform/scripts/test-rstack-dev.py \
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --scratch-parent "${RUNNER_TEMP}" \
             --evidence
@@ -3429,7 +3434,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 products/platform/scripts/test-rstack-dev.py \
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --database managed \
             --scratch-parent "${RUNNER_TEMP}" \
@@ -3440,7 +3445,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p registry-messaging -p registry-messagingctl --bins
-          python3 products/platform/scripts/test-rstack-dev.py \
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --scratch-parent "${RUNNER_TEMP}" \
             --messaging

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise rstack dev with real BReg, Casework, Evidence, Messaging and a disposable TLS PostgreSQL."""
+"""Exercise rstack dev with real BReg, Casework, Evidence, Messaging and a disposable TLS PostgreSQL.
+
+Run with the repository's pinned YAML parser:
+
+    uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py ...
+"""
 
 from __future__ import annotations
 
@@ -17,13 +22,15 @@ import signal
 import socket
 import subprocess
 import tempfile
-import time
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+
+import yaml
 
 STACK = Path(__file__).resolve().parents[3]
 NATIVE_REVIEW = STACK / "products/breg/acceptance/reviewed-evidence-journey"
@@ -368,14 +375,14 @@ def verify_deployment_key(root, bin_dir, env, run_root, headers):
             }
         )
     )
-    config = json.loads((run_root / "breg-runtime.yaml").read_text())
+    config = yaml.safe_load((run_root / "breg-runtime.yaml").read_text())
     issuer = config["authentication"]["oidc"]["issuers"]["main"]
     issuer["jwksSource"]["type"] = "static"
     issuer["jwksSource"]["documentRef"] = "secret:file/deployment-jwks"
     config["audit"]["path"] = str(root / "deployment-audit" / "audit.jsonl")
     config["listener"]["bind"] = f"127.0.0.1:{port()}"
     runtime_file = root / "deployment-verifier.yaml"
-    runtime_file.write_text(json.dumps(config))
+    runtime_file.write_text(yaml.safe_dump(config, sort_keys=False))
     process = subprocess.Popen(
         [bin_dir / "breg", "--runtime-config", runtime_file],
         env={

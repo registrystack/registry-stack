@@ -8,8 +8,8 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{
-    ensure_private, read_json, read_run_input, run_dir, status, Issuer, Product, RunInput,
-    MAXIMUM_RUN_REPORT_BYTES,
+    ensure_private, read_generated_yaml, read_run_input, run_dir, status, Issuer, Product,
+    RunInput, MAXIMUM_RUN_REPORT_BYTES,
 };
 
 /// Issue a bounded token for an explicitly named BReg journey actor.
@@ -123,7 +123,8 @@ impl BregRun {
             input.project.join(&entry.project).canonicalize()? == project,
             "This run serves a different BReg project."
         );
-        let config: Value = read_json(&root.join("breg-runtime.yaml"), MAXIMUM_RUN_REPORT_BYTES)?;
+        let config =
+            read_generated_yaml(&root.join("breg-runtime.yaml"), MAXIMUM_RUN_REPORT_BYTES)?;
         let state = input.project_state(&root).unwrap_or_else(|| root.clone());
         ensure_private(&state, false)?;
         let field = |value: &Value| {
@@ -287,7 +288,7 @@ mod tests {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         crate::write_private(
             &root.path().join("breg-runtime.yaml"),
-            &serde_json::to_vec(&json!({
+            &crate::generated_yaml(&json!({
                 "package": {"root": root.path()},
                 "identity": {"databaseId": "fixture"},
                 "authentication": {"authorityClaims": {"principal": "sub"}}

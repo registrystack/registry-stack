@@ -67,7 +67,96 @@ fn file<'a>(export: &'a EvidenceSourceExport, path: &str) -> &'a [u8] {
         .bytes
 }
 fn yaml(export: &EvidenceSourceExport, path: &str) -> Value {
-    serde_json::from_slice(file(export, path)).unwrap()
+    registry_platform_yaml::Reader::new(path)
+        .scan(file(export, path))
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
+fn authored_or_text(path: &str, bytes: &[u8]) -> Value {
+    if path.ends_with(".yaml") || path.ends_with(".json") {
+        registry_platform_yaml::Reader::new(path)
+            .scan(bytes)
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    } else {
+        json!(String::from_utf8_lossy(bytes))
+    }
+}
+
+fn assert_block_collections(path: &str, bytes: &[u8]) {
+    let text = std::str::from_utf8(bytes).expect("generated YAML is UTF-8");
+    let mut chars = text.char_indices().peekable();
+    let mut quote = None;
+    let mut comment = false;
+    while let Some((offset, character)) = chars.next() {
+        if comment {
+            if character == '\n' {
+                comment = false;
+            }
+            continue;
+        }
+        match quote {
+            Some('\'') if character == '\'' => {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            Some('"') if character == '\\' => {
+                chars.next();
+            }
+            Some('"') if character == '"' => quote = None,
+            Some(_) => {}
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character == '#' => comment = true,
+            None if character == '{' => {
+                let empty = chars
+                    .clone()
+                    .find(|(_, next)| !next.is_whitespace())
+                    .is_some_and(|(_, next)| next == '}');
+                assert!(
+                    empty,
+                    "{path} contains a flow mapping at byte {offset}:\n{text}"
+                );
+            }
+            None if character == '[' => {
+                let line_start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+                let line_end = text[offset..]
+                    .find('\n')
+                    .map_or(text.len(), |index| offset + index);
+                let line = &text[line_start..line_end];
+                let mut nested = false;
+                let mut inner_quote = None;
+                let mut closing = None;
+                for (inner_offset, next) in chars.clone() {
+                    match inner_quote {
+                        Some('\'') if next == '\'' => inner_quote = None,
+                        Some('"') if next == '\\' => {}
+                        Some('"') if next == '"' => inner_quote = None,
+                        Some(_) => {}
+                        None if matches!(next, '\'' | '"') => inner_quote = Some(next),
+                        None if matches!(next, '{' | '[') => nested = true,
+                        None if next == ']' => {
+                            closing = Some(inner_offset);
+                            break;
+                        }
+                        None => {}
+                    }
+                }
+                assert!(
+                    !nested
+                        && closing.is_some_and(|closing| closing < line_end)
+                        && line.chars().count() <= 88,
+                    "{path} contains a nested, multiline, or long flow sequence at byte {offset}:\n{text}"
+                );
+            }
+            None => {}
+        }
+    }
 }
 
 fn refused(registry: &CompiledRegistry, options: &EvidenceSourceOptions) -> Diagnostic {
@@ -248,6 +337,22 @@ fn alternatives_keep_one_route_and_selected_identity_with_stable_inventories() {
     assert!(!String::from_utf8(serde_json::to_vec(&manifest).unwrap())
         .unwrap()
         .contains("rowBoundaries"));
+}
+
+#[test]
+fn generated_yaml_artifacts_use_block_collections() {
+    let export = export_evidence_source(&compiled(&project(), SQL), &options()).unwrap();
+    for artifact in export
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.path.ends_with(".yaml"))
+    {
+        assert_block_collections(&artifact.path, &artifact.bytes);
+        registry_platform_yaml::Reader::new(&artifact.path)
+            .scan(&artifact.bytes)
+            .expect("generated YAML parses")
+            .expect("generated YAML has one document");
+    }
 }
 
 #[test]
@@ -626,7 +731,12 @@ fn reached_source_select_authority_is_required_for_consumed_behavior() {
 fn scalar_documents_preserve_int64_and_nullable_vocabulary_bounds() {
     let schema = scalar_schema(&FieldTypeSource::Int64).unwrap();
     let artifact = document("schemas/example.yaml".into(), &schema).unwrap();
-    let actual: Value = serde_json::from_slice(&artifact.bytes).unwrap();
+    assert_block_collections(&artifact.path, &artifact.bytes);
+    let actual = registry_platform_yaml::Reader::new(&artifact.path)
+        .scan(&artifact.bytes)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     assert_eq!(actual["minimum"].as_i64(), Some(i64::MIN));
     assert_eq!(actual["maximum"].as_i64(), Some(i64::MAX));
     assert!(scalar_schema(&FieldTypeSource::String {
@@ -1890,12 +2000,8 @@ fn a_selector_field_pattern_stays_out_of_the_pack() {
         assert_eq!(behavior, plain_behavior, "{pattern}");
         assert_eq!(patterned.artifacts.len(), plain.artifacts.len());
         for artifact in &plain.artifacts {
-            let mut expected: Value = serde_json::from_slice(&artifact.bytes)
-                .unwrap_or_else(|_| json!(String::from_utf8_lossy(&artifact.bytes)));
-            let mut actual: Value = serde_json::from_slice(file(&patterned, &artifact.path))
-                .unwrap_or_else(|_| {
-                    json!(String::from_utf8_lossy(file(&patterned, &artifact.path)))
-                });
+            let mut expected = authored_or_text(&artifact.path, &artifact.bytes);
+            let mut actual = authored_or_text(&artifact.path, file(&patterned, &artifact.path));
             // The compiled registry digest follows every project edit.
             for document in [&mut expected, &mut actual] {
                 if let Some(provenance) = document

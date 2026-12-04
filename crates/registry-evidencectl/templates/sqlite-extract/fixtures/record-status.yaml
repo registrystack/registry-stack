@@ -16,7 +16,8 @@ common:
   selectors:
     subject:
       profile: record-reference
-      values: {record-reference: REC-0001}
+      values:
+        record-reference: REC-0001
   extract: |
     CREATE TABLE evidence_extract (
       published_at TEXT NOT NULL,
@@ -49,39 +50,50 @@ common:
 # reason is as visible as one that starts failing.
 cases:
   - id: positive
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0001}
+        values:
+          record-reference: REC-0001
     expected:
       lookup: match
       derivationRuns: true
       signed: true
-      facts: {record-count: 1}
+      facts:
+        record-count: 1
       value: true
 
   - id: negative-false-is-success
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0002}
+        values:
+          record-reference: REC-0002
     expected:
       lookup: match
       derivationRuns: true
       signed: true
-      facts: {record-count: 0}
+      facts:
+        record-count: 0
       value: false
 
   # No match and ambiguity are reported to a caller identically, so neither
   # answers whether a reference exists.
   - id: no-match
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0099}
+        values:
+          record-reference: REC-0099
     expected:
       lookup: no_match
       publicProblem: evidence.unavailable
@@ -89,11 +101,14 @@ cases:
       signed: false
 
   - id: ambiguous
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0003}
+        values:
+          record-reference: REC-0003
     expected:
       lookup: ambiguous
       publicProblem: evidence.unavailable
@@ -103,11 +118,14 @@ cases:
   # The bounds hold: a result past `maximumRows` and an extract past its age
   # limit both fail the request instead of returning a partial or stale answer.
   - id: result-past-row-bound
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0004}
+        values:
+          record-reference: REC-0004
     expected:
       publicProblem: source.unavailable
       derivationRuns: false
@@ -115,12 +133,15 @@ cases:
       sourceRequestCount: 1
 
   - id: boundary-extract-at-age-bound
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     observedAt: "2026-08-08T00:00:00Z"
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0001}
+        values:
+          record-reference: REC-0001
     expected:
       lookup: match
       derivationRuns: true
@@ -128,12 +149,15 @@ cases:
       value: true
 
   - id: stale-extract
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     observedAt: "2026-08-08T00:00:01Z"
     selectors:
       subject:
         profile: record-reference
-        values: {record-reference: REC-0001}
+        values:
+          record-reference: REC-0001
     expected:
       publicProblem: source.unavailable
       derivationRuns: false
@@ -159,13 +183,17 @@ cases:
   # bundle that would let two disclosures be recombined.
   - id: statement-refused
     statementMutation: attach-external-database
-    expected: {bundle: rejected}
+    expected:
+      bundle: rejected
 
   - id: hostile-reference-remains-data
-    acquisition: {intercepts: [], exchanges: []}
+    acquisition:
+      intercepts: []
+      exchanges: []
     selectorOverrides:
       subject:
-        values: {record-reference: "X' OR '1'='1"}
+        values:
+          record-reference: "X' OR '1'='1"
     expected:
       lookup: no_match
       publicProblem: evidence.unavailable
@@ -181,7 +209,8 @@ cases:
 
   - id: anti-reconstruction
     bundleMutation: duplicate-disclosure-family
-    expected: {bundle: rejected}
+    expected:
+      bundle: rejected
 # What must never appear in a signed assertion or in diagnostics. The canary
 # strings are unrelated source values, present so that a leak of the whole row
 # fails a case instead of passing quietly.

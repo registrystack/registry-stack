@@ -80,7 +80,7 @@ fn development_plan(plan: &Plan) -> String {
         yaml.line(1, &format!("{profile}:"));
         yaml.entry(2, "subject", &subject);
         yaml.entry(2, "client", profile);
-        yaml.line(2, &format!("roles: [{profile}]"));
+        yaml.string_list(2, "roles", &[profile]);
     }
     yaml.line(0, "journeyFile: dev-journeys.yaml");
     yaml.finish()
@@ -104,7 +104,7 @@ fn service_roles(plan: &Plan) -> String {
         yaml.line(1, &format!("{profile}:"));
         yaml.line(2, "actorKind: service");
         yaml.line(2, "accessProfiles:");
-        yaml.line(3, &format!("breg: [{profile}]"));
+        yaml.string_list(3, "breg", &[profile]);
     }
     yaml.finish()
 }
@@ -129,7 +129,8 @@ fn development_journeys(plan: &Plan) -> String {
         "path",
         &format!("/v1/records/{}", plan.entities[0].route),
     );
-    yaml.line(4, "expect: {status: 200}");
+    yaml.line(4, "expect:");
+    yaml.line(5, "status: 200");
     yaml.finish()
 }
 
@@ -363,7 +364,7 @@ fn registry(plan: &Plan) -> String {
     yaml.entry(2, "- id", &format!("{id}-api"));
     yaml.entry(3, "title", &format!("{title} API"));
     yaml.entry(3, "endpointUrl", &base);
-    yaml.line(3, &format!("servesDatasets: [{}]", scalar(id)));
+    yaml.string_list(3, "servesDatasets", &[id]);
     yaml.line(1, "entities:");
     for entity in &plan.entities {
         yaml.entry(2, "- id", &entity.id);
@@ -373,13 +374,8 @@ fn registry(plan: &Plan) -> String {
         }
         yaml.entry(3, "conceptUri", &entity.concept_uri);
         yaml.line(3, "identifiers:");
-        yaml.line(
-            4,
-            &format!(
-                "- {{field: {}, kind: local}}",
-                scalar(&entity.identifier.id)
-            ),
-        );
+        yaml.entry(4, "- field", &entity.identifier.id);
+        yaml.line(5, "kind: local");
         // A field the projection cannot describe is left out, and an entity
         // with none leaves out `fields`: an empty value would be null.
         let projected = entity
@@ -401,14 +397,8 @@ fn registry(plan: &Plan) -> String {
                     yaml.entry(5, "relationshipConceptUri", uri);
                 }
                 (kind, Some(uri)) if kind.manifest_scalar() => {
-                    yaml.line(
-                        4,
-                        &format!(
-                            "- {{id: {}, concepts: [{}]}}",
-                            scalar(&field.id),
-                            scalar(uri)
-                        ),
-                    );
+                    yaml.entry(4, "- id", &field.id);
+                    yaml.string_list(5, "concepts", &[uri]);
                 }
                 _ => {}
             }
@@ -423,15 +413,13 @@ fn registry(plan: &Plan) -> String {
             yaml.entry(3, "externalReference", &vocabulary.scheme_iri);
             yaml.line(3, "concepts:");
             for code in &vocabulary.values {
-                let mut concept = format!("- {{code: {}", scalar(&code.code));
+                yaml.entry(4, "- code", &code.code);
                 if let Some(iri) = &code.iri {
-                    let _ = write!(concept, ", iri: {}", scalar(iri));
+                    yaml.entry(5, "iri", iri);
                 }
                 if !code.label.is_empty() {
-                    let _ = write!(concept, ", label: {}", flow_text(&code.label));
+                    yaml.text(5, "label", &code.label);
                 }
-                concept.push('}');
-                yaml.line(4, &concept);
             }
         }
     }
@@ -455,18 +443,12 @@ fn registry(plan: &Plan) -> String {
         yaml.line(0, "vocabularies:");
         for vocabulary in &plan.vocabularies {
             yaml.line(1, &format!("{}:", vocabulary.id));
-            yaml.line(
-                2,
-                &format!(
-                    "values: [{}]",
-                    vocabulary
-                        .values
-                        .iter()
-                        .map(|code| scalar(&code.code))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            );
+            let values = vocabulary
+                .values
+                .iter()
+                .map(|code| code.code.as_str())
+                .collect::<Vec<_>>();
+            yaml.string_list(2, "values", &values);
         }
         yaml.blank();
     }
@@ -493,13 +475,8 @@ fn registry(plan: &Plan) -> String {
             field_source(&mut yaml, 3, field);
         }
         yaml.line(2, "constraints:");
-        yaml.line(
-            3,
-            &format!(
-                "- {{type: unique, fields: [{}]}}",
-                scalar(&entity.identifier.id)
-            ),
-        );
+        yaml.line(3, "- type: unique");
+        yaml.string_list(4, "fields", &[entity.identifier.id.as_str()]);
         let indexed: Vec<&PlannedField> = entity
             .fields
             .iter()
@@ -510,14 +487,8 @@ fn registry(plan: &Plan) -> String {
         if !indexed.is_empty() {
             yaml.line(2, "indexes:");
             for field in indexed {
-                yaml.line(
-                    3,
-                    &format!(
-                        "- {{id: {}, fields: [{}]}}",
-                        scalar(&format!("by-{}", field.id)),
-                        scalar(&field.id)
-                    ),
-                );
+                yaml.entry(3, "- id", &format!("by-{}", field.id));
+                yaml.string_list(4, "fields", &[field.id.as_str()]);
             }
         }
     }
@@ -544,11 +515,9 @@ fn registry(plan: &Plan) -> String {
     yaml.line(1, &format!("{}:", scalar(OPERATOR_PROFILE)));
     yaml.line(2, "default: true");
     yaml.line(2, "principalClaim: registry_principal");
-    yaml.line(
-        2,
-        &format!("requiredScopes: [{}]", scalar(&operate_scope(plan))),
-    );
-    yaml.line(2, "requiredPurposes: [registry-operations]");
+    let operate_scope = operate_scope(plan);
+    yaml.string_list(2, "requiredScopes", &[operate_scope.as_str()]);
+    yaml.string_list(2, "requiredPurposes", &["registry-operations"]);
     yaml.line(2, "permissions:");
     yaml.line(3, "records:");
     for entity in &plan.entities {
@@ -560,10 +529,10 @@ fn registry(plan: &Plan) -> String {
             .collect();
         yaml.entry(4, "- recordType", &entity.id);
         yaml.line(5, "rowBoundaries: unrestricted");
-        yaml.line(5, "operations: [create, get, list, patch]");
-        yaml.line(5, &format!("readableFields: {}", flow_list(&all)));
-        yaml.line(5, &format!("writableFields: {}", flow_list(&all)));
-        yaml.line(5, &format!("filterableFields: {}", flow_list(&filterable)));
+        yaml.string_list(5, "operations", &["create", "get", "list", "patch"]);
+        yaml.string_list(5, "readableFields", &all);
+        yaml.string_list(5, "writableFields", &all);
+        yaml.string_list(5, "filterableFields", &filterable);
     }
     let readers = reader_entities(plan);
     if !readers.is_empty() {
@@ -577,11 +546,9 @@ fn registry(plan: &Plan) -> String {
         );
         yaml.line(1, &format!("{}:", scalar(READER_PROFILE)));
         yaml.line(2, "principalClaim: registry_principal");
-        yaml.line(
-            2,
-            &format!("requiredScopes: [{}]", scalar(&read_scope(plan))),
-        );
-        yaml.line(2, "requiredPurposes: [registry-reporting]");
+        let read_scope = read_scope(plan);
+        yaml.string_list(2, "requiredScopes", &[read_scope.as_str()]);
+        yaml.string_list(2, "requiredPurposes", &["registry-reporting"]);
         yaml.line(2, "permissions:");
         yaml.line(3, "records:");
         for entity in readers {
@@ -592,15 +559,9 @@ fn registry(plan: &Plan) -> String {
                 .collect();
             yaml.entry(4, "- recordType", &entity.id);
             yaml.line(5, "rowBoundaries: unrestricted");
-            yaml.line(5, "operations: [get, list]");
-            yaml.line(5, &format!("readableFields: {}", flow_list(&readable)));
-            yaml.line(
-                5,
-                &format!(
-                    "filterableFields: {}",
-                    flow_list(&[entity.identifier.id.as_str()])
-                ),
-            );
+            yaml.string_list(5, "operations", &["get", "list"]);
+            yaml.string_list(5, "readableFields", &readable);
+            yaml.string_list(5, "filterableFields", &[entity.identifier.id.as_str()]);
         }
     }
     yaml.finish()
@@ -608,43 +569,48 @@ fn registry(plan: &Plan) -> String {
 
 fn field_source(yaml: &mut Yaml, indent: usize, field: &PlannedField) {
     let classification = field.classification.as_str();
-    let required = if field.required {
-        ", required: true"
-    } else {
-        ""
-    };
-    let id = scalar(&field.id);
-    let inline = match &field.kind {
-        FieldKind::Boolean => format!("type: boolean{required}"),
+    yaml.entry(indent, "- id", &field.id);
+    match &field.kind {
+        FieldKind::Boolean => yaml.line(indent + 1, "type: boolean"),
         FieldKind::String {
             min_length,
             max_length,
         } => {
-            if *min_length > 0 {
-                format!(
-                    "type: string{required}, minimumLength: {min_length}, maximumLength: {max_length}"
-                )
-            } else {
-                format!("type: string{required}, maximumLength: {max_length}")
+            yaml.line(indent + 1, "type: string");
+            if field.required {
+                yaml.line(indent + 1, "required: true");
             }
+            if *min_length > 0 {
+                yaml.line(indent + 1, &format!("minimumLength: {min_length}"));
+            }
+            yaml.line(indent + 1, &format!("maximumLength: {max_length}"));
         }
-        FieldKind::Int64 => format!("type: int64{required}"),
+        FieldKind::Int64 => yaml.line(indent + 1, "type: int64"),
         FieldKind::Decimal { precision, scale } => {
-            format!("type: decimal{required}, precision: {precision}, scale: {scale}")
+            yaml.line(indent + 1, "type: decimal");
+            if field.required {
+                yaml.line(indent + 1, "required: true");
+            }
+            yaml.line(indent + 1, &format!("precision: {precision}"));
+            yaml.line(indent + 1, &format!("scale: {scale}"));
         }
-        FieldKind::Date => format!("type: date{required}"),
-        FieldKind::Timestamp => format!("type: timestamp{required}"),
+        FieldKind::Date => yaml.line(indent + 1, "type: date"),
+        FieldKind::Timestamp => yaml.line(indent + 1, "type: timestamp"),
         FieldKind::VocabularyCode { vocabulary } => {
-            format!(
-                "type: vocabulary-code{required}, vocabulary: {}",
-                scalar(vocabulary)
-            )
+            yaml.line(indent + 1, "type: vocabulary-code");
+            if field.required {
+                yaml.line(indent + 1, "required: true");
+            }
+            yaml.entry(indent + 1, "vocabulary", vocabulary);
         }
         FieldKind::Reference { target } => {
-            format!("type: reference{required}, target: {}", scalar(target))
+            yaml.line(indent + 1, "type: reference");
+            if field.required {
+                yaml.line(indent + 1, "required: true");
+            }
+            yaml.entry(indent + 1, "target", target);
         }
         FieldKind::Structured { max_bytes, schema } => {
-            yaml.line(indent, &format!("- id: {id}"));
             yaml.line(indent + 1, "type: structured");
             if field.required {
                 yaml.line(indent + 1, "required: true");
@@ -657,74 +623,34 @@ fn field_source(yaml: &mut Yaml, indent: usize, field: &PlannedField) {
             }
             return;
         }
-    };
-    yaml.line(
-        indent,
-        &format!("- {{id: {id}, {inline}, classification: {classification}}}"),
-    );
+    }
+    if field.required
+        && !matches!(
+            &field.kind,
+            FieldKind::String { .. }
+                | FieldKind::Decimal { .. }
+                | FieldKind::VocabularyCode { .. }
+                | FieldKind::Reference { .. }
+        )
+    {
+        yaml.line(indent + 1, "required: true");
+    }
+    yaml.line(indent + 1, &format!("classification: {classification}"));
 }
 
 /// The width a schema line stays within, so a code list wraps instead of
 /// running past the edge of an editor or filling a page with one code per
 /// line.
+#[cfg(test)]
 const SCHEMA_LINE_WIDTH: usize = 88;
 
-/// A JSON Schema as indented JSON, which YAML reads as a flow mapping: one
-/// key per line, and a list of scalars wrapped across lines instead of one
-/// scalar per line.
+/// A JSON Schema as block YAML, with scalar lists written one item per line.
 fn schema_lines(schema: &Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    write_schema(&mut lines, "", schema, 0, "");
-    lines
-}
-
-fn write_schema(lines: &mut Vec<String>, prefix: &str, value: &Value, depth: usize, suffix: &str) {
-    let margin = "  ".repeat(depth);
-    match value {
-        Value::Object(members) if !members.is_empty() => {
-            lines.push(format!("{margin}{prefix}{{"));
-            let last = members.len() - 1;
-            for (position, (key, member)) in members.iter().enumerate() {
-                let key = serde_json::to_string(key).expect("a key serializes");
-                let suffix = if position == last { "" } else { "," };
-                write_schema(lines, &format!("{key}: "), member, depth + 1, suffix);
-            }
-            lines.push(format!("{margin}}}{suffix}"));
-        }
-        Value::Array(items) if !items.is_empty() && items.iter().any(Value::is_object) => {
-            lines.push(format!("{margin}{prefix}["));
-            let last = items.len() - 1;
-            for (position, item) in items.iter().enumerate() {
-                let suffix = if position == last { "" } else { "," };
-                write_schema(lines, "", item, depth + 1, suffix);
-            }
-            lines.push(format!("{margin}]{suffix}"));
-        }
-        Value::Array(items) if !items.is_empty() => {
-            let mut line = format!("{margin}{prefix}[");
-            let last = items.len() - 1;
-            for (position, item) in items.iter().enumerate() {
-                let mut text = serde_json::to_string(item).expect("an item serializes");
-                if position != last {
-                    text.push(',');
-                }
-                if line.len() + 1 + text.len() > SCHEMA_LINE_WIDTH && !line.ends_with('[') {
-                    lines.push(line);
-                    line = format!("{margin}  ");
-                } else if !line.ends_with('[') {
-                    line.push(' ');
-                }
-                line.push_str(&text);
-            }
-            line.push(']');
-            line.push_str(suffix);
-            lines.push(line);
-        }
-        _ => {
-            let text = serde_json::to_string(value).expect("a value serializes");
-            lines.push(format!("{margin}{prefix}{text}{suffix}"));
-        }
-    }
+    serde_norway::to_string(schema)
+        .expect("a JSON Schema serializes as YAML")
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn runtime_example(plan: &Plan) -> String {
@@ -850,45 +776,36 @@ fn journeys(plan: &Plan) -> String {
             let Some(value) = example_value(plan, field, &identifier_value, &created) else {
                 continue;
             };
-            yaml.line(6, &format!("{}: {value}", scalar(&field.id)));
+            yaml.value(6, &field.id, &value);
         }
         yaml.line(4, "expect:");
         yaml.line(5, "outcome: success");
         yaml.line(5, "status: 201");
-        yaml.line(
-            5,
-            &format!(
-                "fields: {{{}: {}}}",
-                scalar(&entity.identifier.id),
-                scalar(&identifier_value)
-            ),
-        );
+        yaml.line(5, "fields:");
+        yaml.entry(6, &entity.identifier.id, &identifier_value);
         yaml.entry(4, "capture", &capture);
         yaml.line(3, &format!("- id: {}", fixture_id("get-", &entity.id)));
         yaml.entry(4, "recordType", &entity.id);
         yaml.entry(4, "accessProfile", OPERATOR_PROFILE);
         operator_claims(&mut yaml, plan);
-        yaml.line(
-            4,
-            &format!(
-                "request: {{type: get, recordCapture: {}}}",
-                scalar(&capture)
-            ),
-        );
-        yaml.line(
-            4,
-            &format!(
-                "expect: {{outcome: success, status: 200, fields: {{{}: {}}}}}",
-                scalar(&entity.identifier.id),
-                scalar(&identifier_value)
-            ),
-        );
+        yaml.line(4, "request:");
+        yaml.line(5, "type: get");
+        yaml.entry(5, "recordCapture", &capture);
+        yaml.line(4, "expect:");
+        yaml.line(5, "outcome: success");
+        yaml.line(5, "status: 200");
+        yaml.line(5, "fields:");
+        yaml.entry(6, &entity.identifier.id, &identifier_value);
         yaml.line(3, &format!("- id: {}", fixture_id("list-", &entity.route)));
         yaml.entry(4, "recordType", &entity.id);
         yaml.entry(4, "accessProfile", OPERATOR_PROFILE);
         operator_claims(&mut yaml, plan);
-        yaml.line(4, "request: {type: list}");
-        yaml.line(4, "expect: {outcome: success, status: 200, count: 1}");
+        yaml.line(4, "request:");
+        yaml.line(5, "type: list");
+        yaml.line(4, "expect:");
+        yaml.line(5, "outcome: success");
+        yaml.line(5, "status: 200");
+        yaml.line(5, "count: 1");
         created.insert(entity.id.as_str());
         steps_in_journey += ENTITY_JOURNEY_STEPS;
     }
@@ -910,10 +827,15 @@ fn journeys(plan: &Plan) -> String {
         yaml.entry(4, "accessProfile", READER_PROFILE);
         yaml.line(4, "claims:");
         yaml.entry(5, "principal", &reader_principal(plan));
-        yaml.line(5, &format!("scopes: [{}]", scalar(&read_scope(plan))));
+        let read_scope = read_scope(plan);
+        yaml.string_list(5, "scopes", &[read_scope.as_str()]);
         yaml.line(5, "purpose: registry-reporting");
-        yaml.line(4, "request: {type: list}");
-        yaml.line(4, "expect: {outcome: success, status: 200, count: 1}");
+        yaml.line(4, "request:");
+        yaml.line(5, "type: list");
+        yaml.line(4, "expect:");
+        yaml.line(5, "outcome: success");
+        yaml.line(5, "status: 200");
+        yaml.line(5, "count: 1");
         steps_in_journey += 1;
     }
     yaml.finish()
@@ -922,7 +844,8 @@ fn journeys(plan: &Plan) -> String {
 fn operator_claims(yaml: &mut Yaml, plan: &Plan) {
     yaml.line(4, "claims:");
     yaml.entry(5, "principal", &operator_principal(plan));
-    yaml.line(5, &format!("scopes: [{}]", scalar(&operate_scope(plan))));
+    let operate_scope = operate_scope(plan);
+    yaml.string_list(5, "scopes", &[operate_scope.as_str()]);
     yaml.line(5, "purpose: registry-operations");
 }
 
@@ -959,38 +882,36 @@ fn example_value(
     field: &PlannedField,
     identifier_value: &str,
     created: &BTreeSet<&str>,
-) -> Option<String> {
+) -> Option<Value> {
     Some(match &field.kind {
-        FieldKind::Boolean => "true".to_owned(),
+        FieldKind::Boolean => json!(true),
         FieldKind::String { max_length, .. } => {
             let value = if field.required {
                 identifier_value.to_owned()
             } else {
                 "example".to_owned()
             };
-            scalar(&value.chars().take(*max_length as usize).collect::<String>())
+            json!(value.chars().take(*max_length as usize).collect::<String>())
         }
-        FieldKind::Int64 => "1".to_owned(),
-        FieldKind::Decimal { .. } => scalar("1.5"),
-        FieldKind::Date => scalar("2024-01-01"),
-        FieldKind::Timestamp => scalar("2024-01-01T00:00:00Z"),
+        FieldKind::Int64 => json!(1),
+        FieldKind::Decimal { .. } => json!("1.5"),
+        FieldKind::Date => json!("2024-01-01"),
+        FieldKind::Timestamp => json!("2024-01-01T00:00:00Z"),
         FieldKind::VocabularyCode { vocabulary } => {
             let first = plan
                 .vocabularies
                 .iter()
                 .find(|candidate| &candidate.id == vocabulary)
                 .and_then(|vocabulary| vocabulary.values.first())?;
-            scalar(&first.code)
+            Value::String(first.code.clone())
         }
         FieldKind::Reference { target } => {
             if !created.contains(target.as_str()) {
                 return None;
             }
-            format!("{{recordCapture: {}}}", scalar(&capture_id(target)))
+            json!({"recordCapture": capture_id(target)})
         }
-        FieldKind::Structured { schema, .. } => {
-            serde_json::to_string(&example_structured(schema)).expect("a value serializes")
-        }
+        FieldKind::Structured { schema, .. } => example_structured(schema),
     })
 }
 
@@ -1447,6 +1368,45 @@ impl Yaml {
         self.line(indent, &format!("{key}: {}", scalar(value)));
     }
 
+    /// A scalar sequence as one item per line under `key`.
+    fn string_list(&mut self, indent: usize, key: &str, values: &[&str]) {
+        if values.is_empty() {
+            self.line(indent, &format!("{key}: []"));
+            return;
+        }
+        self.line(indent, &format!("{key}:"));
+        for value in values {
+            self.line(indent + 1, &format!("- {}", scalar(value)));
+        }
+    }
+
+    /// A JSON-compatible value under `key`, retaining empty collections in
+    /// their concise YAML spelling and expanding every non-empty collection.
+    fn value(&mut self, indent: usize, key: &str, value: &Value) {
+        match value {
+            Value::String(value) => self.entry(indent, key, value),
+            Value::Array(values) if values.is_empty() => {
+                self.line(indent, &format!("{key}: []"));
+            }
+            Value::Object(values) if values.is_empty() => {
+                self.line(indent, &format!("{key}: {{}}"));
+            }
+            Value::Array(_) | Value::Object(_) => {
+                self.line(indent, &format!("{key}:"));
+                let rendered = serde_norway::to_string(value)
+                    .expect("a JSON-compatible fixture value serializes as YAML");
+                for line in rendered.lines() {
+                    self.line(indent + 1, line);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {
+                let rendered = serde_norway::to_string(value)
+                    .expect("a JSON-compatible fixture value serializes as YAML");
+                self.line(indent, &format!("{key}: {}", rendered.trim_end()));
+            }
+        }
+    }
+
     /// A localized text as a block mapping under `key`.
     fn text(&mut self, indent: usize, key: &str, text: &Text) {
         self.line(indent, &format!("{key}:"));
@@ -1487,15 +1447,6 @@ impl Yaml {
     }
 }
 
-/// A localized text as a flow mapping, for one-line entries.
-fn flow_text(text: &Text) -> String {
-    let entries: Vec<String> = text
-        .iter()
-        .map(|(language, value)| format!("{language}: {}", scalar(value)))
-        .collect();
-    format!("{{{}}}", entries.join(", "))
-}
-
 /// `entity.field` pairs, comma-joined, for a sentence naming elevated fields.
 fn names_of(fields: &[(&PlannedEntity, &PlannedField)]) -> String {
     fields
@@ -1503,11 +1454,6 @@ fn names_of(fields: &[(&PlannedEntity, &PlannedField)]) -> String {
         .map(|(entity, field)| format!("`{}.{}`", entity.id, field.id))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn flow_list(values: &[&str]) -> String {
-    let entries: Vec<String> = values.iter().map(|value| scalar(value)).collect();
-    format!("[{}]", entries.join(", "))
 }
 
 /// Words YAML reads as a boolean or null rather than a string.
@@ -1587,6 +1533,90 @@ mod tests {
         serde_norway::from_str(source).expect("valid YAML")
     }
 
+    fn assert_block_collections(path: &str, bytes: &[u8]) {
+        let text = std::str::from_utf8(bytes).expect("generated YAML is UTF-8");
+        let mut chars = text.char_indices().peekable();
+        let mut quote = None;
+        let mut comment = false;
+        while let Some((offset, character)) = chars.next() {
+            if comment {
+                if character == '\n' {
+                    comment = false;
+                }
+                continue;
+            }
+            match quote {
+                Some('\'') if character == '\'' => {
+                    if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
+                }
+                Some('"') if character == '\\' => {
+                    chars.next();
+                }
+                Some('"') if character == '"' => quote = None,
+                Some(_) => {}
+                None if matches!(character, '\'' | '"') => quote = Some(character),
+                None if character == '#' => comment = true,
+                None if character == '{' => {
+                    let empty = chars
+                        .clone()
+                        .find(|(_, next)| !next.is_whitespace())
+                        .is_some_and(|(_, next)| next == '}');
+                    assert!(
+                        empty,
+                        "{path} contains a flow mapping at byte {offset}:\n{text}"
+                    );
+                }
+                None if character == '[' => {
+                    let line_start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+                    let line_end = text[offset..]
+                        .find('\n')
+                        .map_or(text.len(), |index| offset + index);
+                    let line = &text[line_start..line_end];
+                    let mut nested = false;
+                    let mut inner_quote = None;
+                    let mut closing = None;
+                    for (inner_offset, next) in chars.clone() {
+                        match inner_quote {
+                            Some('\'') if next == '\'' => inner_quote = None,
+                            Some('"') if next == '\\' => {}
+                            Some('"') if next == '"' => inner_quote = None,
+                            Some(_) => {}
+                            None if matches!(next, '\'' | '"') => inner_quote = Some(next),
+                            None if matches!(next, '{' | '[') => nested = true,
+                            None if next == ']' => {
+                                closing = Some(inner_offset);
+                                break;
+                            }
+                            None => {}
+                        }
+                    }
+                    assert!(
+                        !nested
+                            && closing.is_some_and(|closing| closing < line_end)
+                            && line.chars().count() <= SCHEMA_LINE_WIDTH,
+                        "{path} contains a nested, multiline, or long flow sequence at byte {offset}:\n{text}"
+                    );
+                }
+                None => {}
+            }
+        }
+    }
+
+    #[test]
+    fn generated_yaml_uses_block_collections() {
+        let (plan, selection) = starter_plan("household");
+        for (path, bytes) in render(&plan, &selection)
+            .iter()
+            .filter(|(path, _)| path.ends_with(".yaml"))
+        {
+            assert_block_collections(path, bytes);
+        }
+    }
+
     #[test]
     fn scalars_are_plain_only_when_yaml_reads_them_back_unchanged() {
         assert_eq!(scalar("given-name"), "given-name");
@@ -1630,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_prints_as_json_that_yaml_reads_back_with_code_lists_wrapped() {
+    fn a_schema_prints_as_block_yaml_that_reads_back_with_code_lists_wrapped() {
         let schema = json!({
             "type": "object",
             "additionalProperties": false,
@@ -1650,13 +1680,8 @@ mod tests {
             lines.iter().all(|line| line.len() <= SCHEMA_LINE_WIDTH + 2),
             "{lines:#?}"
         );
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("\"code-0\", \"code-1\"")));
-        assert!(
-            lines.contains(&"    \"empty\": {},".to_owned()),
-            "{lines:#?}"
-        );
+        assert!(lines.iter().any(|line| line.contains("- code-0")));
+        assert!(lines.contains(&"  empty: {}".to_owned()), "{lines:#?}");
         let document = format!(
             "schema:\n{}",
             lines
@@ -1666,6 +1691,7 @@ mod tests {
         );
         let read: Value = serde_norway::from_str(&document).expect("parses");
         assert_eq!(read["schema"], schema);
+        assert_block_collections("schema.yaml", document.as_bytes());
     }
 
     #[test]
