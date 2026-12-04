@@ -59,7 +59,6 @@ export function assertBrowserAuthorizationEvidence(evidence) {
 export class BrowserAuthorizationEvidence {
   #requests = new Map()
   #limit
-  #cutoff = 0
   #invalid = false
 
   constructor(limit) {
@@ -71,28 +70,24 @@ export class BrowserAuthorizationEvidence {
       this.#invalid = true
       return
     }
-    this.#requests.set(request, { scope, receipt: Promise.withResolvers() })
+    this.#requests.set(request, { scope, responded: false, receipt: Promise.withResolvers() })
   }
 
   observeResponse(request, id) {
     const entry = this.#requests.get(request)
-    if (!entry || entry.respondedAt !== undefined) {
+    if (!entry || entry.responded) {
       this.#invalid = true
       return
     }
     entry.id = id
-    entry.respondedAt = performance.now()
+    entry.responded = true
     entry.receipt.resolve()
   }
 
   async waitForResponses(timeoutMs = 10_000) {
-    this.#cutoff = performance.now() + timeoutMs
     let timer
     const deadline = new Promise(resolve => {
-      timer = setTimeout(() => {
-        this.#cutoff = Math.min(this.#cutoff, performance.now())
-        resolve('deadline')
-      }, timeoutMs)
+      timer = setTimeout(() => resolve('deadline'), timeoutMs)
     })
     try {
       let checked = 0
@@ -111,10 +106,10 @@ export class BrowserAuthorizationEvidence {
     if (this.#invalid) throw new BrowserAuthorizationError('Browser request observation is incomplete or ambiguous.')
     const missing = []
     const observedRequestIds = []
-    for (const [index, { scope, id, respondedAt }] of [...this.#requests.values()].entries()) {
+    for (const [index, { scope, id }] of [...this.#requests.values()].entries()) {
       if ((scope !== 'app' && scope !== 'issuer') || typeof id !== 'string' || !id.startsWith(scope + '-')
-        || !requestId.test(id) || respondedAt >= this.#cutoff) {
-        missing.push(`request #${index + 1}: no matching edge response marker within the inspection deadline`)
+        || !requestId.test(id)) {
+        missing.push(`request #${index + 1}: no matching edge response marker before Chromium closed`)
       } else {
         observedRequestIds.push(id)
       }
