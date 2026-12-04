@@ -26,15 +26,17 @@ approval email from Registry Messaging. Coordinator does the rest, even across a
   outcome="One approved, unchanged application produces one finished run and one email in local Mailpit."
   time="About 20 minutes"
   level="Local evaluation only"
-  prerequisites={['Docker 24 or later with host networking', 'OpenSSL', 'Python 3.11 or later and uv', 'curl', 'jq', 'Linux amd64 or macOS arm64', 'Verified native tools, a matching source archive, and the unified Python client']}
+  prerequisites={['Docker 24 or later with host networking', 'OpenSSL', 'Python 3.11 or later and uv', 'curl', 'jq', 'PostgreSQL psql on PATH', 'Linux amd64 or macOS arm64', 'Verified native tools, a matching source archive, and the unified Python client']}
 />
 
 ## Prepare verified release assets
 
-Coordinator release assets are available from v0.44.0. This exercise requires
-v0.49.0 or later, the first release that ships `rstack dev issuer`. Earlier
-releases do not include that command (for example, the v0.46.0 source
-archive's session helper exits before Coordinator starts).
+Use Registry Stack v0.53.0 or later for the reviewed-notice fixture setup.
+The session helper uses your host's `psql` client to initialise the local
+PostgreSQL databases.
+
+{/* Evidence: products/coordinator/scripts/test-real-services.py, start_dev_issuer, coordinator_service, messaging_service;
+    products/coordinator/examples/reviewed-notice/session.py, serve. */}
 
 Download the source archive for your chosen [release](https://github.com/registrystack/registry-stack/releases)
 and follow `release/VERIFY.md` at that tag to verify the manifest and asset
