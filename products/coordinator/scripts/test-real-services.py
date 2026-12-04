@@ -55,6 +55,7 @@ _cargo_spec.loader.exec_module(cargo_runtime)
 
 AUTHORITY = "https://casework.local.example"
 SOURCE = "coordinator-source"
+REVIEW_COMPLETION_KEY_REF = "secret:file/reviewed-notice-completion-key"
 # The PostgreSQL image the local dev runners pin, for the databases this
 # journey owns directly.
 POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
@@ -618,7 +619,7 @@ class Journey:
         assert result.returncode == 0, f"issuer fixture failed; inspect private {log}"
         return result.stdout.decode().strip()
 
-    def start_dev_issuer(self, breg_project, coordinator_project):
+    def start_dev_issuer(self, breg_project, coordinator_project, completion_url):
         """Start rstack dev issuer over a dev.yaml covering BReg, Casework, Messaging, and Coordinator."""
         assert self.use_dev_issuer, "start_dev_issuer requires use_dev_issuer=True"
         issuer_dir = self.root / "dev-issuer"
@@ -667,6 +668,11 @@ class Journey:
         private(issuer_dir / "casework/runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
             "kind": "CaseworkRuntimeConfig",
+            # Identity facts validate the policy's destination binding before
+            # the fixture starts Casework and provisions its delivery key.
+            "destinations": {"hooks": {"coordinator": {
+                "url": completion_url, "hmacSha256KeyRef": REVIEW_COMPLETION_KEY_REF,
+            }}},
             "taskAuthority": {
                 "issuer": AUTHORITY,
                 "exchangeAudience": issuer,
@@ -1813,7 +1819,7 @@ class Journey:
             "audit": {"path": str(self.root / "audit/review-casework.ndjson"), "hashKeyRef": "secret:file/casework-audit-key"},
             "contextProviders": {},
             "destinations": {"hooks": {"coordinator": {
-                "url": completion_url, "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key",
+                "url": completion_url, "hmacSha256KeyRef": REVIEW_COMPLETION_KEY_REF,
                 "attemptTimeoutMilliseconds": 5000, "maximumAttempts": 10}}},
         })
         self.ctl("caseworkctl", "apply", "--runtime-config", runtime)

@@ -71,13 +71,28 @@ def checkpoint_cleanup(state_path, journey, **updates):
 
 def retry_cleanup(session_dir, state):
     failures = []
-    bin_dir = Path(state.get("ownedBinDir", ""))
     runs = state.get("ownedRuns", [])
     containers = state.get("ownedContainers", [])
     if not all(isinstance(value, list) for value in (runs, containers)):
         raise SystemExit("the reviewed-notice cleanup journal is invalid")
     owned = session_dir / "owned"
-    environment = dict(os.environ, RSTACK_DEV_STATE_DIR=str(owned / "rstack-runs"))
+    bin_dir = owned / "bin"
+    if runs:
+        if state.get("ownedBinDir") != str(bin_dir) or owned.is_symlink() or bin_dir.is_symlink():
+            failures.append("invalid owned rstack binary directory")
+        else:
+            for name in ("rstack", "breg", "bregctl"):
+                executable = bin_dir / name
+                if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
+                    failures.append("missing or invalid owned executable " + name)
+        if failures:
+            runs = []
+    environment = dict(
+        os.environ,
+        RSTACK_DEV_STATE_DIR=str(owned / "rstack-runs"),
+        RSTACK_BREG_BIN=str(bin_dir / "breg"),
+        RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"),
+    )
     issuer_run = state.get("ownedIssuerRun")
     for run in reversed(runs):
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
@@ -286,7 +301,9 @@ def serve(args):
 
         owner = fixture.write_breg(journey.root / "breg", journey.urls)
         journey.ctl("bregctl", "check", owner)
-        journey.start_dev_issuer(owner, HERE)
+        coordinator_port, casework_port = fixture.free_ports(2)
+        receiver = f"http://127.0.0.1:{coordinator_port}/v1/review-completions"
+        journey.start_dev_issuer(owner, HERE, receiver)
         checkpoint_cleanup(state_path, journey)
         breg_report = journey.start_breg(owner)
         checkpoint_cleanup(state_path, journey)
@@ -298,10 +315,8 @@ def serve(args):
         )
         checkpoint_cleanup(state_path, journey)
 
-        coordinator_port, casework_port = fixture.free_ports(2)
         keys = journey.root / "coordinator-review-secrets"
         fixture.private(keys / "reviewed-notice-completion-key", secrets.token_hex(32).encode("ascii"))
-        receiver = f"http://127.0.0.1:{coordinator_port}/v1/review-completions"
         casework_url = journey.review_casework(owner, casework_resource, casework_port, receiver, keys)
         checkpoint_cleanup(state_path, journey)
         reviewer = journey.export(owner, "review-producer", keys)
