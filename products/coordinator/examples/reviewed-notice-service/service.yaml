@@ -7,12 +7,16 @@ kind: RStackService
 products:
   breg:
     projects:
-      applications: {path: breg}
-  casework: {path: casework}
+      applications:
+        path: breg
+  casework:
+    path: casework
   coordinator:
     projects:
-      reviewed-notice: {path: ../reviewed-notice}
-  messaging: {path: messaging}
+      reviewed-notice:
+        path: ../reviewed-notice
+  messaging:
+    path: messaging
 roles:
   # A person who decides application reviews in Casework and reads the
   # reviewed facts in BReg.

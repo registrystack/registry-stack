@@ -37,7 +37,8 @@ reviewPolicies:
   application-review:
     version: "1"
     purpose: approval
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: review
         queue: applications
@@ -62,9 +63,18 @@ reviewPolicies:
       additionalProperties: false
       required: [applicantName, benefitProgram, requestedAmount]
       properties:
-        applicantName: {type: string, minLength: 1, maxLength: 200}
-        benefitProgram: {type: string, minLength: 1, maxLength: 64}
-        requestedAmount: {type: integer, minimum: 0, maximum: 1000000}
+        applicantName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        benefitProgram:
+          type: string
+          minLength: 1
+          maxLength: 64
+        requestedAmount:
+          type: integer
+          minimum: 0
+          maximum: 1000000
 trustedProducers:
   coordinator:
     profile: coordinator-producer
@@ -72,7 +82,8 @@ trustedProducers:
     subject: coordinator-review-producer
     sourceNamespaces: [applications]
     reviewPolicies: [application-review]
-    retention: {receiptRetentionDays: 7}
+    retention:
+      receiptRetentionDays: 7
     completion:
       destinationId: coordinator
       recipientBinding: coordinator-v1

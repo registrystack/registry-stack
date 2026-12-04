@@ -21,7 +21,9 @@ journeys:
             requestedAmount: 900
             email: journey@example.invalid
             noticeAllowed: true
-        expect: {outcome: success, status: 201}
+        expect:
+          outcome: success
+          status: 201
         capture: application
       - id: intake-reads-application
         actor: intake
@@ -32,7 +34,9 @@ journeys:
           scopes: ["registry:applications:file"]
           actorKind: service
           requesterClient: application-intake
-        request: {type: get, recordCapture: application}
+        request:
+          type: get
+          recordCapture: application
         expect:
           outcome: success
           status: 200
