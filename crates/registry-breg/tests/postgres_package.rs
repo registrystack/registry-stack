@@ -34,18 +34,26 @@ mod reconcile_predecessor_tests;
 #[path = "postgres_package/reference_upgrade.rs"]
 mod reference_upgrade_tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::body::{to_bytes, Body};
+use axum::http::{Method, Request, StatusCode};
 use postgres_harness::TestDatabase;
+use registry_breg::api::{
+    router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture, VerifiedRequestClaims,
+};
 use registry_breg::compiler::{
     compile_project, module_digest, module_digest_with_assets, CompileProfile,
 };
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
+use registry_breg::cursor::CursorCodec;
 use registry_breg::event_destination::EventDestinationCompatibilityInventory;
+use registry_breg::history_schema::{serialize_descriptor, HistorySchemaDescriptor};
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, read_activation_status,
     read_recorded_registry_state, ActivationDeployment, ApplyPrecondition, ApplyRoles,
@@ -58,6 +66,10 @@ use registry_breg::migration_plan::{
 };
 #[cfg(feature = "tooling")]
 use registry_breg::migration_reconcile::v051_predecessor_catalog_for_test;
+use registry_breg::migration_reconcile::{
+    reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileOutcome,
+    ReconcileRequest, ReconcileTimeouts,
+};
 use registry_breg::package::{
     change_set_to_applicable_migration_plan, compiled_registry_change_set, load_package,
     load_package_with_verified_envelope, load_predecessor_package, prepare_package,
@@ -68,10 +80,13 @@ use registry_breg::package::{
 };
 use registry_breg::postgres::{
     begin_record_transaction, install_compiled_schema, managed_schema_fingerprint, ClaimContext,
-    ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresFailure, RegistryLockKey,
+    ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresFailure,
+    PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
+    RegistryLockKey,
 };
 use registry_breg::runtime_config::parse_runtime_config;
 use registry_breg::startup::{prepare_startup, StartupError};
+use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{
     verify_package as verify_shared_package, write_sum_file, PackageLimits as SharedPackageLimits,
@@ -81,7 +96,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_postgres::GenericClient;
+use tower::ServiceExt as _;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const INSTANCE: &str = "instance-under-test";
 const DATABASE: &str = "database-under-test";
@@ -1298,6 +1315,370 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
 
     migration_task.abort();
     database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconciliation_retains_history_for_an_interrupted_metadata_only_successor() {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs prerequisite");
+    let lock_timeout = Duration::from_secs(5);
+    let statement_timeout = Duration::from_secs(10);
+    let initial_root = publish_temporal_policy_package(
+        None,
+        fingerprint(1),
+        package_history_module_bytes(false),
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let provisional = load_package(initial_root.path(), &local_context()).unwrap();
+    let fingerprint = measure_fresh_compiled_schema(&database, provisional.registry()).await;
+    rewrite_unsigned(initial_root.path(), |manifest| {
+        manifest.schema_fingerprint.clone_from(&fingerprint);
+    });
+    let initial = load_package(initial_root.path(), &local_context()).unwrap();
+    let current = apply_package(
+        &database,
+        &initial,
+        ApplyPrecondition::InitialActivation,
+        lock_timeout,
+        statement_timeout,
+    )
+    .await
+    .expect("initial package applies");
+    let app = package_history_router(&database, initial_root.path(), &current).await;
+    let earlier_record = create_history_record(&app, "earlier").await;
+    let earlier_path = format!("/v1/records/neutral-records/{earlier_record}/revisions");
+    let (status, earlier_history) =
+        package_history_request(&app, Method::GET, &earlier_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{earlier_history}");
+    assert_eq!(
+        earlier_history["items"][0]["domainData"],
+        json!({"code": "earlier"})
+    );
+    drop(app);
+    let current_descriptor = retained_history_descriptor(&database, &current.activation_id)
+        .await
+        .expect("initial activation retained its descriptor");
+
+    let target_root = publish_temporal_policy_package(
+        Some(&current.package_digest),
+        fingerprint,
+        package_history_module_bytes(true),
+        PackageMigrationPlanInput::Successor {
+            prior_registry: Box::new(initial.registry().clone()),
+        },
+    );
+    let target = load_package(target_root.path(), &local_context()).unwrap();
+    assert_ne!(target.package_digest(), current.package_digest);
+    assert!(target.manifest().migration_plan.statements.is_empty());
+
+    let (mut blocker, blocker_task) = database.connect_migration().await;
+    let blocker_pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let held = blocker.transaction().await.unwrap();
+    // Let apply read the current descriptor and durably pin the target, then
+    // pause its insert of the target descriptor until we interrupt that apply.
+    held.batch_execute("LOCK TABLE registry_internal.registry_history_schemas IN SHARE MODE")
+        .await
+        .expect("test blocks descriptor writes while permitting reads");
+    let read_status = || async {
+        read_activation_status(
+            &database.migration_config,
+            &database.migration_role,
+            ApplyTimeouts::new(lock_timeout, statement_timeout).unwrap(),
+        )
+        .await
+        .unwrap()
+        .expect("database has a recorded activation")
+    };
+    let pinned = {
+        let apply = apply_package(
+            &database,
+            &target,
+            ApplyPrecondition::Successor { current: &current },
+            lock_timeout,
+            statement_timeout,
+        );
+        tokio::pin!(apply);
+        let pid = tokio::select! {
+            result = &mut apply => panic!("apply exited before the descriptor write: {result:?}"),
+            pid = wait_for_blocked_apply_backend(
+                &database.admin,
+                database.migration_role.as_str(),
+                blocker_pid,
+            ) => pid,
+        };
+        let pinned = read_status().await;
+        assert_eq!(pinned.identity, current);
+        assert_eq!(pinned.maintenance_status, "applying");
+        assert_eq!(
+            pinned.maintenance_target_package_digest.as_deref(),
+            Some(target.package_digest())
+        );
+        let [_, pending] = pinned.ledger.as_slice() else {
+            panic!("ledger holds the initial activation and one pinned successor");
+        };
+        assert_eq!(pending.package_digest, target.package_digest());
+        assert_eq!(pending.migration_kind, "metadata-only");
+        assert!(database
+            .admin
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .expect("test interrupts its own blocked apply backend")
+            .get::<_, bool>(0));
+        assert_eq!(apply.await.err(), Some(MigrationError::ApplyFailed));
+        pinned
+    };
+    held.rollback()
+        .await
+        .expect("test releases descriptor write lock");
+    drop(blocker);
+    blocker_task.abort();
+    assert_eq!(read_status().await, pinned);
+    let pending = &pinned.ledger[1];
+    assert!(
+        retained_history_descriptor(&database, &pending.activation_id)
+            .await
+            .is_none()
+    );
+
+    let current_catalog = ExpectedManagedCatalog::compiled(initial.registry());
+    let audit = database.activation_audit();
+    let completed = reconcile_failed_migration(ReconcileRequest {
+        config: &database.migration_config,
+        target_package: &target,
+        current: &current,
+        current_catalog: ReconcileActiveCatalog::Compiled(&current_catalog),
+        migration_role: &database.migration_role,
+        runtime_role: &database.runtime_role,
+        timeouts: ReconcileTimeouts::new(lock_timeout, statement_timeout).unwrap(),
+        audit: ReconcileAudit::Execute(&audit),
+        operator_reference: "recover-metadata-history",
+        proposal_activation_compatibility_inventory: None,
+    })
+    .await
+    .expect("reconciliation can complete the pinned metadata-only successor");
+    assert_eq!(completed.outcome, ReconcileOutcome::Completable);
+    assert!(completed.executed);
+    let ready = read_status().await;
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.identity.activation_id, pending.activation_id);
+    assert_eq!(ready.identity.package_digest, target.package_digest());
+    assert_eq!(
+        ready.identity.schema_fingerprint,
+        current.schema_fingerprint
+    );
+    assert_eq!(ready.ledger.len(), 2);
+    assert_eq!(ready.ledger[0], pinned.ledger[0]);
+    assert_eq!(ready.active_entry().unwrap().outcome, "applied");
+    assert_eq!(
+        retained_history_descriptor(&database, &current.activation_id).await,
+        Some(current_descriptor),
+    );
+    let target_descriptor = retained_history_descriptor(&database, &pending.activation_id).await;
+
+    let app = package_history_router(&database, target_root.path(), &ready.identity).await;
+    let (status, retained_history) =
+        package_history_request(&app, Method::GET, &earlier_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{retained_history}");
+    assert_eq!(retained_history["items"], earlier_history["items"]);
+    let later_record = create_history_record(&app, "later").await;
+    let later_path = format!("/v1/records/neutral-records/{later_record}/revisions");
+    let (status, later_history) =
+        package_history_request(&app, Method::GET, &later_path, None).await;
+    drop(app);
+    database.cleanup().await;
+
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "ready activation {} retained a descriptor: {}. Revision read: {later_history}",
+        pending.activation_id,
+        target_descriptor.is_some(),
+    );
+    assert_eq!(later_history["items"][0]["revisionId"], "1");
+    assert_eq!(
+        later_history["items"][0]["domainData"],
+        json!({"code": "later"})
+    );
+    let expected =
+        HistorySchemaDescriptor::from_compiled_registry(target.registry(), &pending.activation_id);
+    assert_eq!(
+        target_descriptor,
+        Some(serialize_descriptor(&expected).unwrap())
+    );
+}
+
+fn package_history_module_bytes(snapshot: bool) -> Vec<u8> {
+    let mut module = serde_json::from_slice::<Value>(&temporal_policy_module_bytes(snapshot))
+        .expect("temporal policy fixture is JSON");
+    let profiles = &mut module["recordTypes"]["neutral-record"]["accessProfiles"];
+    profiles["reader"]["operations"] = json!(["get", "list", "revisions"]);
+    profiles["reader"]["revisionAccess"] = json!(true);
+    profiles["writer"] = json!({
+        "principalClaim": "principal",
+        "operations": ["create"],
+        "writableFields": ["code"],
+        "requiredScopes": ["records:write"],
+        "rowBoundaries": "unrestricted"
+    });
+    serde_json::to_vec(&module).expect("package history module serializes")
+}
+
+async fn retained_history_descriptor(
+    database: &TestDatabase,
+    activation_id: &str,
+) -> Option<Vec<u8>> {
+    database
+        .admin
+        .query_opt(
+            "SELECT descriptor FROM registry_internal.registry_history_schemas
+             WHERE package_revision = $1",
+            &[&activation_id],
+        )
+        .await
+        .expect("test can inspect the activation's history descriptor")
+        .map(|row| row.get(0))
+}
+
+async fn package_history_router(
+    database: &TestDatabase,
+    package_dir: &Path,
+    expected: &ExpectedRegistryIdentity,
+) -> axum::Router {
+    let pool = database
+        .runtime_config
+        .build_pool()
+        .expect("runtime pool builds");
+    let mut runtime = pool.get_for_test().await.expect("runtime connects");
+    let startup = prepare_startup(
+        package_dir,
+        &local_context(),
+        DATABASE,
+        &mut runtime,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("active package is listener-ready");
+    assert_eq!(startup.expected_identity(), expected);
+    drop(runtime);
+
+    let registry = Arc::new(startup.package().registry().clone());
+    let lock = startup.lock_key();
+    let timeout = Duration::from_secs(2);
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x6d; 32].into())
+            .expect("test audit profile is keyed"),
+    );
+    let cursors = Arc::new(
+        CursorCodec::new(Zeroizing::new(vec![0x4d; 32]), Duration::from_secs(300))
+            .expect("test cursor key is valid"),
+    );
+    let records = Arc::new(PostgresRecordReadService::new(
+        pool.clone(),
+        Arc::clone(&registry),
+        expected.clone(),
+        lock,
+        timeout,
+        audit.clone(),
+        Arc::clone(&cursors),
+    ));
+    let mutations = Arc::new(PostgresRecordMutationService::new(
+        pool.clone(),
+        Arc::clone(&registry),
+        expected.clone(),
+        INSTANCE,
+        lock,
+        timeout,
+        audit.clone(),
+    ));
+    let revisions = Arc::new(PostgresRevisionReadService::new(
+        pool,
+        Arc::clone(&registry),
+        expected.clone(),
+        lock,
+        timeout,
+        audit,
+    ));
+    router(Arc::new(
+        HttpService::new(
+            registry,
+            ReadRuntimeIdentity {
+                package_revision: expected.activation_id.clone(),
+                schema_fingerprint: expected.schema_fingerprint.clone(),
+            },
+            records,
+            Arc::new(PackageHistoryReady),
+            cursors,
+        )
+        .with_postgres_mutations(mutations)
+        .with_postgres_revisions(revisions),
+    ))
+}
+
+struct PackageHistoryReady;
+
+impl ReadinessProbe for PackageHistoryReady {
+    fn is_ready(&self) -> ServiceFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+}
+
+async fn create_history_record(app: &axum::Router, code: &str) -> String {
+    let (status, body) = package_history_request(
+        app,
+        Method::POST,
+        "/v1/records/neutral-records?accessProfile=writer",
+        Some(code),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["data"]["recordId"]
+        .as_str()
+        .expect("create response contains the record ID")
+        .to_owned()
+}
+
+async fn package_history_request(
+    app: &axum::Router,
+    method: Method,
+    path: &str,
+    code: Option<&str>,
+) -> (StatusCode, Value) {
+    let builder = Request::builder().method(method).uri(path);
+    let mut request = match code {
+        Some(code) => builder
+            .header("content-type", "application/json")
+            .header("idempotency-key", format!("package-history-{code}"))
+            .body(Body::from(json!({"data": {"code": code}}).to_string())),
+        None => builder.body(Body::empty()),
+    }
+    .expect("history test request builds");
+    request.extensions_mut().insert(
+        VerifiedRequestClaims::authenticated(
+            "principal",
+            "package-reader",
+            BTreeSet::from(["records:write".to_owned()]),
+            None,
+            BTreeMap::new(),
+        )
+        .expect("history test claims are valid"),
+    );
+    let response = app.clone().oneshot(request).await.expect("router responds");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("history test response is bounded");
+    let body = serde_json::from_slice(&bytes).expect("history test response is JSON");
+    (status, body)
 }
 
 #[cfg(feature = "tooling")]
