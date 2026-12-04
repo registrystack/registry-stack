@@ -631,6 +631,9 @@ class Journey:
         coord_dir = issuer_dir / "coordinator"
         coord_dir.mkdir(mode=0o700)
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
+        # Compile the original project so the compiler can resolve its referenced assets.
+        workflow_id = self.ctl("coordinatorctl", "explain", "--project", coordinator_project).get("workflow")
+        assert isinstance(workflow_id, str) and workflow_id, "coordinatorctl explain did not report a workflow ID"
         private(coord_dir / "runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
             "kind": "CoordinatorRuntimeConfig",
@@ -640,7 +643,7 @@ class Journey:
                     "requesterClients": ["coordinator-producer"],
                     "subjects": ["coordinator-producer"],
                     "requiredScopes": ["coordinator:start", "coordinator:operate"],
-                    "workflows": [json.loads((coord_dir / "workflow.yaml").read_text())["project"]["id"]],
+                    "workflows": [workflow_id],
                     "actions": ["start", "status", "inspect", "reconcile", "retry-same", "cancel"],
                     "operator": True,
                 },
@@ -719,6 +722,8 @@ class Journey:
                 for alias, (principal, _, profiles, claims) in authorities.items()
             },
         })
+        self.env["RSTACK_COORDINATORCTL_BIN"] = str(self.bin / "coordinatorctl")
+        self.env["RSTACK_MESSAGINGCTL_BIN"] = str(self.bin / "messagingctl")
         report = self.ctl("rstack", "dev", "issuer", issuer_dir, track_run=True)
         self.dev_issuer_run = report["run_id"]
         self.urls["issuer"] = report["issuer"]

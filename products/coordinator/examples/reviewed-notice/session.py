@@ -225,6 +225,10 @@ def messaging_image_tools(journey, image):
     """Run the released Linux Messaging pair beside native local products."""
     if not re.fullmatch(r"ghcr\.io/registrystack/messaging@sha256:[0-9a-f]{64}", image):
         raise ValueError("Messaging image must use its exact published GHCR digest")
+    # rstack passes temporary package and identity-facts paths to messagingctl.
+    scratch = journey.root / "tmp"
+    scratch.mkdir(mode=0o700)
+    journey.env["TMPDIR"] = str(scratch)
     for tool in ("messaging", "messagingctl"):
         name = "coordinator-tutorial-" + tool + "-" + uuid.uuid4().hex[:12]
         command = ["docker", "run", "--rm", "--platform", "linux/amd64", "--name", name,
