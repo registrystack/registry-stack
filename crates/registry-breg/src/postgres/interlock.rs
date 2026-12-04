@@ -35,7 +35,7 @@ use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS
 
 use super::{
     catalog::{
-        install_registry_state_schema, managed_schema_fingerprint,
+        fingerprint_catalog, install_registry_state_schema, managed_schema_fingerprint,
         pre_1_0_attachment_verification_present, registry_state_shape, verify_managed_catalog,
         ExpectedManagedCatalog, RegistryStateShape,
     },
@@ -3291,18 +3291,6 @@ async fn begin_successor_in(
         .is_some();
     if fresh {
         verify_import_run_admission_state(transaction, current.activation_uuid()?).await?;
-        if let Some(upgrade) = proposal_store_upgrade.as_ref() {
-            verify_managed_catalog(
-                transaction,
-                current,
-                &upgrade.expected_catalog.clone().v051_predecessor(),
-                upgrade.migration_role,
-                upgrade.runtime_role,
-            )
-            .await?;
-            crate::proposal_store::upgrade_v051_party_storage(transaction, upgrade.runtime_role)
-                .await?;
-        }
         // A role change re-applies the active package, whose fingerprint
         // covers the ledger constraint already in place; only a successor to
         // a different package may widen it. The v0.51 Proposal upgrade
@@ -3340,9 +3328,24 @@ async fn begin_successor_in(
         verify_resumable(transaction, ledger).await?;
     }
     if let Some(upgrade) = proposal_store_upgrade {
-        // A fresh begin commits the verified storage upgrade with the pinned
-        // ledger entry. A retry already has that entry and must still match
-        // the sealed target exactly.
+        // v0.52 could pin this ledger before installing Proposal storage.
+        // On resume the live fingerprint selects the predecessor check.
+        // Both catalogs still require full verification, including runtime grants.
+        if changed == 1
+            || fingerprint_catalog(transaction, upgrade.runtime_role).await?
+                == current.schema_fingerprint
+        {
+            verify_managed_catalog(
+                transaction,
+                current,
+                &upgrade.expected_catalog.clone().v051_predecessor(),
+                upgrade.migration_role,
+                upgrade.runtime_role,
+            )
+            .await?;
+            crate::proposal_store::upgrade_v051_party_storage(transaction, upgrade.runtime_role)
+                .await?;
+        }
         verify_managed_catalog(
             transaction,
             target,
