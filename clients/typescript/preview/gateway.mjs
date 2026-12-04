@@ -336,7 +336,9 @@ export async function startPreviewGateway({
     }
     const query = sourcePairQuery(shape, rawQuery)
     let body
-    if (shape.method === 'POST' || shape.method === 'PUT') {
+    // The body follows the shape's jsonBody, not its method: a claim is a POST
+    // with no body, and deleting a draft takes none either.
+    if (shape.jsonBody) {
       if (!/^application\/json(?:; ?charset=utf-8)?$/iu.test(headers['content-type'] ?? '')) {
         throw new SourcePairError(415, 'The body must be JSON')
       }
