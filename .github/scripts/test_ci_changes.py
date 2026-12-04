@@ -4698,6 +4698,17 @@ on:
                 self.assertTrue(Path(path).is_file())
                 self.assertTrue(classify(self.workspace, (path,))["docs"])
 
+    def test_external_reader_yaml_examples_run_docs(self) -> None:
+        for path in (
+            "crates/registry-breg-review/README.md",
+            "products/coordinator/examples/product-events/README.md",
+            "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).is_file())
+                self.assertTrue(classify(self.workspace, (path,), pull_request=True)["docs"])
+                self.assertFalse(classify(self.workspace, (path,))["docs_archives"])
+
     def test_evidence_authoring_schema_change_runs_docs(self) -> None:
         """The same page publishes the authoring form beside the frozen ones."""
         for path in (

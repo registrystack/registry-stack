@@ -1828,6 +1828,10 @@ def classify(
             "release/exercises/README.md",
             # scripts/release-notes-drift.test.mjs
             "products/manifest/CHANGELOG.md",
+            # scripts/reader-yaml.test.mjs
+            "crates/registry-breg-review/README.md",
+            "products/coordinator/examples/product-events/README.md",
+            "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
         }
         for path in paths
     )
