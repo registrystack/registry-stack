@@ -553,9 +553,12 @@ def http(method, url, token=None, body=None, headers=None, expected=(200,)):
         response = opener.open(request, timeout=10)
     except urllib.error.HTTPError as error:
         response = error
-    raw = response.read(1_048_577)
-    assert len(raw) <= 1_048_576, "response exceeds fixture bound"
-    assert response.status in expected, f"{method} {urllib.parse.urlparse(url).path}: HTTP {response.status}"
+    with response:
+        raw = response.read(1_048_577)
+        if len(raw) > 1_048_576:
+            raise AssertionError("response exceeds fixture bound")
+        if response.status not in expected:
+            raise AssertionError(f"{method} {urllib.parse.urlparse(url).path}: HTTP {response.status}")
     return json.loads(raw) if raw else None
 
 

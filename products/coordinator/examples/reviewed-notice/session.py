@@ -21,6 +21,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 SCRIPTS = REPO / "products/coordinator/scripts"
 STATE = "session.json"
+REPORT_FIELDS = (
+    "status", "cleanupStatus", "workflow", "runId", "coordinatorRestarts",
+    "coordinatorApi", "caseworkApi", "mailpit", "staffHeaderFile", "coordinatorHeaderFile",
+)
 LOCK_UNAVAILABLE = "the reviewed-notice supervisor lock is unavailable. Supervisor status is unconfirmed."
 START_LOCK_UNAVAILABLE = "the reviewed-notice session directory lock is unavailable. Cannot start the session."
 
@@ -56,6 +60,10 @@ def read_state(session_dir):
     if not path.is_file():
         raise SystemExit(f"no reviewed-notice session at {session_dir}")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def session_report(state):
+    return {field: state[field] for field in REPORT_FIELDS if field in state}
 
 
 def invocation_id(state):
@@ -135,8 +143,9 @@ def launch_supervisor(args, session_dir):
         command.append("--released-clients")
     if args.messaging_image:
         command.extend(("--messaging-image", args.messaging_image))
+    log_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     with supervisor_lock(session_dir, invocation, create=True) as lock, \
-            (session_dir / "supervisor.log").open("ab") as log:
+            os.fdopen(os.open(session_dir / "supervisor.log", log_flags, 0o600), "wb") as log:
         if not take_lock(lock):
             raise SystemExit("cannot acquire the new reviewed-notice supervisor lock")
         write_private(state_path, {"status": "starting", "invocationId": invocation, "cleanupStatus": "pending"})
@@ -180,7 +189,7 @@ def start(args):
         if exited:
             raise SystemExit(f"reviewed-notice session failed. {cleanup_outcome(state)} Inspect its private session state.")
         if state.get("status") == "ready":
-            print(json.dumps(state, indent=2))
+            print(json.dumps(session_report(state), indent=2))
             return
         time.sleep(min(0.2, remaining))
 
@@ -199,8 +208,9 @@ def supervisor_running(session_dir, state):
 def status(args):
     session_dir = args.session_dir.resolve()
     state = read_state(session_dir)
-    state["supervisorRunning"] = supervisor_running(session_dir, state)
-    print(json.dumps(state, indent=2))
+    report = session_report(state)
+    report["supervisorRunning"] = supervisor_running(session_dir, state)
+    print(json.dumps(report, indent=2))
 
 
 def signal_command(args, name):

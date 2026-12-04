@@ -33,6 +33,32 @@ def current_journal(session, root, **fields):
 
 
 class ReviewedNoticeSessionStartupTests(unittest.TestCase):
+    def test_start_passes_a_private_supervisor_log_to_the_child(self):
+        session = load_session()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "session"
+            root.mkdir(mode=0o755)
+            args = session.parser().parse_args(["start", "--session-dir", str(root)])
+            child = unittest.mock.Mock()
+
+            def spawn(_command, *, stdout, stderr, **_kwargs):
+                self.assertIs(stdout, stderr)
+                self.assertEqual(stat.S_IMODE(os.fstat(stdout.fileno()).st_mode), 0o600)
+                return child
+
+            def poll():
+                session.update_state(root / session.STATE, status="ready")
+
+            child.poll.side_effect = poll
+            previous_umask = os.umask(0o022)
+            try:
+                with unittest.mock.patch.object(session.subprocess, "Popen", side_effect=spawn), \
+                        unittest.mock.patch("builtins.print"):
+                    session.start(args)
+            finally:
+                os.umask(previous_umask)
+            self.assertEqual(stat.S_IMODE((root / "supervisor.log").stat().st_mode), 0o600)
+
     def test_competing_start_cannot_claim_the_same_session(self):
         session = load_session()
         for precreated in (False, True):
@@ -79,6 +105,12 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
     def test_start_reports_cleanup_after_supervisor_exit_or_at_the_deadline(self):
         session = load_session()
+        tutorial_fields = {
+            "workflow": "reviewed-notice", "runId": "synthetic-run", "coordinatorRestarts": 0,
+            "coordinatorApi": "http://127.0.0.1:8001", "caseworkApi": "http://127.0.0.1:8002",
+            "mailpit": "http://127.0.0.1:8003", "staffHeaderFile": "synthetic-staff.headers",
+            "coordinatorHeaderFile": "synthetic-coordinator.headers",
+        }
         cases = (
             ("settled complete", [
                 ("failed", "pending", None), ("failed", "complete", None), ("failed", "complete", 1),
@@ -108,7 +140,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                 def poll():
                     status, cleanup, returncode = next(states)
                     session.update_state(root / session.STATE, status=status, cleanupStatus=cleanup,
-                                         error="synthetic startup failure")
+                                         error="synthetic startup diagnostic", **tutorial_fields)
                     return returncode
 
                 child = unittest.mock.Mock()
@@ -124,10 +156,51 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                     else:
                         session.start(args)
                         output.assert_called_once()
-                        self.assertEqual(json.loads(output.call_args.args[0]), session.read_state(root))
+                        report = json.loads(output.call_args.args[0])
+                        self.assertFalse("error" in report, "start exposed a private diagnostic")
+                        self.assertEqual(report, {"status": "ready", "cleanupStatus": "pending", **tutorial_fields})
                 self.assertEqual(child.poll.call_count, len(observations))
                 self.assertEqual(session.read_state(root)["cleanupStatus"], observations[-1][1])
+                self.assertEqual(session.read_state(root)["error"], "synthetic startup diagnostic")
                 self.assertFalse((root / "control").exists())
+
+    def test_status_and_restart_report_outcomes_with_private_diagnostics_kept_in_the_journal(self):
+        session = load_session()
+        diagnostics = {
+            "error": "synthetic startup diagnostic",
+            "cleanupError": "synthetic cleanup diagnostic",
+            "futureDiagnostic": {"value": "synthetic journal addition"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(session_dir=root, command_timeout=1)
+            current_journal(session, root, status="failed", cleanupStatus="failed", **diagnostics)
+            with unittest.mock.patch("builtins.print") as output:
+                session.status(args)
+            report = json.loads(output.call_args.args[0])
+            self.assertFalse(diagnostics.keys() & report.keys(), "status exposed private journal fields")
+            self.assertEqual(report, {"status": "failed", "cleanupStatus": "failed", "supervisorRunning": False})
+
+            session.update_state(root / session.STATE, status="ready", cleanupStatus="pending")
+            control = root / "control"
+
+            def complete_restart(_delay):
+                self.assertTrue((control / "restart.request").exists())
+                session.update_state(root / session.STATE, coordinatorRestarts=1)
+                (control / "restart.done").touch()
+
+            with session.supervisor_lock(root, INVOCATION) as lock, \
+                    unittest.mock.patch.object(session.time, "sleep", side_effect=complete_restart), \
+                    unittest.mock.patch("builtins.print") as output:
+                self.assertTrue(session.take_lock(lock))
+                session.signal_command(args, "restart")
+            report = json.loads(output.call_args.args[0])
+            self.assertFalse(diagnostics.keys() & report.keys(), "restart exposed private journal fields")
+            self.assertEqual(report, {
+                "status": "ready", "cleanupStatus": "pending", "supervisorRunning": True, "coordinatorRestarts": 1,
+            })
+            state = session.read_state(root)
+            self.assertEqual({key: state[key] for key in diagnostics}, diagnostics)
 
     def test_status_and_restart_preflight_refuse_an_unavailable_lock(self):
         session = load_session()

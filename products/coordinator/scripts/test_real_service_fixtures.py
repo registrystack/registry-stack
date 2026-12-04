@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.error import HTTPError
 
 import yaml
 from unittest.mock import Mock, call, patch
@@ -35,6 +36,34 @@ finally:
 
 
 class NativeFixtureContracts(unittest.TestCase):
+
+    def test_http_refuses_a_response_larger_than_the_fixture_bound(self):
+        # Valid JSON even at the extra byte, so parsing alone cannot enforce the bound.
+        response = io.BytesIO(b"0" + b" " * 1_048_576)
+        response.status = 200
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(native.urllib.request, "build_opener", return_value=opener), \
+                patch.object(response, "read", wraps=response.read) as read:
+            with self.assertRaisesRegex(AssertionError, "response exceeds fixture bound"):
+                native.http("GET", "http://127.0.0.1:8001/ready")
+        read.assert_called_once_with(1_048_577)
+
+    def test_readiness_retries_a_503_then_accepts_a_200(self):
+        url = "http://127.0.0.1:8001"
+        opener = Mock()
+        response = io.BytesIO(b"{}")
+        response.status = 200
+        unavailable = HTTPError(url + "/ready", 503, "Service Unavailable", {}, io.BytesIO(b""))
+        opener.open.side_effect = [unavailable, response]
+        child = Mock()
+        child.poll.return_value = None
+        journey = native.Journey.__new__(native.Journey)
+        with patch.object(native.urllib.request, "build_opener", return_value=opener), \
+                patch.object(native.time, "sleep") as sleep:
+            journey.ready(child, url)
+        self.assertEqual(opener.open.call_count, 2)
+        sleep.assert_called_once_with(0.1)
 
     def test_dev_issuer_stages_authorities_and_completion_destination_before_reading_facts(self):
         project = native.REPO / "products/coordinator/examples/reviewed-notice"
