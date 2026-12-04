@@ -3927,6 +3927,137 @@ async fn real_postgres_a_foreign_schema_fingerprint_is_refused_before_maintenanc
     database.cleanup().await;
 }
 
+/// A catalog change after the initial rehearsal leaves maintenance pinned to
+/// the same package, with no committed Record or mutation storage or grants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_catalog_verification_precedes_ddl_commit() {
+    let (database, package) = initial_package_database().await;
+    let planned = plan(
+        &database,
+        &package,
+        ApplyPrecondition::InitialActivation,
+        false,
+    )
+    .await
+    .expect("the exact initial package plans");
+    assert_eq!(planned.activation, PlannedActivation::Initial);
+    assert_rehearsal_database_clean(&database).await;
+
+    // The sequence counts state-table creations even when the rehearsal rolls
+    // back. Add a redundant check only in the durable begin, before compiler DDL.
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE SEQUENCE public.fixture_state_creations;
+             GRANT USAGE ON SEQUENCE public.fixture_state_creations TO {};
+             CREATE FUNCTION public.fixture_change_initial_catalog() RETURNS event_trigger
+                 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+             BEGIN
+                 IF EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                     WHERE object_identity = 'registry_internal.registry_state'
+                 ) THEN
+                     IF pg_catalog.nextval('public.fixture_state_creations') = 2 THEN
+                         ALTER TABLE registry_internal.registry_state
+                             ADD CONSTRAINT fixture_epoch_check CHECK (epoch >= 0);
+                     END IF;
+                 END IF;
+             END
+             $$;
+             CREATE EVENT TRIGGER fixture_change_initial_catalog ON ddl_command_end
+                 WHEN TAG IN ('CREATE TABLE')
+                 EXECUTE FUNCTION public.fixture_change_initial_catalog()",
+            quote(database.migration_role.as_str()),
+        ))
+        .await
+        .expect("administrator installs the isolated catalog change");
+
+    let refusal = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect_err("the changed catalog is refused");
+    let MigrationError::SchemaFingerprintMismatchAfterMaintenance { declared, measured } = refusal
+    else {
+        panic!("expected a catalog mismatch after maintenance, got {refusal:?}");
+    };
+    assert_eq!(declared, package.manifest().schema_fingerprint);
+    assert_ne!(measured, declared);
+
+    let activation_id = activation_at(&database, 1).await;
+    let target = ExpectedRegistryIdentity {
+        activation_id,
+        ..target_identity(&package)
+    };
+    assert_non_ready_target(&database, &target, &package, "failed").await;
+    assert_eq!(
+        ledger_snapshot(&database).await,
+        [(
+            package.package_digest().to_owned(),
+            "initial".to_owned(),
+            "failed".to_owned()
+        )]
+    );
+    let retry = plan(
+        &database,
+        &package,
+        ApplyPrecondition::InitialActivation,
+        false,
+    )
+    .await
+    .expect("a retry plans against the pinned target");
+    assert_eq!(
+        retry.resumes_activation_id.as_deref(),
+        Some(target.activation_id.as_str())
+    );
+
+    let table = format!(
+        "registry_data.{}",
+        quote(&package.registry().entities()["asset"].physical_table)
+    );
+    let catalog = database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1)::text,
+                    pg_catalog.to_regclass('registry_internal.registry_revisions')::text,
+                    pg_catalog.to_regclass('registry_internal.registry_history_schemas')::text,
+                    COALESCE(pg_catalog.has_table_privilege(
+                        $2, pg_catalog.to_regclass($1), 'SELECT, INSERT'
+                    ), false),
+                    COALESCE(pg_catalog.has_table_privilege(
+                        $2, pg_catalog.to_regclass('registry_internal.registry_revisions'), 'SELECT, INSERT'
+                    ), false),
+                    pg_catalog.has_table_privilege($2, 'registry_internal.registry_state', 'SELECT')",
+            &[&table, &database.runtime_role.as_str()],
+        )
+        .await
+        .expect("the catalog and runtime privileges read");
+    database.cleanup().await;
+
+    assert_eq!(
+        catalog.get::<_, Option<String>>(0),
+        None,
+        "compiler DDL rolls back"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(1),
+        None,
+        "mutation storage rolls back"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(2),
+        None,
+        "history storage rolls back"
+    );
+    assert!(!catalog.get::<_, bool>(3), "Record grants roll back");
+    assert!(
+        !catalog.get::<_, bool>(4),
+        "mutation storage grants roll back"
+    );
+    assert!(
+        catalog.get::<_, bool>(5),
+        "the control-plane grant survives"
+    );
+}
+
 /// A statement of a fresh initial package's DDL that PostgreSQL refuses is
 /// met by the rehearsal before maintenance, so plan and apply both refuse it
 /// with the SQLSTATE and leave the database without state or audit; once
