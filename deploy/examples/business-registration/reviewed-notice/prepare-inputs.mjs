@@ -141,15 +141,18 @@ await yaml('breg/rehearsal/credentials.yaml', {
 await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
-// Session and the relays carry exactly the BReg, desk page and Casework first hops.
+// Session and the relays carry exactly the BReg, desk page and Casework first
+// hops. The desk and the intake backend run in the function host's namespace,
+// which reaches only BReg and Coordinator.
 await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
 const edge = await read(new URL('edge.yaml', base))
 const upstreams = await read(new URL('upstreams.yaml', base))
+const functionRelay = await read(new URL('function-relay.yaml', base))
 const keep = new Set([
   'app_tcp', 'issuer_https', 'to_registry', 'to_pages', 'app_tls', 'issuer_front', 'registry_socket', 'pages_socket',
-  'from_registry', 'from_pages', 'registry', 'pages',
+  'from_registry', 'from_function_host', 'registry', 'from_pages', 'pages',
 ])
-for (const config of [edge, upstreams]) {
+for (const config of [edge, upstreams, functionRelay]) {
   config.static_resources.listeners = config.static_resources.listeners.filter(item => keep.has(item.name))
   config.static_resources.clusters = config.static_resources.clusters.filter(item => keep.has(item.name))
 }
@@ -170,11 +173,14 @@ function addRelay(config, name, listen, target) {
     load_assignment: { cluster_name: name, endpoints: [{ lb_endpoints: [{ endpoint: { address: target } }] }] },
   })
 }
-for (const [name, port] of [['review-tasks', 8500], ['admin-pages', 8501]]) {
+for (const [name, port, config] of [['review-tasks', 8500, upstreams], ['admin-pages', 8501, functionRelay]]) {
   const relay = `/run/relay/${name}.sock`
   addRelay(edge, name, loopback(port), { pipe: { path: relay } })
-  addRelay(upstreams, name, { pipe: { path: relay, mode: 0o600 } }, loopback(port))
+  addRelay(config, name, { pipe: { path: relay, mode: 0o600 } }, loopback(port))
 }
+const coordinatorRelay = '/run/relay/function-coordinator.sock'
+addRelay(functionRelay, 'to_coordinator', loopback(8108), { pipe: { path: coordinatorRelay } })
+addRelay(upstreams, 'from_function_coordinator', { pipe: { path: coordinatorRelay, mode: 0o600 } }, loopback(8108))
 // BReg names its public path in every record's profile link, and the BReg
 // client checks that link against its own base path. Coordinator reads BReg
 // on the private namespace, so a loopback listener serves BReg under the same
@@ -200,3 +206,4 @@ upstreams.static_resources.clusters.push({
 })
 await yaml('casework/edge.yaml', edge)
 await yaml('casework/upstreams.yaml', upstreams)
+await yaml('casework/function-relay.yaml', functionRelay)

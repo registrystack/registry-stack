@@ -12,6 +12,13 @@ services:
   upstreams:
     volumes:
       - ${REFERENCE_CONFIG}/casework/upstreams.yaml:/run/reference/upstreams.yaml:ro
+  # The seeding client beside the function host fetches its token from the
+  # issuer, so the function host's namespace joins the issuer network only.
+  function-relay:
+    network_mode: !reset null
+    networks: [issuer]
+    volumes:
+      - ${REFERENCE_CONFIG}/casework/function-relay.yaml:/run/reference/function-relay.yaml:ro
   gateway-check:
     volumes:
       - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
@@ -57,7 +64,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     profiles: [setup]
-    network_mode: service:upstreams
+    network_mode: service:function-relay
     entrypoint: [node, /run/reference/seed-task.mjs, /run/producer/key.json]
     environment:
       NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem

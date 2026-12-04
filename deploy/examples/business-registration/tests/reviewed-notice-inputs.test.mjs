@@ -58,10 +58,19 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   assert.deepEqual(edge.listeners.map(item => item.name).sort(),
     ['admin-pages', 'app_tcp', 'issuer_https', 'review-tasks', 'to_pages', 'to_registry'])
   assert.deepEqual(upstreams.listeners.map(item => item.name).sort(),
-    ['admin-pages', 'applications_private', 'from_pages', 'from_registry', 'review-tasks'])
+    ['applications_private', 'from_function_coordinator', 'from_function_host', 'from_registry', 'review-tasks'])
   const privateRoute = upstreams.listeners.find(item => item.name === 'applications_private')
   assert.deepEqual(privateRoute.address, { socket_address: { address: '127.0.0.1', port_value: 8110 } })
-  for (const listener of upstreams.listeners.filter(item => item.address.pipe)) {
+  // The desk pages and the intake backend run beside the function host: the
+  // pages come in through relays, and the intake backend reaches only BReg
+  // and Coordinator.
+  const functionRelay = parse(read('casework/function-relay.yaml')).static_resources
+  assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(),
+    ['admin-pages', 'from_pages', 'to_coordinator', 'to_registry'])
+  const listen = name => functionRelay.listeners.find(item => item.name === name).address
+  assert.deepEqual(listen('to_registry'), { socket_address: { address: '127.0.0.1', port_value: 8100 } })
+  assert.deepEqual(listen('to_coordinator'), { socket_address: { address: '127.0.0.1', port_value: 8108 } })
+  for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }
 })

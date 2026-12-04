@@ -34,6 +34,17 @@ class CaseworkOverlay(unittest.TestCase):
         self.assertEqual(services["casework-seed"]["profiles"], ["setup"])
         self.assertTrue(all(mount["read_only"] for mount in services["casework-seed"]["volumes"]))
         self.assertEqual(services["gateway-check"]["network_mode"], "none")
+        # The seeding client is adopter code: it runs beside the function host,
+        # never on the products' loopback.
+        members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
+        self.assertEqual(members, {"breg", "casework", "issuer-ready"})
+        self.assertEqual(services["casework-seed"]["network_mode"], "service:function-relay")
+        self.assertEqual(services["application"]["network_mode"], "service:function-relay")
+        relay = services["function-relay"]
+        self.assertNotIn("network_mode", relay)
+        self.assertEqual(list(relay["networks"]), ["issuer"])
+        config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
+        self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
 
 
 if __name__ == "__main__":
