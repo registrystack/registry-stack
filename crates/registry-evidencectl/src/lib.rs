@@ -760,7 +760,7 @@ fn run_entry() -> ExitCode {
         Command::Test(args) => {
             let artifact = args.project.display().to_string();
             let project = args.project.clone();
-            safe_command(
+            let result = fixtures::preflight(&project).and_then(|runtime_path| {
                 fixtures::run_fixtures(
                     fixtures::RunArgs {
                         posture: None,
@@ -775,9 +775,13 @@ fn run_entry() -> ExitCode {
                         explain: args.explain,
                         deny_warnings: args.deny_warnings,
                     },
+                    runtime_path,
                     posture,
                 )
-                .map_err(|error| authored::project_refusal(error, &project, &project)),
+                .map_err(|error| authored::project_refusal(error, &project, &project))
+            });
+            safe_command(
+                result,
                 "evidence.test.failed",
                 artifact,
                 "Evidence could not complete the selected offline fixture run.",
@@ -825,7 +829,8 @@ fn run_entry() -> ExitCode {
         Command::Fixtures(fixtures::FixturesCommand::Run(mut args)) => {
             args.json |= format == OutputFormat::Json;
             args.junit = junit;
-            fixtures::run_fixtures(args, posture)
+            fixtures::preflight(&args.project)
+                .and_then(|runtime_path| fixtures::run_fixtures(args, runtime_path, posture))
         }
         Command::Fixtures(fixtures::FixturesCommand::RecordFacts(args)) => {
             let artifact = args.fixture.clone();

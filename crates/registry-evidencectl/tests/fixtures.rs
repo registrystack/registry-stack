@@ -1270,13 +1270,14 @@ fn unresolvable_evidence_binary_errors_clearly() {
     let output = evidencectl()
         .args(["fixtures", "run"])
         .arg(&project)
+        .env_remove("RSTACK_GENERATION_DIR")
         .arg("--evidence-bin")
         .arg(&missing_bin)
         .output()
         .expect("run evidencectl");
 
-    assert!(!output.status.success());
     let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("evidence binary not found"), "{stderr}");
     assert!(
         stderr.contains(missing_bin.to_str().expect("utf8 path")),
