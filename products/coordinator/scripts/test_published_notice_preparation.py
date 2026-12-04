@@ -22,15 +22,23 @@ PAGE = REPO / "docs/site/src/content/docs/tutorials/review-an-application-and-se
 VERSION = "0.53.0"
 TOOLS = ("rstack", "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl")
 FIPS_LIBRARY = "libaws_lc_fips_0_14_2_crypto.dylib"
-FIPS_BYTES = b"synthetic FIPS library"
+FIPS_BYTES = {tool: f"synthetic signed FIPS library for {tool}\n".encode() for tool in TOOLS[1:]}
 DIGEST = "sha256:" + "a" * 64
+
+
+def executable(tool, *, bundled):
+    script = f'#!/bin/sh\nprintf "%s\\n" {tool} "$@"\n'
+    if bundled:
+        script += f'IFS= read -r library < "${{0%/*}}/{FIPS_LIBRARY}" || exit 1\n'
+        script += 'printf "%s\\n" "$library"\n'
+    return script.encode()
 
 
 class PublishedNoticePreparationTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.checkout = Path(scratch.name).resolve() / "source checkout"
+        self.checkout = Path(scratch.name).resolve() / "reader's checkout"
         self.checkout.mkdir()
         (self.checkout / "release").symlink_to(REPO / "release", target_is_directory=True)
         self.work = self.checkout / "tutorial-work"
@@ -53,11 +61,11 @@ class PublishedNoticePreparationTests(unittest.TestCase):
         for tool in TOOLS:
             stem = f"{tool}-v{VERSION}-{target}"
             if target == "linux-amd64":
-                (self.assets / stem).write_bytes(tool.encode())
+                (self.assets / stem).write_bytes(executable(tool, bundled=False))
                 continue
-            members = [(stem, tool.encode(), 0o755)]
+            members = [(stem, executable(tool, bundled=tool != "rstack"), 0o755)]
             if tool not in ("rstack", missing_fips):
-                members.append((FIPS_LIBRARY, FIPS_BYTES, 0o755))
+                members.append((FIPS_LIBRARY, FIPS_BYTES[tool], 0o755))
             members.append(("THIRD_PARTY_NOTICES", b"synthetic notices", 0o644))
             with tarfile.open(self.assets / f"{stem}.tar.gz", "w:gz") as archive:
                 for name, payload, mode in members:
@@ -101,9 +109,10 @@ exec(compile(sys.stdin.read(), "<published preparation>", "exec"))
                 REGISTRY_STACK_CLIENT="/previous/client.whl",
                 MESSAGING_IMAGE="previous-image",
             )
+        python_flags = "-IB" + "O" * sys.flags.optimize
         shell = f"""\
 python3() {{
-  {shlex.quote(sys.executable)} -IB -c {shlex.quote(simulate_host)} {shlex.quote(system)} {shlex.quote(machine)} "$@"
+  {shlex.quote(sys.executable)} {python_flags} -c {shlex.quote(simulate_host)} {shlex.quote(system)} {shlex.quote(machine)} "$@"
 }}
 {self.preparation}
 status=$?
@@ -132,12 +141,35 @@ exit "$status"
         self.assertTrue(output.is_relative_to(self.work))
         self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
-        expected = {tool: tool.encode() for tool in TOOLS}
+        expected = set(TOOLS)
         if macos:
-            expected[FIPS_LIBRARY] = FIPS_BYTES
-        self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, expected)
+            expected.add(".bundles")
+            bundles = output / ".bundles"
+            self.assertEqual(stat.S_IMODE(bundles.stat().st_mode), 0o700)
+            self.assertEqual({path.name for path in bundles.iterdir()}, set(TOOLS[1:]))
+        self.assertEqual({path.name for path in output.iterdir()}, expected)
         for tool in TOOLS:
-            self.assertEqual(stat.S_IMODE((output / tool).stat().st_mode), 0o755)
+            command = output / tool
+            bundled = macos and tool != "rstack"
+            expected_output = f"{tool}\nargument with spaces\n".encode()
+            if bundled:
+                bundle = bundles / tool
+                binary = bundle / tool
+                self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o700)
+                self.assertEqual({path.name for path in bundle.iterdir()}, {tool, FIPS_LIBRARY, "THIRD_PARTY_NOTICES"})
+                self.assertEqual(binary.read_bytes(), executable(tool, bundled=True))
+                self.assertEqual((bundle / FIPS_LIBRARY).read_bytes(), FIPS_BYTES[tool])
+                self.assertEqual(command.read_text(), f'#!/bin/sh\nexec {shlex.quote(str(binary))} "$@"\n')
+                self.assertEqual(stat.S_IMODE(command.stat().st_mode), 0o700)
+                expected_output += FIPS_BYTES[tool]
+            else:
+                self.assertEqual(command.read_bytes(), executable(tool, bundled=False))
+                self.assertEqual(stat.S_IMODE(command.stat().st_mode), 0o755)
+            invocation = subprocess.run([command, "argument with spaces"], capture_output=True,
+                                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=10)
+            self.assertEqual(invocation.returncode, 0, invocation.stderr)
+            self.assertEqual(invocation.stderr, b"")
+            self.assertEqual(invocation.stdout, expected_output)
         return output
 
     def assert_preparation_failed(self, result):
@@ -151,8 +183,7 @@ exit "$status"
         second = self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
 
         self.assertNotEqual(first, second)
-        self.assertEqual((first / "rstack").read_bytes(), b"rstack")
-        self.assertEqual((first / FIPS_LIBRARY).read_bytes(), FIPS_BYTES)
+        self.assertEqual((first / ".bundles/coordinator" / FIPS_LIBRARY).read_bytes(), FIPS_BYTES["coordinator"])
 
     def test_darwin_requires_fips_for_each_of_the_other_six_tools_and_can_retry(self):
         for tool in TOOLS[1:]:

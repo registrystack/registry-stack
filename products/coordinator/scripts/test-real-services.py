@@ -892,21 +892,22 @@ class Journey:
         self.rstack_install_root = root / "rstack-install"
         self.rstack_install_root.mkdir(mode=0o700)
         # Freeze executable bytes so a concurrent build cannot change a worker
-        # at its restart. Library selection comes from the exact Cargo build.
+        # at its restart. Source builds select the library from Cargo.
         frozen_binaries = root / "native-binaries"
         frozen_binaries.mkdir(mode=0o700)
         dylibs = sorted({str(p.parent) for p in (binaries / "build").glob("aws-lc-fips-sys-*/out/build/artifacts/*.dylib")})
         self.library_digests = {}
+        release_bundles = None
+        linked_release_tools = False
         if sys.platform == "darwin" and not self.build_provenance:
-            # Release archives place their relocated FIPS libraries alongside
-            # each executable. Preserve that loader-relative layout on restart.
-            for library in sorted(binaries.glob("libaws_lc_fips_*.dylib")):
-                assert library.is_file() and not library.is_symlink(), "released runtime library must be a regular file"
-                destination = frozen_binaries / library.name
-                shutil.copy2(library, destination)
-                destination.chmod(0o500)
-                self.library_digests[library.name] = file_digest(library)
-                assert file_digest(destination) == self.library_digests[library.name]
+            bundles = binaries / ".bundles"
+            if bundles.is_symlink() or (bundles.exists() and not bundles.is_dir()):
+                raise RuntimeError("released macOS bundles must be a directory")
+            if bundles.is_dir():
+                release_bundles = bundles
+            else:
+                # The tutorial runner can supply links to extracted archives.
+                linked_release_tools = any(binaries.glob("libaws_lc_fips_*.dylib"))
         if sys.platform == "darwin" and self.build_provenance:
             library_dir = root / "native-libraries"
             library_dir.mkdir(mode=0o700)
@@ -925,15 +926,45 @@ class Journey:
                 self.library_digests[library.name] = digest
             assert self.library_digests, "exact Cargo FIPS library evidence is required on macOS"
             dylibs = [str(library_dir)]
+        if release_bundles is not None or linked_release_tools:
+            dylibs = []
         required_binaries = required_binaries or NATIVE_BINARIES
         for name in required_binaries:
             binary = binaries / name
-            assert binary.is_file(), f"build {name} before running this journey"
-            self.binary_digests[name] = file_digest(binary)
             frozen = frozen_binaries / name
+            if name != "rstack" and (release_bundles is not None or linked_release_tools):
+                # Released tools have loader-relative loads. Freeze each closure
+                # beside its own executable so a restart uses the same bytes.
+                if release_bundles is not None:
+                    binary = release_bundles / name / name
+                elif binary.is_symlink():
+                    binary = binary.resolve()
+                else:
+                    raise RuntimeError("rerun the tutorial preparation to create per-tool macOS bundles")
+                if binary.parent.is_symlink() or binary.is_symlink() or not binary.is_file():
+                    raise RuntimeError(f"released macOS bundle is missing a regular executable for {name}")
+                libraries = sorted(binary.parent.glob("libaws_lc_fips_*.dylib"))
+                if not libraries:
+                    raise RuntimeError(f"released macOS bundle is missing FIPS libraries for {name}")
+                frozen.mkdir(mode=0o700)
+                for library in libraries:
+                    if library.is_symlink() or not library.is_file():
+                        raise RuntimeError(f"released runtime library must be a regular file: {name}/{library.name}")
+                    destination = frozen / library.name
+                    digest = file_digest(library)
+                    shutil.copy2(library, destination)
+                    destination.chmod(0o500)
+                    if file_digest(destination) != digest:
+                        raise RuntimeError(f"released runtime library changed while freezing: {name}/{library.name}")
+                    self.library_digests[f"{name}/{library.name}"] = digest
+                frozen /= name
+            if not binary.is_file():
+                raise RuntimeError(f"build {name} before running this journey")
+            self.binary_digests[name] = file_digest(binary)
             shutil.copy2(binary, frozen)
             frozen.chmod(0o500)
-            assert file_digest(frozen) == self.binary_digests[name]
+            if file_digest(frozen) != self.binary_digests[name]:
+                raise RuntimeError(f"{name} changed while freezing")
             wrapper = self.bin / name
             env = f"export DYLD_FALLBACK_LIBRARY_PATH={shlex.quote(':'.join(dylibs))}\n" if sys.platform == "darwin" and dylibs else ""
             private(wrapper, "#!/bin/sh\n" + env + f"exec {shlex.quote(str(frozen))} \"$@\"\n")

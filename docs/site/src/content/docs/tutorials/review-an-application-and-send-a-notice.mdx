@@ -68,7 +68,7 @@ prepare_reviewed_notice() {
     : "${REGISTRY_STACK_ASSETS:?set the absolute verified artifact directory}"
     mkdir -p tutorial-work &&
       python3 - "$REGISTRY_STACK_VERSION" "$REGISTRY_STACK_ASSETS" <<'PY'
-import hashlib, json, platform, shutil, sys, tempfile
+import hashlib, json, platform, shlex, shutil, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, "release/scripts")
 from macos_fips_packaging import extract_macos_binary_archive, extract_plain_macos_binary_archive
@@ -100,24 +100,22 @@ for path in [*files, wheels[0]]:
 attempt = Path(tempfile.mkdtemp(prefix="prepare-", dir=Path("tutorial-work").resolve()))
 output = attempt / "native-tools"
 output.mkdir(mode=0o700)
+bundles = output / ".bundles"
+if target == "macos-arm64":
+    bundles.mkdir(mode=0o700)
 for tool, path in zip(tools, files):
-    stem = f"{tool}-v{version}-{target}"
+    command = output / tool
     if target == "macos-arm64":
-        extracted = attempt / "unpacked" / tool
-        if tool == "rstack":
-            source = extract_plain_macos_binary_archive(path, extracted, stem)
-        else:
-            source = extract_macos_binary_archive(path, extracted, stem)
-        for library in extracted.glob("libaws_lc_fips_*.dylib"):
-            destination = output / library.name
-            if destination.exists() and destination.read_bytes() != library.read_bytes():
-                raise SystemExit("Conflicting FIPS library bytes. Check that the archives match the selected release.")
-            if not destination.exists():
-                shutil.copy2(library, destination)
-    else:
-        source = path
-    shutil.copy2(source, output / tool)
-    (output / tool).chmod(0o755)
+        stem = path.name.removesuffix(".tar.gz")
+        if tool != "rstack":
+            bundle = bundles / tool
+            executable = extract_macos_binary_archive(path, bundle, stem).rename(bundle / tool)
+            command.write_text(f'#!/bin/sh\nexec {shlex.quote(str(executable))} "$@"\n', encoding="utf-8")
+            command.chmod(0o700)
+            continue
+        path = extract_plain_macos_binary_archive(path, attempt / tool, stem)
+    shutil.copy2(path, command)
+    command.chmod(0o755)
 print(json.dumps({"tools": str(output), "clientWheel": str(wheels[0])}))
 PY
   )" || return
