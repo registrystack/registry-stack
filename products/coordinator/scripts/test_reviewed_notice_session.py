@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shlex
 import stat
@@ -24,14 +25,16 @@ def load_session():
     return module
 
 
-def current_journal(session, root, **fields):
+def current_journal(session, root, *, runs=(), issuer=None, **fields):
     owned = root / "owned"
     fixture = session.load_fixture()
-    fixture.worker_receipts(owned, INVOCATION).mkdir(parents=True)
+    owned.mkdir(exist_ok=True)
+    fixture.initialize_launches(owned, INVOCATION)
+    fixture.write_launches(owned, INVOCATION, {"workers": [], "runs": list(runs), "issuer": issuer})
     fixture.container_receipts(owned, INVOCATION).mkdir()
     with session.supervisor_lock(root, INVOCATION, create=True):
         pass
-    state = {"invocationId": INVOCATION, "supervisorPid": 99, "ownedRuns": [], **fields}
+    state = {"invocationId": INVOCATION, "supervisorPid": 99, **fields}
     session.write_private(root / session.STATE, state)
     return state
 
@@ -52,6 +55,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
             wrapper = journey.bin / "messagingctl"
             command = shlex.split(wrapper.read_text().splitlines()[-1])
+            self.assertEqual(command[:3], ["exec", str(journey.bin / "docker"), "run"])
             self.assertEqual(command[-4:], ["--entrypoint", "/usr/local/bin/messagingctl", image, "$@"])
             self.assertEqual(command[command.index("--cidfile") + 1], "$launch/id")
             self.assertIn(f"org.registrystack.invocation={INVOCATION}", command)
@@ -74,7 +78,6 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             journey = fixture.Journey.return_value
             journey.root = root
             journey.bin = root / "bin"
-            journey.rstack_runs = []
             journey.dev_issuer_run = "0123456789abcdef0123456789abcdef"
             journey.casework_resource = "urn:test:casework"
             journey.env = {}
@@ -96,7 +99,8 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                     unittest.mock.patch.object(session.os, "umask"), \
                     unittest.mock.patch.object(session.secrets, "token_hex", return_value="synthetic"), \
                     unittest.mock.patch.dict(session.os.environ, {}, clear=True):
-                session.serve(args)
+                with self.assertRaisesRegex(SystemExit, "session failed"):
+                    session.serve(args)
 
             receiver = "http://127.0.0.1:18102/v1/review-completions"
             journey.start_dev_issuer.assert_called_once_with(owner, session.HERE, receiver)
@@ -113,6 +117,27 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
 
 class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
+    def test_supervisor_reports_nonzero_and_preserves_state_on_uncertain_cleanup(self):
+        session = load_session()
+        fixture = unittest.mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            journey = fixture.Journey.return_value
+            journey.bin = root / "owned/bin"
+            journey.tls_database.side_effect = RuntimeError("synthetic startup interruption")
+            journey.cleanup.side_effect = RuntimeError("issuer launch is unconfirmed")
+            args = SimpleNamespace(session_dir=root, bin_dir=journey.bin, released_clients=False,
+                                   messaging_image=None, invocation=INVOCATION)
+            session.write_private(root / session.STATE, {"invocationId": INVOCATION, "status": "starting"})
+            with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
+                    unittest.mock.patch.object(session.os, "umask"):
+                with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                    session.serve(args)
+            state = session.read_state(root)
+            self.assertEqual(state["cleanupStatus"], "failed")
+            self.assertIn("issuer launch is unconfirmed", state["cleanupError"])
+            self.assertFalse((root / "control/stop.done").exists())
+
     def test_current_invocation_lock_controls_liveness_independent_of_stale_pid(self):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:
@@ -153,15 +178,20 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
         session = load_session()
         fixture = session.load_fixture()
         invocation = INVOCATION
-        for disposition in ("done", "pending", "wrong invocation", "missing journal"):
+        for disposition in ("done", "pending", "lost receipt", "wrong invocation", "missing journal"):
             with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 owned = root / "owned"
-                receipts = fixture.worker_receipts(owned, invocation if disposition != "wrong invocation" else "b" * 32)
+                owned.mkdir()
+                receipt_invocation = invocation if disposition != "wrong invocation" else "b" * 32
                 if disposition != "missing journal":
-                    receipts.mkdir(parents=True)
-                    suffix = "pending" if disposition == "pending" else "done"
-                    (receipts / ("1" * 32 + "." + suffix)).touch()
+                    fixture.initialize_launches(owned, receipt_invocation)
+                    worker = "1" * 32
+                    fixture.write_launches(owned, receipt_invocation, {"workers": [worker], "runs": [], "issuer": None})
+                    if disposition != "lost receipt":
+                        receipts = fixture.worker_receipts(owned, receipt_invocation)
+                        suffix = "pending" if disposition == "pending" else "done"
+                        (receipts / (worker + "." + suffix)).touch()
                 fixture.container_receipts(owned, invocation).mkdir(parents=True)
                 state = {"invocationId": invocation, "supervisorPid": 99, "ownedRuns": []}
                 if disposition == "done":
@@ -177,6 +207,7 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
 
     def test_dead_supervisor_recovers_with_the_frozen_breg_tools(self):
         session = load_session()
+        fixture = session.load_fixture()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_dir = root / "owned/bin"
@@ -186,23 +217,36 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             for name in ("rstack", "breg", "bregctl"):
                 (bin_dir / name).touch(mode=0o700)
             issuer, managed = "1" * 32, "2" * 32
+            worker = root / "owned/rstack-runs" / issuer
+            fixture.private(worker / "worker.lock", "")
             current_journal(session, root, status="failed", cleanupStatus="failed",
-                            ownedBinDir=str(bin_dir), ownedRuns=[issuer, managed], ownedIssuerRun=issuer)
+                            ownedBinDir=str(bin_dir), runs=[managed], issuer={
+                                "kind": "rstack", "id": issuer, "confirmed": True,
+                                "lock": fixture.issuer_lock_identity((worker / "worker.lock").stat()),
+                            })
+            os.link(worker / "worker.lock", fixture.worker_receipts(root / "owned", INVOCATION) / "issuer.lock")
             args = SimpleNamespace(session_dir=root, command_timeout=1)
+            codes = iter((1, 0, 1, 0, 0))
+
+            def rstack(command, **kwargs):
+                status = next(codes)
+                if command[-2:] == [issuer, "--recover"]:
+                    worker.rename(worker.with_name("stopped"))
+                return subprocess.CompletedProcess(command, status)
 
             with unittest.mock.patch.dict(session.os.environ, {
                         "HOME": str(root / "test-home"),
                         "RSTACK_BREG_BIN": "/synthetic/other-breg",
                         "RSTACK_BREGCTL_BIN": "/synthetic/other-bregctl",
                     }, clear=True), \
-                    unittest.mock.patch.object(session.subprocess, "run", side_effect=[
-                        subprocess.CompletedProcess([], code) for code in (1, 0, 0, 1, 0)
-                    ]) as run:
+                    unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
+                    unittest.mock.patch.object(fixture, "delegated_docker_environment", side_effect=lambda *args: args[-1]), \
+                    unittest.mock.patch.object(session.subprocess, "run", side_effect=rstack) as run:
                 session.signal_command(args, "stop")
 
             expected_commands = [
-                (managed, "--clean"), (managed, "--recover"), (managed, "--clean"),
                 (issuer,), (issuer, "--recover"),
+                (managed, "--clean"), (managed, "--recover"), (managed, "--clean"),
             ]
             self.assertEqual(run.call_count, len(expected_commands))
             for actual, options in zip(run.call_args_list, expected_commands, strict=True):
@@ -247,7 +291,7 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                 if problem == "symlinked bin":
                     bin_dir.symlink_to(tools, target_is_directory=True)
                 state = current_journal(session, root, ownedBinDir=str(tools if problem == "foreign bin" else bin_dir),
-                                        ownedRuns=["2" * 32])
+                                        runs=["2" * 32])
 
                 with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
                         unittest.mock.patch.object(session.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
@@ -276,7 +320,7 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                 else:
                     install_root.mkdir()
                     (install_root / "current").touch()
-                state = current_journal(session, root, ownedBinDir=str(bin_dir), ownedRuns=["2" * 32])
+                state = current_journal(session, root, ownedBinDir=str(bin_dir), runs=["2" * 32])
 
                 with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
                         unittest.mock.patch.object(session.subprocess, "run") as run:
@@ -314,7 +358,8 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
         session = load_session()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            state = current_journal(session, root, status="failed", cleanupStatus="failed", issuerStarting=True)
+            state = current_journal(session, root, status="failed", cleanupStatus="failed",
+                                    runs=["2" * 32], issuer={"kind": "rstack", "confirmed": False})
             with unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
                     unittest.mock.patch.object(session.subprocess, "run") as run:
                 with self.assertRaises(SystemExit):
@@ -322,7 +367,30 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
             run.assert_not_called()
             retained = json.loads((root / session.STATE).read_text(encoding="utf-8"))
             self.assertEqual(retained["cleanupStatus"], "failed")
-            self.assertEqual("rstack issuer launch is unconfirmed", retained["cleanupError"])
+            self.assertEqual("issuer launch is unconfirmed", retained["cleanupError"])
+            self.assertFalse((root / "control/stop.done").exists())
+
+    def test_retry_refuses_all_teardown_when_the_issuer_exit_receipt_is_lost(self):
+        session = load_session()
+        fixture = session.load_fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owned = root / "owned"
+            bin_dir = owned / "bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("rstack", "breg", "bregctl"):
+                (bin_dir / name).touch(mode=0o700)
+            (owned / "rstack-runs").mkdir()
+            state = current_journal(session, root, ownedBinDir=str(bin_dir), runs=["2" * 32],
+                                    issuer={"kind": "rstack", "id": "1" * 32, "confirmed": True, "lock": [1, 2]})
+            with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
+                    unittest.mock.patch.object(fixture, "cleanup_containers") as docker, \
+                    unittest.mock.patch.object(session.subprocess, "run") as run:
+                with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                    session.retry_cleanup(root, state)
+            run.assert_not_called()
+            docker.assert_not_called()
+            self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
             self.assertFalse((root / "control/stop.done").exists())
 
 

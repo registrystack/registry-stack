@@ -78,8 +78,6 @@ def checkpoint_cleanup(state_path, journey, **updates):
     current.update({
         "cleanupStatus": "pending",
         "ownedBinDir": str(journey.bin),
-        "ownedRuns": list(journey.rstack_runs),
-        "ownedIssuerRun": journey.dev_issuer_run,
     })
     current.update(updates)
     write_private(state_path, current)
@@ -115,74 +113,50 @@ def retry_cleanup(session_dir, state, *, wait_seconds=0):
             if time.monotonic() >= deadline:
                 cleanup_failed(session_dir, state, ["native worker exit is unconfirmed"])
             time.sleep(0.2)
-    except OSError:
-        cleanup_failed(session_dir, state, ["native worker exit is unconfirmed"])
-    if state.get("issuerStarting", False):
-        cleanup_failed(session_dir, state, ["rstack issuer launch is unconfirmed"])
-
-    failures = []
-    runs = state.get("ownedRuns")
-    if not isinstance(runs, list):
-        cleanup_failed(session_dir, state, ["missing or invalid rstack ownership"])
+        launches = fixture.read_launches(owned, invocation)
+        issuer = fixture.confirmed_issuer(launches)
+        runs = fixture.confirmed_runs(owned, launches)
+        if issuer is not None:
+            if issuer.get("kind") != "rstack":
+                cleanup_failed(session_dir, state, ["issuer ownership is unconfirmed"])
+            fixture.dev_issuer_paths(owned, invocation, issuer)
+    except (OSError, RuntimeError) as error:
+        cleanup_failed(session_dir, state, [str(error)])
     bin_dir = owned / "bin"
     install_root = owned / "rstack-install"
-    if runs:
-        if (state.get("ownedBinDir") != str(bin_dir) or bin_dir.is_symlink()
-                or (owned / "rstack-runs").is_symlink()):
-            failures.append("invalid owned rstack binary directory")
-        else:
-            for name in ("rstack", "breg", "bregctl"):
-                executable = bin_dir / name
-                if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
-                    failures.append("missing or invalid owned executable " + name)
-        if not failures:
-            try:
-                install_root.mkdir(mode=0o700, exist_ok=True)
-                if install_root.is_symlink() or any(install_root.iterdir()):
-                    failures.append("invalid owned rstack install root")
-            except OSError:
-                failures.append("invalid owned rstack install root")
-        if failures:
-            runs = []
+    if runs or issuer is not None:
+        if state.get("ownedBinDir") != str(bin_dir) or bin_dir.is_symlink():
+            cleanup_failed(session_dir, state, ["invalid owned rstack directory"])
+        for name in ("rstack", "breg", "bregctl"):
+            executable = bin_dir / name
+            if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
+                cleanup_failed(session_dir, state, ["missing or invalid owned executable " + name])
+        try:
+            install_root.mkdir(mode=0o700, exist_ok=True)
+            if install_root.is_symlink() or any(install_root.iterdir()):
+                cleanup_failed(session_dir, state, ["invalid owned rstack install root"])
+        except OSError:
+            cleanup_failed(session_dir, state, ["invalid owned rstack install root"])
     environment = dict(
         os.environ,
         RSTACK_DEV_STATE_DIR=str(owned / "rstack-runs"),
         RSTACK_BREG_BIN=str(bin_dir / "breg"),
         RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"),
     )
-    issuer_run = state.get("ownedIssuerRun")
-    for run in reversed(runs):
-        if (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
-                or (owned / "rstack-runs" / run).is_symlink()):
-            failures.append("invalid run ownership")
-            continue
+    def stop_run(run, *options):
+        scoped = fixture.delegated_docker_environment(owned, invocation, environment)
         command = [str(bin_dir / "rstack"), "--format", "json", "--install-root", str(install_root),
-                   "dev", "stop", run]
-        try:
-            if run == issuer_run:
-                result = subprocess.run(command, capture_output=True, timeout=120, env=environment)
-                if result.returncode != 0:
-                    result = subprocess.run(
-                        [*command, "--recover"], capture_output=True, timeout=120, env=environment,
-                    )
-            else:
-                for option in ("--clean", "--recover", "--clean"):
-                    result = subprocess.run(
-                        [*command, option], capture_output=True, timeout=120, env=environment,
-                    )
-                    if option == "--clean" and result.returncode == 0:
-                        break
-                    if option == "--recover" and result.returncode != 0:
-                        break
-            if result.returncode == 0:
-                continue
-        except (OSError, subprocess.TimeoutExpired):
-            failures.append("could not run rstack cleanup for " + run)
-            continue
-        else:
-            failures.append("rstack " + run)
-    if not failures:
-        failures.extend(fixture.cleanup_containers(owned, invocation, environment))
+                   "dev", "stop", run, *options]
+        return subprocess.run(command, capture_output=True, timeout=120, env=scoped).returncode
+
+    try:
+        if issuer is not None:
+            fixture.stop_dev_issuer(owned, invocation, issuer, stop_run)
+        for run in reversed(runs):
+            fixture.clean_managed_run(run, stop_run)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        cleanup_failed(session_dir, state, ["rstack cleanup is unconfirmed"])
+    failures = fixture.cleanup_containers(owned, invocation, environment)
     if failures:
         cleanup_failed(session_dir, state, failures)
     finish_cleanup(session_dir, state, [])
@@ -197,7 +171,7 @@ def start(args):
         state = read_state(session_dir)
         if supervisor_running(session_dir, state):
             raise SystemExit(f"a reviewed-notice session already runs at {session_dir}")
-        raise SystemExit(f"remove the stopped session directory before starting again: {session_dir}")
+        raise SystemExit(f"a reviewed-notice session already exists at {session_dir}; use a fresh --session-dir")
     session_dir.mkdir(parents=True, mode=0o700)
     invocation = uuid.uuid4().hex
     command = [sys.executable, str(Path(__file__).resolve()), "_serve",
@@ -317,7 +291,8 @@ def messaging_image_tools(journey, image):
         template = shlex.quote(str(receipts / (tool + ".XXXXXXXX")))
         path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n"
                         f"launch=$(mktemp -d {template})\n"
-                        f'exec docker run --rm --name "coordinator-{journey.invocation}-${{launch##*/}}" '
+                        f'exec {shlex.quote(str(journey.bin / "docker"))} run --rm '
+                        f'--name "coordinator-{journey.invocation}-${{launch##*/}}" '
                         '--cidfile "$launch/id" ' + shlex.join(command) + ' "$@"\n')
         path.chmod(0o700)
 
@@ -371,9 +346,7 @@ def serve(args):
         journey.ctl("bregctl", "check", owner)
         coordinator_port, casework_port = fixture.free_ports(2)
         receiver = f"http://127.0.0.1:{coordinator_port}/v1/review-completions"
-        checkpoint_cleanup(state_path, journey, issuerStarting=True)
         journey.start_dev_issuer(owner, HERE, receiver)
-        checkpoint_cleanup(state_path, journey, issuerStarting=False)
         breg_report = journey.start_breg(owner)
         resource = breg_report.get("resource", breg_report.get("audience"))
         casework_resource = journey.casework_resource
@@ -463,17 +436,16 @@ def serve(args):
     finally:
         if journey is not None:
             checkpoint_cleanup(state_path, journey)
-            failures = []
             try:
                 journey.cleanup(True)
             except Exception as error:
-                failures.append(f"{type(error).__name__}: {error}")
+                cleanup_failed(session_dir, read_state(session_dir), [f"{type(error).__name__}: {error}"])
             current = read_state(session_dir)
-            if current.get("issuerStarting", False):
-                failures.append("rstack issuer launch is unconfirmed")
-            if succeeded and not failures:
+            if succeeded:
                 current["status"] = "stopped"
-            finish_cleanup(session_dir, current, failures)
+            finish_cleanup(session_dir, current, [])
+    if not succeeded:
+        raise SystemExit("reviewed-notice session failed; inspect its private session state")
 
 
 def parser():
