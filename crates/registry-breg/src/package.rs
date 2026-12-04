@@ -119,7 +119,8 @@ pub struct PackageManifest {
 
 /// Engine-owned catalog capabilities installed by the package's compiler.
 /// The exact current set is mandatory hash-covered identity for every package
-/// reader, including read-only predecessor planning.
+/// reader, including read-only predecessor planning. v0.51 and v0.52 use the
+/// same markers, so exact catalog verification distinguishes their Proposal stores.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageEngineFeature {
@@ -706,6 +707,27 @@ impl VerifiedPredecessorPackage {
 
     pub fn migration_baseline(&self) -> &CompiledRegistryMigrationBaseline {
         &self.migration_baseline
+    }
+
+    /// The archived engine markers, governed model, and generated DDL must
+    /// agree with the verified successor. This identifies a candidate for
+    /// engine-only migration; the seal and live catalogs decide its layout.
+    pub(crate) fn matches_engine_only_successor(&self, successor: &VerifiedPackage) -> bool {
+        let manifest = successor.manifest();
+        let plan = &manifest.migration_plan;
+        plan.from_package_digest.as_deref() == Some(self.package_digest())
+            && plan.prior_baseline.as_ref() == Some(self.migration_baseline())
+            && self.manifest.package_id == manifest.package_id
+            && self.manifest.engine_features == manifest.engine_features
+            && manifest.files.iter().any(|file| {
+                file.role == PackageFileRole::GovernedModel
+                    && file.sha256 == self.migration_baseline.registry_revision
+            })
+            && manifest.files.iter().any(|file| {
+                file.role == PackageFileRole::GeneratedDdl
+                    && Some(file.sha256.as_str())
+                        == self.migration_baseline.generated_ddl_sha256.as_deref()
+            })
     }
 
     /// Return the retained schema descriptor derived from the predecessor's

@@ -2145,6 +2145,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
         event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
+        proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         current.validate()?;
@@ -2161,14 +2162,19 @@ impl DedicatedApplyConnection {
             ));
         }
         let transaction = self.client.transaction().await?;
-        begin_successor_in(
+        let began = begin_successor_in(
             &transaction,
             current,
             target,
             ledger,
             event_destination_compatibility_inventory,
+            proposal_store_upgrade,
         )
-        .await?;
+        .await;
+        if let Err(error) = began {
+            transaction.rollback().await?;
+            return Err(error);
+        }
         transaction.commit().await?;
         Ok(())
     }
@@ -2181,6 +2187,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
         event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
+        proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         current.validate()?;
@@ -2204,6 +2211,7 @@ impl DedicatedApplyConnection {
                 target,
                 ledger,
                 event_destination_compatibility_inventory,
+                proposal_store_upgrade,
             )
             .await
         }
@@ -3250,6 +3258,7 @@ async fn begin_successor_in(
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
     event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
+    proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
 ) -> Result<()> {
     // Refuse before maintenance or ledger state can start: otherwise a
     // successor could add new flip rows while an erase lifecycle is using
@@ -3282,10 +3291,23 @@ async fn begin_successor_in(
         .is_some();
     if fresh {
         verify_import_run_admission_state(transaction, current.activation_uuid()?).await?;
+        if let Some(upgrade) = proposal_store_upgrade.as_ref() {
+            verify_managed_catalog(
+                transaction,
+                current,
+                &upgrade.expected_catalog.clone().v051_predecessor(),
+                upgrade.migration_role,
+                upgrade.runtime_role,
+            )
+            .await?;
+            crate::proposal_store::upgrade_v051_party_storage(transaction, upgrade.runtime_role)
+                .await?;
+        }
         // A role change re-applies the active package, whose fingerprint
         // covers the ledger constraint already in place; only a successor to
-        // a different package may widen it.
-        if target.package_digest != current.package_digest {
+        // a different package may widen it. The v0.51 Proposal upgrade
+        // already has the required ledger shape.
+        if target.package_digest != current.package_digest && proposal_store_upgrade.is_none() {
             ensure_migration_statement_capacity(transaction).await?;
         }
     }
@@ -3316,6 +3338,19 @@ async fn begin_successor_in(
     } else {
         verify_successor_resumable_state(transaction, current, target).await?;
         verify_resumable(transaction, ledger).await?;
+    }
+    if let Some(upgrade) = proposal_store_upgrade {
+        // A fresh begin commits the verified storage upgrade with the pinned
+        // ledger entry. A retry already has that entry and must still match
+        // the sealed target exactly.
+        verify_managed_catalog(
+            transaction,
+            target,
+            upgrade.expected_catalog,
+            upgrade.migration_role,
+            upgrade.runtime_role,
+        )
+        .await?;
     }
     Ok(())
 }
