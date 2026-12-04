@@ -312,3 +312,19 @@ invariants:
   # Exact source binding: crates/registry-breg/tests/postgres_webhook_outbox.rs::real_postgres_webhook_outbox_capture_is_atomic_package_bound_and_deterministically_identified
   # Action Invoke dispatch: crates/registry-breg/src/api/tests/immediate_action_tests.rs::internal_hook_profile_is_excluded_from_action_invoke_http_authority
   - {id: BREG-SEC-291, state: enforced, targetWave: W5, threat: "An HTTP caller selects the Action profile reserved for a proposing Record hook, the hook borrows caller authority it does not hold, or a loaded delivery substitutes another profile binding.", enforcementPoint: "Authentication excludes every proposing Record hook profile from issuer HTTP reach and refuses an issuer that explicitly lists one. The compiler requires a handler and an existing project access profile for a hook declaring principal. Only these bound profiles are exempt from the open-write principal-boundary check. Mutation planning re-derives the principal from the governed hook and live proposal application rechecks the compiled Action grant. The handler can write any Record of an Action-declared type through its declared fields, including a Record other than the one that triggered the hook. The operator configures the URL receiver, BReg signs the delivery with HMAC, and the resulting write records causation.", refusal: "Refuse explicit issuer reach with breg.runtime.hook-profile-http-reachable and HTTP selection with profile.not-authorized. Refuse a missing handler with breg.event.delivery-required and an unknown profile with breg.event.hook-authority-unknown. Refuse a principal-unbounded open HTTP write with breg.access.open-write-without-principal-boundary. Refuse a caller-dependent compiled Action grant at application with hook.proposal.unauthorized and apply no Record mutation. Notification-only hooks that omit principal remain valid.", negativeId: BREG-NEG-291, negativeTest: {path: crates/registry-breg/tests/http_auth.rs, name: an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes}}
+  - id: BREG-SEC-292
+    state: enforced
+    targetWave: W5
+    threat: A filing channel claims an identity attestation under an unapproved Submit grant.
+    enforcementPoint: Project compilation requires every Submit grant to attest each identity guard. The Submit transaction checks the exact admitting grant before it freezes the receipt.
+    refusal: An invalid authored grant fails the project check. BReg conceals a malformed compiled grant and leaves the draft unchanged.
+    negativeId: BREG-NEG-292
+    negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: a_loaded_submit_grant_without_attestation_is_concealed_and_leaves_no_effect}
+  - id: BREG-SEC-293
+    state: enforced
+    targetWave: W5
+    threat: A second issuer admits callers to an attesting profile outside its reviewed filing channel.
+    enforcementPoint: Runtime configuration validation and authenticator construction require exactly one issuer for an attesting profile in a multi-issuer deployment.
+    refusal: Refuse an attesting profile reachable through multiple issuers or through none.
+    negativeId: BREG-NEG-293
+    negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers}

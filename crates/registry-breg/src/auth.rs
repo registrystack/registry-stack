@@ -155,8 +155,12 @@ pub enum AuthenticationConfigError {
         "an issuer entry explicitly reaches a proposing Record hook's internal access profile"
     )]
     HookProfileHttpReachable,
-    #[error("an access profile that reads the principal or names requester clients is reachable from more than one issuer entry")]
+    #[error("an access profile that reads the principal, names requester clients or attests a Submit guard is reachable from more than one issuer entry")]
     PrincipalAcrossIssuers,
+    #[error(
+        "an access profile that attests a Submit guard is unreachable from all issuer entries"
+    )]
+    AttestingProfileUnreachable,
 }
 
 /// A closed request failure. Platform verifier details and the bearer value
@@ -306,10 +310,15 @@ pub(crate) struct CompiledProfileFacts {
     pub(crate) reads_principal: bool,
     pub(crate) has_requester_clients: bool,
     pub(crate) has_subject_row_rule: bool,
+    pub(crate) attests_submit_guard: bool,
     pub(crate) scopeless_actor_kinds: BTreeSet<Option<crate::contract::ActorKindSource>>,
 }
 
 impl CompiledProfileFacts {
+    pub(crate) fn needs_issuer_boundary(&self) -> bool {
+        self.reads_principal || self.has_requester_clients || self.attests_submit_guard
+    }
+
     pub(crate) fn admits_scopeless_declared_kind(
         &self,
         declared: registry_platform_oidc::ActorKind,
@@ -409,6 +418,7 @@ pub(crate) fn compiled_profile_facts(
                 entry.has_subject_row_rule |= subject_row;
                 entry.reads_principal |= subject_row;
                 entry.has_requester_clients |= !grant.requester_clients.is_empty();
+                entry.attests_submit_guard |= !grant.attests.is_empty();
                 if grant.required_scopes.is_empty() && grant.task_grant.is_none() {
                     entry.scopeless_actor_kinds.insert(grant.actor_kind);
                 }
@@ -505,7 +515,7 @@ impl RegistryAuthenticator {
                 if hook_profiles.contains(profile_id) {
                     continue;
                 }
-                if !facts.reads_principal && !facts.has_requester_clients {
+                if !facts.needs_issuer_boundary() {
                     continue;
                 }
                 let reaching = issuers
@@ -519,6 +529,9 @@ impl RegistryAuthenticator {
                     .count();
                 if reaching > 1 {
                     return Err(AuthenticationConfigError::PrincipalAcrossIssuers);
+                }
+                if reaching == 0 && facts.attests_submit_guard {
+                    return Err(AuthenticationConfigError::AttestingProfileUnreachable);
                 }
             }
         }

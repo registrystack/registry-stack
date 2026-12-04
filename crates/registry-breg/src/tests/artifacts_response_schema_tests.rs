@@ -6,7 +6,7 @@ use jsonschema::{Draft, JSONSchema};
 use serde_json::{json, Value};
 
 use crate::compiler::{compile_project, compile_project_with_assets, CompileProfile};
-use crate::contract::{parse_project_json, ModuleAssetSource, Operation};
+use crate::contract::{parse_project_json, ModuleAssetSource, Operation, ProposalOperation};
 use crate::model::{CompiledRegistry, HttpMethod};
 
 #[test]
@@ -670,6 +670,110 @@ fn compiled_registry() -> CompiledRegistry {
     ))
     .unwrap();
     compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+}
+
+#[test]
+fn action_contracts_add_the_subject_and_guards_only_for_a_guarded_action() {
+    let unguarded = compiled_registry();
+    let unguarded_contracts = super::action_contracts(unguarded.actions());
+    let unguarded_action = unguarded_contracts["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "register-contact")
+        .unwrap();
+    assert!(unguarded_action.get("subject").is_none());
+    assert!(unguarded_action.get("submitGuards").is_none());
+    let unguarded_openapi = generated_openapi(&unguarded);
+    assert!(unguarded_openapi["paths"]
+        ["/v1/proposals/{proposal_id}/submissions/{submission_version}"]["get"]["responses"]
+        ["200"]["content"]["application/json"]["schema"]["properties"]
+        .get("submitGuards")
+        .is_none());
+    let visible = BTreeSet::from([(
+        "register-contact".to_owned(),
+        "directory-editor".to_owned(),
+        ProposalOperation::Get,
+    )]);
+    let mut live_paths = serde_json::Map::new();
+    super::proposal_artifacts::append_proposal_openapi(
+        &mut live_paths,
+        unguarded.actions(),
+        unguarded.entities(),
+        Some(&visible),
+    )
+    .unwrap();
+    assert!(
+        live_paths["/v1/proposals/{proposal_id}/submissions/{submission_version}"]["get"]
+            ["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+            .get("submitGuards")
+            .is_some()
+    );
+
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["actions"]["register-contact"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"applicant",
+            "apiName":"applicantId",
+            "type":"string",
+            "maximumLength":64,
+            "required":true,
+            "classification":"internal"
+        }));
+    source["actions"]["register-contact"]["execution"]["proposal"]["subject"] =
+        json!({"input":"applicant"});
+    source["actions"]["register-contact"]["execution"]["proposal"]["submitGuards"] = json!({
+        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+    });
+    source["accessProfiles"]["directory-editor"]["actorKind"] = json!("human");
+    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["name", "email", "jurisdiction", "applicant"]);
+    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["attests"] =
+        json!([{"guard":"applicant-identity","sourceLabel":"National eID"}]);
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let guarded = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let contracts = super::action_contracts(guarded.actions());
+    let guarded_action = contracts["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "register-contact")
+        .unwrap();
+    assert_eq!(guarded_action["subject"], json!({"input":"applicantId"}));
+    assert_eq!(
+        guarded_action["submitGuards"],
+        json!([{"id":"applicant-identity","kind":"identity","label":"Applicant identity"}])
+    );
+    assert!(guarded_action.to_string().contains("Applicant identity"));
+    assert!(!guarded_action.to_string().contains("National eID"));
+    let guarded_openapi = generated_openapi(&guarded);
+    assert!(guarded_openapi["paths"]
+        ["/v1/proposals/{proposal_id}/submissions/{submission_version}"]["get"]["responses"]
+        ["200"]["content"]["application/json"]["schema"]["properties"]
+        .get("submitGuards")
+        .is_some());
+
+    let schema = inline_validator(&super::action_contracts_schema());
+    assert_valid(&schema, &contracts);
+    let mut missing_subject = contracts.clone();
+    missing_subject["actions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|action| action["id"] == "register-contact")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("subject");
+    assert_invalid(&schema, &missing_subject);
 }
 
 fn compiled_facility_registry() -> CompiledRegistry {

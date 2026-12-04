@@ -1,0 +1,53 @@
+{
+  "actionId": "placement-correction-request",
+  "effectDigest": "sha256:ba5a0be1aac90c26eb444a829bd403ccb4e096fbce4d33c4d9ba5c291c72df17",
+  "proposalId": "request-1",
+  "snapshot": {
+    "applicationPolicy": {
+      "mode": "manual"
+    },
+    "combinedSnapshotBytes": 272,
+    "contractFingerprint": "sha256:contract",
+    "effectDigest": "sha256:ba5a0be1aac90c26eb444a829bd403ccb4e096fbce4d33c4d9ba5c291c72df17",
+    "effects": [
+      {
+        "fieldChanges": [
+          {
+            "after": {
+              "kind": "present",
+              "value": "site-b"
+            },
+            "before": {
+              "kind": "present",
+              "value": "site-a"
+            },
+            "field": "site"
+          }
+        ],
+        "id": "patch-placement",
+        "operation": "patch",
+        "target": {
+          "base_revision": 3,
+          "entity_id": "asset-placement",
+          "kind": "existing",
+          "record_id": "placement-1"
+        }
+      }
+    ],
+    "inputRevision": 7,
+    "inputTargets": [],
+    "inputs": {},
+    "originatingPackage": "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b01",
+    "planningBinding": {
+      "abiIdentifier": "registry.action-plan/v1",
+      "kind": "declarative"
+    },
+    "reviewRequirement": {
+      "type": "none"
+    },
+    "submissionVersion": 1,
+    "submittedAt": "2026-09-19T00:00:00Z",
+    "submittedBy": "submitter",
+    "submittedProfile": "synthetic-intake"
+  }
+}

@@ -355,3 +355,5 @@ traceability:
   # Open HTTP write refusal: crates/registry-breg/tests/compiler_webhook.rs::an_open_http_action_grant_still_requires_a_principal_boundary
   # Plain grant application and live grant refusal: crates/registry-breg/tests/postgres_hook_changes.rs::real_postgres_the_same_proposal_applies_identically_across_handler_kinds and real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation
   - {id: BREG-SEC-291, state: enforced, negativeId: BREG-NEG-291, negativeTest: {path: crates/registry-breg/tests/http_auth.rs, name: an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes}}
+  - {id: BREG-SEC-292, state: enforced, negativeId: BREG-NEG-292, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: a_loaded_submit_grant_without_attestation_is_concealed_and_leaves_no_effect}}
+  - {id: BREG-SEC-293, state: enforced, negativeId: BREG-NEG-293, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers}}
