@@ -11,7 +11,9 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::NormalizationStep;
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
-use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
+use registry_breg::field_encryption::{
+    FieldEncryptionProvider, FieldEncryptionService, FieldKeyStore,
+};
 use registry_breg::field_encryption_backfill::{
     preflight_field_encryption_backfill, BlindIndexReindexFieldPreflight,
     BlindIndexReindexStepPreflight, FieldEncryptionBackfillPreflightError,
@@ -5146,6 +5148,7 @@ async fn real_postgres_field_encryption_flip_seals_resumes_and_drops_the_plainte
         final_fingerprint: &target_fingerprint,
         history: ReviewedFieldEncryptionHistory::EraseAndRebaseline,
         rehearsed_rows: 5,
+        pre_sql: None,
     });
     let package = prepare_and_load_reviewed(
         &active,
@@ -5338,6 +5341,7 @@ async fn real_postgres_field_encryption_flip_retains_pre_boundary_plaintext_hist
         final_fingerprint: &target_fingerprint,
         history: ReviewedFieldEncryptionHistory::RetainPlaintextHistory,
         rehearsed_rows: 5,
+        pre_sql: None,
     });
     let package = prepare_and_load_reviewed(
         &active,
@@ -5447,11 +5451,144 @@ async fn real_postgres_field_encryption_flip_retains_pre_boundary_plaintext_hist
     database.cleanup().await;
 }
 
+/// A reviewed flip of the first encrypted field can be abandoned when its
+/// precondition fails before anything commits. An older stopped attempt that
+/// already owns the first key binding must keep that binding and its pin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_field_encryption_flip_precondition_refusal_stays_revertible() {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs the required extension");
+
+    let prior = compile_variant(Variant::EncryptedBase);
+    let initial_fingerprint = initial_fingerprint(&database, &prior).await;
+    let initial =
+        prepare_and_load_initial_variant(Variant::EncryptedBase, &prior, &initial_fingerprint);
+    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("first-field scenario initial package activates");
+    seed_flip_rows(
+        &database,
+        &prior,
+        &["precondition-fixture".to_owned()],
+        false,
+    )
+    .await;
+
+    let candidate = compile_variant(Variant::EncryptedFlipOn);
+    let history = ReviewedFieldEncryptionHistory::EraseAndRebaseline;
+    let statements = flip_compiler_statements(&active, &prior, &candidate, history);
+    let target_fingerprint =
+        encrypted_flip_target_fingerprint(&database, &prior, &candidate, &statements).await;
+    let source = encrypted_flip_source(FlipSourceRequest {
+        id: "refused-secret",
+        current: &active,
+        prior: &prior,
+        candidate: &candidate,
+        final_fingerprint: &target_fingerprint,
+        history,
+        rehearsed_rows: 1,
+        pre_sql: Some("SELECT false"),
+    });
+    let package = prepare_and_load_reviewed(
+        &active,
+        &prior,
+        Variant::EncryptedFlipOn,
+        &target_fingerprint,
+        source,
+    );
+    let keys = flip_key_source();
+    assert_no_field_encryption_keys(&database).await;
+
+    let refusal = apply_flip(&database, &package, &active, &keys, None)
+        .await
+        .expect_err("the authored precondition refuses the flip");
+    assert_eq!(refusal, MigrationError::ApplyFailed);
+    assert_no_field_encryption_keys(&database).await;
+    for step_id in ["seal-secret", "drop-secret-plaintext"] {
+        assert_eq!(
+            step_snapshot(&database, &package, step_id).await,
+            ("pending".to_owned(), None, 0)
+        );
+    }
+    verify_catalog_identity_for_catalog(
+        &database.admin,
+        &active,
+        &ExpectedManagedCatalog::compiled(&prior),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the active identity and exact catalog survive the refusal");
+    assert_non_ready_target(&database, &active, &package, "failed").await;
+    let pinned_activation_id = activation_at(&database, 2).await;
+
+    let assessed = reconcile(&database, &package, &active, &prior, false)
+        .await
+        .expect("the refused flip is assessed");
+    assert_eq!(assessed.outcome, ReconcileOutcome::Revertible);
+    assert_eq!(assessed.active_catalog_finding, None);
+    assert!(assessed.target_catalog_finding.is_some());
+    assert_eq!(assessed.durable_step_progress, Some(false));
+    assert!(!assessed.executed);
+    assert_non_ready_target(&database, &active, &package, "failed").await;
+    assert_eq!(activation_at(&database, 2).await, pinned_activation_id);
+    assert_no_field_encryption_keys(&database).await;
+
+    // Recreate the state left by an older apply that bound the first key
+    // to this activation before it evaluated the precondition.
+    let (migration, task) = database.connect_migration().await;
+    FieldEncryptionService::activate(
+        &keys.provider,
+        candidate.registry_id(),
+        &pinned_activation_id,
+        &keys.secrets,
+        &migration,
+    )
+    .await
+    .map(drop)
+    .expect("the synthetic provider binds the first key to the stopped activation");
+    drop(migration);
+    task.abort();
+    assert_eq!(
+        field_key_rows_bound_to(&database, &pinned_activation_id).await,
+        1
+    );
+
+    let assessed = reconcile(&database, &package, &active, &prior, false)
+        .await
+        .expect("the older stopped attempt is assessed");
+    assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
+    assert_eq!(assessed.active_catalog_finding, None);
+    assert_eq!(assessed.durable_step_progress, Some(false));
+    assert_eq!(
+        assessed.unresolvable_reason,
+        Some("the first field-encryption key is bound to the stopped activation")
+    );
+    assert!(!assessed.executed);
+    assert_eq!(
+        reconcile(&database, &package, &active, &prior, true)
+            .await
+            .expect_err("reconciliation cannot abandon a target that owns the first key binding"),
+        ReconcileError::NotExecutable(ReconcileOutcome::Unresolvable)
+    );
+    assert_non_ready_target(&database, &active, &package, "failed").await;
+    assert_eq!(activation_at(&database, 2).await, pinned_activation_id);
+    assert_eq!(
+        field_key_rows_bound_to(&database, &pinned_activation_id).await,
+        1
+    );
+    database.cleanup().await;
+}
+
 /// The normalized-duplicate preflight: two rows whose plaintexts collide only
 /// after the declared blind-index normalization refuse the whole flip before
 /// any chunk seals or any compiler DDL commits, naming the duplicate record
 /// ids and never the values. The plaintext column and every value survive
-/// untouched, no flip boundary is recorded, and the target stays revertible.
+/// untouched, no key or flip boundary is recorded, and the target stays revertible.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_field_encryption_flip_refuses_normalized_duplicates_value_free() {
     let database = TestDatabase::create(1).await;
@@ -5494,6 +5631,7 @@ async fn real_postgres_field_encryption_flip_refuses_normalized_duplicates_value
         final_fingerprint: &target_fingerprint,
         history: ReviewedFieldEncryptionHistory::EraseAndRebaseline,
         rehearsed_rows: secrets.len() as u64,
+        pre_sql: None,
     });
     let package = prepare_and_load_reviewed(
         &active,
@@ -5539,6 +5677,7 @@ async fn real_postgres_field_encryption_flip_refuses_normalized_duplicates_value
         ]
     );
     let keys = flip_key_source();
+    assert_no_field_encryption_keys(&database).await;
 
     let refused = apply_flip(&database, &package, &active, &keys, None).await;
     let error = refused.expect_err("the normalized duplicate refuses the flip");
@@ -5553,6 +5692,7 @@ async fn real_postgres_field_encryption_flip_refuses_normalized_duplicates_value
         }
     );
     assert_flip_value_free(&error, &secrets);
+    assert_no_field_encryption_keys(&database).await;
     assert_non_ready_target(&database, &active, &package, "failed").await;
     let step = step_snapshot(&database, &package, "seal-secret").await;
     assert_eq!(step.0, "pending");
@@ -5653,6 +5793,7 @@ async fn real_postgres_field_encryption_flip_fails_closed_when_plaintext_returns
         final_fingerprint: &target_fingerprint,
         history: ReviewedFieldEncryptionHistory::EraseAndRebaseline,
         rehearsed_rows: 5,
+        pre_sql: None,
     });
     let package = prepare_and_load_reviewed(
         &active,
@@ -6559,6 +6700,7 @@ struct FlipSourceRequest<'a> {
     final_fingerprint: &'a str,
     history: ReviewedFieldEncryptionHistory,
     rehearsed_rows: u64,
+    pre_sql: Option<&'a str>,
 }
 
 fn encrypted_flip_source(request: FlipSourceRequest<'_>) -> ReviewedMigrationSource {
@@ -6570,6 +6712,7 @@ fn encrypted_flip_source(request: FlipSourceRequest<'_>) -> ReviewedMigrationSou
         final_fingerprint,
         history,
         rehearsed_rows,
+        pre_sql,
     } = request;
     let change = compiled_registry_change_set(prior, candidate, &current.package_digest)
         .changes
@@ -6667,7 +6810,7 @@ fn encrypted_flip_source(request: FlipSourceRequest<'_>) -> ReviewedMigrationSou
         current,
         final_fingerprint,
         steps: vec![(drop_path, drop_sql)],
-        pre: (pre_path, assertion_sql.clone()),
+        pre: (pre_path, pre_sql.unwrap_or(&assertion_sql).to_owned()),
         post: (post_path, assertion_sql),
         row_assertions: vec![RehearsalRowAssertion {
             step_id: "seal-secret".to_owned(),
@@ -6699,6 +6842,7 @@ fn flip_compiler_statements(
         final_fingerprint: &placeholder,
         history,
         rehearsed_rows: 5,
+        pre_sql: None,
     });
     let probe = prepare_and_load_reviewed(
         current,
@@ -7132,6 +7276,28 @@ async fn assert_flip_boundary_absent(database: &TestDatabase) {
         .await
         .expect("flip boundary absence reads");
     assert_eq!(row.get::<_, i64>(0), 0);
+}
+
+async fn assert_no_field_encryption_keys(database: &TestDatabase) {
+    let rows = database
+        .admin
+        .field_key_row_count()
+        .await
+        .expect("field-encryption key count reads");
+    assert_eq!(rows, 0, "the field-encryption key catalog must be empty");
+}
+
+async fn field_key_rows_bound_to(database: &TestDatabase, activation_id: &str) -> i64 {
+    database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_field_encryption_keys
+             WHERE activated_package_revision = $1",
+            &[&activation_id],
+        )
+        .await
+        .expect("the stopped activation's field-encryption key count reads")
+        .get(0)
 }
 
 fn destructive_source(
