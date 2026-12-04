@@ -67,7 +67,7 @@ callers holding bearer tokens from a configured issuer.
   The `check` label is a closed set of 45 names, every one published at zero, and no caller value
   becomes a label.
   Replaying a stored receipt leaves the counter unchanged.
-  The refusal log includes `failed_check` and the request’s trace ID when available.
+  The refusal log includes `failed_check` and the request's trace ID when available.
   It uses `request refused`, with `task grant refused` for a development task grant status peer.
   The recorder allows five lines per check per minute. Its `suppressed` field counts what the window held back.
   Scope refusal logs can include the configured claim name, required scope and access profile.
