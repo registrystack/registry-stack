@@ -306,6 +306,10 @@ impl From<MigrationError> for ReconcileError {
 
 /// Assess the pinned maintenance target, and perform the one safe transition
 /// the assessment names when the request asks for it.
+///
+/// A report's [`ReconcileReport::executed`] field confirms a completed
+/// transition. An early identity, target, or ledger binding refusal can
+/// return an unresolvable report carrying the diagnostic reason.
 pub async fn reconcile_failed_migration(
     request: ReconcileRequest<'_>,
 ) -> Result<ReconcileReport, ReconcileError> {
