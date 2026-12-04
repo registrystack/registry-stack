@@ -4426,6 +4426,7 @@ mod membership_target_tests {
             profile,
             &profile.permissions.actions[0],
             uses,
+            true,
             &mut errors,
         );
         let targets = discriminate_permission_targets(&locks, uses, &mut errors);
@@ -4450,6 +4451,7 @@ mod membership_target_tests {
             &project.access_profiles,
             &project.review_authorities,
             &action.target_uses,
+            &BTreeSet::new(),
             &mut errors,
         );
         let crate::model::CompiledActionExecution::Proposal { proposal } = execution else {
