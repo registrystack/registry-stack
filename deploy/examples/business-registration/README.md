@@ -54,27 +54,44 @@ ThunderID's network namespace without putting plain ThunderID on the edge's
 network. Treat any process that can join these networks as able to read issuer
 traffic. A deployment across hosts needs TLS on both hops.
 
+The function host runs in its own network namespace, held by the
+`function-relay` Envoy, which joins no network. It does not share BReg's
+namespace and cannot reach PostgreSQL. Its relay serves the host's page and
+function ports to Session's Envoy over owner-only Unix sockets, and forwards
+`127.0.0.1:8100` in the host's namespace to BReg, the address the holder
+binding uses. With the Casework overlay, the namespace also joins the internal
+`issuer` network, so the seeding client can fetch its token, and a second
+relay reaches Casework at `127.0.0.1:8500`.
+
+Every process in the products' namespace (`upstreams`) can bind or read the
+loopback hops that carry reviewers' tokens, and only platform processes and
+products run there: the `upstreams` Envoy, `breg`, `issuer-ready` and, with
+the overlays, `casework`, `coordinator` and `messaging`. The reviewed-notice
+overlay adds `mail-relay`, the Mailpit sink that stands in for the
+institution's mail relay, because Messaging's plaintext SMTP transport
+requires a loopback relay. A deployment points Messaging at the institution's
+relay with `starttls` or `implicit` TLS instead.
+
 Other reach is wider than the function needs:
 
-- The function host shares BReg's network namespace, so it can reach
-  `postgres:5432`. `pg_hba.conf` admits any role over TLS, including the
-  `postgres` superuser, from any address on the database network.
+- `pg_hba.conf` admits any role over TLS, including the `postgres` superuser,
+  from any address on the database network.
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
 - The gateway check for the function route is the network path, not a shared
   secret. The host's function listener binds private loopback inside the
-  upstream namespace. From outside that namespace, only Session's Envoy
-  reaches it, through the owner-only relay socket. The host serves only
+  function host's namespace. From outside that namespace, only Session's
+  Envoy reaches it, through the owner-only relay socket. The host serves only
   `POST /functions/register-business`, hands it to the binding as
   `/api/functions/register-business`, and refuses every other path and method.
   It checks only the token's shape: BReg verifies the token when the Action is
   called, after `prepare` has run. Any host process running as `REFERENCE_UID`
   can connect to the relay sockets directly and make the host run `prepare`.
-  The other members of the upstream namespace, `breg`, `issuer-ready` and,
-  with the Casework overlay, `casework` and `casework-seed`, can call the
-  listener directly too. BReg still verifies every token, so such a caller
-  gains no registry authority. Session cannot yet add a secret header on an upstream
-  route, which would let the host tell Envoy's requests from others.
+  With the Casework overlay, `casework-seed` shares the host's namespace and
+  can call the listener directly too. BReg still verifies every token, so such
+  a caller gains no registry authority. Session cannot yet add a secret header
+  on an upstream route, which would let the host tell Envoy's requests from
+  others.
 
 ## Run the browser smoke on a disposable host
 
@@ -364,10 +381,10 @@ the declared reads when Session can carry exact routes on a checked module.
 Only the `businesses` module supplies the browser's product-client route
 inventory. At startup, Compose runs the strict export for `businesses` against
 a staged copy of the supplied Envoy file. It installs those exact bytes after
-the export succeeds. The startup inventory is temporary. The application and
-BReg share the upstream namespace. Session's check listener is in the
-separate gateway namespace. The two Envoy relays connect these namespaces over
-three private owner-only Unix sockets. The host app port passes TLS through to
+the export succeeds. The startup inventory is temporary. BReg runs in the
+upstream namespace and the application in its own. Session's check listener
+is in the separate gateway namespace. Three Envoy relays connect these
+namespaces over four private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.
 
 ### Set ownership and modes

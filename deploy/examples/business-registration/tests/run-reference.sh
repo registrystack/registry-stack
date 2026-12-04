@@ -412,7 +412,7 @@ app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mappin
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
 # TLS requests through the published gateway reach both Session listeners.
-# The application shares the private loopback used by BReg and Casework.
+# The application reaches BReg, and Casework with that overlay, through its own relays.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"

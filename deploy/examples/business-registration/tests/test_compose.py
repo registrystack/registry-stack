@@ -81,7 +81,7 @@ class ComposeReference(unittest.TestCase):
     def test_credential_endpoints_and_plaintext_hops_are_separate(self):
         self.assertEqual(self.services["gateway"]["network_mode"], "service:edge")
         self.assertEqual(self.services["session"]["network_mode"], "service:edge")
-        self.assertEqual(self.services["application"]["network_mode"], "service:upstreams")
+        self.assertEqual(self.services["application"]["network_mode"], "service:function-relay")
         self.assertEqual(self.services["breg"]["network_mode"], "service:upstreams")
         backend = set(self.services["thunderid"]["networks"])
         self.assertTrue(backend.isdisjoint(self.services["upstreams"]["networks"]))
@@ -91,6 +91,18 @@ class ComposeReference(unittest.TestCase):
         ))
         self.assertEqual(set(self.services["postgres"]["networks"]), {"database", "identity-database"})
         self.assertEqual(set(self.compose["volumes"]), {"issuer-certs", "issuer-secrets", "postgres-data"})
+
+    def test_the_function_host_runs_outside_the_products_namespace(self):
+        # Only BReg and the platform's issuer check share the products' loopback.
+        members = {name for name, service in self.services.items()
+                   if service.get("network_mode") == "service:upstreams"}
+        self.assertEqual(members, {"breg", "issuer-ready"})
+        relay = self.services["function-relay"]
+        self.assertEqual(relay["network_mode"], "none")
+        self.assertNotIn("networks", relay)
+        self.assertEqual(relay["command"], ["-c", "/run/reference/function-relay.yaml"])
+        self.assertEqual({mount["target"] for mount in relay["volumes"]},
+                         {"/run/reference/function-relay.yaml", "/run/relay"})
 
     def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
         gateway = self.services["gateway"]

@@ -15,7 +15,9 @@ x-node: &node
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  network_mode: service:upstreams
+  # The desk and the intake backend stand in for adopter code, so they run in
+  # the function host's namespace, never on the products' loopback.
+  network_mode: service:function-relay
 
 services:
   # The business-registration function host is not part of this service.
