@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-If you operate `registry-session`, its guarantees depend on the gateway, the declared issuer and a private check listener.
+If you operate `registry-session`, its guarantees depend on the gateway, the declared issuer and its private listeners.
 [Configure the session service](../../configure/session/) owns the runtime and gateway procedure.
 
 {/* Evidence: crates/registry-session/src/runtime.rs Service;
@@ -28,8 +28,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   For a module call, the gateway attaches the person's token for that module's audience.
   It strips cookies before forwarding the call.
   A page upstream receives neither cookies nor bearer tokens.
-- A Casework module receives its ordinary dedicated bearer.
-  A direct Casework check with `Registry-Source-Profile` is refused before renewal or credential release.
+- A Casework module receives its ordinary dedicated bearer from the check.
+  The check attaches no second token, and refuses a call carrying `Registry-Source-Profile` before renewal or credential release.
   Generated routes strip `Registry-Source-Authorization` from requests and responses.
 - The check listener trusts the gateway's request headers and has no authentication of its own.
   Anyone reaching it with a valid session cookie can obtain a bearer token.
@@ -39,7 +39,7 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   It checks the access token's audience from the declared token endpoint's response.
   Products retain their own token verification and authorisation.
 - In production the service refuses ID and access tokens marked `registry_posture: development` during sign-in and renewal.
-  In development both listeners add `Registry-Posture: development` to their responses.
+  In development every listener adds `Registry-Posture: development` to its responses.
   The service records its posture in the audit journal.
 - A same-origin page script can make calls using the person's session.
   `HttpOnly` prevents reading the cookie from script, not using the signed-in browser.
@@ -47,8 +47,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 {/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
     crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
-    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call;
-    crates/registry-session/src/gateway.rs routes;
+    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route;
+    crates/registry-session/src/gateway.rs routes, service_route_rules;
     crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
     crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked;
@@ -66,6 +66,52 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
 
+### Casework staff calls
+
+A Casework module with a `sourcePair` changes one part of this boundary.
+The 25 Casework calls that take a source credential go to a third listener, the sender, instead of the check.
+
+- The gateway only selects the route.
+  The sender is the only decider: it matches the method and path to one of its 25 calls again.
+  It applies the page rules on reads and writes, checks the query, the session and its caps, and rebuilds the request from its own table.
+  Casework publishes the list, and the service keeps its own copy, tested equal to it, so the runtime file cannot widen it.
+- The sender attaches the Casework bearer, the source bearer and the source profile configured for the session's sign-in kind.
+  It sends the call to the one configured Casework peer, with no redirect, proxy or retry.
+  That hop uses TLS verified against the configured CA bundle, or a declared loopback hop.
+  For these calls the source bearer leaves the service only on that connection.
+  The check refuses the 25 calls, so no check response carries it for them.
+- A path that the gateway, the service and Casework read differently can only reach the ordinary Casework route, without the source bearer, or a refusal.
+  `--verify-assembled` requires the generated sender routes, in order, before the Casework route.
+- The sender passes on only an answer that is not a redirect, is unencoded, bounded, empty or JSON, and holds neither token.
+  It drops every response header except a short allow-list, and drops any answer marker from Casework's answers.
+- The sender listener trusts the gateway's request headers and receives the session cookie and request bodies.
+  It sends calls with a reviewer's tokens for anyone holding a session cookie.
+  Only the gateway may reach it.
+- The separate listener gives the gateway a separate cluster and circuit breaker, so sender load cannot hold up `/session/` routes at the gateway.
+  Inside the process the sender shares the session store, the renewal permits and the runtime with the check.
+
+{/* Evidence: crates/registry-session/src/sender.rs Sender, sender_call, seal;
+    crates/registry-session/src/sender/browser.rs page_rules, query;
+    crates/registry-session/src/sender/peer.rs Peer, PASSED_HEADERS;
+    crates/registry-session/src/sender/shapes.rs the_built_in_table_equals_the_casework_shape_file;
+    crates/registry-session/src/sender/tests.rs no_check_response_on_a_casework_route_carries_the_source_bearer,
+    the_check_refuses_every_sender_shape, near_misses_are_refused_before_the_session_is_read,
+    the_peer_receives_the_pair_the_profile_and_allow_listed_headers_only,
+    an_answer_carries_only_allow_listed_headers_and_the_senders_own;
+    crates/registry-session/src/gateway.rs clusters, the_sender_cluster_is_bounded_by_the_global_cap;
+    crates/registry-session/src/gateway/verify.rs a_missing_or_reordered_sender_route_is_refused. */}
+
+The source bearer can travel further.
+Casework sends it to the source for a current-source read.
+A module on the source audience may also admit the reviewer's sign-in kind.
+The check then attaches the same token to that kind's calls to that module.
+To keep that path closed, admit the reviewer kind to no module on the source audience: `sourceAudience` makes sign-in fetch the token without one.
+Each hop needs its own protection: the hop from Casework to the source is Casework's configuration, not the service's.
+
+{/* Evidence: crates/registry-session/src/config.rs audiences;
+    crates/registry-session/src/config/source_pair.rs the_source_audience_enters_every_admitted_kind_without_a_breg_route;
+    crates/registry-casework/src/http/source_credentials.rs. */}
+
 ## Operator obligations
 
 1. Protect client-secret and audit-key files.
@@ -73,8 +119,9 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Keep secret values out of the runtime file.
 2. Run one replica.
    A second replica has a different session store and cannot accept the first replica's cookies.
-3. Keep the check listener unreachable from browsers and every caller except the gateway.
-   The gateway reaches both Session listeners over cleartext HTTP, so run them on the same host or in the same pod.
+3. Keep the check listener, and the sender listener when you configure one, unreachable from browsers and every caller except the gateway.
+   The gateway reaches every Session listener over cleartext HTTP, so run them on the same host or in the same pod.
+   The sender listener receives session cookies and request bodies on that hop.
    A private bind alone does not establish that restriction.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
@@ -98,11 +145,19 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    Treat local session termination and the provider's browser session as separate outcomes.
 9. Use explicit inline file log formats limited to literals and stream statistics for listener, connection manager, and router logs.
    This keeps credential headers and callback query values out of those logs.
+10. With a Casework source pair, reach the Casework peer over `https` with a CA bundle.
+    Write `peerTransport: controlled-loopback` only when every process that can bind or read that loopback hop may be trusted with reviewers' tokens.
+11. With a Casework source pair, set the container's memory limit above the sender's bound: `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB).
+    That is about 136 MiB at the defaults and about 1.25 GiB at the largest accepted values, on top of the session store.
+12. With a Casework source pair, add the generated `runtime-layer.yaml` after any other layer of the gateway's `layered_runtime`, and set its key lower in no later layer.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs;
     crates/registry-session/src/public.rs sign_out;
+    crates/registry-session/src/config/source_pair.rs CONTROLLED_LOOPBACK, MAXIMUM_REQUEST_BYTES, MAXIMUM_CONCURRENT_SENDS;
+    crates/registry-session/src/sender/peer.rs MAXIMUM_ANSWER_BYTES;
+    crates/registry-session/src/gateway.rs runtime_layer;
     crates/registry-session/README.md. */}
 
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
@@ -220,6 +275,53 @@ service alone under one runtime identity.
 
 {/* Evidence: crates/registry-session/src/check.rs decide_route, renew;
     crates/registry-session/README.md. */}
+
+### SESSION-RES-11: the source bearer reaches Casework on every sender call
+
+- Condition: a Casework module has a `sourcePair`.
+- Consequence: the sender attaches the reviewer's source bearer to every one of the 25 calls.
+  That includes inbox polls and submitted-context tasks that never use it.
+  That token is the reviewer's ordinary token for the source audience.
+  It can also write the register under the reviewer's own grant there.
+  Casework sends it to the source only for a current-source read.
+- Mitigation: trust the Casework deployment with that token, and keep the reviewer's own grant at the source as narrow as review needs.
+  No read-only token for pairing is available today.
+
+{/* Evidence: crates/registry-session/src/sender/peer.rs Peer;
+    crates/registry-session/src/sender/tests.rs every_shape_is_sent_with_the_pair_to_its_canonical_path. */}
+
+### SESSION-RES-12: a Casework call can end the session
+
+- Condition: a sender call finds either token due for renewal, and the issuer refuses that renewal.
+- Consequence: the whole session ends, not only the Casework call.
+  The person signs in again.
+- Mitigation: none in the service. A refused renewal on the check ends the session the same way.
+
+{/* Evidence: crates/registry-session/src/sender/tests.rs a_refused_renewal_ends_the_session. */}
+
+### SESSION-RES-13: the source audience is required at sign-in
+
+- Condition: a Casework module has a `sourcePair`, so every kind it admits gets `sourceAudience` in its audience set.
+- Consequence: sign-in completes only when every audience hop completes.
+  A staff member whom the issuer will not give a token for the source audience cannot sign in at all, administrators included.
+  Casework accepts one audience per token, while the service checks only that `aud` contains the requested resource.
+  A token with two audiences passes sign-in and is refused by Casework.
+- Mitigation: grant the source audience to every staff application the Casework module admits, with one audience per token.
+  Compare the runtime with the identity receipt.
+
+{/* Evidence: crates/registry-session/src/config/source_pair.rs the_source_audience_enters_every_admitted_kind_without_a_breg_route;
+    crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_source_pair_kind;
+    crates/registry-session/src/signin.rs open_session;
+    crates/registry-casework/src/auth.rs TokenAudience. */}
+
+### SESSION-RES-14: replacing the Casework CA signs everyone out
+
+- Condition: the CA in the bundle `caBundleRef` names is replaced.
+- Consequence: the service reads the bundle only at start, so it needs a restart, and a restart drops every session.
+- Mitigation: use a long-lived CA for the Casework edge and rotate its leaf certificate.
+
+{/* Evidence: crates/registry-session/src/runtime.rs source_pair_sender;
+    crates/registry-session/src/store.rs Store. */}
 
 ## Report a vulnerability
 

@@ -183,6 +183,10 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A single submitted-context task or request reads no source, so Casework ignores a well-formed
   pair from a staff caller there: it neither verifies nor forwards the source bearer, and the call
   is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
+  Behind the session service with a `sourcePair`, the session service sends the routes that take
+  the pair. It attaches both bearers and the source profile configured for the reviewer's sign-in
+  kind. The browser holds neither token and cannot choose the profile
+  ([Session service security model](../session/#casework-staff-calls)).
   Before looking up the target's policy, Casework refuses malformed source bearers and repeated
   authorisation or source profile headers. It also refuses a source bearer without a valid
   `Registry-Source-Profile` and requests from a requester.

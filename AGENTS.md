@@ -359,13 +359,16 @@ journal records no values.
 
 **Platform** also owns `registry-session`, a supporting service beside an
 Envoy gateway. It holds a person's tokens in memory and answers the gateway's
-per-call check. It issues no token and adds no product authority. Among
+per-call check. For the closed set of Casework staff calls that carry a
+source credential, it sends the call to Casework itself from a sender
+listener, so no check response carries that credential. It issues no token
+and adds no product authority. Among
 workspace crates and other `registry-*` packages it depends on
 `registry-platform-*` only, and no crate but `registry-cli-docs`, which reads
 its command tree, depends on it.
 `products/platform/scripts/check-session-dependencies.py` enforces both
-directions. It runs as one replica, with a check listener private to the
-gateway. Numbered releases ship its binary from v0.51.0, as
+directions. It runs as one replica, with check and sender listeners private to
+the gateway. Numbered releases ship its binary from v0.51.0, as
 `SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py` sets.
 `SESSION_IMAGE_FIRST_RELEASE` adds its container image from v0.52.0.
 `rstack` does not install it.

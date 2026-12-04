@@ -13,10 +13,12 @@ standards_referenced: []
 
 If you operate pages behind an Envoy gateway, use `registry-session` to hold signed-in people's tokens on the server.
 The gateway attaches the person's own token when a page calls a product.
-The service checks each call and never proxies it.
+The service checks each call.
+For the Casework staff calls that need a second token for the source a review reads, it sends the call to Casework itself.
 
 {/* Evidence: crates/registry-session/src/lib.rs command;
-    crates/registry-session/src/check.rs Checker, Decision. */}
+    crates/registry-session/src/check.rs Checker, Decision;
+    crates/registry-session/src/sender.rs Sender, sender_call. */}
 
 ## Before you start
 
@@ -44,6 +46,7 @@ Run one replica.
 Sessions live only in memory, so a restart requires people to sign in again.
 Put TLS in front of the public listener.
 Make the check listener reachable only by the gateway: its answers can carry bearer tokens.
+If you configure a [Casework source pair](#send-casework-staff-calls-with-a-source-pair), its sender listener has the same rule.
 
 {/* Evidence: crates/registry-session/src/store.rs Store;
     crates/registry-session/src/check.rs Decision;
@@ -321,7 +324,7 @@ Envoy and Session check live requests, and the product authorizes the operation.
 ### Integrate with an existing gateway
 
 Generate into a directory you reserve for these files.
-The command writes or replaces the four fragments there:
+The command writes or replaces the four fragments there, and a fifth with a Casework source pair:
 
 ```bash
 registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
@@ -335,14 +338,15 @@ Splice the fragments into your static Envoy configuration:
 2. Put `routes.yaml` first in a virtual host whose only domain is `app.example.org`.
    Define the `registry` and `pages` upstream clusters that the runtime names.
 3. Add `clusters.yaml` to the host's cluster list.
-4. Put both mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
-   Keep their generated order: failed check first, unreachable `/session/` route second.
+4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
+   Keep their generated order: failed check first, unreachable `/session/` route second, unreachable sender third when there is one.
+5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
 
 Remove `registry-session-answer` from responses on every host route outside the generated routes.
 Set `strip_trailing_host_dot: true`.
 For this example's authority without a port, also set `strip_matching_host_port: true`.
 
-{/* Evidence: crates/registry-session/src/gateway.rs generate, http_filters, routes, clusters, local_reply;
+{/* Evidence: crates/registry-session/src/gateway.rs generate, http_filters, routes, clusters, local_reply, runtime_layer;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_manager, verify_routes;
     crates/registry-session/README.md. */}
 
@@ -435,7 +439,7 @@ Treat it as a forged or misrouted request, rather than an expired session to res
 
 An invalid return path answers 400 `session.return-refused`.
 Rate limiting answers 429 `session.rate-limited`.
-A full store answers 503 `session.busy`.
+A full store answers 503 `session.busy` with `Retry-After: 1`.
 The public listener also has `session.not-found` (404), `session.method-not-allowed` (405) and `session.internal` (500).
 The gateway's reserved `/session/` catch-all is an unmarked 404.
 Follow the named failure, rather than treating every refusal as expired sign-in.
@@ -481,6 +485,169 @@ Give a module declaring `product: casework` a dedicated audience and list the
 sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
 
 {/* Evidence: crates/registry-session/src/check.rs decide_route, module_call. */}
+
+## Send Casework staff calls with a source pair
+
+A Casework project whose review policy reads its source live needs a second token on each reviewer call.
+That token has the source's audience and travels with the source profile the reviewer reads through.
+With a `sourcePair` on the Casework module, the service sends those calls to Casework itself and attaches both tokens and the profile.
+A reviewer page behind the service calls Casework as usual and handles no second token.
+The service sends only the 25 Casework calls that take the pair, from a list Casework publishes with its OpenAPI document.
+A page cannot widen the list or choose the profile.
+
+{/* Evidence: crates/registry-session/src/sender.rs Sender, sender_call;
+    crates/registry-session/src/sender/shapes.rs SHAPES, the_built_in_table_equals_the_casework_shape_file;
+    products/casework/contracts/source-pair-routes.json;
+    crates/registry-session/src/sender/tests.rs every_shape_is_sent_with_the_pair_to_its_canonical_path. */}
+
+Configure a source pair only for a Casework project with exactly one current-source provider.
+Casework refuses a list call that carries the pair when the project has no current-source provider or more than one.
+A project that reviews submitted context only keeps an ordinary Casework module.
+
+{/* Evidence: crates/registry-casework/src/review.rs collection_human_source_provider. */}
+
+Add the block and a third listener to the runtime file.
+This excerpt extends the example above for a `reviewer` sign-in kind:
+
+```yaml
+senderListener: 127.0.0.1:8122
+gateway:
+  service:
+    host: session.example.org
+    publicPort: 8120
+    checkPort: 8121
+    senderPort: 8122
+modules:
+  - id: casework
+    product: casework
+    prefix: /casework/
+    audience: https://casework.example.org/api
+    signIns: [reviewer]
+    upstream:
+      cluster: casework
+      prefixRewrite: /
+    sourcePair:
+      sourceAudience: person
+      sourceProfiles:
+        reviewer: proposal-reviewer
+      peer: https://casework-edge.example.org:8543/
+      caBundleRef: secret:file/casework-edge-ca.pem
+```
+
+{/* Evidence: crates/registry-session/src/config/source_pair.rs SourcePairConfig, PeerTransport,
+    a_source_pair_on_the_casework_module_loads_with_its_defaults;
+    crates/registry-session/src/config.rs RuntimeConfig, ModuleConfig, GatewayServiceConfig. */}
+
+- `sourceAudience` is the audience of the second token: `person` for `personAudience`, or an absolute URI.
+  It must differ from the Casework audience.
+  Every kind the module admits fetches that token at sign-in, even if no BReg route admits the kind.
+  Declare that audience for the kind's sign-in application in your identity configuration.
+- `sourceProfiles` names the source profile for each sign-in kind.
+  The module must list `signIns`, and the profiles must name exactly those kinds.
+- `peer` is Casework's origin as the service reaches it, with an optional base path ending in `/`.
+- `caBundleRef` names the PEM roots that verify an `https` peer.
+  It is required for `https` and refused for `http`.
+  The service never uses the system roots for this peer.
+- `senderListener` is the sender's own address, different from `listener.bind` and `checkListener`, with the check listener's exposure rules.
+  `gateway.service.senderPort` is the port the gateway reaches it on.
+
+{/* Evidence: crates/registry-session/src/config/source_pair.rs
+    the_source_audience_enters_every_admitted_kind_without_a_breg_route,
+    every_admitted_kind_has_exactly_one_source_profile,
+    the_source_audience_is_declared_distinct_and_not_another_products,
+    the_peer_is_one_origin_with_an_optional_base_path,
+    an_https_peer_needs_its_own_roots,
+    the_sender_listener_comes_with_a_source_pair_and_stands_alone,
+    the_gateway_reaches_the_sender_on_its_own_port;
+    crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_source_pair_kind. */}
+
+The service reads the CA bundle once, at start.
+Replacing the CA needs a restart, and a restart signs everyone out.
+Give the Casework edge a long-lived CA and rotate its leaf certificate.
+
+{/* Evidence: crates/registry-session/src/runtime.rs source_pair_sender;
+    crates/registry-session/src/sender/tests.rs a_peer_whose_certificate_chains_to_another_ca_is_refused. */}
+
+When Casework runs on the same host as the service, you can use plain HTTP to a numeric loopback address instead:
+
+```yaml
+    sourcePair:
+      sourceAudience: person
+      sourceProfiles:
+        reviewer: proposal-reviewer
+      peer: http://127.0.0.1:8500/
+      peerTransport: controlled-loopback
+```
+
+`peerTransport: controlled-loopback` means that every process that can bind or read that loopback hop is trusted with reviewers' tokens.
+Write it only where that is true.
+It is an explicit production setting: production refuses plain HTTP without it, the service prints it at startup, and `check` lists it under `explicitProductionSettings`.
+It raises no warning, so `check --deny-warnings` still passes.
+The address must be written as an IP address, such as `127.0.0.1` or `[::1]`, never as `localhost`.
+
+{/* Evidence: crates/registry-session/src/config/source_pair.rs CONTROLLED_LOOPBACK,
+    plain_http_needs_the_stated_loopback_transport_and_a_numeric_address,
+    controlled_loopback_is_an_explicit_production_setting_with_no_warning. */}
+
+`deadlineSeconds` bounds each send, from the moment the request arrives to the end of Casework's answer.
+It defaults to 9 seconds, below the TypeScript page client's default timeout of 10 seconds.
+So the page does not give up on a write the service is still sending.
+If you raise `deadlineSeconds`, raise the page client's `timeoutMs` above it.
+The generated gateway route waits one second longer than the deadline.
+`maximumRequestBytes` (default 256 KiB, at most 1 MiB) bounds the request body.
+`maximumConcurrentSends` (default 32) and `maximumConcurrentSendsPerSession` (default 8) bound sends in flight.
+A send over the per-session cap waits up to 2 seconds, then answers `session.busy`.
+A send over the global cap answers it at once.
+
+{/* Evidence: crates/registry-session/src/config/source_pair.rs DEFAULT_DEADLINE_SECONDS,
+    DEFAULT_REQUEST_BYTES, the_caps_are_bounded_and_the_session_cap_stays_under_the_global_one;
+    crates/registry-session/src/sender.rs SESSION_WAIT;
+    crates/registry-session/src/sender/tests.rs over_the_global_cap_is_busy_at_once_with_no_body_read,
+    over_the_per_session_cap_waits_briefly_then_is_busy;
+    clients/typescript/core.ts timeoutMs. */}
+
+Every sent call, read or write, needs `Registry-Client: page` and `Sec-Fetch-Site` absent or `same-origin`.
+A write also needs an `Origin` equal to `publicOrigin`.
+The TypeScript page client sends these.
+Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
+Another spelling reaches the ordinary Casework route without the second token, and Casework refuses a current-source read there.
+
+{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules;
+    crates/registry-session/src/sender/shapes.rs identifier_segment,
+    identifiers_are_lower_case_hyphenated_uuids_only. */}
+
+Regenerate the gateway fragments after adding the block.
+The routes fragment gains one route per call before the Casework route, and the local reply fragment gains a mapper for an unreachable sender.
+A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
+Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
+Without it, Envoy refuses to load the configuration.
+The standalone generator embeds it.
+
+{/* Evidence: crates/registry-session/src/gateway.rs runtime_layer, sender_routes, local_reply,
+    one_sender_route_per_shape_sits_just_before_the_casework_route,
+    the_sender_patterns_come_with_a_runtime_layer_that_admits_them;
+    crates/registry-session/tests/binary.rs envoy_validates_the_generated_standalone_configuration_with_a_source_pair. */}
+
+The sender adds three problems a page can recognise, each with the answer marker.
+It answers 408 `session.request-timeout` when the browser's body does not arrive in time.
+It answers 502 `session.upstream-unavailable` when Casework cannot be reached or answers something the sender does not pass on.
+It answers 504 `session.upstream-timeout` when Casework does not answer in time.
+It also answers `session.refused` with 400 for a malformed request, 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`.
+Casework's own answers reach the page unmarked.
+
+{/* Evidence: crates/registry-session/src/wire.rs ProblemKind, http_statuses;
+    crates/registry-session/src/sender.rs Failure;
+    crates/registry-session/src/sender/tests.rs a_casework_problem_and_an_empty_answer_pass_unmarked,
+    a_peer_answer_outside_the_rules_is_refused_as_upstream_unavailable. */}
+
+Each send writes one `session sender` log line with the outcome, module, Casework operation, status class and duration, and no path, query, header value, body or token.
+An answer refused because it contained a token also logs `sender.token-echo`.
+The [security model](../../security/session/#casework-staff-calls) lists the operator obligations and residuals of the source pair.
+
+{/* Evidence: crates/registry-session/src/sender.rs handle;
+    crates/registry-session/src/sender/peer.rs Peer;
+    crates/registry-session/src/sender/tests.rs no_log_line_carries_a_token_a_header_value_a_query_value_a_path_or_a_body,
+    an_answer_that_echoes_a_token_is_refused. */}
 
 ## Configure access logs
 
