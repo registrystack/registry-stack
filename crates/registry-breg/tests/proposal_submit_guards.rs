@@ -172,6 +172,33 @@ fn the_guard_changes_only_guarded_action_identity_and_package_shape() {
 }
 
 #[test]
+fn rewording_a_guard_label_leaves_the_action_revision_unchanged() {
+    let original = compile(&project()).expect("guarded filing compiles");
+    let mut reworded_source = project();
+    reworded_source["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
+        ["identity"][0]["display"]["label"] = json!("Identity of the applicant");
+    let reworded = compile(&reworded_source).expect("reworded filing compiles");
+    assert_eq!(
+        proposal_policy(&reworded)
+            .submit_guards
+            .as_ref()
+            .unwrap()
+            .identity[0]
+            .label,
+        "Identity of the applicant"
+    );
+    assert_eq!(revision(&original), revision(&reworded));
+
+    let mut renamed_source = project();
+    renamed_source["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
+        ["identity"][0]["id"] = json!("filer-identity");
+    renamed_source["accessProfiles"]["portal"]["permissions"]["proposals"][0]["attests"][0]
+        ["guard"] = json!("filer-identity");
+    let renamed = compile(&renamed_source).expect("renamed guard compiles");
+    assert_ne!(revision(&original), revision(&renamed));
+}
+
+#[test]
 fn an_identity_guard_requires_one_direct_subject_input() {
     let mut absent = project();
     absent["actions"]["file-application"]["execution"]["proposal"]

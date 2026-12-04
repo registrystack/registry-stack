@@ -4485,9 +4485,15 @@ pub(crate) fn definition_revision(
                 policy["subject"] = json!(subject);
             }
             // Submit guards change which grants may freeze work. Omission
-            // preserves every unguarded Action's pre-feature revision.
+            // preserves every unguarded Action's pre-feature revision. Guard
+            // labels are presentation copy, so only the ids are hashed.
             if let Some(submit_guards) = &proposal.submit_guards {
-                policy["submitGuards"] = json!(submit_guards);
+                let identity = submit_guards
+                    .identity
+                    .iter()
+                    .map(|guard| json!({"id":guard.id}))
+                    .collect::<Vec<_>>();
+                policy["submitGuards"] = json!({"identity":identity});
             }
             // Promotions change what an approved Proposal writes, so they are
             // part of the Action's identity. Omitting an empty list keeps the
