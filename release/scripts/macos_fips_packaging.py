@@ -455,7 +455,7 @@ def _extract_macos_binary_archive(
             )
             expected = [expected_executable, *libraries, "THIRD_PARTY_NOTICES"]
             if require_fips:
-                canonical_roster = bool(libraries) and names == expected
+                canonical_roster = names == expected
             else:
                 canonical_roster = not libraries and len(names) == 2 and set(names) == {
                     expected_executable,
@@ -465,6 +465,11 @@ def _extract_macos_binary_archive(
                 raise PackagingError(
                     "macOS binary archive member roster is not canonical: "
                     f"expected {expected}, found {names}"
+                )
+            if require_fips and not libraries:
+                raise PackagingError(
+                    f"macOS binary archive {archive.name} is missing a required FIPS dylib "
+                    "(libaws_lc_fips_*.dylib)"
                 )
             for member in members:
                 if Path(member.name).name != member.name or not member.isfile():
