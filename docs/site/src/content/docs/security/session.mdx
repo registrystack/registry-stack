@@ -132,6 +132,11 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    A private bind alone does not establish that restriction.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
+   The verifier refuses a connection manager that rewrites the path before the generated routes match it.
+   It refuses an added response header, local reply mapper or body format that copies a credential header into the answer.
+   It refuses any other connection manager that can reach the check or sender listener.
+   With a source pair, it refuses headers removed from the sender's answers above its routes.
+   It refuses headers added there too, except a short list of literal security headers.
    For a checked standalone assembly, regenerate the assembly and re-export the inventory after
    every runtime change. The inventory describes every configured module and page and names one
    selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
@@ -160,7 +165,10 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs,
+    verify_path_processing, SENDER_ANSWER_HEADERS,
+    a_response_header_above_the_routes_that_copies_a_credential_is_refused,
+    an_internal_manager_may_not_reach_the_check_or_sender_listener;
     crates/registry-session/src/public.rs sign_out;
     crates/registry-session/src/config/source_pair.rs CONTROLLED_LOOPBACK, MAXIMUM_REQUEST_BYTES, MAXIMUM_CONCURRENT_SENDS;
     crates/registry-session/src/sender/peer.rs MAXIMUM_ANSWER_BYTES;

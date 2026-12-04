@@ -341,6 +341,10 @@ Splice the fragments into your static Envoy configuration:
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
    Keep their generated order: failed check first, unreachable `/session/` route second, unreachable sender third when there is one.
 5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
+   No later layer may set `re2.max_program_size.error_level` lower.
+6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
+   Write all three out, and set no `path_normalization_options`.
+   The generated routes match the path as the browser sent it, so a path the gateway rewrote could reach the wrong route.
 
 Remove `registry-session-answer` from responses on every host route outside the generated routes.
 Set `strip_trailing_host_dot: true`.
@@ -380,9 +384,27 @@ Regenerate and splice again when the runtime changes, then repeat both checks.
 The assembled verifier supports inline static listeners, routes and filters.
 It refuses dynamic route delivery, hidden filter configuration and redirects.
 An HTTP-to-HTTPS redirect must run outside this Envoy.
+It also refuses each of these:
+
+- missing path settings from step 6
+- with a source pair, a missing or lowered runtime layer from step 5
+- a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
+- a later local reply mapper or a local reply body format that does the same
+- with a source pair, a response header those levels add to the sender's answers, unless it is a literal `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` or `content-security-policy` header
+- with a source pair, a response header those levels remove from the sender's answers
+- any other connection manager that names the check or sender cluster, or picks its cluster at request time
+
+A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
 {/* Evidence: crates/registry-session/src/gateway.rs run_envoy;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, unseen_members, redirects_in;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, unseen_members, redirects_in,
+    verify_path_processing, regex_program_size, SENDER_ANSWER_HEADERS, CREDENTIAL_HEADERS,
+    a_manager_that_routes_to_session_keeps_the_path_as_sent,
+    a_paired_assembly_needs_the_regex_program_size_of_its_runtime_layer,
+    a_response_header_above_the_routes_that_copies_a_credential_is_refused,
+    a_later_local_reply_mapper_that_copies_a_credential_is_refused,
+    above_the_sender_routes_only_listed_literal_answer_headers_are_added,
+    an_internal_manager_may_not_reach_the_check_or_sender_listener;
     crates/registry-session/src/main.rs. */}
 
 ## 4. Check the running service
