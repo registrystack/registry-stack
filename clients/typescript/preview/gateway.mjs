@@ -223,13 +223,74 @@ function sendError(response, status, message, headers = responseSecurity) {
 const sourcePairBodySize = 256 * 1024
 const sourcePairQueryValueSize = 512
 const sourcePairQuerySize = 2048
-const sourcePairRequestHeaders = ['accept', 'accept-language', 'content-type', 'idempotency-key', 'if-match', 'traceparent']
+// Headers the session service reads or copies as one value: a repeated one is refused.
+const sourcePairSingleHeaders = ['cookie', 'origin', 'registry-client', 'sec-fetch-site', 'content-type', 'accept',
+  'idempotency-key', 'if-match', 'accept-language', 'traceparent']
+// Copied on every shape, after a syntax check; Idempotency-Key and If-Match only on the shapes that name them.
+const sourcePairCopiedAlways = ['accept', 'accept-language', 'traceparent']
+const sourcePairCopiedWhenNamed = ['idempotency-key', 'if-match']
+const sourcePairCopiedValueSize = 256
+// A W3C trace context in lower-case hex: version, trace id, parent id and flags.
+const traceContext = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u
+// One to 256 bytes of visible ASCII and spaces.
+const plainValue = /^[\x20-\x7e]{1,256}$/u
 const sourcePairResponseHeaders = ['content-type', 'etag', 'retry-after', 'content-language', 'registry-posture']
 const sourceHeaders = ['registry-source-authorization', 'registry-source-profile']
 const lowerUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const compiledShapes = sourcePairShapes.map(shape => ({ ...shape, parts: shape.path.slice(1).split('/'), names: new Set(shape.query) }))
 
 class SourcePairError extends RequestError {}
+
+/** `application/json`, with no parameter or only `charset=utf-8`, in any case, spaces around the parts allowed. */
+function jsonContentType(value) {
+  const [media, parameter, extra] = value.split(';').map(part => part.trim())
+  return media.toLowerCase() === 'application/json' && extra === undefined
+    && (parameter === undefined || parameter.toLowerCase() === 'charset=utf-8')
+}
+
+// The headers a source-pair call reads hold one value each, and its body is
+// not encoded.
+function sourcePairSingleValues(request) {
+  if (sourcePairSingleHeaders.some(name => (request.headersDistinct[name]?.length ?? 0) > 1)) {
+    throw new SourcePairError(400, 'A header is repeated')
+  }
+  if (request.headers['content-encoding'] !== undefined) throw new SourcePairError(400, 'The body must not be encoded')
+}
+
+// The page's headers the call passes on, each checked. Accept defaults to JSON.
+function sourcePairCopiedHeaders(shape, headers) {
+  const copied = []
+  for (const name of [...sourcePairCopiedAlways, ...sourcePairCopiedWhenNamed.filter(name => shape.headers.includes(name))]) {
+    const value = headers[name]
+    if (value === undefined) continue
+    const valid = name === 'traceparent' ? traceContext.test(value) : plainValue.test(value) && value.length <= sourcePairCopiedValueSize
+    if (!valid) throw new SourcePairError(400, 'A header is malformed')
+    copied.push([name, value])
+  }
+  if (headers.accept === undefined) copied.push(['accept', 'application/json'])
+  return copied
+}
+
+// The body the headers announce fits the shape, before any byte is read.
+function sourcePairBodyHeaders(shape, headers) {
+  const declared = headers['content-length']
+  if (declared !== undefined && !/^[0-9]+$/u.test(declared)) throw new SourcePairError(400, 'The body length is malformed')
+  if (!shape.jsonBody) {
+    if (headers['transfer-encoding'] !== undefined || Number(declared ?? 0) > 0) throw new SourcePairError(400, 'This route takes no body')
+    return
+  }
+  if (!jsonContentType(headers['content-type'] ?? '')) throw new SourcePairError(415, 'The body must be JSON')
+  if (declared !== undefined && Number(declared) > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
+}
+
+// The call comes from the service's own page.
+function sourcePairPageRules(headers, method, origin) {
+  if (headers['registry-client'] !== 'page'
+    || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
+    || (method !== 'GET' && headers.origin !== origin)) {
+    throw new SourcePairError(403, 'Open the service page to make this request')
+  }
+}
 
 // The source-pair shape a request matches by method and path, with the task or
 // review request ID in lower-case hyphenated form only.
@@ -325,23 +386,24 @@ export async function startPreviewGateway({
     response.writeHead(upstream.status, result).end(body)
   }
 
-  // Sends one source-pair call as the session service does: the actor's
-  // Casework credential plus its BReg credential and profile, the page's own
-  // query (the access profile included), and only a JSON answer back.
+  // Sends one source-pair call as the session service does, with its checks in
+  // the same order: the actor's Casework credential plus its BReg credential
+  // and profile, the page's own query (the access profile included), and only
+  // a JSON answer back.
   async function sendSourcePair(request, response, product, shape, path, rawQuery) {
     const { headers } = request
-    if (headers.authorization !== undefined) throw new SourcePairError(403, 'A page cannot send a credential')
-    if (sourcePairRequestHeaders.some(name => (request.headersDistinct[name]?.length ?? 0) > 1)) {
-      throw new SourcePairError(400, 'A header is repeated')
+    if (['authorization', ...sourceHeaders].some(name => headers[name] !== undefined)) {
+      throw new SourcePairError(403, 'A page cannot send a credential')
     }
-    const query = sourcePairQuery(shape, rawQuery)
-    let body
+    sourcePairSingleValues(request)
+    const copied = sourcePairCopiedHeaders(shape, headers)
     // The body follows the shape's jsonBody, not its method: a claim is a POST
     // with no body, and deleting a draft takes none either.
+    sourcePairBodyHeaders(shape, headers)
+    sourcePairPageRules(headers, shape.method, origin)
+    const query = sourcePairQuery(shape, rawQuery)
+    let body
     if (shape.jsonBody) {
-      if (!/^application\/json(?:; ?charset=utf-8)?$/iu.test(headers['content-type'] ?? '')) {
-        throw new SourcePairError(415, 'The body must be JSON')
-      }
       const chunks = []
       let length = 0
       for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -350,8 +412,6 @@ export async function startPreviewGateway({
         chunks.push(chunk)
       }
       body = Buffer.concat(chunks)
-    } else if (Number(headers['content-length'] ?? 0) > 0 || headers['transfer-encoding'] !== undefined) {
-      throw new SourcePairError(400, 'This route takes no body')
     }
     const authorization = await product.authorization()
     const sourceAuthorization = await product.sourcePair.authorization()
@@ -360,9 +420,8 @@ export async function startPreviewGateway({
       'registry-source-authorization': sourceAuthorization,
       'registry-source-profile': product.sourcePair.profile,
     })
-    for (const name of sourcePairRequestHeaders) {
-      if (typeof headers[name] === 'string') outgoing.set(name, headers[name])
-    }
+    if (shape.jsonBody) outgoing.set('content-type', headers['content-type'])
+    for (const [name, value] of copied) outgoing.set(name, value)
     let upstream
     let answer
     try {
@@ -389,6 +448,16 @@ export async function startPreviewGateway({
       if (value !== null) result[name] = value
     }
     response.writeHead(upstream.status, result).end(answer)
+  }
+
+  // The declared source-pair call `method` and `rawPath` name, if any.
+  function sourcePairCall(method, rawPath) {
+    const [, prefix, id, ...rest] = rawPath.split('/')
+    const product = prefix === 'registry' ? products.get(id) : undefined
+    if (!product?.sourcePair || !rest.length) return undefined
+    const path = '/' + rest.join('/')
+    const shape = sourcePairShape(method, path)
+    return shape && product.allows(method, path) ? { product, shape, path } : undefined
   }
 
   async function route(request, response) {
@@ -434,6 +503,12 @@ export async function startPreviewGateway({
         return
       }
     }
+    // A source-pair call meets the session service's own checks, in its order.
+    const paired = sourcePairCall(method, rawPath)
+    if (paired) {
+      await sendSourcePair(request, response, paired.product, paired.shape, paired.path, search.join('?'))
+      return
+    }
     if (headers['registry-client'] !== 'page'
       || (headers.origin !== undefined && headers.origin !== origin)
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
@@ -455,11 +530,6 @@ export async function startPreviewGateway({
     const product = prefix === 'registry' ? products.get(id) : undefined
     if (product && rest.length) {
       const productPath = '/' + rest.join('/')
-      const shape = product.sourcePair ? sourcePairShape(method, productPath) : undefined
-      if (shape && product.allows(method, productPath)) {
-        await sendSourcePair(request, response, product, shape, productPath, search.join('?'))
-        return
-      }
       if (product.allows(method, productPath)) {
         if (product.profile === null) {
           // A product that selects no profile by query takes no query at all.
