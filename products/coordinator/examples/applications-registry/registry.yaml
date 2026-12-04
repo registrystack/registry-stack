@@ -15,9 +15,22 @@ recordTypes:
     route: applications
     mutationMode: mutable
     fields:
-      - {id: owner, type: string, required: true, maximumLength: 80, classification: internal}
-      - {id: information-requested, apiName: informationRequested, type: boolean, required: true, classification: internal}
-      - {id: reason, type: string, required: false, minimumLength: 1, maximumLength: 256, classification: internal}
+      - id: owner
+        type: string
+        required: true
+        maximumLength: 80
+        classification: internal
+      - id: information-requested
+        apiName: informationRequested
+        type: boolean
+        required: true
+        classification: internal
+      - id: reason
+        type: string
+        required: false
+        minimumLength: 1
+        maximumLength: 256
+        classification: internal
 actionPlans:
   request-information-plan:
     runtime: rhai
@@ -26,19 +39,32 @@ actionPlans:
     abi: registry.action-plan/v1
 actions:
   request-information:
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: internal}
-      - {id: reason, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
+      - id: application
+        apiName: applicationId
+        type: reference
+        target: application
+        required: true
+        classification: internal
+      - id: reason
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 256
+        classification: internal
     plan:
       type: scripted
       actionPlan: request-information-plan
       inputs: [application, reason]
       refusals:
-        - {code: invalid-reason, label: The information request requires a nonblank reason.}
+        - code: invalid-reason
+          label: The information request requires a nonblank reason.
       writes:
         - id: application
-          target: {fromInput: application}
+          target:
+            fromInput: application
           operation: patch
           fields: [information-requested, reason]
 accessProfiles:
@@ -52,11 +78,17 @@ accessProfiles:
         - recordType: application
           operations: [get]
           readableFields: [information-requested, reason]
-          rowBoundaries: [{field: owner, claim: sub, operator: equals}]
+          rowBoundaries:
+            - field: owner
+              claim: sub
+              operator: equals
       actions:
         - action: request-information
           operations: [invoke]
           targets:
             - recordType: application
-              rowBoundaries: [{field: owner, claim: sub, operator: equals}]
+              rowBoundaries:
+                - field: owner
+                  claim: sub
+                  operator: equals
           results: [application]

@@ -20,6 +20,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -1757,15 +1758,15 @@ class DevelopmentAttachments(unittest.TestCase):
         address = "172.20.0.4"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            config = root / "runtime.json"
+            config = root / "runtime.yaml"
             for role in ("runtime", "migration"):
                 (root / role).write_text(f"postgresql://test:test@{address}:5432/fixture?sslmode=disable")
-            config.write_text(json.dumps({
+            config.write_text(yaml.safe_dump({
                 "secretProviders": {"file": {"root": str(root)}},
                 "database": {"transport": "private-network-plaintext", "runtimeUrlRef": "secret:file/runtime",
                              "migrationUrlRef": "secret:file/migration"},
             }))
-            command = ["python3", str(script), str(config), address]
+            command = [sys.executable, str(script), str(config), address]
             accepted = subprocess.run(command, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(accepted.stdout)["rolesPinned"], ["runtime", "migration"])
             (root / "migration").write_text("postgresql://test:test@172.20.0.5:5432/fixture?sslmode=disable")

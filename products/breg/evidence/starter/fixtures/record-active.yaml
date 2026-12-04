@@ -58,7 +58,12 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "active", "label": "SYNTHETIC-PRIVATE-LABEL"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "active"
+              "label": "SYNTHETIC-PRIVATE-LABEL"
   expected:
     lookup: match
     derivationRuns: true
@@ -100,7 +105,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": "retired"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": "retired"
   expected:
     lookup: match
     derivationRuns: true
@@ -142,7 +151,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE", "status": null}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
+              "status": null
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -182,7 +195,10 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-ACTIVE"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-ACTIVE"
   expected:
     lookup: no_match
     publicProblem: evidence.unavailable
@@ -222,7 +238,13 @@ cases:
         status: 404
         headers:
           content-type: application/problem+json
-        body: {"type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved", "title": "Not Found", "status": 404, "detail": "The requested record was not found.", "code": "lookup.unresolved", "traceId": "11111111111111111111111111111111"}
+        body:
+          "type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved"
+          "title": "Not Found"
+          "status": 404
+          "detail": "The requested record was not found."
+          "code": "lookup.unresolved"
+          "traceId": "11111111111111111111111111111111"
   expected:
     lookup: unresolved
     publicProblem: evidence.unavailable
@@ -263,7 +285,13 @@ cases:
         status: 404
         headers:
           content-type: application/problem+json
-        body: {"type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved", "title": "Not Found", "status": 404, "detail": "The authoritative source did not release a unique record.", "code": "lookup.unresolved", "traceId": "22222222222222222222222222222222"}
+        body:
+          "type": "https://id.registrystack.org/problems/registry-breg/lookup/unresolved"
+          "title": "Not Found"
+          "status": 404
+          "detail": "The authoritative source did not release a unique record."
+          "code": "lookup.unresolved"
+          "traceId": "22222222222222222222222222222222"
   expected:
     lookup: unresolved
     publicProblem: evidence.unavailable
@@ -304,7 +332,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": "SYNTHETIC-WRONG-IDENTITY", "status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "code": "SYNTHETIC-WRONG-IDENTITY"
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable
@@ -344,7 +376,10 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable
@@ -384,7 +419,11 @@ cases:
         status: 200
         headers:
           content-type: application/json
-        body: {"data": {"domainData": {"code": 7, "status": "active"}}}
+        body:
+          "data":
+            "domainData":
+              "code": 7
+              "status": "active"
   expected:
     error: source_protocol_error
     publicProblem: source.unavailable

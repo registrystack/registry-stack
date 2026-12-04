@@ -515,7 +515,13 @@ project_1="$temporary_root/project-1"
 cp -R "$repository_root/products/breg/fixtures/generic-operator-workflows" "$project_1"
 run_json "$temporary_root/lock.json" project lock "$project_1"
 assert_json_ok "$temporary_root/lock.json" "project lock"
-python3 - "$project_1/registry.yaml" <<'PY'
+promotion_legacy_field='      - id: legacy-note
+        type: string
+        required: false
+        maximumLength: 120
+        classification: internal
+'
+python3 - "$project_1/registry.yaml" "$promotion_legacy_field" <<'PY'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
@@ -528,10 +534,14 @@ source = source.replace(
     "canonicalBaseIri: https://generic-registry.example.test",
     1,
 )
-needle = "      - {id: status, type: vocabulary-code, vocabulary: record-status, classification: internal}\n"
+needle = ("      - id: status\n"
+          "        type: vocabulary-code\n"
+          "        vocabulary: record-status\n"
+          "        classification: internal\n")
 if needle not in source:
     raise SystemExit("record field insertion point was not found")
-path.write_text(source.replace(needle, needle + "      - {id: legacy-note, type: string, required: false, maximumLength: 120, classification: internal}\n", 1), encoding="utf-8")
+addition = sys.argv[2]
+path.write_text(source.replace(needle, needle + addition, 1), encoding="utf-8")
 PY
 run_json "$temporary_root/check-1.json" check "$project_1" --production
 assert_json_ok "$temporary_root/check-1.json" check
@@ -629,14 +639,14 @@ PY
 checkpoint "authoring the reviewed destructive successor"
 project_2="$temporary_root/project-2"
 cp -R "$project_1" "$project_2"
-python3 - "$project_2/registry.yaml" <<'PY'
+python3 - "$project_2/registry.yaml" "$promotion_legacy_field" <<'PY'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
 source = path.read_text(encoding="utf-8")
-field = "      - {id: legacy-note, type: string, required: false, maximumLength: 120, classification: internal}\n"
-if field not in source:
-    raise SystemExit("the legacy field was not found")
+field = sys.argv[2]
+if source.count(field) != 1:
+    raise SystemExit("the legacy field was not found exactly once")
 path.write_text(source.replace(field, "", 1), encoding="utf-8")
 PY
 run_json "$temporary_root/diff-2.json" diff "$project_2" --package "$package_1"

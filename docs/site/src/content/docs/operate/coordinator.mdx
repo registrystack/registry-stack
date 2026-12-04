@@ -499,7 +499,8 @@ trustedProducers:
     subject: coordinator-review-producer
     sourceNamespaces: [applications]
     reviewPolicies: [application-review]
-    retention: {receiptRetentionDays: 7}
+    retention:
+      receiptRetentionDays: 7
     completion:
       destinationId: coordinator
       recipientBinding: coordinator-v1

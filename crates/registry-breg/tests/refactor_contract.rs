@@ -1093,8 +1093,8 @@ fn untouched_target_schema_is_part_of_a_patch_snapshot_revision() {
 #[test]
 fn local_types_cannot_be_overridden_at_use_sites() {
     let source = std::str::from_utf8(PROJECT).unwrap().replace(
-        "typeRef: postal-code, required:",
-        "typeRef: postal-code, maximumLength: 8, required:",
+        "        typeRef: postal-code\n        required:",
+        "        typeRef: postal-code\n        maximumLength: 8\n        required:",
     );
     assert!(parse_project_yaml(source.as_bytes()).is_err());
 }
@@ -1173,8 +1173,8 @@ fn canonical_projects_match_generated_authoring_schema() {
 #[test]
 fn local_type_resolution_preserves_field_addressed_diagnostics() {
     let source = std::str::from_utf8(PROJECT).unwrap().replace(
-        "typeRef: postal-code, required: true",
-        "typeRef: postal-code, required: 'true'",
+        "        typeRef: postal-code\n        required: true",
+        "        typeRef: postal-code\n        required: 'true'",
     );
     let report =
         registry_breg::contract::read_project_yaml("registry.yaml", source.as_bytes()).unwrap_err();

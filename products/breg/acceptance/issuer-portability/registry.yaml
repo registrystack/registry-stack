@@ -15,8 +15,16 @@ recordTypes:
     tombstone: false
     classification: internal
     fields:
-      - {id: label, type: string, required: true, maximumLength: 100, classification: internal}
-      - {id: district, type: string, required: true, maximumLength: 100, classification: internal}
+      - id: label
+        type: string
+        required: true
+        maximumLength: 100
+        classification: internal
+      - id: district
+        type: string
+        required: true
+        maximumLength: 100
+        classification: internal
 accessProfiles:
   clerk:
     default: true
@@ -29,6 +37,8 @@ accessProfiles:
           operations: [get, list]
           readableFields: [label]
           rowBoundaries:
-            - {field: district, claim: districts, operator: equals}
+            - field: district
+              claim: districts
+              operator: equals
 datasets:
   records: {}

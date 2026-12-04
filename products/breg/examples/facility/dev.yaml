@@ -18,64 +18,82 @@ people:
     client: operator-editor
     roles: [operator-editor]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
   registrar:
     subject: synthetic-registrar
     client: registrar
     roles: [facility-registrar]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
   reader:
     subject: synthetic-reader
     client: reader
     roles: [facility-reader]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
   foreign-reader:
     subject: synthetic-foreign-reader
     client: foreign-reader
     roles: [facility-reader]
     claims:
-      breg: {jurisdiction: zone-b}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-b
+    purposes:
+      breg: facility-administration
   author:
     subject: synthetic-author
     client: author
     roles: [facility-correction-author]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
   applier:
     subject: synthetic-applier
     client: applier
     roles: [facility-correction-applier]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
   reviewer:
     subject: synthetic-reviewer
     client: reviewer
     roles: [proposal-reviewer]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-review}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-review
   directory-editor:
     subject: synthetic-directory-editor
     client: directory-editor
     roles: [directory-editor]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: directory-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: directory-administration
   other-author:
     subject: synthetic-other-author
     client: other-author
     roles: [facility-correction-author]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: facility-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-administration
 # Two people share the facility-reader profile and two share the correction
 # author profile, so each of those schema-test steps names its person.
 journeyFile: dev-journeys.yaml

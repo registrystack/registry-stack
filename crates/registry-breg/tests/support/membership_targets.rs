@@ -12,10 +12,13 @@ use super::breg_fixture_crate::{
 use serde_json::{json, Value};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../products/breg/fixtures/organization-membership-access/registry.yaml"
-    ))
-    .unwrap()
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value()
 }
 
 fn compile(source: &Value) -> CompiledRegistry {

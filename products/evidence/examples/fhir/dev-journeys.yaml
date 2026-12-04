@@ -15,7 +15,14 @@ journeys:
           purpose: coverage-record-verification
           subjects:
             - role: patient
-              selector: {profile: patient-by-id, values: {patient_id: synthetic-patient}}
+              selector:
+                profile: patient-by-id
+                values:
+                  patient_id: synthetic-patient
             - role: coverage-record
-              selector: {profile: coverage-by-id, values: {coverage_id: synthetic-coverage}}
-        expect: {status: 403}
+              selector:
+                profile: coverage-by-id
+                values:
+                  coverage_id: synthetic-coverage
+        expect:
+          status: 403

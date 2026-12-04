@@ -26,23 +26,48 @@ package:
 
 datasets:
   households:
-    display: {label: Households, description: Households registered from field submissions.}
+    display:
+      label: Households
+      description: Households registered from field submissions.
 
 recordTypes:
   household:
     route: households
     primaryDataset: households
     mutationMode: mutable
-    display: {label: Household, description: One household registered from one Kobo submission.}
+    display:
+      label: Household
+      description: One household registered from one Kobo submission.
     fields:
       # The ingestion principal owns every record it creates. The row boundary
       # below keeps the service to its own rows.
-      - {id: owner, type: string, required: true, maximumLength: 80, classification: internal}
-      - {id: source-submission-id, apiName: sourceSubmissionId, type: string, required: true, minimumLength: 1, maximumLength: 128, classification: internal}
-      - {id: respondent-name, apiName: respondentName, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
-      - {id: household-size, apiName: householdSize, type: int64, required: true, classification: internal}
+      - id: owner
+        type: string
+        required: true
+        maximumLength: 80
+        classification: internal
+      - id: source-submission-id
+        apiName: sourceSubmissionId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: respondent-name
+        apiName: respondentName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 256
+        classification: internal
+      - id: household-size
+        apiName: householdSize
+        type: int64
+        required: true
+        classification: internal
     lookups:
-      - {id: by-source-submission, fields: [source-submission-id]}
+      - id: by-source-submission
+        fields: [source-submission-id]
 
 actionPlans:
   register-household-plan:
@@ -53,7 +78,9 @@ actionPlans:
 
 actions:
   register-household:
-    display: {label: Register household, description: Create one household from one ingested submission.}
+    display:
+      label: Register household
+      description: Create one household from one ingested submission.
     execution:
       mode: proposal
       proposal:
@@ -63,18 +90,44 @@ actions:
         # approver, replace it with `type: required` as in
         # products/breg/examples/reviewed-change/registry.yaml, and keep a
         # review policy that does not require a human initiator.
-        review: {type: none}
-        retention: {mode: retain}
+        review:
+          type: none
+        retention:
+          mode: retain
     inputs:
-      - {id: source-submission-id, apiName: sourceSubmissionId, type: string, required: true, minimumLength: 1, maximumLength: 128, classification: internal}
-      - {id: respondent-name, apiName: respondentName, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
-      - {id: household-size, apiName: householdSize, type: int64, required: true, classification: internal}
+      - id: source-submission-id
+        apiName: sourceSubmissionId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: respondent-name
+        apiName: respondentName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 256
+        classification: internal
+      - id: household-size
+        apiName: householdSize
+        type: int64
+        required: true
+        classification: internal
     plan:
       type: scripted
       actionPlan: register-household-plan
       inputs: [source-submission-id, respondent-name, household-size]
       writes:
-        - {id: household, target: {recordType: household}, operation: create, fields: [owner, source-submission-id, respondent-name, household-size]}
+        - id: household
+          target:
+            recordType: household
+          operation: create
+          fields:
+            - owner
+            - source-submission-id
+            - respondent-name
+            - household-size
 
 accessProfiles:
   # The profile the job names as `destination.accessProfile`. The scope and
@@ -92,16 +145,21 @@ accessProfiles:
           operations: [get, list, lookup]
           readableFields: [owner, source-submission-id, respondent-name, household-size]
           lookups:
-            - {selector: by-source-submission, valueOrigin: request}
+            - selector: by-source-submission
+              valueOrigin: request
           rowBoundaries:
-            - {field: owner, claim: sub, operator: equals}
+            - field: owner
+              claim: sub
+              operator: equals
       actions:
         - action: register-household
           operations: [start]
           targets:
             - recordType: household
               rowBoundaries:
-                - {field: owner, claim: sub, operator: equals}
+                - field: owner
+                  claim: sub
+                  operator: equals
       proposals:
         - action: register-household
           operations: [get, submit]
@@ -109,4 +167,6 @@ accessProfiles:
           targets:
             - recordType: household
               rowBoundaries:
-                - {field: owner, claim: sub, operator: equals}
+                - field: owner
+                  claim: sub
+                  operator: equals

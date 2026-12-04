@@ -2,7 +2,9 @@ clients:
   - id: reservation-source-agent
     accessProfiles: [reservation-workflow]
     scopes: [reservations:workflow]
-    claims: {registry_actor_kind: service, reservation_source: reservation-source-agent}
+    claims:
+      registry_actor_kind: service
+      reservation_source: reservation-source-agent
   - id: reservation-producer
     accessProfiles: []
     scopes: [coordinator:reservation-review]

@@ -124,7 +124,7 @@ class ProviderPackTest(unittest.TestCase):
             self.assertNotIn("baseUrl", source)
 
     def test_pack_routes_preserve_distinct_minimum_provider_requests(self):
-        pack = json.loads(
+        pack = yaml.safe_load(
             (PROJECT / "adapter-packs/farmer-facts/pack.yaml").read_text()
         )
         self.assertEqual(pack["id"], "farmer-facts")
@@ -144,7 +144,7 @@ class ProviderPackTest(unittest.TestCase):
             self.assertEqual(route["evidence"]["factsSchema"]["path"], f"schemas/{fact}-facts.json")
 
     def test_pack_digests_and_target_connection_are_closed(self):
-        pack = json.loads(
+        pack = yaml.safe_load(
             (PROJECT / "adapter-packs/farmer-facts/pack.yaml").read_text()
         )
         artifacts = list(pack["scripts"])

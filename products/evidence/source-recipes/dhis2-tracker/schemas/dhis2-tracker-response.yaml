@@ -7,10 +7,20 @@ properties:
     additionalProperties: false
     required: [page, pageSize, total, pageCount]
     properties:
-      page: {type: integer, const: 1}
-      pageSize: {type: integer, const: 2}
-      total: {type: integer, minimum: 0, maximum: 1000000}
-      pageCount: {type: integer, minimum: 0, maximum: 1000000}
+      page:
+        type: integer
+        const: 1
+      pageSize:
+        type: integer
+        const: 2
+      total:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+      pageCount:
+        type: integer
+        minimum: 0
+        maximum: 1000000
   trackedEntities:
     type: array
     minItems: 0
@@ -20,7 +30,10 @@ properties:
       additionalProperties: false
       required: []
       properties:
-        trackedEntity: {type: string, minLength: 1, maxLength: 64}
+        trackedEntity:
+          type: string
+          minLength: 1
+          maxLength: 64
         attributes:
           type: array
           minItems: 0
@@ -30,5 +43,10 @@ properties:
             additionalProperties: false
             required: [attribute, value]
             properties:
-              attribute: {type: string, minLength: 1, maxLength: 64}
-              value: {type: string, maxLength: 512}
+              attribute:
+                type: string
+                minLength: 1
+                maxLength: 64
+              value:
+                type: string
+                maxLength: 512

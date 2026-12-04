@@ -18,7 +18,8 @@ people:
     client: applicant-portal
     roles: [applicant]
     claims:
-      breg: {application_reference: application-001}
+      breg:
+        application_reference: application-001
   intake:
     subject: intake
     client: licensing-intake

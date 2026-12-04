@@ -2173,23 +2173,29 @@ def run_init_cell(fmt: Format, bin_dir: Path) -> list[str]:
 
 def breg_authored_warnings(registry_file: Path) -> list[dict[str, Any]]:
     """The complete reviewed finding sequence for the external-views example."""
+    document = compose(registry_file.read_text(encoding="utf-8"))
     diagnostics = []
-    for profile, record_index, record_type, field_index, line, column in (
-        ("projection-refresh", 0, "licence", 0, 197, 28),
-        ("projection-refresh", 1, "licensed-business", 0, 201, 28),
-        ("staff-refresh", 0, "licence", 0, 214, 28),
-        ("staff-refresh", 1, "licensed-business", 0, 218, 28),
-        ("fixture-editor", 0, "licence", 1, 229, 44),
-        ("fixture-editor", 1, "licensed-business", 1, 234, 44),
+    for profile, record_index, record_type, field_index in (
+        ("projection-refresh", 0, "licence", 0),
+        ("projection-refresh", 1, "licensed-business", 0),
+        ("staff-refresh", 0, "licence", 0),
+        ("staff-refresh", 1, "licensed-business", 0),
+        ("fixture-editor", 0, "licence", 1),
+        ("fixture-editor", 1, "licensed-business", 1),
     ):
         prefix = f"/accessProfiles/{profile}/permissions/records"
         suffix = f"readableFields/{field_index}"
+        pointer = f"{prefix}/{record_index}/{suffix}"
+        _, field = find(document, pointer)
+        if not isinstance(field, yaml.ScalarNode):
+            raise HarnessError(f"the warning control has no authored scalar at `{pointer}`")
+        line, column = mark(field.start_mark)
         diagnostics.append({
             "artifact": "BRegProject",
             "code": "breg.access.profile-higher-classification",
             "message": "this field is more sensitive than its record type's classification; "
                        "verify the profile's scope and purpose before disclosing it",
-            "path": f"{prefix}/{record_index}/{suffix}",
+            "path": pointer,
             "rank": "hygiene",
             "scope": {"file": "registry.yaml", "path": f"{prefix}/@recordType={record_type}/{suffix}"},
             "severity": "warning",
@@ -2256,8 +2262,8 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
             runtime = work / "runtime.yaml"
             command = [str(bin_dir / "bregctl"), "--format", "json", "check", str(project), "--posture", "production"]
             env = {**env, "REGISTRY_STACK_POSTURE": "production"}
-            warnings = breg_authored_warnings(registry)
             registry.write_bytes(authored)
+            warnings = breg_authored_warnings(registry)
             problems = check_breg_warning_answer(command, work, env, "authored warning baseline", warnings)
             registry.write_bytes(f"kind: {MARKER}\n".encode() + authored)
             duplicate = breg_duplicate_key(registry, "BRegProject", "/kind", (1, 1), (4, 1))
@@ -2277,7 +2283,7 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
                 command, work, env, "operator duplicate refusal", [*warnings, duplicate], refusal=True,
             )
             return problems
-    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
+    except (HarnessError, OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
         return [f"{BREG_WARNING_CONTROL}could not stage or run an input ({type(error).__name__})"]
 
 

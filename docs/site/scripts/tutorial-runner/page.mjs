@@ -240,7 +240,9 @@ export function readJourney(text) {
       continue;
     }
     if (expect === undefined && excerpt === undefined) continue;
-    const format = node.lang === 'json' ? 'json' : 'text';
+    let format = 'text';
+    if (node.lang === 'json') format = 'json';
+    else if (excerpt !== undefined && node.lang === 'yaml') format = 'yaml';
     if (typeof excerpt === 'string' && excerpt !== '') {
       steps.push({ kind: 'excerpt', line, heading, format, text: node.value, path: excerpt });
       continue;

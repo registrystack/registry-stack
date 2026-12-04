@@ -15,7 +15,9 @@ package:
 
 datasets:
   services:
-    display: {label: Services, description: Synthetic future-effective service records.}
+    display:
+      label: Services
+      description: Synthetic future-effective service records.
 
 vocabularies:
   service-status:
@@ -27,15 +29,43 @@ recordTypes:
     primaryDataset: services
     mutationMode: mutable
     tombstone: true
-    display: {label: Service, description: A synthetic service with a future activation instant.}
+    display:
+      label: Service
+      description: A synthetic service with a future activation instant.
     fields:
-      - {id: status, type: vocabulary-code, vocabulary: service-status, required: true, classification: internal}
-      - {id: activates-at, type: timestamp, required: false, classification: internal}
-      - {id: activation-not-after, type: timestamp, required: false, classification: internal}
-      - {id: activation-revision, type: uuid, required: false, classification: internal}
-      - {id: paused, type: boolean, required: true, classification: internal}
-      - {id: description, type: string, required: true, minimumLength: 1, maximumLength: 200, classification: internal}
-      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - id: status
+        type: vocabulary-code
+        vocabulary: service-status
+        required: true
+        classification: internal
+      - id: activates-at
+        type: timestamp
+        required: false
+        classification: internal
+      - id: activation-not-after
+        type: timestamp
+        required: false
+        classification: internal
+      - id: activation-revision
+        type: uuid
+        required: false
+        classification: internal
+      - id: paused
+        type: boolean
+        required: true
+        classification: internal
+      - id: description
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
     timers:
       - id: activate
         at: activates-at
@@ -43,38 +73,64 @@ recordTypes:
         rearmOn: activation-revision
         when:
           type: fields
-          equals: {status: scheduled, paused: false}
+          equals:
+            status: scheduled
+            paused: false
         invoke: activate-service
         input:
-          service: {fromRecordId: true}
-          intended-at: {fromField: activates-at}
-          operation-id: {fromTimer: occurrence-id}
+          service:
+            fromRecordId: true
+          intended-at:
+            fromField: activates-at
+          operation-id:
+            fromTimer: occurrence-id
     hooks:
       - id: service-activated-v1
         phase: after
         trigger: patched
         projection: [status, activates-at]
-        when: {type: fields, changed: [status]}
-        handler: {type: url, destinationId: service-events}
+        when:
+          type: fields
+          changed: [status]
+        handler:
+          type: url
+          destinationId: service-events
 
 timerGrants:
-  - {recordType: service, timer: activate}
+  - recordType: service
+    timer: activate
 
 actions:
   activate-service:
-    display: {label: Activate service, description: Materialize a previously authorized future activation.}
-    execution: {mode: immediate}
+    display:
+      label: Activate service
+      description: Materialize a previously authorized future activation.
+    execution:
+      mode: immediate
     inputs:
-      - {id: service, type: reference, target: service, required: true, classification: internal}
-      - {id: intended-at, type: timestamp, required: true, classification: internal}
-      - {id: operation-id, type: uuid, required: true, classification: internal}
+      - id: service
+        type: reference
+        target: service
+        required: true
+        classification: internal
+      - id: intended-at
+        type: timestamp
+        required: true
+        classification: internal
+      - id: operation-id
+        type: uuid
+        required: true
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: activated-service
-          target: {fromInput: service}
+          target:
+            fromInput: service
           operation: patch
-          set: {status: {value: active}}
+          set:
+            status:
+              value: active
 
 accessProfiles:
   service-editor:
@@ -103,4 +159,6 @@ accessProfiles:
             - description
             - jurisdiction
           rowBoundaries:
-            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals

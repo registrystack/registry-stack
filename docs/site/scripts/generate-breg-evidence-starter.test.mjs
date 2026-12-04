@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as tar from 'tar';
+import { parse } from 'yaml';
 import { packageStarter, starterFiles } from './generate-breg-evidence-starter.mjs';
 
 test('starter archive is repeatable and contains only reviewed inputs', async () => {
@@ -42,7 +43,7 @@ test('maintained starter archive includes the complete digest-pinned Adapter pac
       entry.on('end', () => entries.set(entry.path, Buffer.concat(chunks)));
     } });
     const packRoot = 'offline-starter/adapter-packs/record-status-extract/';
-    const pack = JSON.parse(entries.get(packRoot + 'pack.yaml').toString());
+    const pack = parse(entries.get(packRoot + 'pack.yaml').toString());
     const references = [];
     function collect(value) {
       if (!value || typeof value !== 'object') return;

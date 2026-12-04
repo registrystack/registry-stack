@@ -8,4 +8,5 @@ journeys:
         product: discovery
         method: GET
         path: /v1/services
-        expect: {status: 200}
+        expect:
+          status: 200

@@ -7,7 +7,10 @@ lookups:
   validation-seed:
     maximumAggregateBytes: 8
     fields:
-      id: {type: string, minimumBytes: 1, maximumBytes: 8}
+      id:
+        type: string
+        minimumBytes: 1
+        maximumBytes: 8
 derivations:
   derive-active-status:
     interface: assertion-derive/v1
@@ -17,12 +20,18 @@ derivations:
     source: functions/validation-seed-derive.rhai
 sources:
   validation-seed:
-    pack: {id: validation-seed, version: '1'}
+    pack:
+      id: validation-seed
+      version: '1'
     route: validation-seed
     connection: validation-seed
     acquisitionPosture: record-transformed
     inputs:
-      id: {selector: {role: seed, profile: validation-seed, field: id}}
+      id:
+        selector:
+          role: seed
+          profile: validation-seed
+          field: id
 assertionDefinitions:
   validation-seed:
     question: Does the local validation seed match?
@@ -37,11 +46,17 @@ assertionDefinitions:
       actorKinds: [service]
       valueOrigins: [request]
       audiences: [urn:example:audience:source-recipe-validator]
-    subjects: [{role: seed, selectors: [validation-seed]}]
-    acquisition: {source: validation-seed}
-    derive: {derivation: validation-seed-derive}
+    subjects:
+      - role: seed
+        selectors: [validation-seed]
+    acquisition:
+      source: validation-seed
+    derive:
+      derivation: validation-seed-derive
     outputs:
-      matched: {concept: 'urn:example:concept:source-recipe-validation-seed:v1', type: boolean}
+      matched:
+        concept: 'urn:example:concept:source-recipe-validation-seed:v1'
+        type: boolean
     validitySeconds: 60
     subjectBinding: audience-scoped
     representations: [signed-jws]

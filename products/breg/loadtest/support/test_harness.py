@@ -150,13 +150,15 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
     def test_load_environment_prepares_one_dev_client_and_preserves_existing_output(self) -> None:
         fixture = REPOSITORY / "products/breg/acceptance/business-establishments"
         source_registry = (fixture / "registry.yaml").read_text(encoding="utf-8")
-        expected_registry = json.loads(source_registry)
-        expected_registry["package"]["sourceRevision"] = "business-establishments-loadtest-0.1.0"
+        original_revision = "  sourceRevision: business-establishments-acceptance-0.1.0\n"
+        loadtest_revision = "  sourceRevision: business-establishments-loadtest-0.1.0\n"
+        self.assertEqual(source_registry.count(original_revision), 1)
+        expected_registry = source_registry.replace(original_revision, loadtest_revision, 1)
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / "project"
             loadenv.local_project(fixture, project)
             self.assertEqual(
-                json.loads((project / "registry.yaml").read_text(encoding="utf-8")),
+                (project / "registry.yaml").read_text(encoding="utf-8"),
                 expected_registry,
             )
             plan = (project / "dev.yaml").read_text(encoding="utf-8")

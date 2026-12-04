@@ -20,7 +20,9 @@ derivations:
     source: functions/category.rhai
 sources:
   source-status:
-    pack: {id: farmer-facts, version: '1'}
+    pack:
+      id: farmer-facts
+      version: '1'
     route: status
     connection: farmer-facts
     acquisitionPosture: field-projected
@@ -31,7 +33,9 @@ sources:
           profile: farmer-number-v1
           field: farmer-number
   source-category:
-    pack: {id: farmer-facts, version: '1'}
+    pack:
+      id: farmer-facts
+      version: '1'
     route: category
     connection: farmer-facts
     acquisitionPosture: field-projected

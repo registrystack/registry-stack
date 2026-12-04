@@ -3,7 +3,8 @@ apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
 kind: CoordinatorRuntimeConfig
 secretProviders:
   environment: {}
-  file: {root: /run/registry-coordinator/secrets}
+  file:
+    root: /run/registry-coordinator/secrets
 database:
   runtimeUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
   migrationUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
@@ -59,7 +60,18 @@ deployment:
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
         workflows: [approved-record-check]
-        actions: [status, inspect, retry-same, cancel, reconcile, doctor, restore-hold, release-restore-hold, release-admission-hold, complete-execution-recovery, retain]
+        actions:
+          - status
+          - inspect
+          - retry-same
+          - cancel
+          - reconcile
+          - doctor
+          - restore-hold
+          - release-restore-hold
+          - release-admission-hold
+          - complete-execution-recovery
+          - retain
         operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key

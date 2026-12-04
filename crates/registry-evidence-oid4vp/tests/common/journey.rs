@@ -273,14 +273,22 @@ fn sha256_digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex(&Sha256::digest(bytes)))
 }
 
+pub fn read_wallet_pack(path: &Path) -> Value {
+    let bytes = fs::read(path).expect("the pack is readable");
+    registry_platform_yaml::Reader::new("pack.yaml")
+        .scan(&bytes)
+        .expect("the pack is YAML")
+        .expect("the pack has a document")
+        .to_json_value()
+}
+
 /// Rewrite the pack's protocol configurations and the name script for `trust`
 /// and `client_id`, and the digests the pack pins for them. The name claim must
 /// be a plain claim name (letters, digits, `_`, `-`).
 fn retarget_pack(project: &Path, trust: &Trust, client_id: &str) {
     let pack_dir = project.join("adapter-packs/wallet-session");
     let pack_path = pack_dir.join("pack.yaml");
-    let mut pack: Value = serde_json::from_slice(&fs::read(&pack_path).expect("the pack is read"))
-        .expect("the pack is JSON");
+    let mut pack = read_wallet_pack(&pack_path);
     for endpoint in pack["endpoints"]
         .as_array_mut()
         .expect("the pack lists endpoints")

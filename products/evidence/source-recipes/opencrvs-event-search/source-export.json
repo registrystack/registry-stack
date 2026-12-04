@@ -9,12 +9,12 @@
     "validation": "checked Adapter pack closure and local synthetic fixture replay"
   },
   "artifacts": [
-    {"path": "adapter-packs/opencrvs-event-search/pack.yaml", "digest": "sha256:c0ae5f97ccba94c6cf3652b45583928c30c3154da2ccf2393df9d24ba7eaf8ca"},
+    {"path": "adapter-packs/opencrvs-event-search/pack.yaml", "digest": "sha256:7e3a3f458e95c637bc5612abc1d6dbadfb54518c4586c44aeae44ce5a6b9a837"},
     {"path": "adapter-packs/opencrvs-event-search/schemas/facts.json", "digest": "sha256:df2a43be66f46935417d4b095d9026d1f9679c188e36dcf78db4856edc58d830"},
     {"path": "adapter-packs/opencrvs-event-search/schemas/inputs.json", "digest": "sha256:3ecf0b2b918b62de0987dd862c2208437645e8586df12843e3b54218e3a4c28c"},
     {"path": "adapter-packs/opencrvs-event-search/schemas/provider-response.json", "digest": "sha256:3bdbcfdc4dc3ced6677a096600723496e16fb5612bd14e1cc0f050337c967c91"},
     {"path": "adapter-packs/opencrvs-event-search/scripts/source-recipe.rhai", "digest": "sha256:6e7fec1678bd08b17b03fad8aa7bff9369db4b20570fb6f710f33e7015ff9eb3"},
     {"path": "selectors/opencrvs-tracking-id-v1.yaml", "digest": "sha256:503f0a471107052f7253071f9d9ce4ac1fbc42ab17da019bb88b791229455109"},
-    {"path": "sources/opencrvs-event-search.yaml", "digest": "sha256:7bc55ae16e0e8825e00500dcf6077f1c6201a039977b602f63f00c5a00c5ee7c"}
+    {"path": "sources/opencrvs-event-search.yaml", "digest": "sha256:c4e7e31a2dc2e64e8ba0bd11db3a66522b02d1032eb22e73cabf375856886c9a"}
   ]
 }

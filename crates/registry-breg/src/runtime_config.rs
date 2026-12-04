@@ -5528,11 +5528,14 @@ mod tests {
     use crate::attachment_verification_worker::ATTEMPT_BUDGET;
 
     fn open_membership_registry() -> crate::CompiledRegistry {
-        use serde_json::{json, Value};
-        let mut source: Value = serde_json::from_str(include_str!(
-            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
-        ))
-        .unwrap();
+        use serde_json::json;
+        let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(include_bytes!(
+                "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
         source["recordTypes"]["membership"]
             .as_object_mut()
             .unwrap()

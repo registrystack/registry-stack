@@ -11,11 +11,17 @@ journeys:
           principal: synthetic-operator-editor
           scopes: [registry:operator:write]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: create
-          data: {operatorCode: OP-001, status: active, jurisdiction: zone-a}
-        expect: {outcome: success, status: 201}
+          data:
+            operatorCode: OP-001
+            status: active
+            jurisdiction: zone-a
+        expect:
+          outcome: success
+          status: 201
         capture: operator
       - id: register
         actor: registrar
@@ -25,7 +31,8 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:facility:register]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: invoke
           idempotencyKey: facility-journey-register
@@ -35,10 +42,15 @@ journeys:
             addressLine: 1 Example Road
             city: Example city
             postalCode: '10200'
-            operatorId: {recordCapture: operator}
+            operatorId:
+              recordCapture: operator
             jurisdiction: zone-a
-        expect: {outcome: success, status: 200}
-        captureResults: {facility: facility, assignment: assignment}
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          facility: facility
+          assignment: assignment
       - id: read-facility
         actor: reader
         recordType: facility
@@ -47,9 +59,17 @@ journeys:
           principal: synthetic-reader
           scopes: [registry:facility:read]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: success, status: 200, fields: {facilityCode: FAC-001, status: active}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            facilityCode: FAC-001
+            status: active
       - id: read-assignment
         actor: reader
         recordType: facility-assignment
@@ -58,9 +78,16 @@ journeys:
           principal: synthetic-reader
           scopes: [registry:facility:read]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: assignment}
-        expect: {outcome: success, status: 200, fields: {jurisdiction: zone-a}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: assignment
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            jurisdiction: zone-a
       - id: conceal-foreign-facility
         actor: foreign-reader
         recordType: facility
@@ -69,9 +96,15 @@ journeys:
           principal: synthetic-foreign-reader
           scopes: [registry:facility:read]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-b}
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+          directClaims:
+            jurisdiction: zone-b
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: start-deactivation
         actor: author
         action: deactivate-facility
@@ -80,9 +113,19 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: start, input: {facilityId: {recordCapture: facility}}}
-        expect: {outcome: success, status: 201, fields: {state: draft}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: start
+          input:
+            facilityId:
+              recordCapture: facility
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            state: draft
         capture: deactivation-draft
       - id: conceal-other-author-proposal
         actor: other-author
@@ -92,9 +135,16 @@ journeys:
           principal: synthetic-other-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: get, proposalCapture: deactivation-draft}
-        expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: get
+          proposalCapture: deactivation-draft
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
       - id: edit-deactivation
         actor: author
         action: deactivate-facility
@@ -103,9 +153,20 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: edit, proposalCapture: deactivation-draft, input: {facilityId: {recordCapture: facility}}}
-        expect: {outcome: success, status: 200, fields: {state: draft}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: edit
+          proposalCapture: deactivation-draft
+          input:
+            facilityId:
+              recordCapture: facility
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: draft
         capture: deactivation-edited
       - id: stale-deactivation-submit
         actor: author
@@ -115,9 +176,17 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: submit, proposalCapture: deactivation-edited, etagCapture: deactivation-draft}
-        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: submit
+          proposalCapture: deactivation-edited
+          etagCapture: deactivation-draft
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
       - id: submit-deactivation
         actor: author
         action: deactivate-facility
@@ -126,9 +195,18 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: submit, proposalCapture: deactivation-edited, idempotencyKey: submit-deactivation}
-        expect: {outcome: success, status: 200, fields: {state: submitted}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: submit
+          proposalCapture: deactivation-edited
+          idempotencyKey: submit-deactivation
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: submitted
         capture: deactivation-submitted
       - id: recover-deactivation-submit
         actor: author
@@ -138,9 +216,18 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: submit, proposalCapture: deactivation-edited, idempotencyKey: submit-deactivation}
-        expect: {outcome: success, status: 200, fields: {state: submitted}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: submit
+          proposalCapture: deactivation-edited
+          idempotencyKey: submit-deactivation
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: submitted
       - id: inspect-deactivation-for-apply
         actor: applier
         action: deactivate-facility
@@ -149,9 +236,17 @@ journeys:
           principal: synthetic-applier
           scopes: [registry:facility:correction:apply]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: get, proposalCapture: deactivation-submitted}
-        expect: {outcome: success, status: 200, fields: {state: submitted}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: get
+          proposalCapture: deactivation-submitted
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: submitted
         capture: deactivation-for-apply
       - id: apply-deactivation
         actor: applier
@@ -161,9 +256,19 @@ journeys:
           principal: synthetic-applier
           scopes: [registry:facility:correction:apply]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: apply, proposalCapture: deactivation-for-apply, submissionCapture: deactivation-submitted, idempotencyKey: apply-deactivation}
-        expect: {outcome: success, status: 200, fields: {state: applied}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: apply
+          proposalCapture: deactivation-for-apply
+          submissionCapture: deactivation-submitted
+          idempotencyKey: apply-deactivation
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: applied
         capture: deactivation-applied
       - id: recover-deactivation-apply
         actor: applier
@@ -173,9 +278,19 @@ journeys:
           principal: synthetic-applier
           scopes: [registry:facility:correction:apply]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: apply, proposalCapture: deactivation-for-apply, submissionCapture: deactivation-submitted, idempotencyKey: apply-deactivation}
-        expect: {outcome: success, status: 200, fields: {state: applied}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: apply
+          proposalCapture: deactivation-for-apply
+          submissionCapture: deactivation-submitted
+          idempotencyKey: apply-deactivation
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: applied
       - id: read-inactive-facility
         actor: reader
         recordType: facility
@@ -184,9 +299,16 @@ journeys:
           principal: synthetic-reader
           scopes: [registry:facility:read]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: facility}
-        expect: {outcome: success, status: 200, fields: {status: inactive}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: facility
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            status: inactive
       - id: start-cancelled-deactivation
         actor: author
         action: deactivate-facility
@@ -195,9 +317,17 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: start, input: {facilityId: {recordCapture: facility}}}
-        expect: {outcome: success, status: 201}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: start
+          input:
+            facilityId:
+              recordCapture: facility
+        expect:
+          outcome: success
+          status: 201
         capture: cancelled-draft
       - id: cancel-deactivation
         actor: author
@@ -207,6 +337,14 @@ journeys:
           principal: synthetic-author
           scopes: [registry:facility:correction:submit]
           purpose: facility-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: cancel, proposalCapture: cancelled-draft}
-        expect: {outcome: success, status: 200, fields: {state: cancelled}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: cancel
+          proposalCapture: cancelled-draft
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: cancelled

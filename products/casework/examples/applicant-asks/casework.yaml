@@ -30,13 +30,15 @@ trustedProducers:
     subject: licensing-registry
     sourceNamespaces: [licence-register]
     reviewPolicies: [licence-renewal]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30
     readsAsks: true
 reviewPolicies:
   licence-renewal:
     version: "1"
     purpose: approval
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: review
         queue: licensing
@@ -61,7 +63,9 @@ reviewPolicies:
       additionalProperties: false
       required: [summary]
       properties:
-        summary: {type: string, maxLength: 160}
+        summary:
+          type: string
+          maxLength: 160
     outcomes:
       approved:
         label: Approve renewal
@@ -71,5 +75,7 @@ reviewPolicies:
 clocks:
   review-budget:
     type: subject
-    anchor: {type: request-accepted}
-    after: {days: 5}
+    anchor:
+      type: request-accepted
+    after:
+      days: 5

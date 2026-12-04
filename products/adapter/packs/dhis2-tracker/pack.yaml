@@ -174,7 +174,8 @@ routeTemplates:
             httpMethod: GET
             path: /api/tracker/trackedEntities/{{id}}
             pathParameters:
-              id: {exchangeProperty: dhis2SourceRecordId}
+              id:
+                exchangeProperty: dhis2SourceRecordId
             operation: tracker-export
       - choice:
           when:
@@ -193,8 +194,10 @@ routeTemplates:
     readSupport:
       type: read-page
       order:
-        - {name: created-at, direction: descending}
-        - {name: unique-attribute, direction: ascending}
+        - name: created-at
+          direction: descending
+        - name: unique-attribute
+          direction: ascending
       uniqueTieBreaker: unique-attribute
     parameters:
       - name: program
@@ -228,12 +231,18 @@ routeTemplates:
             path: /api/tracker/trackedEntities
             operation: tracker-export
             query:
-              program: {constant: "{{program}}"}
-              orgUnitMode: {constant: ACCESSIBLE}
-              page: {exchangeProperty: dhis2Page}
-              pageSize: {header: pageSize}
-              totalPages: {constant: "true"}
-              order: {constant: "createdAt:desc,{{tie_breaker_attribute}}:asc"}
+              program:
+                constant: "{{program}}"
+              orgUnitMode:
+                constant: ACCESSIBLE
+              page:
+                exchangeProperty: dhis2Page
+              pageSize:
+                header: pageSize
+              totalPages:
+                constant: "true"
+              order:
+                constant: "createdAt:desc,{{tie_breaker_attribute}}:asc"
       - setProperty:
           name: AdapterNextContinuation
           value:
@@ -251,8 +260,10 @@ routeTemplates:
         - name: org-unit
           comparisons: [equality]
       order:
-        - {name: created-at, direction: descending}
-        - {name: unique-attribute, direction: ascending}
+        - name: created-at
+          direction: descending
+        - name: unique-attribute
+          direction: ascending
       uniqueTieBreaker: unique-attribute
     parameters:
       - name: program
@@ -290,13 +301,20 @@ routeTemplates:
             path: /api/tracker/trackedEntities
             operation: tracker-export
             query:
-              program: {constant: "{{program}}"}
-              orgUnits: {exchangeProperty: dhis2PageOrgUnit}
-              orgUnitMode: {constant: SELECTED}
-              page: {exchangeProperty: dhis2Page}
-              pageSize: {header: pageSize}
-              totalPages: {constant: "true"}
-              order: {constant: "createdAt:desc,{{tie_breaker_attribute}}:asc"}
+              program:
+                constant: "{{program}}"
+              orgUnits:
+                exchangeProperty: dhis2PageOrgUnit
+              orgUnitMode:
+                constant: SELECTED
+              page:
+                exchangeProperty: dhis2Page
+              pageSize:
+                header: pageSize
+              totalPages:
+                constant: "true"
+              order:
+                constant: "createdAt:desc,{{tie_breaker_attribute}}:asc"
       - setProperty:
           name: AdapterNextContinuation
           value:
@@ -742,7 +760,8 @@ sourceRoutes:
             httpMethod: GET
             path: /api/tracker/trackedEntities/{{id}}
             pathParameters:
-              id: {exchangeProperty: dhis2EvidenceRecordReference}
+              id:
+                exchangeProperty: dhis2EvidenceRecordReference
             operation: tracker-export
       - choice:
           when:
@@ -785,18 +804,26 @@ sourceRoutes:
             path: /api/tracker/trackedEntities
             operation: tracker-export
             query:
-              program: {constant: Prg00000001}
+              program:
+                constant: Prg00000001
               # Both Evidence lookups name SELECTED explicitly so the scope
               # stays the one organisation unit whatever the server's
               # default mode is; the search route above records why the
               # documented and observed defaults disagree.
-              orgUnits: {constant: Org00000001}
-              orgUnitMode: {constant: SELECTED}
-              trackedEntities: {exchangeProperty: dhis2EvidenceRecordReference}
-              fields: {constant: "trackedEntity,attributes[attribute,value]"}
-              pageSize: {constant: "2"}
-              page: {constant: "1"}
-              totalPages: {constant: "true"}
+              orgUnits:
+                constant: Org00000001
+              orgUnitMode:
+                constant: SELECTED
+              trackedEntities:
+                exchangeProperty: dhis2EvidenceRecordReference
+              fields:
+                constant: "trackedEntity,attributes[attribute,value]"
+              pageSize:
+                constant: "2"
+              page:
+                constant: "1"
+              totalPages:
+                constant: "true"
       - setBody:
           rhai:
             file: scripts/evidence.rhai
@@ -833,14 +860,22 @@ sourceRoutes:
             path: /api/tracker/trackedEntities
             operation: tracker-export
             query:
-              program: {constant: Prg00000002}
-              orgUnits: {constant: Org00000001}
-              orgUnitMode: {constant: SELECTED}
-              trackedEntities: {exchangeProperty: dhis2EvidenceRecordReference}
-              fields: {constant: "trackedEntity,attributes[attribute,value],enrollments[program,status,events[programStage,status]]"}
-              pageSize: {constant: "2"}
-              page: {constant: "1"}
-              totalPages: {constant: "true"}
+              program:
+                constant: Prg00000002
+              orgUnits:
+                constant: Org00000001
+              orgUnitMode:
+                constant: SELECTED
+              trackedEntities:
+                exchangeProperty: dhis2EvidenceRecordReference
+              fields:
+                constant: "trackedEntity,attributes[attribute,value],enrollments[program,status,events[programStage,status]]"
+              pageSize:
+                constant: "2"
+              page:
+                constant: "1"
+              totalPages:
+                constant: "true"
       - setBody:
           rhai:
             file: scripts/evidence.rhai

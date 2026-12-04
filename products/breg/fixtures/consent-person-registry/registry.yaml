@@ -22,7 +22,10 @@ manifestProjection:
     - id: consent-person-registry-authority
       name: Person Registry Authority
       iri: https://consent-person-registry.example.gov/authority
-  publicServices: [{id: consent-person-registry-service, title: Consent Person Registry Catalog, competentAuthority: consent-person-registry-authority}]
+  publicServices:
+    - id: consent-person-registry-service
+      title: Consent Person Registry Catalog
+      competentAuthority: consent-person-registry-authority
   datasets:
     - id: consent-person-registry
       title: Consent Person Registry
@@ -102,7 +105,8 @@ accessProfiles:
           allowCount: true
           rowBoundaries: unrestricted
           requireConsent:
-            - {record: person-consent-decision, on: id}
+            - record: person-consent-decision
+              on: id
   person-consent-self:
     principalClaim: registry_principal
     requiredScopes: ['consent:person:self']
@@ -110,18 +114,44 @@ accessProfiles:
       records:
       - recordType: person-consent-decision
         rowBoundaries:
-        - {field: subject, membership: person-consent-link}
+        - field: subject
+          membership: person-consent-link
         operations: [get, list]
-        readableFields: [subject, notice, clause, recipient, purpose, scope, decision, effective-at, expires-at, channel]
+        readableFields:
+          - subject
+          - notice
+          - clause
+          - recipient
+          - purpose
+          - scope
+          - decision
+          - effective-at
+          - expires-at
+          - channel
       - recordType: person-consent-link
         rowBoundaries:
-        - {field: principal, claim: registry_principal, operator: equals}
+        - field: principal
+          claim: registry_principal
+          operator: equals
         operations: [get, list]
         readableFields: [subject, active]
       - recordType: person-privacy-notice
         rowBoundaries: unrestricted
         operations: [get, list]
-        readableFields: [notice-version, language, title, text, text-uri, controller-name, controller-contact, jurisdiction, legal-basis, rights-statement, rights-uri, withdrawal-method, published-at]
+        readableFields:
+          - notice-version
+          - language
+          - title
+          - text
+          - text-uri
+          - controller-name
+          - controller-contact
+          - jurisdiction
+          - legal-basis
+          - rights-statement
+          - rights-uri
+          - withdrawal-method
+          - published-at
       - recordType: person-notice-clause
         rowBoundaries: unrestricted
         operations: [get, list]
@@ -130,26 +160,47 @@ accessProfiles:
       - action: give-person-consent
         operations: [invoke]
         targets:
-        - {recordType: person-consent-link, rowBoundaries: [{field: principal, claim: registry_principal, operator: equals}]}
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-notice-clause, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person-consent-link
+          rowBoundaries:
+            - field: principal
+              claim: registry_principal
+              operator: equals
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-notice-clause
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
       - action: refuse-person-consent
         operations: [invoke]
         targets:
-        - {recordType: person-consent-link, rowBoundaries: [{field: principal, claim: registry_principal, operator: equals}]}
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-notice-clause, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person-consent-link
+          rowBoundaries:
+            - field: principal
+              claim: registry_principal
+              operator: equals
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-notice-clause
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
       - action: withdraw-person-consent
         operations: [invoke]
         targets:
-        - {recordType: person-consent-link, rowBoundaries: [{field: principal, claim: registry_principal, operator: equals}]}
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-notice-clause, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person-consent-link
+          rowBoundaries:
+            - field: principal
+              claim: registry_principal
+              operator: equals
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-notice-clause
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
   person-consent-assisted-capture:
     principalClaim: registry_principal
@@ -164,9 +215,12 @@ accessProfiles:
       - action: record-person-consent-assisted
         operations: [invoke]
         targets:
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-notice-clause, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-notice-clause
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
   person-consent-steward:
     principalClaim: registry_principal
@@ -176,8 +230,34 @@ accessProfiles:
       - recordType: person-privacy-notice
         rowBoundaries: unrestricted
         operations: [create, get, list]
-        readableFields: [notice-version, language, title, text, text-uri, controller-name, controller-contact, jurisdiction, legal-basis, rights-statement, rights-uri, withdrawal-method, published-at]
-        writableFields: [notice-version, language, title, text, text-uri, controller-name, controller-contact, jurisdiction, legal-basis, rights-statement, rights-uri, withdrawal-method, published-at]
+        readableFields:
+          - notice-version
+          - language
+          - title
+          - text
+          - text-uri
+          - controller-name
+          - controller-contact
+          - jurisdiction
+          - legal-basis
+          - rights-statement
+          - rights-uri
+          - withdrawal-method
+          - published-at
+        writableFields:
+          - notice-version
+          - language
+          - title
+          - text
+          - text-uri
+          - controller-name
+          - controller-contact
+          - jurisdiction
+          - legal-basis
+          - rights-statement
+          - rights-uri
+          - withdrawal-method
+          - published-at
       - recordType: person-notice-clause
         rowBoundaries: unrestricted
         operations: [create, get, list]
@@ -186,19 +266,38 @@ accessProfiles:
       - recordType: person-consent-decision
         rowBoundaries: unrestricted
         operations: [get, list]
-        readableFields: [subject, link, notice, clause, recipient, purpose, scope, decision, effective-at, expires-at, channel, evidence, witness, invalidation-reason, source-reference]
+        readableFields:
+          - subject
+          - link
+          - notice
+          - clause
+          - recipient
+          - purpose
+          - scope
+          - decision
+          - effective-at
+          - expires-at
+          - channel
+          - evidence
+          - witness
+          - invalidation-reason
+          - source-reference
       actions:
       - action: invalidate-person-consent
         operations: [invoke]
         targets:
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
       - action: import-person-consent
         operations: [invoke]
         targets:
-        - {recordType: person, rowBoundaries: unrestricted}
-        - {recordType: person-consent-decision, rowBoundaries: unrestricted}
+        - recordType: person
+          rowBoundaries: unrestricted
+        - recordType: person-consent-decision
+          rowBoundaries: unrestricted
         results: [decision]
   person-consent-link-steward:
     principalClaim: registry_principal
@@ -221,7 +320,9 @@ accessProfiles:
       records:
       - recordType: person-consent-decision
         rowBoundaries:
-        - {field: recipient, claim: 'registry:recipients', operator: in}
+        - field: recipient
+          claim: 'registry:recipients'
+          operator: in
         operations: [get, list]
         readableFields: [subject, recipient, purpose, scope, decision, effective-at, expires-at]
 

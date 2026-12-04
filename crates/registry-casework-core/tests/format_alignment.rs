@@ -38,8 +38,8 @@ fn the_project_block_reads_a_label_and_description_that_leave_the_compiled_polic
     let plain = read(EXAMPLE).expect("the aligned example reads");
     assert_eq!(plain.project.label, None);
     let labelled = read(&replaced(
-        "project: {id: regional-review, version: \"1\"}",
-        "project: {id: regional-review, version: \"1\", label: Regional review, description: Routes and times regional reviews.}",
+        "project:\n  id: regional-review\n  version: \"1\"",
+        "project:\n  id: regional-review\n  version: \"1\"\n  label: Regional review\n  description: Routes and times regional reviews.",
     ))
     .expect("the project block reads a label and description");
     assert_eq!(labelled.project.label.as_deref(), Some("Regional review"));
@@ -140,19 +140,29 @@ fn the_served_policy_takes_the_renamed_keys_and_lists_named_items_by_id() {
 
 #[test]
 fn reordering_a_named_map_changes_neither_the_served_policy_nor_its_digest() {
-    let reordered = EXAMPLE
-        .replacen(
-            "      approved: {label: Approve, settlement: approved, reasonRequired: false, publicReason: optional}\n      rejected: {label: Return for correction, settlement: rejected, reasonRequired: true, publicReason: required}\n",
-            "      rejected: {label: Return for correction, settlement: rejected, reasonRequired: true, publicReason: required}\n      approved: {label: Approve, settlement: approved, reasonRequired: false, publicReason: optional}\n",
-            1,
-        )
-        .replacen(
-            "  triage: {label: Regional triage}\n  northern-review: {label: Northern reviews}\n",
-            "  northern-review: {label: Northern reviews}\n  triage: {label: Regional triage}\n",
-            1,
-        );
-    assert_ne!(reordered, EXAMPLE);
-    let original = read(EXAMPLE)
+    let authored = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(EXAMPLE.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let mut authored = serde_norway::to_value(authored).unwrap();
+    let original = serde_norway::to_string(&authored).unwrap();
+    for path in [
+        &["queues"][..],
+        &["reviewPolicies", "regional-review", "outcomes"],
+    ] {
+        let mut node = &mut authored;
+        for key in path {
+            node = &mut node[*key];
+        }
+        let map = node.as_mapping_mut().unwrap();
+        let mut entries: Vec<_> = std::mem::take(map).into_iter().collect();
+        assert!(entries.len() >= 2);
+        entries.reverse();
+        map.extend(entries);
+    }
+    let reordered = serde_norway::to_string(&authored).unwrap();
+    let original = read(&original)
         .unwrap()
         .compile_policy("regional-review")
         .unwrap();
@@ -267,8 +277,10 @@ fn a_repeated_stage_or_routing_rule_id_is_the_shared_duplicate_id() {
     ] {
         let diagnostics = read(&text).expect_err("a repeated id is refused");
         assert!(
-            diagnostics.iter().any(|diagnostic| diagnostic.code == "config.duplicate-id"
-                && diagnostic.path == path),
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "config.duplicate-id"
+                    && diagnostic.path == path),
             "no config.duplicate-id at {path}: {diagnostics:#?}"
         );
     }
@@ -277,19 +289,23 @@ fn a_repeated_stage_or_routing_rule_id_is_the_shared_duplicate_id() {
 #[test]
 fn an_elapsed_budget_names_exactly_one_unit() {
     for (after, seconds) in [
-        ("{minutes: 90}", 90 * 60),
-        ("{hours: 48}", 48 * 60 * 60),
-        ("{days: 2}", 2 * 24 * 60 * 60),
+        ("    after:\n      minutes: 90", 90 * 60),
+        ("    after:\n      hours: 48", 48 * 60 * 60),
+        ("    after:\n      days: 2", 2 * 24 * 60 * 60),
     ] {
-        let project = read(&replaced("after: {hours: 48}", &format!("after: {after}"))).unwrap();
+        let project = read(&replaced("    after:\n      hours: 48", after)).unwrap();
         let ClockPolicy::Subject { after, .. } = &project.clocks[0] else {
             panic!("subject clock")
         };
         assert_eq!(after.seconds(), seconds);
     }
-    for after in ["{hours: 48, minutes: 30}", "{hours: 0}", "{}"] {
+    for after in [
+        "    after:\n      hours: 48\n      minutes: 30",
+        "    after:\n      hours: 0",
+        "    after: {}",
+    ] {
         assert!(
-            read(&replaced("after: {hours: 48}", &format!("after: {after}"))).is_err(),
+            read(&replaced("    after:\n      hours: 48", after)).is_err(),
             "{after} is refused"
         );
     }
@@ -344,8 +360,8 @@ fn an_access_profile_reads_acts_as() {
 #[test]
 fn an_access_profile_reads_a_label_and_a_description() {
     let project = read(&replaced(
-        "requiredScopes: [casework:staff], actsAs: staff}",
-        "requiredScopes: [casework:staff], actsAs: staff, label: Reviewer, description: Decides review tasks}",
+        "    requiredScopes: [casework:staff]\n    actsAs: staff",
+        "    requiredScopes: [casework:staff]\n    actsAs: staff\n    label: Reviewer\n    description: Decides review tasks",
     ))
     .expect("the labelled profile reads");
     let profile = project
@@ -365,7 +381,10 @@ fn an_access_profile_reads_a_label_and_a_description() {
 #[test]
 fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
     assert_refused(
-        &replaced("after: {hours: 48}", "after: {elapsed: PT48H}"),
+        &replaced(
+            "    after:\n      hours: 48",
+            "    after:\n      elapsed: PT48H",
+        ),
         "/clocks/response-budget/after/elapsed",
         "after: {hours: 48}",
         "F1",
@@ -386,15 +405,18 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
         "F2",
     );
     assert_refused(
-        &replaced("retention: {receiptRetentionDays: 7}", "recoveryDays: 7"),
+        &replaced(
+            "    retention:\n      receiptRetentionDays: 7",
+            "    recoveryDays: 7",
+        ),
         "/trustedProducers/regional-service/recoveryDays",
         "retention: {receiptRetentionDays:",
         "F3",
     );
     assert_refused(
         &replaced(
-            "queues:\n  triage: {label: Regional triage}\n  northern-review: {label: Northern reviews}\n  overdue-review: {label: Overdue reviews}\n  signoff: {label: Supervisor signoff}\n",
-            "queues:\n  - {id: triage, label: Regional triage}\n  - {id: northern-review, label: Northern reviews}\n  - {id: overdue-review, label: Overdue reviews}\n  - {id: signoff, label: Supervisor signoff}\n",
+            "queues:\n  triage:\n    label: Regional triage\n  northern-review:\n    label: Northern reviews\n  overdue-review:\n    label: Overdue reviews\n  signoff:\n    label: Supervisor signoff\n",
+            "queues:\n  - id: triage\n    label: Regional triage\n  - id: northern-review\n    label: Northern reviews\n  - id: overdue-review\n    label: Overdue reviews\n  - id: signoff\n    label: Supervisor signoff\n",
         ),
         "/queues/0/id",
         "queues: {QUEUE_ID: {",
@@ -402,8 +424,8 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
     );
     assert_refused(
         &replaced(
-            "      approved: {label: Approve,",
-            "      approved: {id: approved, label: Approve,",
+            "      approved:\n        label: Approve",
+            "      approved:\n        id: approved\n        label: Approve",
         ),
         "/reviewPolicies/regional-review/outcomes/approved/id",
         "outcomes: {OUTCOME_ID: {",
@@ -439,15 +461,18 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
         "F5",
     );
     assert_refused(
-        &replaced("anchor: {type: stage-entered}", "anchor: stage-entered-at"),
+        &replaced(
+            "    anchor:\n      type: stage-entered",
+            "    anchor: stage-entered-at",
+        ),
         "/clocks/review-deadline/anchor",
         "anchor: {type: stage-entered}",
         "F6",
     );
     assert_refused(
         &replaced(
-            "anchor: {type: request-accepted}",
-            "anchor: request-accepted-at",
+            "    anchor:\n      type: request-accepted",
+            "    anchor: request-accepted-at",
         ),
         "/clocks/response-budget/anchor",
         "anchor: {type: request-accepted}",
@@ -455,8 +480,8 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
     );
     assert_refused(
         &replaced(
-            "    after: {hours: 48}\n",
-            "    after: {hours: 48}\n    completeOn: result-terminal\n",
+            "    after:\n      hours: 48\n",
+            "    after:\n      hours: 48\n    completeOn: result-terminal\n",
         ),
         "/clocks/response-budget/completeOn",
         "Remove completeOn",
@@ -464,8 +489,8 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
     );
     assert_refused(
         &replaced(
-            "atRisk: {before: {workingDays: 1}}",
-            "atRisk: {workingDaysBefore: 1}",
+            "    atRisk:\n      before:\n        workingDays: 1",
+            "    atRisk:\n      workingDaysBefore: 1",
         ),
         "/clocks/review-deadline/atRisk/workingDaysBefore",
         "atRisk: {before: {workingDays:",
@@ -473,8 +498,8 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
     );
     assert_refused(
         &replaced(
-            "due-soon: {before: {workingDays: 1}}",
-            "due-soon: {workingDaysBefore: 1}",
+            "      due-soon:\n        before:\n          workingDays: 1",
+            "      due-soon:\n        workingDaysBefore: 1",
         ),
         "/clocks/review-deadline/reminders/due-soon/workingDaysBefore",
         "{before: {workingDays:",
@@ -494,8 +519,8 @@ fn every_old_spelling_is_refused_with_its_replacement_and_table_row() {
 #[test]
 fn a_receipt_window_is_at_most_a_year() {
     let refused = read(&replaced(
-        "retention: {receiptRetentionDays: 7}",
-        "retention: {receiptRetentionDays: 366}",
+        "    retention:\n      receiptRetentionDays: 7",
+        "    retention:\n      receiptRetentionDays: 366",
     ))
     .expect_err("a receipt window over 365 days is refused");
     assert!(refused.iter().any(|diagnostic| diagnostic.path

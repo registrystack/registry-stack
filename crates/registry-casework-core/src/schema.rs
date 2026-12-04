@@ -298,17 +298,27 @@ mod tests {
         let document: Value = serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/casework/examples/multi-stage-routing-clocks/casework.yaml");
-        let authored = std::fs::read_to_string(&path).unwrap();
-        let omitted = authored.replace(
-            "    atRisk: {before: {workingDays: 1}}\n    reminders:\n      due-soon: {before: {workingDays: 1}}\n    steps:\n      - id: supervisor-at-deadline\n        because: The review deadline passed while the review remained active.\n        at: due\n        action: {reassign: {queue: overdue-review}}\n",
-            "",
-        );
-        assert_ne!(omitted, authored);
+        let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
+            .scan(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let stage_clock = authored["clocks"]["review-deadline"]
+            .as_object_mut()
+            .expect("the example declares a review deadline clock");
+        let optional_fields = ["atRisk", "reminders", "steps"];
+        for field in optional_fields {
+            assert!(
+                stage_clock.remove(field).is_some(),
+                "the example sets {field}"
+            );
+        }
+        let omitted = serde_norway::to_string(&authored).unwrap();
         let decoded = crate::CaseworkProject::read(&path.display().to_string(), omitted.as_bytes())
             .expect("the project reader applies empty stage-clock defaults");
         assert!(compiled(&document).is_valid(&decoded.document.to_json_value()));
         let stage = &document["properties"]["clocks"]["additionalProperties"]["oneOf"][1];
-        for optional in ["atRisk", "reminders", "steps"] {
+        for optional in optional_fields {
             assert!(!stage["required"]
                 .as_array()
                 .unwrap()

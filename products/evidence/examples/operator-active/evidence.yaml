@@ -17,13 +17,18 @@ derivations:
     source: functions/derive-operator.rhai
 sources:
   operator-register:
-    pack: {id: operator-register, version: '1'}
+    pack:
+      id: operator-register
+      version: '1'
     route: operator-active
     connection: operator-http
     acquisitionPosture: record-transformed
     inputs:
       operatorId:
-        selector: {role: operator, profile: operator-by-id, field: operator-id}
+        selector:
+          role: operator
+          profile: operator-by-id
+          field: operator-id
 assertionDefinitions:
   operator-active:
     question: Is this operator active for facility administration?

@@ -13,7 +13,8 @@ journeys:
           scopes: [alerts:manage]
           actorKind: service
           requesterClient: alert-administrator
-          directClaims: {alert_source: earlier-alert-source}
+          directClaims:
+            alert_source: earlier-alert-source
         request:
           type: invoke
           idempotencyKey: create-bounded-alert
@@ -37,5 +38,8 @@ journeys:
             additionalOffering: projector-use
             additionalResource: projector-one
             additionalUnits: 1
-        expect: {outcome: success, status: 200}
-        captureResults: {subscription: active-subscription}
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          subscription: active-subscription

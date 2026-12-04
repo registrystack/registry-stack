@@ -60,6 +60,7 @@ trap cleanup EXIT HUP INT TERM
 
 require_command openssl
 require_command psql
+require_command uv
 
 if [[ -z "${BREG_TEST_DATABASE_URL:-}" ]]; then
   printf '%s\n' 'BREG_TEST_DATABASE_URL must be set for the adopter workflow.' >&2
@@ -530,6 +531,12 @@ for binary in "$bregctl" "$breg"; do
     exit 2
   fi
 done
+# Package resolution uses the caller's TLS trust settings.
+fixture_tls=(env -u SSL_CERT_FILE)
+if [[ -n "${SSL_CERT_FILE+x}" ]]; then
+  fixture_tls=(env "SSL_CERT_FILE=$SSL_CERT_FILE")
+fi
+yaml_python=("${fixture_tls[@]}" uv run --no-project --with PyYAML==6.0.2 python3)
 export SSL_CERT_FILE="$adopter_tls_ca_pem_path"
 
 server_hash_before=$(sha256_file "$breg")
@@ -721,12 +728,14 @@ if not any(item.get("domainData", {}).get("assetCode") == "ASSET-PUBLIC-001" for
 PY
 
 cp -R "$fixture" "$temporary_root/project-v2"
-python3 - "$temporary_root/project-v2/registry.yaml" <<'PY'
-import json
+"${yaml_python[@]}" - "$temporary_root/project-v2/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
+
+import yaml
+
 path = Path(sys.argv[1])
-source = json.loads(path.read_text(encoding="utf-8"))
+source = yaml.safe_load(path.read_text(encoding="utf-8"))
 record_type = source["recordTypes"]["asset-item"]
 if any(field["id"] == "placement-review-note" for field in record_type["fields"]):
     raise SystemExit("restricted successor field already exists")
@@ -734,7 +743,7 @@ record_type["fields"].append({
     "id": "placement-review-note", "type": "string", "required": False,
     "maximumLength": 120, "classification": "restricted",
 })
-path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+path.write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
 PY
 render_runtime_config "$temporary_root/runtime-test-v2.yaml" "$temporary_root/empty-package-root" 60000 \
   "secret:file/schema-test-v2-runtime-url" "secret:file/schema-test-v2-migration-url" "127.0.0.1:0"
@@ -997,12 +1006,14 @@ PY
 # Add an optional field AND disclose it to one profile on the existing database.
 # This is a reviewed successor, not an automatic additive upgrade.
 cp -R "$temporary_root/project-v2" "$temporary_root/project-v3"
-python3 - "$temporary_root/project-v3/registry.yaml" <<'PY'
-import json
+"${yaml_python[@]}" - "$temporary_root/project-v3/registry.yaml" <<'PY'
 import sys
 from pathlib import Path
+
+import yaml
+
 path = Path(sys.argv[1])
-source = json.loads(path.read_text(encoding="utf-8"))
+source = yaml.safe_load(path.read_text(encoding="utf-8"))
 record_type = source["recordTypes"]["asset-item"]
 if not any(field["id"] == "placement-review-note" for field in record_type["fields"]):
     raise SystemExit("reviewed successor is missing its restricted predecessor field")
@@ -1018,7 +1029,7 @@ for grant in ("readableFields", "writableFields"):
     if "maintenance-note" in permission[grant]:
         raise SystemExit("reviewed successor field grant already exists")
     permission[grant].append("maintenance-note")
-path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+path.write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
 PY
 render_runtime_config "$temporary_root/runtime-test-v3.yaml" "$temporary_root/empty-package-root" 60000 \
   "secret:file/schema-test-v3-runtime-url" "secret:file/schema-test-v3-migration-url" "127.0.0.1:0"

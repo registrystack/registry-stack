@@ -722,28 +722,45 @@ common:
   selectors:
     subject:
       profile: record-reference
-      values: {record-reference: REC-0001}
+      values:
+        record-reference: REC-0001
 cases:
-- id: positive
-  source:
-    intercepts: [{type: endpoint, endpoint: starter-source}]
-    exchanges:
-    - request: {endpoint: starter-source, method: GET, path: /records/REC-0001}
-      response: {status: 200, body: {matched: true}}
-  expectedValue: true
-  expectedLookup: match
-  derivationRuns: true
-  signedSuccess: true
-- id: negative
-  source:
-    intercepts: [{type: endpoint, endpoint: starter-source}]
-    exchanges:
-    - request: {endpoint: starter-source, method: GET, path: /records/REC-0001}
-      response: {status: 200, body: {matched: false}}
-  expectedValue: false
-  expectedLookup: match
-  derivationRuns: true
-  signedSuccess: true
+  - id: positive
+    source:
+      intercepts:
+        - type: endpoint
+          endpoint: starter-source
+      exchanges:
+        - request:
+            endpoint: starter-source
+            method: GET
+            path: /records/REC-0001
+          response:
+            status: 200
+            body:
+              matched: true
+    expectedValue: true
+    expectedLookup: match
+    derivationRuns: true
+    signedSuccess: true
+  - id: negative
+    source:
+      intercepts:
+        - type: endpoint
+          endpoint: starter-source
+      exchanges:
+        - request:
+            endpoint: starter-source
+            method: GET
+            path: /records/REC-0001
+          response:
+            status: 200
+            body:
+              matched: false
+    expectedValue: false
+    expectedLookup: match
+    derivationRuns: true
+    signedSuccess: true
 privacyExpectation:
   evidenceContains: [urn:example:concept:record-status:v1]
   evidenceExcludes: [record-reference, REC-0001]
@@ -835,7 +852,7 @@ privacyExpectation:
     });
     write_new_file(
         &root.join("adapter-packs/starter-source/pack.yaml"),
-        &serde_json::to_vec_pretty(&pack)?,
+        authored::to_indented_yaml(&pack)?.as_bytes(),
         0o644,
     )?;
 
@@ -959,6 +976,47 @@ mod tests {
             .path()
             .join("adapter-packs/starter-source/queries/record-status.sql")
             .is_file());
+        let pack =
+            fs::read_to_string(root.path().join("adapter-packs/starter-source/pack.yaml")).unwrap();
+        assert!(pack.starts_with("apiVersion: "), "{pack}");
+        assert!(pack.contains("endpoints:\n  - "), "{pack}");
+        assert!(!pack.contains("endpoints: ["), "{pack}");
+        assert!(pack.contains("id: starter-source"), "{pack}");
+        assert!(!pack.trim_start().starts_with('{'), "{pack}");
+        let fixture = fs::read_to_string(root.path().join("fixtures/record-status.yaml")).unwrap();
+        for flow_mapping in ["values: {", "acquisition: {", "facts: {", "expected: {"] {
+            assert!(
+                !fixture.contains(flow_mapping),
+                "{flow_mapping}:\n{fixture}"
+            );
+        }
+        assert!(
+            fixture.contains("values:\n        record-reference: REC-0001"),
+            "{fixture}"
+        );
+        assert!(
+            fixture.contains("acquisition:\n      intercepts: []\n      exchanges: []"),
+            "{fixture}"
+        );
+        assert!(
+            fixture.contains("facts:\n        record-count: 1"),
+            "{fixture}"
+        );
+        let expected = registry_platform_yaml::Reader::new("sqlite fixture template")
+            .scan(include_bytes!(
+                "../templates/sqlite-extract/fixtures/record-status.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let actual = registry_platform_yaml::Reader::new("generated sqlite fixture")
+            .scan(fixture.as_bytes())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        assert_eq!(actual, expected);
+        assert_eq!(actual["cases"][0]["expected"]["facts"]["record-count"], 1);
+        assert_eq!(actual["cases"][1]["expected"]["value"], false);
         let project_document =
             registry_evidence_authoring::project::read_project("evidence.yaml", project.as_bytes())
                 .unwrap()
@@ -970,6 +1028,44 @@ mod tests {
             "the target must bind the extract profile its Source uses:\n{target}"
         );
         assert!(target.contains("starter-source:\n    endpoints: {}"));
+    }
+
+    #[test]
+    fn generated_openapi_offline_fixture_uses_block_mappings() {
+        let root = tempfile::tempdir().unwrap();
+        for directory in ["functions", "fixtures", "codelists", "queries"] {
+            fs::create_dir(root.path().join(directory)).unwrap();
+        }
+        write_normalized_starter(root.path(), AuthoringSource::OpenApi("source.openapi.json"))
+            .unwrap();
+
+        let fixture = fs::read_to_string(root.path().join("fixtures/record-status.yaml")).unwrap();
+        for flow_mapping in [
+            "values: {",
+            "intercepts: [{",
+            "request: {",
+            "response: {",
+            "body: {",
+        ] {
+            assert!(
+                !fixture.contains(flow_mapping),
+                "{flow_mapping}:\n{fixture}"
+            );
+        }
+        assert!(
+            fixture.contains("request:\n            endpoint: starter-source"),
+            "{fixture}"
+        );
+        let parsed = registry_platform_yaml::Reader::new("generated OpenAPI fixture")
+            .scan(fixture.as_bytes())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        assert_eq!(
+            parsed["cases"][0]["source"]["exchanges"][0]["response"]["body"]["matched"],
+            true
+        );
+        assert_eq!(parsed["cases"][1]["expectedValue"], false);
     }
 
     #[test]

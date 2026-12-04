@@ -11,7 +11,8 @@ journeys:
           principal: synthetic-service-editor
           scopes: [registry:services:write]
           purpose: service-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: create
           data:
@@ -39,8 +40,11 @@ journeys:
           principal: synthetic-service-editor
           scopes: [registry:services:write]
           purpose: service-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: scheduled-service}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: scheduled-service
         expect:
           outcome: success
           status: 200

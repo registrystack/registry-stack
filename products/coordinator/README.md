@@ -200,10 +200,11 @@ Existing output is never overwritten.
 python3 products/coordinator/scripts/test-real-services.py --prepare /absolute/private/native-build
 ```
 
-Then configure the two disposable database URLs described earlier and run the composition:
+Then configure the two disposable database URLs described earlier and run the composition with
+`uv` to load PyYAML for the generated runtime configuration.
 
 ```sh
-python3 products/coordinator/scripts/test-real-services.py \
+uv run --no-project --with PyYAML==6.0.2 python3 products/coordinator/scripts/test-real-services.py \
   --bin-dir /absolute/private/native-build/bin \
   --build-manifest /absolute/private/native-build/build-manifest.json --wait-seconds 961
 ```
@@ -219,7 +220,7 @@ as the exact same commands. It is a manual proof that no CI job runs. Prepare th
 above, set the same two database URLs, and run:
 
 ```sh
-python3 products/coordinator/examples/reservation-review/test-native-services.py \
+uv run --no-project --with PyYAML==6.0.2 python3 products/coordinator/examples/reservation-review/test-native-services.py \
   --bin-dir /absolute/private/native-build/bin \
   --build-manifest /absolute/private/native-build/build-manifest.json
 ```

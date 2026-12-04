@@ -753,7 +753,9 @@ kind: EvidenceCodelist
 uri: urn:gov:example:codelist:region-map
 version: '1'
 type: mapping
-entries: {SOURCE-A: REGION-NORTH, SOURCE-B: REGION-SOUTH}
+entries:
+  SOURCE-A: REGION-NORTH
+  SOURCE-B: REGION-SOUTH
 allowedOutputs: [REGION-NORTH, REGION-SOUTH]
 ```
 

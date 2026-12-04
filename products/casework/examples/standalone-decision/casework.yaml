@@ -27,7 +27,8 @@ reviewPolicies:
   decision:
     version: "1"
     purpose: answer
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: answer
         queue: decisions
@@ -41,8 +42,12 @@ reviewPolicies:
       additionalProperties: false
       required: [summary, reference]
       properties:
-        summary: {type: string, maxLength: 160}
-        reference: {type: string, maxLength: 120}
+        summary:
+          type: string
+          maxLength: 160
+        reference:
+          type: string
+          maxLength: 120
     outcomes:
       confirmed:
         label: Confirm
@@ -61,4 +66,5 @@ trustedProducers:
     subject: requester
     sourceNamespaces: [standalone]
     reviewPolicies: [decision]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30

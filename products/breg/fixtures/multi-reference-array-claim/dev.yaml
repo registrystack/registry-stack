@@ -17,35 +17,45 @@ people:
     subject: synthetic-reference-loader
     client: reference-loader
     roles: [reference-loader]
-    purposes: {breg: permit-administration}
+    purposes:
+      breg: permit-administration
   transfer-clerk:
     subject: synthetic-transfer-clerk
     client: transfer-clerk
     roles: [transfer-clerk]
     claims:
-      breg: {allowed_jurisdictions: [north-district, south-district]}
-    purposes: {breg: permit-administration}
+      breg:
+        allowed_jurisdictions: [north-district, south-district]
+    purposes:
+      breg: permit-administration
   north-only-transfer-clerk:
     subject: synthetic-transfer-clerk
     client: north-only-transfer-clerk
     roles: [transfer-clerk]
     claims:
-      breg: {allowed_jurisdictions: [north-district]}
-    purposes: {breg: permit-administration}
+      breg:
+        allowed_jurisdictions: [north-district]
+    purposes:
+      breg: permit-administration
   south-only-transfer-clerk:
     subject: synthetic-transfer-clerk
     client: south-only-transfer-clerk
     roles: [transfer-clerk]
     claims:
-      breg: {allowed_jurisdictions: [south-district]}
-    purposes: {breg: permit-administration}
+      breg:
+        allowed_jurisdictions: [south-district]
+    purposes:
+      breg: permit-administration
   transfer-clerk-without-claim:
     subject: synthetic-transfer-clerk
     client: transfer-clerk-without-claim
     roles: [transfer-clerk]
     claims:
-      breg: {allowed_jurisdictions: [north-district]}
-    purposes: {breg: permit-administration}
+      breg:
+        allowed_jurisdictions: [north-district]
+    purposes:
+      breg: permit-administration
     tokenFixtures:
-      breg: {omitClaims: [allowed_jurisdictions]}
+      breg:
+        omitClaims: [allowed_jurisdictions]
 journeyFile: dev-journeys.yaml

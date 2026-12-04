@@ -807,7 +807,10 @@ fn copied_breg_govstack(write_only: bool) -> (tempfile::TempDir, String, String)
                 "    - recordType: contacts\n      registry: https://registry.example/registries/contacts\n      view: contact-public\n      readDataSchema: contact-public\n      create:",
             )
             .replace("id: contacts-retrieve\n    operation: retrieve", "id: contacts-writable-read\n    operation: writable-read")
-            .replace("contacts-retrieve: {script:", "contacts-writable-read: {script:")
+            .replace(
+                "  contacts-retrieve:\n    script:",
+                "  contacts-writable-read:\n    script:",
+            )
             .replace("operations: [retrieve]", "operations: [writable-read]");
         std::fs::write(&project, text).unwrap();
     }
@@ -995,11 +998,11 @@ fn a_valid_write_only_create_project_still_checks_and_compiles() {
             "",
         ),
         (
-            "  contacts-writable-read: {script: contact-transform, entrypoint: public_contact}\n",
+            "  contacts-writable-read:\n    script: contact-transform\n    entrypoint: public_contact\n",
             "",
         ),
         (
-            "  contacts-update: {script: contact-transform, entrypoint: update_contact}\n",
+            "  contacts-update:\n    script: contact-transform\n    entrypoint: update_contact\n",
             "",
         ),
         (
@@ -1042,7 +1045,7 @@ fn a_writable_read_binding_no_update_names_refuses_check_and_compile() {
             "",
         ),
         (
-            "  contacts-update: {script: contact-transform, entrypoint: update_contact}\n",
+            "  contacts-update:\n    script: contact-transform\n    entrypoint: update_contact\n",
             "",
         ),
         ("operations: [create, update]", "operations: [create]"),
@@ -1165,12 +1168,12 @@ fn the_short_dhis2_consultation_example_compiles_as_its_explicit_form() {
         "dhis2-consultation",
         &[
             (
-                "      dataSchema: person-public\n      transform: {script: person-public, entrypoint: project_person_public}\n",
+                "      dataSchema: person-public\n      transform:\n        script: person-public\n        entrypoint: project_person_public\n",
                 "      view: person-public\n      dataSchema: person-public\n",
                 1,
             ),
             (
-                "      dataSchema: person-summary\n      transform: {script: person-summary, entrypoint: project_person_summary}\n",
+                "      dataSchema: person-summary\n      transform:\n        script: person-summary\n        entrypoint: project_person_summary\n",
                 "      view: person-summary\n      dataSchema: person-summary\n",
                 1,
             ),
@@ -1181,7 +1184,7 @@ fn the_short_dhis2_consultation_example_compiles_as_its_explicit_form() {
             ),
             (
                 "accessProfiles:\n",
-                "bindingTransforms:\n  people-retrieve: {script: person-public, entrypoint: project_person_public}\n  people-lookup: {script: person-public, entrypoint: project_person_public}\n  people-list: {script: person-public, entrypoint: project_person_public}\n  people-search: {script: person-public, entrypoint: project_person_public}\n  people-summary-retrieve: {script: person-summary, entrypoint: project_person_summary}\n  people-summary-lookup: {script: person-summary, entrypoint: project_person_summary}\n  people-summary-list: {script: person-summary, entrypoint: project_person_summary}\n  people-summary-search: {script: person-summary, entrypoint: project_person_summary}\naccessProfiles:\n",
+                "bindingTransforms:\n  people-retrieve:\n    script: person-public\n    entrypoint: project_person_public\n  people-lookup:\n    script: person-public\n    entrypoint: project_person_public\n  people-list:\n    script: person-public\n    entrypoint: project_person_public\n  people-search:\n    script: person-public\n    entrypoint: project_person_public\n  people-summary-retrieve:\n    script: person-summary\n    entrypoint: project_person_summary\n  people-summary-lookup:\n    script: person-summary\n    entrypoint: project_person_summary\n  people-summary-list:\n    script: person-summary\n    entrypoint: project_person_summary\n  people-summary-search:\n    script: person-summary\n    entrypoint: project_person_summary\naccessProfiles:\n",
                 1,
             ),
         ],

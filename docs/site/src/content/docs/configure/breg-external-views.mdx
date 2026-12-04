@@ -35,10 +35,15 @@ externalRecordTypes:
   person:
     authority: urn:example:population-register
     identifierScheme: urn:example:person-number
-    display: {label: Person}
+    display:
+      label: Person
     fields:
-      - {id: given-name, type: string, classification: restricted}
-      - {id: family-name, type: string, classification: restricted}
+      - id: given-name
+        type: string
+        classification: restricted
+      - id: family-name
+        type: string
+        classification: restricted
 
 externalProjections:
   person-live:
@@ -74,7 +79,8 @@ same profile must grant Get on `licence`, and its `requiredPurposes` must name t
       externalViews:
         - view: licence-holder-live
           links:
-            - {link: holder, readableFields: [given-name, family-name]}
+            - link: holder
+              readableFields: [given-name, family-name]
 ```
 
 Read one licence with its holder:
@@ -154,7 +160,10 @@ Grant the officer the fields it may filter, sort, and count by. A query also nee
           operations: [get, list]
           readableFields: [licence-number, jurisdiction]
           allowCount: true
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       externalViews:
         - view: licence-holder-indexed
           links:
@@ -264,7 +273,8 @@ externalSources:
       - endpoint: synthetic-registry
         baseUrl: https://population.example.test
         clientIdentity: forbidden
-        authentication: {type: static-api-key}
+        authentication:
+          type: static-api-key
     allowedFields: [family-name, given-name]
     grantValidUntil: "2027-06-30T00:00:00Z"
     acquisition:
@@ -421,7 +431,10 @@ that names that client, its scope, and its purpose:
         - recordType: licence
           operations: [get, list]
           readableFields: [holder-key, jurisdiction]
-          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
       refreshExternalProjections: [person-indexed]
 ```
 

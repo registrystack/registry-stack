@@ -921,6 +921,8 @@ class Journey:
     def start_breg(self, project, resource=None):
         if self.use_dev_issuer:
             return self._start_breg_with_dev_issuer(project, resource or self.issuer_resource)
+        import yaml
+
         registration = project / "fixture/issuer-registration.json"
         authored = json.loads(registration.read_text())
         if self.issuer_clients is None:
@@ -1016,7 +1018,7 @@ class Journey:
         })
         report = self.ctl("rstack", "dev", "start", project, track_run=True)
         self.urls["breg"] = report["products"]["breg"]
-        runtime = json.loads(Path(report["runtimeConfigs"]["breg"]).read_text())
+        runtime = yaml.safe_load(Path(report["runtimeConfigs"]["breg"]).read_text())
         served = runtime["authentication"]["oidc"]["issuers"]["main"]
         return {"resource": served["audience"], "issuer": served["issuer"],
                 "runtimeConfig": report["runtimeConfigs"]["breg"],

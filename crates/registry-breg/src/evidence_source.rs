@@ -191,12 +191,13 @@ fn enveloped_document(
 }
 
 fn document(path: String, value: &Value) -> Result<GeneratedArtifact, Diagnostic> {
-    // JSON is a YAML mapping. Sort every object for repeatability while retaining
-    // exact int64 schema bounds, which deliberately exceed JCS's binary64 range.
+    // Sort every object for repeatability. The YAML serializer retains exact
+    // int64 schema bounds, which deliberately exceed JCS's binary64 range.
     let mut value = value.clone();
     value.sort_all_objects();
-    let bytes = serde_json::to_vec_pretty(&value)
-        .map_err(|_| refusal("export", "could not encode the selected source artifact"))?;
+    let bytes = serde_norway::to_string(&value)
+        .map_err(|_| refusal("export", "could not encode the selected source artifact"))?
+        .into_bytes();
     Ok(artifact(path, "application/yaml", bytes))
 }
 

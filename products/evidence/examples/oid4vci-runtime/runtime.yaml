@@ -28,7 +28,9 @@ offers:
   issuers:
     primary:
       issuer: https://mint.example.org
-      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}
+      jwksSource:
+        type: uri
+        uri: https://mint.example.org/.well-known/jwks.json
       audience: "https://wallet.example.org"
       allowedClients: [adopter-front-end]
   requiredScopes: [oid4vci:offer]

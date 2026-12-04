@@ -12,14 +12,21 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: create
-          data: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}
+          data:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
         expect:
           outcome: success
           status: 201
-          fields: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}
+          fields:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
         capture: contact
       - id: read-contact
         actor: editor
@@ -29,12 +36,18 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: contact}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: contact
         expect:
           outcome: success
           status: 200
-          fields: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}
+          fields:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
       - id: conceal-contact-outside-jurisdiction
         actor: foreign-editor
         recordType: contact
@@ -43,8 +56,11 @@ journeys:
           principal: synthetic-foreign-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-b}
-        request: {type: get, recordCapture: contact}
+          directClaims:
+            jurisdiction: zone-b
+        request:
+          type: get
+          recordCapture: contact
         expect:
           outcome: refusal
           status: 404
@@ -57,11 +73,16 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: target-conditions
-          input: {contactId: {recordCapture: contact}}
-        expect: {outcome: success, status: 200}
+          input:
+            contactId:
+              recordCapture: contact
+        expect:
+          outcome: success
+          status: 200
         capture: email-condition
       - id: update-contact-email
         actor: editor
@@ -71,15 +92,23 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: invoke
           idempotencyKey: update-contact-email
-          input: {contactId: {recordCapture: contact}, email: updated@example.test}
+          input:
+            contactId:
+              recordCapture: contact
+            email: updated@example.test
           preconditions:
-            contactId: {conditionCapture: email-condition}
-        expect: {outcome: success, status: 200}
-        captureResults: {contact-email: updated-contact}
+            contactId:
+              conditionCapture: email-condition
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          contact-email: updated-contact
       - id: read-updated-contact
         actor: editor
         recordType: contact
@@ -88,12 +117,18 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: updated-contact}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: updated-contact
         expect:
           outcome: success
           status: 200
-          fields: {name: Example contact, email: updated@example.test, jurisdiction: zone-a}
+          fields:
+            name: Example contact
+            email: updated@example.test
+            jurisdiction: zone-a
       - id: start-registration
         actor: editor
         action: register-contact
@@ -102,12 +137,20 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
+          directClaims:
+            jurisdiction: zone-a
         request:
           type: proposal
           transition: start
-          input: {name: Registered contact, email: registered@example.test, jurisdiction: zone-a}
-        expect: {outcome: success, status: 201, fields: {state: draft}}
+          input:
+            name: Registered contact
+            email: registered@example.test
+            jurisdiction: zone-a
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            state: draft
         capture: registration-draft
       - id: submit-registration
         actor: editor
@@ -117,9 +160,18 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: submit, proposalCapture: registration-draft, idempotencyKey: submit-registration}
-        expect: {outcome: success, status: 200, fields: {state: submitted}}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: submit
+          proposalCapture: registration-draft
+          idempotencyKey: submit-registration
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: submitted
       - id: await-registration
         actor: editor
         action: register-contact
@@ -128,13 +180,23 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: proposal, transition: get, proposalCapture: registration-draft, waitSeconds: 10}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: get
+          proposalCapture: registration-draft
+          waitSeconds: 10
         expect:
           outcome: success
           status: 200
-          fields: {state: applied, applicationStatus: {mode: automatic, state: applied}}
-        captureResults: {contact: registered-contact}
+          fields:
+            state: applied
+            applicationStatus:
+              mode: automatic
+              state: applied
+        captureResults:
+          contact: registered-contact
       - id: read-registered-contact
         actor: editor
         recordType: contact
@@ -143,9 +205,15 @@ journeys:
           principal: synthetic-directory-editor
           scopes: [registry:directory:write]
           purpose: directory-administration
-          directClaims: {jurisdiction: zone-a}
-        request: {type: get, recordCapture: registered-contact}
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: registered-contact
         expect:
           outcome: success
           status: 200
-          fields: {name: Registered contact, email: registered@example.test, jurisdiction: zone-a}
+          fields:
+            name: Registered contact
+            email: registered@example.test
+            jurisdiction: zone-a

@@ -46,8 +46,16 @@ instant. `decimal` takes a declared precision. When several fields share one sha
 as a value type and refer to it with `typeRef`:
 
 ```yaml test-excerpt="facility/registry.yaml"
-      - {id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: facility-status, required: true, classification: internal}
+      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: facility-status
+        required: true
+        classification: internal
 ```
 
 A `string` or `text` field can also declare `pattern`, a PostgreSQL regular expression the
@@ -103,8 +111,20 @@ value that names no such record. `inverseName` names the reverse direction, so a
 its assignments without a field of its own:
 
 ```yaml test-excerpt="facility/registry.yaml"
-      - {id: facility, type: reference, target: facility, required: true, classification: internal, relationship: {inverseName: assignments}}
-      - {id: operator, type: reference, target: operator, required: true, classification: internal, relationship: {inverseName: facilityAssignments}}
+      - id: facility
+        type: reference
+        target: facility
+        required: true
+        classification: internal
+        relationship:
+          inverseName: assignments
+      - id: operator
+        type: reference
+        target: operator
+        required: true
+        classification: internal
+        relationship:
+          inverseName: facilityAssignments
 ```
 
 A read path follows the link in one request. The reader's
@@ -112,7 +132,10 @@ A read path follows the link in one request. The reader's
 
 ```yaml test-excerpt="facility/registry.yaml"
     readPaths:
-      - {id: operators, through: facility-assignment, to: operator, route: operators}
+      - id: operators
+        through: facility-assignment
+        to: operator
+        route: operators
 ```
 
 {/* Evidence: crates/registry-breg/src/generated_ddl.rs, FOREIGN KEY ... ON DELETE RESTRICT;
@@ -158,7 +181,11 @@ A document submitted with a Proposal uses a bounded attachment slot, not a strin
 
 ```yaml test-excerpt="facility/registry.yaml"
         attachments:
-          - {id: supporting-document, required: false, maximumBytes: 1048576, contentTypes: [application/pdf], classification: restricted}
+          - id: supporting-document
+            required: false
+            maximumBytes: 1048576
+            contentTypes: [application/pdf]
+            classification: restricted
 ```
 
 {/* Evidence: crates/registry-breg/src/contract.rs, AttachmentSlotSource. */}

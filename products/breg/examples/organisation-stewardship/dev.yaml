@@ -18,28 +18,35 @@ people:
     client: registrar
     roles: [registrar]
     claims:
-      breg: {jurisdiction: north-district}
-    purposes: {breg: organisation-administration}
+      breg:
+        jurisdiction: north-district
+    purposes:
+      breg: organisation-administration
   south-registrar:
     subject: synthetic-south-registrar
     client: registrar
     roles: [registrar]
     claims:
-      breg: {jurisdiction: south-district}
-    purposes: {breg: organisation-administration}
+      breg:
+        jurisdiction: south-district
+    purposes:
+      breg: organisation-administration
   steward:
     subject: synthetic-steward
     client: organisation-steward
     roles: [organisation-steward]
-    purposes: {breg: organisation-administration}
+    purposes:
+      breg: organisation-administration
   second-steward:
     subject: synthetic-second-steward
     client: organisation-steward
     roles: [organisation-steward]
-    purposes: {breg: organisation-administration}
+    purposes:
+      breg: organisation-administration
   member:
     subject: synthetic-member
     client: member
     roles: [member]
-    purposes: {breg: organisation-administration}
+    purposes:
+      breg: organisation-administration
 journeyFile: dev-journeys.yaml

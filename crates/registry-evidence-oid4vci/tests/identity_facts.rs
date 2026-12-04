@@ -2,24 +2,28 @@
 
 use std::{fs, process::Command};
 
+use serde_json::json;
+
 const EXAMPLE: &str =
     include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
-const ENTRY: &str = "    primary:\n      issuer: https://mint.example.org\n      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}\n      audience: \"https://wallet.example.org\"\n      allowedClients: [adopter-front-end]\n";
 
 #[test]
 fn selects_one_issuer_and_refuses_ambiguous_or_unknown_ids() {
     let work = tempfile::tempdir().unwrap();
     let config = work.path().join("runtime.yaml");
     let output = work.path().join("facts.yaml");
-    let second = ENTRY
-        .replacen("    primary:", "    partner:", 1)
-        .replace("https://mint.example.org", "https://partner.example")
-        .replace("[adopter-front-end]", "[partner-client]");
-    fs::write(
-        &config,
-        EXAMPLE.replacen(ENTRY, &format!("{ENTRY}{second}"), 1),
-    )
-    .unwrap();
+    let mut authored = registry_platform_yaml::Reader::new("runtime.yaml")
+        .scan(EXAMPLE.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let issuers = &mut authored["offers"]["issuers"];
+    let mut partner = issuers.get("primary").unwrap().clone();
+    partner["issuer"] = json!("https://partner.example");
+    partner["jwksSource"]["uri"] = json!("https://partner.example/.well-known/jwks.json");
+    partner["allowedClients"] = json!(["partner-client"]);
+    issuers["partner"] = partner;
+    fs::write(&config, serde_json::to_vec(&authored).unwrap()).unwrap();
 
     for (selection, code, diagnostic) in [
         (None, 1, "identity.facts.issuer-required"),

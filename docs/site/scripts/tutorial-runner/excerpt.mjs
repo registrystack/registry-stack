@@ -10,14 +10,22 @@
 // have other keys. That lets a page show one property of a schema, or one
 // entry of a list, without its neighbours. An excerpt that is a JSON array
 // must equal an array in the source. Placeholders work as in expect.mjs.
+// YAML excerpts also allow consecutive lines from part of a document. A
+// structural match lets a page show block mappings from a flow-style source.
 //
 // The source of a JSON excerpt is a JSON document, or command output holding
 // one or more of them after a text preamble: each starts on a line that opens
 // with `{` or `[` in its first column.
 
+import { createRequire } from 'node:module';
+
 import { describe, firstDifference, lineSource, lines } from './expect.mjs';
 
 const indent = (all) => all.map((line) => `  ${line}`).join('\n');
+// Shell-only tutorial gates install no site dependencies. They can still use
+// literal YAML excerpts; only a structural fallback needs the YAML package.
+const requireFromHere = createRequire(import.meta.url);
+let parseYamlDocument;
 
 function checkText(excerptText, sourceText) {
   const excerpt = lines(excerptText);
@@ -82,15 +90,7 @@ function subsetDifference(excerpt, candidate) {
   return null;
 }
 
-function checkJson(excerptText, sourceText) {
-  let excerpt;
-  try {
-    excerpt = JSON.parse(excerptText);
-  } catch (error) {
-    return `the page's own block is not JSON: ${error.message}`;
-  }
-  const documents = jsonDocuments(sourceText);
-  if (documents.length === 0) return `it holds no JSON document:\n${indent(lines(sourceText).slice(0, 20))}`;
+function checkValues(excerpt, documents) {
   const all = documents.flatMap((document) => [...values(document)]);
   if (Array.isArray(excerpt) || excerpt === null || typeof excerpt !== 'object') {
     if (all.some((value) => firstDifference(excerpt, value, '$') === null)) return null;
@@ -106,7 +106,49 @@ function checkJson(excerptText, sourceText) {
   return `no object in it carries every key of the excerpt with the same value\nclosest: ${differences[0]}`;
 }
 
+function yamlDocument(text) {
+  if (parseYamlDocument === undefined) {
+    try {
+      ({ parseDocument: parseYamlDocument } = requireFromHere('yaml'));
+    } catch (error) {
+      if (error?.code !== 'MODULE_NOT_FOUND' || !error.message.includes("'yaml'")) throw error;
+      parseYamlDocument = null;
+    }
+  }
+  if (parseYamlDocument === null) return undefined;
+  try {
+    const document = parseYamlDocument(text, { uniqueKeys: true, intAsBigInt: true });
+    if (document.errors.length > 0) return undefined;
+    return document.toJS({ maxAliasCount: 100 });
+  } catch {
+    return undefined;
+  }
+}
+
+function checkYaml(excerptText, sourceText) {
+  const textDifference = checkText(excerptText, sourceText);
+  if (textDifference === null) return null;
+  const excerpt = yamlDocument(excerptText);
+  const source = yamlDocument(sourceText);
+  if (excerpt === undefined || source === undefined) return textDifference;
+  return checkValues(excerpt, [source]);
+}
+
+function checkJson(excerptText, sourceText) {
+  let excerpt;
+  try {
+    excerpt = JSON.parse(excerptText);
+  } catch (error) {
+    return `the page's own block is not JSON: ${error.message}`;
+  }
+  const documents = jsonDocuments(sourceText);
+  if (documents.length === 0) return `it holds no JSON document:\n${indent(lines(sourceText).slice(0, 20))}`;
+  return checkValues(excerpt, documents);
+}
+
 // Return null when the excerpt is in the source, or a message saying why not.
 export function checkExcerpt(format, excerptText, sourceText) {
-  return format === 'json' ? checkJson(excerptText, sourceText) : checkText(excerptText, sourceText);
+  if (format === 'json') return checkJson(excerptText, sourceText);
+  if (format === 'yaml') return checkYaml(excerptText, sourceText);
+  return checkText(excerptText, sourceText);
 }

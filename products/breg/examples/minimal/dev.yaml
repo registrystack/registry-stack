@@ -18,14 +18,18 @@ people:
     client: directory-editor
     roles: [directory-editor]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: directory-administration}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: directory-administration
   foreign-editor:
     subject: synthetic-foreign-editor
     client: directory-editor
     roles: [directory-editor]
     claims:
-      breg: {jurisdiction: zone-b}
-    purposes: {breg: directory-administration}
+      breg:
+        jurisdiction: zone-b
+    purposes:
+      breg: directory-administration
 # Both people match the editor profile, so each schema-test step names its person.
 journeyFile: dev-journeys.yaml

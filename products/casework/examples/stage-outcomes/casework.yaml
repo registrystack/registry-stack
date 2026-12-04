@@ -33,7 +33,8 @@ reviewPolicies:
   grant-review:
     version: "1"
     purpose: approval
-    context: {mode: submitted}
+    context:
+      mode: submitted
     stages:
       - id: local-review
         label: Local review
@@ -56,7 +57,9 @@ reviewPolicies:
       additionalProperties: false
       required: [summary]
       properties:
-        summary: {type: string, maxLength: 160}
+        summary:
+          type: string
+          maxLength: 160
     outcomes:
       approved:
         label: Approve
@@ -80,4 +83,5 @@ trustedProducers:
     subject: grant-service.example.test
     sourceNamespaces: [grant-register]
     reviewPolicies: [grant-review]
-    retention: {receiptRetentionDays: 30}
+    retention:
+      receiptRetentionDays: 30

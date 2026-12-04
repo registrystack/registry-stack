@@ -55,19 +55,34 @@ effects. Open `registry.yaml` and find `actions`:
 ```yaml title="registry.yaml" test-excerpt="registry.yaml"
 actions:
   update-contact-email:
-    display: {label: Update contact email, description: Replace one contact's email address as soon as the Action is invoked.}
-    execution: {mode: immediate}
+    display:
+      label: Update contact email
+      description: Replace one contact's email address as soon as the Action is invoked.
+    execution:
+      mode: immediate
     inputs:
-      - {id: contact, apiName: contactId, type: reference, target: contact, required: true, classification: internal}
-      - {id: email, type: string, required: true, minimumLength: 1, maximumLength: 254, classification: internal}
+      - id: contact
+        apiName: contactId
+        type: reference
+        target: contact
+        required: true
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
     plan:
       type: fixed
       effects:
         - id: contact-email
-          target: {fromInput: contact}
+          target:
+            fromInput: contact
           operation: patch
           set:
-            email: {fromInput: email}
+            email:
+              fromInput: email
 ```
 
 `update-contact-email` takes a contact and an email address. Its `plan` is its
@@ -77,12 +92,16 @@ that invokes the Action.
 
 ```yaml title="registry.yaml" test-excerpt="registry.yaml"
   register-contact:
-    display: {label: Register contact, description: Create one contact through a Proposal that applies on submit without external review.}
+    display:
+      label: Register contact
+      description: Create one contact through a Proposal that applies on submit without external review.
     execution:
       mode: proposal
       proposal:
-        review: {type: none}
-        retention: {mode: retain}
+        review:
+          type: none
+        retention:
+          mode: retain
 ```
 
 `register-contact` creates a contact, but in `proposal` mode. Starting it creates a
@@ -100,7 +119,9 @@ contacts in its own jurisdiction:
           targets:
             - recordType: contact
               rowBoundaries:
-                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
           results: [contact-email]
 ```
 
@@ -119,30 +140,52 @@ changes it with the Action:
         as: editor
         method: POST
         path: /v1/records/contacts
-        headers: {Idempotency-Key: create-moving-contact}
-        body: {data: {name: Moving contact, email: old@example.test, jurisdiction: zone-a}}
-        expect: {status: 201}
-        capture: {contact: {type: pointer, pointer: /data/recordId}}
+        headers:
+          Idempotency-Key: create-moving-contact
+        body:
+          data:
+            name: Moving contact
+            email: old@example.test
+            jurisdiction: zone-a
+        expect:
+          status: 201
+        capture:
+          contact:
+            type: pointer
+            pointer: /data/recordId
       - id: read-conditions
         product: breg
         as: editor
         method: POST
         path: /v1/actions/update-contact-email/target-conditions
-        body: {input: {contactId: "{{contact}}"}}
-        expect: {status: 200}
-        capture: {contactCondition: {type: pointer, pointer: /preconditions/contactId/ifMatch}}
+        body:
+          input:
+            contactId: "{{contact}}"
+        expect:
+          status: 200
+        capture:
+          contactCondition:
+            type: pointer
+            pointer: /preconditions/contactId/ifMatch
       - id: invoke
         product: breg
         as: editor
         method: POST
         path: /v1/actions/update-contact-email
-        headers: {Idempotency-Key: update-contact-email}
+        headers:
+          Idempotency-Key: update-contact-email
         body:
-          input: {contactId: "{{contact}}", email: new@example.test}
-          preconditions: {contactId: {ifMatch: "{{contactCondition}}"}}
+          input:
+            contactId: "{{contact}}"
+            email: new@example.test
+          preconditions:
+            contactId:
+              ifMatch: "{{contactCondition}}"
         expect:
           status: 200
-          json: {/action: update-contact-email, /results/contact-email/revision: 2}
+          json:
+            /action: update-contact-email
+            /results/contact-email/revision: 2
 ```
 
 The `invoke` step expects the registry's answer to the Action: an
@@ -163,27 +206,49 @@ steps as `editor`: start it, submit it, and read it until the registry has appli
         as: editor
         method: POST
         path: /v1/actions/register-contact/proposals
-        headers: {Idempotency-Key: start-registration}
-        body: {input: {name: Registered contact, email: registered@example.test, jurisdiction: zone-a}}
-        expect: {status: 201, json: {/state: draft}}
+        headers:
+          Idempotency-Key: start-registration
+        body:
+          input:
+            name: Registered contact
+            email: registered@example.test
+            jurisdiction: zone-a
+        expect:
+          status: 201
+          json:
+            /state: draft
         capture:
-          proposal: {type: pointer, pointer: /id}
-          draftEtag: {type: header, header: etag}
+          proposal:
+            type: pointer
+            pointer: /id
+          draftEtag:
+            type: header
+            header: etag
       - id: submit
         product: breg
         as: editor
         method: POST
         path: "/v1/proposals/{{proposal}}/submit"
-        headers: {If-Match: "{{draftEtag}}", Idempotency-Key: submit-registration}
+        headers:
+          If-Match: "{{draftEtag}}"
+          Idempotency-Key: submit-registration
         body: {}
-        expect: {status: 200, json: {/state: submitted}}
+        expect:
+          status: 200
+          json:
+            /state: submitted
       - id: inspect
         product: breg
         as: editor
         method: GET
         path: "/v1/proposals/{{proposal}}"
-        expect: {status: 200, json: {/state: applied}}
-        poll: {maximumWaitMilliseconds: 10000, pollIntervalMilliseconds: 500}
+        expect:
+          status: 200
+          json:
+            /state: applied
+        poll:
+          maximumWaitMilliseconds: 10000
+          pollIntervalMilliseconds: 500
 ```
 
 Starting the Proposal creates a draft that is the caller's turn to work on, and the journey

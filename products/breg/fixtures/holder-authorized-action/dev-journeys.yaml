@@ -9,4 +9,5 @@ journeys:
         as: holder
         method: GET
         path: /v1/records/licences
-        expect: {status: 200}
+        expect:
+          status: 200

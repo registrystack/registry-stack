@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise rstack dev with real BReg, Casework, Evidence, Messaging and a disposable TLS PostgreSQL."""
+"""Exercise rstack dev with real BReg, Casework, Evidence, Messaging and a disposable TLS PostgreSQL.
+
+Run with the repository's pinned YAML parser:
+
+    uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py ...
+"""
 
 from __future__ import annotations
 
@@ -17,13 +22,15 @@ import signal
 import socket
 import subprocess
 import tempfile
-import time
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+
+import yaml
 
 STACK = Path(__file__).resolve().parents[3]
 NATIVE_REVIEW = STACK / "products/breg/acceptance/reviewed-evidence-journey"
@@ -368,14 +375,14 @@ def verify_deployment_key(root, bin_dir, env, run_root, headers):
             }
         )
     )
-    config = json.loads((run_root / "breg-runtime.yaml").read_text())
+    config = yaml.safe_load((run_root / "breg-runtime.yaml").read_text())
     issuer = config["authentication"]["oidc"]["issuers"]["main"]
     issuer["jwksSource"]["type"] = "static"
     issuer["jwksSource"]["documentRef"] = "secret:file/deployment-jwks"
     config["audit"]["path"] = str(root / "deployment-audit" / "audit.jsonl")
     config["listener"]["bind"] = f"127.0.0.1:{port()}"
     runtime_file = root / "deployment-verifier.yaml"
-    runtime_file.write_text(json.dumps(config))
+    runtime_file.write_text(yaml.safe_dump(config, sort_keys=False))
     process = subprocess.Popen(
         [bin_dir / "breg", "--runtime-config", runtime_file],
         env={
@@ -1282,7 +1289,7 @@ def spatial_project(root, name):
     checkout = root / name
     registry = checkout / "registry"
     shutil.copytree(SPATIAL, registry)
-    fixture = json.loads((registry / "tests/journeys.yaml").read_text())
+    fixture = yaml.safe_load((registry / "tests/journeys.yaml").read_text())
     people = {}
     roles = {}
     for journey in fixture["journeys"]:
@@ -1829,7 +1836,7 @@ def verify_restart(root, bin_dir, product):
         first_id = first["run_id"]
         assert first["scenarios"] and all(item["result"] == "skipped" for item in first["scenarios"]), first
         runtime = Path(first["runtimeConfigs"][product])
-        config = json.loads(runtime.read_text())
+        config = yaml.safe_load(runtime.read_text())
         audit = Path(config["audit"]["path"])
         base = first["products"][product]
         person = "editor" if product == "breg" else "reader"
@@ -1925,7 +1932,7 @@ actions:
         authored.write_text(after)
         second = dev(bin_dir, env, checkout, "start", ".")
         new_runtime = Path(second["runtimeConfigs"][product])
-        current = json.loads(new_runtime.read_text())
+        current = yaml.safe_load(new_runtime.read_text())
         assert current["identity"]["databaseId"] == config["identity"]["databaseId"]
         assert current["audit"]["path"] == str(audit)
         if product == "scheduling":
@@ -1997,7 +2004,7 @@ PRODUCTION_STARTERS = {
 
 def verify_package_posture(bin_dir, checkout, runtime, env, product, placeholder):
     if product == "breg":
-        package = Path(json.loads(runtime.read_text())["package"]["root"])
+        package = Path(yaml.safe_load(runtime.read_text())["package"]["root"])
         # Plan checks the target package under production rules before
         # resolving database credentials. Leave the private probe root empty.
         example = (checkout / "runtime.example.yaml").read_text()
@@ -2149,7 +2156,7 @@ def verify_production_refusal(root, bin_dir, product):
         development = command(*args, "--posture", "development", cwd=checkout, env=env)
         assert development.returncode == 0, (product, development.stdout, development.stderr)
         if product == "discovery":
-            package = Path(json.loads(runtime.read_text())["package"]["root"])
+            package = Path(yaml.safe_load(runtime.read_text())["package"]["root"])
             index = package / "discovery-index.json"
             probe = command(
                 bin_dir / tool, "check", "--format", "json", "--index", index,

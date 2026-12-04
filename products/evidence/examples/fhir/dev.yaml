@@ -20,14 +20,17 @@ people:
     client: fhir-client
     roles: [fhir-service]
     claims:
-      evidence: {evidence_audience: 'urn:example:audience:fhir-record-evidence'}
+      evidence:
+        evidence_audience: 'urn:example:audience:fhir-record-evidence'
   stranger:
     subject: "urn:registrystack:evidence:local:client:stranger"
     client: stranger
     roles: [fhir-service]
     claims:
-      evidence: {evidence_audience: 'urn:example:audience:fhir-record-evidence'}
+      evidence:
+        evidence_audience: 'urn:example:audience:fhir-record-evidence'
     tokenFixtures:
       # Preserve the expected denial for an unknown requester tag.
-      evidence: {evidenceRequesterTag: unlisted-service}
+      evidence:
+        evidenceRequesterTag: unlisted-service
 journeyFile: dev-journeys.yaml

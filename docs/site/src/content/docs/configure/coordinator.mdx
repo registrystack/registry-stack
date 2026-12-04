@@ -304,9 +304,15 @@ size:
   choose:
     type: compare
     all:
-      - value: {type: step, step: read-site, path: /areaSquareMetres}
+      - value:
+          type: step
+          step: read-site
+          path: /areaSquareMetres
         present: true
-      - value: {type: step, step: read-site, path: /areaSquareMetres}
+      - value:
+          type: step
+          step: read-site
+          path: /areaSquareMetres
         greater: 500
   cases:
     matched: large-premises
@@ -332,7 +338,9 @@ check-revocation:
   choose:
     type: compare
     all:
-      - value: {type: input, path: /revoked}
+      - value:
+          type: input
+          path: /revoked
         equals: true
   cases:
     matched: already-revoked
@@ -877,19 +885,28 @@ types:
         additionalProperties: false
         required: [state, result]
         properties:
-          state: {type: string, const: accepted}
-          result: {typeRef: bill}
+          state:
+            type: string
+            const: accepted
+          result:
+            typeRef: bill
       - type: object
         additionalProperties: false
         required: [state, code]
         properties:
-          state: {type: string, const: refused}
-          code: {type: string, enum: [account-closed]}
+          state:
+            type: string
+            const: refused
+          code:
+            type: string
+            enum: [account-closed]
       - type: object
         additionalProperties: false
         required: [state]
         properties:
-          state: {type: string, const: uncertain}
+          state:
+            type: string
+            const: uncertain
 
 transforms:
   bill-outcome:
@@ -897,15 +914,19 @@ transforms:
     source: functions.rhai
     entrypoint: bill_outcome
     inputs:
-      command: {operationInput: create-bill}
-      response: {operationOutput: create-bill}
-    output: {typeRef: bill-outcome}
+      command:
+        operationInput: create-bill
+      response:
+        operationOutput: create-bill
+    output:
+      typeRef: bill-outcome
 
 operations:
   create-bill:
     uses: external.command/v1
     connection: external-billing
-    responseSchema: {typeRef: bill-response}
+    responseSchema:
+      typeRef: bill-response
     interpret: bill-outcome
 ```
 
@@ -954,7 +975,8 @@ operations:
     uses: service.invoke-function/v1
     connection: notice-drafts
     serviceFunction: draft-notice
-    responseSchema: {typeRef: draft-response}
+    responseSchema:
+      typeRef: draft-response
     interpret: draft-outcome
 ```
 

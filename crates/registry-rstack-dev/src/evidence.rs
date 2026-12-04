@@ -335,7 +335,7 @@ impl ProductRunner<'_> {
         target["audit"]["path"] = json!(self.root.join("evidence-audit.jsonl"));
         let mut references = Vec::new();
         collect_file_secrets(&target["connections"], &mut references);
-        write_private(target_file, serde_norway::to_string(&target)?.as_bytes())?;
+        write_private(target_file, &generated_yaml(&target)?)?;
         Ok(references
             .into_iter()
             .filter(|name| !secrets.join(name).exists())

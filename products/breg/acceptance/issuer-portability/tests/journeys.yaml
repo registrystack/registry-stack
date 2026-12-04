@@ -11,7 +11,8 @@ journeys:
           principal: urn:institution:service-clerk
           scopes: [registry:read]
           purpose: registry-administration
-          directClaims: {districts: district-a}
+          directClaims:
+            districts: district-a
         request:
           type: list
         expect:

@@ -6,9 +6,27 @@ use registry_breg::contract::{parse_project_yaml, ModuleAssetSource};
 use registry_breg::diagnostics::CompileFailure;
 use registry_breg::CompiledRegistry;
 
-const POSTAL_INPUT: &str =
-    "{id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}";
+const POSTAL_INPUT: &str = "      - id: postal-code
+        apiName: postalCode
+        typeRef: postal-code
+        required: true
+        classification: internal
+";
 const PATTERN: &str = "^[0-9]{5}$";
+
+fn with_pattern(pattern: &str) -> String {
+    POSTAL_INPUT.replace(
+        "        required: true\n",
+        &format!("        pattern: '{pattern}'\n        required: true\n"),
+    )
+}
+
+fn inline_with_pattern(field_type: &str, pattern: &str) -> String {
+    with_pattern(pattern).replace(
+        "        typeRef: postal-code\n",
+        &format!("        type: {field_type}\n"),
+    )
+}
 
 /// The facility example with `replacement` in place of the postal-code input of
 /// both of its Actions; the Record field of the same name is left as authored.
@@ -45,10 +63,7 @@ fn codes(failure: &CompileFailure) -> Vec<&str> {
 
 #[test]
 fn a_pattern_beside_a_type_reference_is_kept_on_the_compiled_input() {
-    let registry = compile_with_postal_input(&format!(
-        "{{id: postal-code, apiName: postalCode, typeRef: postal-code, pattern: '{PATTERN}', required: true, classification: internal}}"
-    ))
-    .unwrap();
+    let registry = compile_with_postal_input(&with_pattern(PATTERN)).unwrap();
     for action in ["register-facility", "correct-address"] {
         let action = registry
             .actions()
@@ -73,10 +88,11 @@ fn a_pattern_beside_a_type_reference_is_kept_on_the_compiled_input() {
 
 #[test]
 fn an_inline_string_input_may_declare_a_pattern() {
-    let registry = compile_with_postal_input(&format!(
-        "{{id: postal-code, apiName: postalCode, type: string, minimumLength: 1, maximumLength: 24, pattern: '{PATTERN}', required: true, classification: internal}}"
-    ))
-    .unwrap();
+    let input = inline_with_pattern("string", PATTERN).replace(
+        "        type: string\n",
+        "        type: string\n        minimumLength: 1\n        maximumLength: 24\n",
+    );
+    let registry = compile_with_postal_input(&input).unwrap();
     let action = registry
         .actions()
         .actions
@@ -97,10 +113,7 @@ fn an_inline_string_input_may_declare_a_pattern() {
 
 #[test]
 fn the_native_expression_does_not_become_a_portable_schema_pattern() {
-    let registry = compile_with_postal_input(&format!(
-        "{{id: postal-code, apiName: postalCode, typeRef: postal-code, pattern: '{PATTERN}', required: true, classification: internal}}"
-    ))
-    .unwrap();
+    let registry = compile_with_postal_input(&with_pattern(PATTERN)).unwrap();
     for artifact in registry.artifacts().entries().values().filter(|artifact| {
         artifact.path.ends_with(".json")
             && (artifact.path.contains("schema") || artifact.path.contains("openapi"))
@@ -116,10 +129,7 @@ fn the_native_expression_does_not_become_a_portable_schema_pattern() {
 
 #[test]
 fn a_pattern_on_a_non_string_input_is_refused() {
-    let failure = compile_with_postal_input(&format!(
-        "{{id: postal-code, apiName: postalCode, type: boolean, pattern: '{PATTERN}', required: true, classification: internal}}"
-    ))
-    .unwrap_err();
+    let failure = compile_with_postal_input(&inline_with_pattern("boolean", PATTERN)).unwrap_err();
     assert!(
         codes(&failure).contains(&"breg.action.input-pattern-type-unsupported"),
         "{:?}",
@@ -130,10 +140,7 @@ fn a_pattern_on_a_non_string_input_is_refused() {
 #[test]
 fn an_oversized_pattern_is_refused_without_echoing_it() {
     let oversized = "x".repeat(4097);
-    let failure = compile_with_postal_input(&format!(
-        "{{id: postal-code, apiName: postalCode, typeRef: postal-code, pattern: '{oversized}', required: true, classification: internal}}"
-    ))
-    .unwrap_err();
+    let failure = compile_with_postal_input(&with_pattern(&oversized)).unwrap_err();
     assert!(
         codes(&failure).contains(&"breg.action.input-pattern-bounds-invalid"),
         "{:?}",
@@ -144,20 +151,18 @@ fn an_oversized_pattern_is_refused_without_echoing_it() {
 
 #[test]
 fn syntax_is_left_to_postgresql_as_it_is_for_a_record_pattern() {
-    assert!(compile_with_postal_input(
-        "{id: postal-code, apiName: postalCode, typeRef: postal-code, pattern: '[', required: true, classification: internal}"
-    )
-    .is_ok());
+    assert!(compile_with_postal_input(&with_pattern("[")).is_ok());
 }
 
 #[test]
 fn a_reusable_value_type_cannot_carry_a_pattern() {
     let yaml = include_str!("../../../products/breg/examples/facility/registry.yaml");
-    let declared = "postal-code: {type: string, minimumLength: 1, maximumLength: 24}";
+    let declared =
+        "  postal-code:\n    type: string\n    minimumLength: 1\n    maximumLength: 24\n";
     assert_eq!(yaml.matches(declared).count(), 1);
     let yaml = yaml.replace(
         declared,
-        &format!("postal-code: {{type: string, minimumLength: 1, maximumLength: 24, pattern: '{PATTERN}'}}"),
+        &format!("  postal-code:\n    type: string\n    minimumLength: 1\n    maximumLength: 24\n    pattern: '{PATTERN}'\n"),
     );
     let refused = match parse_project_yaml(yaml.as_bytes()) {
         Err(_) => true,

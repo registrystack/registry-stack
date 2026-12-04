@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
+    generated_yaml,
     plan::{self, Plan, Product, ProductPlan},
     product_tool,
     products::{
@@ -290,7 +291,7 @@ fn native_facts(
             clients,
             completion_destination,
         )?;
-        let bytes = serde_json::to_vec(&config)?;
+        let bytes = generated_yaml(&config)?;
         write_private(&runtime, &bytes)?;
         let pins = if let Some(tool) = messaging_tool {
             let digest = package_report
@@ -576,7 +577,7 @@ fn evidence_target(
         external_jwks_uri.is_some(),
     )?;
     let path = scratch.join("evidence-target.yaml");
-    write_private(&path, &serde_json::to_vec(&target)?)?;
+    write_private(&path, &generated_yaml(&target)?)?;
     Ok(path)
 }
 

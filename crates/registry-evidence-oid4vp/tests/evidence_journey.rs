@@ -22,8 +22,8 @@ use std::{fs, process::Command};
 
 use common::{canonical_tempdir, HOST};
 use journey::{
-    example_dir, hex, read_example, Deployment, Setup, APPLICANT, CREDENTIAL_TYPE, IDENTITY,
-    ISSUER, ISSUER_KEY_ID, ISSUER_TEST_PUBLIC, POSSESSION,
+    example_dir, hex, read_example, read_wallet_pack, Deployment, Setup, APPLICANT,
+    CREDENTIAL_TYPE, IDENTITY, ISSUER, ISSUER_KEY_ID, ISSUER_TEST_PUBLIC, POSSESSION,
 };
 use registry_evidence_client::{
     ChannelKind, EvidenceClientError, SubjectLinkMode, VerifiedEvidence,
@@ -114,8 +114,7 @@ fn the_example_deployment_is_well_formed() {
     // Every artifact the pack pins matches its declared digest, and the issuer
     // key the protocol configurations pin is the test issuer's.
     let pack_root = example_dir().join("adapter-packs/wallet-session");
-    let pack: Value = serde_json::from_str(&read_example("adapter-packs/wallet-session/pack.yaml"))
-        .expect("the pack is JSON");
+    let pack = read_wallet_pack(&pack_root.join("pack.yaml"));
     let mut pinned = Vec::new();
     collect_digests(&pack, &mut pinned);
     assert_eq!(pinned.len(), 7, "{pinned:?}");

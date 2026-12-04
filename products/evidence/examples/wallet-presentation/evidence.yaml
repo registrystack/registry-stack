@@ -47,29 +47,51 @@ derivations:
     source: functions/derive-name-match.rhai
 sources:
   presented-possession:
-    pack: {id: wallet-session, version: '1'}
+    pack:
+      id: wallet-session
+      version: '1'
     route: possession
     connection: wallet-verifier
     acquisitionPosture: field-projected
     inputs:
       reference:
-        selector: {role: subject, profile: wallet-session, field: session-reference}
+        selector:
+          role: subject
+          profile: wallet-session
+          field: session-reference
       principalIssuer:
-        selector: {role: subject, profile: wallet-session, field: principal-issuer}
+        selector:
+          role: subject
+          profile: wallet-session
+          field: principal-issuer
       principalSubject:
-        selector: {role: subject, profile: wallet-session, field: principal-subject}
+        selector:
+          role: subject
+          profile: wallet-session
+          field: principal-subject
   presented-identity:
-    pack: {id: wallet-session, version: '1'}
+    pack:
+      id: wallet-session
+      version: '1'
     route: identity
     connection: wallet-verifier
     acquisitionPosture: field-projected
     inputs:
       reference:
-        selector: {role: subject, profile: wallet-session-with-name, field: session-reference}
+        selector:
+          role: subject
+          profile: wallet-session-with-name
+          field: session-reference
       principalIssuer:
-        selector: {role: subject, profile: wallet-session-with-name, field: principal-issuer}
+        selector:
+          role: subject
+          profile: wallet-session-with-name
+          field: principal-issuer
       principalSubject:
-        selector: {role: subject, profile: wallet-session-with-name, field: principal-subject}
+        selector:
+          role: subject
+          profile: wallet-session-with-name
+          field: principal-subject
 assertionDefinitions:
   credential-possession:
     question: Did the holder present a credential of the configured type from a trusted issuer?

@@ -16,7 +16,7 @@
       "source": {
         "column": 15,
         "file": "products/breg/examples/facility/registry.yaml",
-        "line": 241
+        "line": 446
       },
       "suggestedAction": "Remove fields that these readers should not see from this read path's readableFields, or remove the read path; use a direct permission on the related record type when its own row boundaries should apply."
     }

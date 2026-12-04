@@ -134,8 +134,8 @@ sources:
           profile: certificate-number
           role: certificate
     pack:
-      artifactPrefix: adapter-packs/synthetic-register/98091e793555d99f807049c3e3f16044afd71634353eeb4e13480914ac5e9383
-      digest: sha256:98091e793555d99f807049c3e3f16044afd71634353eeb4e13480914ac5e9383
+      artifactPrefix: adapter-packs/synthetic-register/70bcfac60d82a5b5f6f7179605791b4c2fc3ccb2091e685a8b27fd1b8a850a0c
+      digest: sha256:70bcfac60d82a5b5f6f7179605791b4c2fc3ccb2091e685a8b27fd1b8a850a0c
       id: synthetic-register
       version: '1'
     posture: record-transformed

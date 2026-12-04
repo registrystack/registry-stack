@@ -1,5 +1,7 @@
 openapi: 3.1.0
-info: {title: Synthetic reference API, version: 1.0.0}
+info:
+  title: Synthetic reference API
+  version: 1.0.0
 x-evidencectl-mock:
   datasets:
     place-codes:
@@ -22,4 +24,6 @@ paths:
                     minLength: 3
                     maxLength: 3
                     x-evidencectl-mock:
-                      reference: {dataset: place-codes, field: code}
+                      reference:
+                        dataset: place-codes
+                        field: code

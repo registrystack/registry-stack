@@ -1,7 +1,7 @@
 {
   "apiVersion": "id.registrystack.org/formats/adapter/effective-contract/v1alpha1",
   "kind": "AdapterEffectiveContract",
-  "digest": "sha256:ebdcf7e7317af3f015dde99458b9a296a5071279345165e00c8e5dc7ec4014d5",
+  "digest": "sha256:70b860c89103fa6a6f0ff27c001a84bb313525609566676a7981bc59790e6766",
   "contract": {
     "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
     "project": {
@@ -9,7 +9,7 @@
       "version": "1.0.0"
     },
     "profileVersion": "1",
-    "artifactDeploymentDigest": "sha256:92090c004592c4170fcdfeab269e6b35171b41013e10c318a84b6c1564a31322",
+    "artifactDeploymentDigest": "sha256:bfc8f42f11a533685b6291ff3c9058e3d038164553ccb5860f2cc29cdb145e31",
     "authentication": {
       "scheme": "bearer",
       "audience": "adapter-example",

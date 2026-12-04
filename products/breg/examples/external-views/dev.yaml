@@ -15,25 +15,32 @@ people:
     client: officer
     roles: [officer]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: licensing}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: licensing
   restricted:
     subject: synthetic-licensing-restricted
     client: restricted
     roles: [local-facts]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: licensing}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: licensing
   staff-app:
     subject: synthetic-licensing-staff-app
     client: staff-app
     roles: [staff-refresh]
     claims:
-      breg: {jurisdiction: zone-a}
-    purposes: {breg: licensing}
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: licensing
   fixture-editor:
     subject: synthetic-licensing-editor
     client: fixture-editor
     roles: [fixture-editor]
-    purposes: {breg: licensing}
+    purposes:
+      breg: licensing
 journeyFile: dev-journeys.yaml

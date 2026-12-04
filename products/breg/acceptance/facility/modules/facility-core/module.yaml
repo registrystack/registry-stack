@@ -1,40 +1,23 @@
-{
-  "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
-  "kind": "BRegModule",
-  "id": "facility-core",
-  "version": "0.1.0",
-  "extendRecordTypes": {
-    "permit": {
-      "derived": [
-        {
-          "id": "permit-statistics",
-          "sql": "sql/permit-statistics.sql",
-          "key": "id",
-          "fields": [
-            {
-              "id": "expiring-soon",
-              "type": "boolean",
-              "classification": "internal"
-            }
-          ]
-        }
-      ]
-    },
-    "discharge-report": {
-      "derived": [
-        {
-          "id": "discharge-statistics",
-          "sql": "sql/discharge-statistics.sql",
-          "key": "id",
-          "fields": [
-            {
-              "id": "has-measured-quantity",
-              "type": "boolean",
-              "classification": "internal"
-            }
-          ]
-        }
-      ]
-    }
-  }
-}
+apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+kind: BRegModule
+id: facility-core
+version: 0.1.0
+extendRecordTypes:
+  permit:
+    derived:
+      - id: permit-statistics
+        sql: sql/permit-statistics.sql
+        key: id
+        fields:
+          - id: expiring-soon
+            type: boolean
+            classification: internal
+  discharge-report:
+    derived:
+      - id: discharge-statistics
+        sql: sql/discharge-statistics.sql
+        key: id
+        fields:
+          - id: has-measured-quantity
+            type: boolean
+            classification: internal

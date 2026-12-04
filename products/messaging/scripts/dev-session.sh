@@ -28,7 +28,7 @@ dev_log() {
 # MESSAGINGCTL_BIN names one, and create the work directory.
 dev_prepare() {
   local tool
-  for tool in docker curl python3; do
+  for tool in docker curl python3 uv; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       printf '%s: %s is required\n' "$dev_name" "$tool" >&2
       exit 2
@@ -96,7 +96,12 @@ dev_start() {
   dev_api=$(dev_member products.messaging <<<"$ready")
   dev_mailpit=$(dev_member sinks.mail-relay.url <<<"$ready")
   config=$(dev_member runtimeConfigs.messaging <<<"$ready")
-  metrics=$(dev_member metricsListener.bind <"$config")
+  metrics=$(uv run --no-project --with PyYAML==6.0.2 python3 -c 'import sys, yaml
+try:
+    bind = yaml.safe_load(sys.stdin)["metricsListener"]["bind"]
+except (yaml.YAMLError, KeyError, TypeError):
+    raise SystemExit("could not read the metrics listener from the Messaging runtime YAML") from None
+print(bind)' <"$config")
   dev_metrics="http://$metrics/metrics"
 }
 

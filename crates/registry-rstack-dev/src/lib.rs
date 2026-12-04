@@ -3025,6 +3025,13 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<
     Ok(serde_json::from_slice(&plan::read(path, limit)?)?)
 }
 
+fn read_generated_yaml(path: &Path, limit: u64) -> Result<Value> {
+    registry_platform_yaml::Reader::new(path.display().to_string())
+        .scan(&plan::read(path, limit)?)?
+        .map(|node| node.to_json_value())
+        .context("generated YAML document is empty")
+}
+
 fn read_run_input(root: &Path) -> Result<RunInput> {
     read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES)
 }
@@ -3176,6 +3183,15 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Render generated configuration as block YAML. Empty collections remain
+/// compact and typed scalars round-trip through the same shared reader the
+/// product runtimes use.
+fn generated_yaml<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    Ok(serde_norway::to_string(value)
+        .context("cannot render generated YAML")?
+        .into_bytes())
+}
+
 /// Write the stub in a separate process so sibling forks cannot inherit its writable handle.
 #[cfg(test)]
 fn write_executable_fixture(path: &Path, contents: &str) -> Result<()> {
@@ -3210,6 +3226,34 @@ fn clock() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_yaml_uses_block_mappings_and_preserves_typed_values() {
+        let value = json!({
+            "apiVersion": "example/v1",
+            "kind": "ExampleRuntimeConfig",
+            "listener": {"bind": "127.0.0.1:8080", "enabled": true},
+            "limits": {"attempts": 3},
+            "clients": ["reader", "writer"],
+            "empty": {},
+            "note": "path: /tmp/runtime\n- keep this literal\nnext: value",
+        });
+        let rendered = generated_yaml(&value).expect("render generated YAML");
+        let text = std::str::from_utf8(&rendered).unwrap();
+        assert!(text.starts_with("apiVersion: example/v1\n"), "{text}");
+        assert!(
+            text.contains("listener:\n  bind: 127.0.0.1:8080\n  enabled: true\n"),
+            "{text}"
+        );
+        assert!(!text.contains("listener: {"), "{text}");
+        assert!(text.contains("empty: {}"), "{text}");
+        let parsed = registry_platform_yaml::Reader::new("runtime.yaml")
+            .scan(&rendered)
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        assert_eq!(parsed, value);
+    }
 
     #[test]
     fn state_directory_defaults_and_override() {

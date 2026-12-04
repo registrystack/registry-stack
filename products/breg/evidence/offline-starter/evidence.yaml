@@ -17,7 +17,9 @@ derivations:
     source: functions/extract-record-active.rhai
 sources:
   record-status:
-    pack: {id: record-status-extract, version: '1'}
+    pack:
+      id: record-status-extract
+      version: '1'
     route: lookup
     connection: record-status-extract
     acquisitionPosture: source-derived

@@ -1172,9 +1172,11 @@ fn every_generated_starter_file_says_what_its_blocks_do() {
     assert_eq!(source.route.to_string(), "lookup");
     assert_eq!(source.connection.to_string(), "starter-source");
     let pack_path = project.join("adapter-packs/starter-source/pack.yaml");
-    let mut pack_value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&pack_path).expect("generated AdapterPack reads"))
-            .expect("generated AdapterPack is JSON");
+    let mut pack_value = registry_platform_yaml::Reader::new("starter AdapterPack")
+        .scan(&fs::read(&pack_path).expect("generated AdapterPack reads"))
+        .expect("generated AdapterPack is YAML")
+        .expect("generated AdapterPack contains a document")
+        .to_json_value();
     assert_eq!(
         pack_value["apiVersion"],
         registry_adapter_core::ADAPTER_PACK_API_VERSION

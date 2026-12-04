@@ -72,9 +72,18 @@ import sys
 project = Path(sys.argv[1])
 scope = "registry:facility:operate"
 registry = project / "registry.yaml"
-definition = json.loads(registry.read_text())
-definition["accessProfiles"]["facility-operator"]["requiredScopes"] = [scope]
-registry.write_text(json.dumps(definition, indent=2) + "\n")
+lines = registry.read_text().splitlines()
+try:
+    start = lines.index("  facility-operator:") + 1
+except ValueError as error:
+    raise SystemExit("facility fixture has no facility-operator access profile") from error
+end = next(
+    (index for index in range(start, len(lines)) if lines[index] and not lines[index].startswith("    ")),
+    len(lines),
+)
+profile = lines[start:end]
+if "    requiredScopes:" not in profile or f"      - {scope}" not in profile:
+    raise SystemExit(f"facility-operator access profile must require {scope}")
 path = project / "tests/journeys.yaml"
 text = path.read_text()
 path.write_text(text.replace("scopes: []", f"scopes: {json.dumps([scope])}"))

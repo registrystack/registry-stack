@@ -30,15 +30,40 @@ recordTypes:
       titleField: legal-name
       description: One registered business.
     fields:
-      - {id: legal-name, apiName: legalName, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: registration-number, apiName: registrationNumber, type: string, required: true, minimumLength: 1, maximumLength: 32, classification: internal}
-      - {id: registering-office, apiName: registeringOffice, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: business-status, required: true, classification: internal}
+      - id: legal-name
+        apiName: legalName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: registration-number
+        apiName: registrationNumber
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 32
+        classification: internal
+      - id: registering-office
+        apiName: registeringOffice
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: business-status
+        required: true
+        classification: internal
     constraints:
-      - {type: unique, fields: [registration-number]}
+      - type: unique
+        fields: [registration-number]
     indexes:
-      - {id: by-registration-number, fields: [registration-number]}
-      - {id: by-legal-name, fields: [legal-name]}
+      - id: by-registration-number
+        fields: [registration-number]
+      - id: by-legal-name
+        fields: [legal-name]
 
 actionPlans:
   register-business-plan:
@@ -47,29 +72,47 @@ actionPlans:
     entrypoint: plan
     abi: registry.action-plan/v1
     capabilities: []
-    limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
+    limits:
+      maximumOperations: 10000
+      maximumOutputBytes: 8192
 
 actions:
   register-business:
     display:
       label: Register business
       description: Create a registered business Record from bounded registrar input.
-    execution: {mode: immediate}
+    execution:
+      mode: immediate
     inputs:
-      - {id: legal-name, apiName: legalName, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
-      - {id: registration-number, apiName: registrationNumber, type: string, required: true, minimumLength: 1, maximumLength: 32, classification: internal}
+      - id: legal-name
+        apiName: legalName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: registration-number
+        apiName: registrationNumber
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 32
+        classification: internal
     plan:
       type: scripted
       actionPlan: register-business-plan
       inputs: [legal-name, registration-number]
       writes:
         - id: business
-          target: {recordType: business}
+          target:
+            recordType: business
           operation: create
           fields: [legal-name, registration-number, registering-office, status]
       refusals:
-        - {code: blank-business-name, label: Supply a nonblank business name}
-        - {code: blank-registration-number, label: Supply a nonblank registration number}
+        - code: blank-business-name
+          label: Supply a nonblank business name
+        - code: blank-registration-number
+          label: Supply a nonblank registration number
 
 accessProfiles:
   business-registrar:
@@ -86,14 +129,18 @@ accessProfiles:
           operations: [get, list]
           readableFields: [legal-name, registration-number, registering-office, status]
           rowBoundaries:
-            - {field: registering-office, claim: registry_office, operator: equals}
+            - field: registering-office
+              claim: registry_office
+              operator: equals
       actions:
         - action: register-business
           operations: [invoke]
           targets:
             - recordType: business
               rowBoundaries:
-                - {field: registering-office, claim: registry_office, operator: equals}
+                - field: registering-office
+                  claim: registry_office
+                  operator: equals
           results: [business]
 
 vocabularies:

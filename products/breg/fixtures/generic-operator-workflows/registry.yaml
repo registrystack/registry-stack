@@ -75,10 +75,21 @@ recordTypes:
     mutationMode: mutable
     classification: public
     fields:
-      - {id: code, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: public}
-      - {id: label, type: string, required: true, maximumLength: 200, classification: public}
+      - id: code
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: public
+      - id: label
+        type: string
+        required: true
+        maximumLength: 200
+        classification: public
     constraints:
-      - {id: record-group-code-unique, type: unique, fields: [code]}
+      - id: record-group-code-unique
+        type: unique
+        fields: [code]
 
   # The registry's records. `group` is a reference: the server stores the target
   # record's identifier and refuses a value that names no `record-group`.
@@ -99,25 +110,44 @@ recordTypes:
     mutationMode: mutable
     classification: internal
     fields:
-      - {id: code, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
-      - {id: label, type: string, required: true, maximumLength: 200, classification: internal}
-      - {id: group, type: reference, target: record-group, classification: internal}
-      - {id: status, type: vocabulary-code, vocabulary: record-status, classification: internal}
+      - id: code
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: label
+        type: string
+        required: true
+        maximumLength: 200
+        classification: internal
+      - id: group
+        type: reference
+        target: record-group
+        classification: internal
+      - id: status
+        type: vocabulary-code
+        vocabulary: record-status
+        classification: internal
     constraints:
-      - {id: record-code-unique, type: unique, fields: [code]}
+      - id: record-code-unique
+        type: unique
+        fields: [code]
     # An index lets a list filtered or sorted by its leading field skip the
     # rows that do not match. `check` reports a finding for a filterable or
     # sortable field no index leads with. The unique constraint above already
     # indexes `code`, and the compiler indexes every reference such as `group`.
     indexes:
-      - {id: record-status, fields: [status]}
+      - id: record-status
+        fields: [status]
     # A lookup names an exact-match question a caller may ask by
     # value, rather than a filter over a listing. Every field it names must
     # refuse the empty value, which is why `code` declares `minimumLength: 1` above.
     # `bregctl generate evidence-source` exports one Evidence source per
     # selector an access profile grants a lookup on.
     lookups:
-      - {id: by-code, fields: [code]}
+      - id: by-code
+        fields: [code]
 
 # A token selects one profile per request, and that profile decides everything
 # the request may touch. Profiles are never merged, and naming one in a request
@@ -176,7 +206,9 @@ accessProfiles:
           readableFields: [code, label, group, status]
           filterableFields: [code]
           rowBoundaries:
-            - {field: status, claim: registry_record_status, operator: equals}
+            - field: status
+              claim: registry_record_status
+              operator: equals
 
   # A lookup-only source. It answers one exact-match question, by `code`, and
   # reads only the fields that answer it. `valueOrigin: request` says the caller
@@ -201,7 +233,8 @@ accessProfiles:
           operations: [lookup]
           readableFields: [code, status]
           lookups:
-            - {selector: by-code, valueOrigin: request}
+            - selector: by-code
+              valueOrigin: request
 
 # Modules contribute to the model from their own files under `modules/`.
 # `bregctl project lock` writes the version and content digest below;

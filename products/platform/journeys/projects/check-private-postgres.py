@@ -5,9 +5,11 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import yaml
+
 
 def check(config_path, address):
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     database = config["database"]
     if database["transport"] != "private-network-plaintext":
         raise ValueError("unexpected PostgreSQL transport")
@@ -27,6 +29,6 @@ def check(config_path, address):
 if __name__ == "__main__":
     try:
         check(Path(sys.argv[1]), sys.argv[2])
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
         raise SystemExit("BReg's generated PostgreSQL roles did not use the checked private Compose transport") from None
     print(json.dumps({"transport": "private-network-plaintext", "rolesPinned": ["runtime", "migration"]}))

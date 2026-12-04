@@ -16,27 +16,33 @@ people:
     client: facility-operator
     roles: [facility-operator]
     claims:
-      breg: {administrative_boundaries: [north-district]}
-    purposes: {breg: facility-registry}
+      breg:
+        administrative_boundaries: [north-district]
+    purposes:
+      breg: facility-registry
   facility-south-operator:
     subject: synthetic-facility-operator
     client: facility-operator
     roles: [facility-operator]
     claims:
-      breg: {administrative_boundaries: [south-district]}
-    purposes: {breg: facility-registry}
+      breg:
+        administrative_boundaries: [south-district]
+    purposes:
+      breg: facility-registry
   statistics-publisher:
     subject: synthetic-statistics-publisher
     client: statistics-publisher
     roles: [statistics-publisher]
     tokenFixtures:
       # Preserve the synthetic audit and cursor context for this fixture.
-      breg: {purpose: facility-registry}
+      breg:
+        purpose: facility-registry
   statistics-reader:
     subject: synthetic-statistics-reader
     client: statistics-reader
     roles: [statistics-reader]
     tokenFixtures:
       # Preserve the synthetic audit and cursor context for this fixture.
-      breg: {purpose: facility-registry}
+      breg:
+        purpose: facility-registry
 journeyFile: dev-journeys.yaml

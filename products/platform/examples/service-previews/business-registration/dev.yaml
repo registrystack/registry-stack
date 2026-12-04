@@ -9,7 +9,8 @@ people:
     client: business-registrar
     roles: [registrar]
     claims:
-      breg: {registry_office: central}
+      breg:
+        registry_office: central
 journeyFile: dev-journeys.yaml
 preview:
   actor: registrar

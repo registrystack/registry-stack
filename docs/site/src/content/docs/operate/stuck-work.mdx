@@ -440,29 +440,41 @@ global:
 
 scrape_configs:
   - job_name: coordinator
-    static_configs: [{targets: ["10.42.0.5:9108"]}]
+    static_configs:
+      - targets: ["10.42.0.5:9108"]
   - job_name: breg
-    static_configs: [{targets: ["10.42.0.6:9464"]}]
+    static_configs:
+      - targets: ["10.42.0.6:9464"]
   - job_name: casework
-    static_configs: [{targets: ["10.42.0.7:9100"]}]
+    static_configs:
+      - targets: ["10.42.0.7:9100"]
   - job_name: messaging
-    static_configs: [{targets: ["10.42.0.8:9107"]}]
+    static_configs:
+      - targets: ["10.42.0.8:9107"]
   - job_name: scheduling
-    static_configs: [{targets: ["10.42.0.9:9105"]}]
+    static_configs:
+      - targets: ["10.42.0.9:9105"]
   - job_name: documents
-    static_configs: [{targets: ["10.42.0.10:9116"]}]
+    static_configs:
+      - targets: ["10.42.0.10:9116"]
   - job_name: render
-    static_configs: [{targets: ["10.42.0.11:9108"]}]
+    static_configs:
+      - targets: ["10.42.0.11:9108"]
   - job_name: adapter
-    static_configs: [{targets: ["10.42.0.12:9109"]}]
+    static_configs:
+      - targets: ["10.42.0.12:9109"]
   - job_name: adapter-job
-    static_configs: [{targets: ["10.42.0.14:9109"]}]
+    static_configs:
+      - targets: ["10.42.0.14:9109"]
   - job_name: evidence
-    static_configs: [{targets: ["10.42.0.13:9110"]}]
+    static_configs:
+      - targets: ["10.42.0.13:9110"]
   - job_name: evidence-oid4vci
-    static_configs: [{targets: ["10.42.0.15:9111"]}]
+    static_configs:
+      - targets: ["10.42.0.15:9111"]
   - job_name: evidence-oid4vp
-    static_configs: [{targets: ["10.42.0.16:9112"]}]
+    static_configs:
+      - targets: ["10.42.0.16:9112"]
 ```
 
 The listener has no authentication.
@@ -503,61 +515,71 @@ groups:
       - alert: CoordinatorUnknownDispatchJobs
         expr: coordinator_dispatch_jobs{state="unknown"} > 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A step attempt has an unknown outcome. Reconcile the run.
       - alert: CoordinatorDispatchBacklog
         expr: coordinator_dispatch_jobs{state="pending"} > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Dispatch jobs have stayed pending. Check the worker and the target service.
       - alert: CoordinatorAuthenticationRefusals
         expr: sum(rate(coordinator_authentication_refusals_total[5m])) > 0.1
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Callers are presenting credentials Coordinator refuses.
       - alert: CoordinatorRunsFailing
         expr: sum(increase(coordinator_runs_finished_total{state="failed"}[15m])) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A run ended in the failed state. List it with coordinatorctl list --attention.
       - alert: CoordinatorRunsNeedAttention
         expr: coordinator_runs_attention > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Runs need attention. The reason label says whether the definition was refused.
       - alert: CoordinatorRestoreReviewRequired
         expr: coordinator_runs_restore_review_required > 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Runs are held for review after a restore.
       - alert: CoordinatorHoldActive
         expr: coordinator_hold_active == 1
         for: 30m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A restore or admissions hold has stayed set. Release it when recovery is complete.
       - alert: CoordinatorOldestDueJob
         expr: coordinator_oldest_due_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest due job has waited more than 15 minutes.
       - alert: CoordinatorMetricsSampleFailing
         expr: increase(coordinator_metrics_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A database read failed at scrape time. The sample label names it.
       - alert: CoordinatorMetricsAbsent
         expr: absent(coordinator_dispatch_jobs) or absent(coordinator_hold_active)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Coordinator gauges are missing. The database may be unreachable.
 ```
@@ -571,49 +593,57 @@ groups:
       - alert: CaseworkDatabaseDown
         expr: casework_database_up == 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Casework cannot reach its database.
       - alert: CaseworkOverdueReviewTasks
         expr: casework_due_review_tasks > 0
         for: 30m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Review tasks are past their due time. A supervisor can reassign them.
       - alert: CaseworkCompletionDeadLettered
         expr: max_over_time((casework_completion_deliveries{state="dead-lettered"} - casework_completion_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0
         for: 0m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A completion delivery was dead-lettered. Casework has no command to retry it, so tell the requester the review finished.
       - alert: CaseworkCompletionExpired
         expr: max_over_time((casework_completion_deliveries{state="expired"} - casework_completion_deliveries{state="expired"} offset 1m)[15m:1m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A completion delivery expired undelivered, so the requester was not told the review finished.
       - alert: CaseworkCompletionUnknown
         expr: casework_completion_deliveries{state="unknown"} > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A completion delivery has an unknown outcome.
       - alert: CaseworkCompletionBacklog
         expr: casework_completion_oldest_undelivered_age_seconds > 1800
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest undelivered completion has waited more than 30 minutes.
       - alert: CaseworkMetricsSampleFailing
         expr: increase(casework_metrics_sample_failures_total[15m]) > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A Casework metrics sample is failing, so some series are missing.
       - alert: CaseworkMetricsAbsent
         expr: absent(casework_database_up)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Casework metrics are missing.
 ```
@@ -627,55 +657,64 @@ groups:
       - alert: BregWorkerStalled
         expr: breg_worker_last_success_age_seconds > 900
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A BReg background worker has not succeeded recently. The worker label names it.
       - alert: BregProposalApplicationBlocked
         expr: breg_proposal_application_blocked_jobs > 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A Proposal application is blocked. Recover it with bregctl.
       - alert: BregQueueOldestPendingAge
         expr: breg_queue_oldest_pending_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest item in a BReg queue has waited too long. The queue label names it.
       - alert: BregRecordTimerOverdue
         expr: breg_record_timer_oldest_due_lag_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A due Record timer has not run. Check bregctl timer list.
       - alert: BregHookDeadLettered
         expr: breg_hook_deliveries{state="dead-lettered"} > 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A webhook delivery was dead-lettered. Replay or discard it with bregctl hook.
       - alert: BregHookDeliveriesBacklog
         expr: breg_hook_deliveries{state=~"pending|leased"} > 0
         for: 30m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Webhook deliveries have stayed pending or leased.
       - alert: BregIngestionRunBlocked
         expr: breg_ingestion_runs{state="blocked"} > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: An ingestion run is blocked because a successor package retired its binding.
       - alert: BregMetricsSampleFailing
         expr: increase(breg_metrics_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A BReg database sample failed. The sample label names it.
       - alert: BregRecordTimerIncompatible
         expr: breg_record_timer_control_compatible == 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: The Record timer protocol does not match this process.
 ```
@@ -689,55 +728,64 @@ groups:
       - alert: SchedulingOutboxDeadLettered
         expr: max_over_time((scheduling_outbox_items{state="dead-lettered"} - scheduling_outbox_items{state="dead-lettered"} offset 1m)[15m:1m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A delivery intent was dead-lettered. List it with schedulingctl intents.
       - alert: SchedulingOutboxUnknown
         expr: scheduling_outbox_items{state="unknown"} > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A delivery intent has an unknown outcome.
       - alert: SchedulingOutboxOldestPending
         expr: scheduling_outbox_oldest_pending_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest pending delivery intent has waited more than 15 minutes.
       - alert: SchedulingHookDeadLettered
         expr: max_over_time((scheduling_hook_deliveries{state="dead-lettered"} - scheduling_hook_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: An observer-hook delivery was dead-lettered. Scheduling has no command to retry it.
       - alert: SchedulingHookOldestPending
         expr: scheduling_hook_oldest_pending_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest pending observer-hook delivery has waited more than 15 minutes.
       - alert: SchedulingWorkerStalled
         expr: scheduling_worker_last_success_age_seconds > 900
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A Scheduling worker has not completed a pass. The worker label names it.
       - alert: SchedulingMetricsSampleFailing
         expr: increase(scheduling_metrics_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A queue could not be read at scrape time. The queue label names it.
       - alert: SchedulingServerErrors
         expr: sum(rate(scheduling_http_requests_total{status="5xx"}[5m])) > 0.05
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Scheduling is answering with server errors.
       - alert: SchedulingMetricsAbsent
         expr: absent(scheduling_outbox_items)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Scheduling outbox gauges are missing. The database may be unreachable.
 ```
@@ -751,55 +799,64 @@ groups:
       - alert: DocumentsVerificationDeadLettered
         expr: documents_verification_jobs{state="dead-lettered"} > 0
         for: 5m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A content verification job was dead-lettered. List it with documentsctl verification list.
       - alert: DocumentsErasureDeadLettered
         expr: documents_erasure_jobs{state="dead-lettered"} > 0
         for: 5m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: An erasure job was dead-lettered. List it with documentsctl erasure list.
       - alert: DocumentsHookDeadLettered
         expr: max_over_time((documents_hook_deliveries{state="dead-lettered"} - documents_hook_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: An observer-hook delivery was dead-lettered. Documents has no command to retry it.
       - alert: DocumentsVerificationOverdue
         expr: documents_verification_oldest_overdue_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest pending content verification job has been due for more than 15 minutes.
       - alert: DocumentsErasureOverdue
         expr: documents_erasure_oldest_overdue_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest pending erasure job has been due for more than 15 minutes.
       - alert: DocumentsHookOverdue
         expr: documents_hook_oldest_overdue_age_seconds > 900
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The oldest pending observer-hook delivery has been due for more than 15 minutes.
       - alert: DocumentsCleanupStalled
         expr: documents_worker_last_success_age_seconds{worker="cleanup"} > 900
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: The Documents cleanup pass has not completed cleanly.
       - alert: DocumentsMetricsSampleFailing
         expr: increase(documents_metrics_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A queue could not be read at scrape time. The sample label names it.
       - alert: DocumentsMetricsAbsent
         expr: absent(documents_verification_jobs)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Documents queue gauges are missing. The database may be unreachable.
 ```
@@ -813,19 +870,22 @@ groups:
       - alert: RenderSealCertificateExpiring
         expr: render_seal_certificate_expiry_seconds < 14 * 24 * 3600
         for: 1h
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A seal certificate expires within 14 days. Renew it. The seal label names it.
       - alert: RenderSealCertificateExpiringSoon
         expr: render_seal_certificate_expiry_seconds < 3 * 24 * 3600
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A seal certificate expires within three days or has expired.
       - alert: RenderAuditWriteFailing
         expr: increase(render_audit_write_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Render failed to write an audit entry. A stopped audit writer needs a restart.
       - alert: RenderCallsFailing
@@ -833,7 +893,8 @@ groups:
           sum by (operation) (rate(render_documents_total{result="failed"}[5m]))
             / sum by (operation) (rate(render_documents_total[5m])) > 0.1
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: More than a tenth of render or seal calls are failing.
 ```
@@ -851,7 +912,8 @@ groups:
       - alert: AdapterJournalWriteFailing
         expr: increase(adapter_journal_write_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: The facade failed to write its audit journal, so exchanges answered an internal error.
 ```
@@ -863,37 +925,43 @@ groups:
       - alert: AdapterJobItemsHeld
         expr: adapter_job_items{state="held"} > 0
         for: 30m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Items are held. Run adapter-job status to see the owning product, which acts on them.
       - alert: AdapterJobItemsRefused
         expr: adapter_job_items{state="refused"} > 0
         for: 30m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The destination refused items. Run adapter-job status to see why.
       - alert: AdapterJobPassStale
         expr: min without (instance) (adapter_job_last_successful_pass_age_seconds) > 1800
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: No process of the job has settled a pass for more than 30 minutes.
       - alert: AdapterJobPassFailing
         expr: sum by (reason) (increase(adapter_job_pass_failures_total[15m])) > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Passes are failing to settle. The reason label names why.
       - alert: AdapterJobGaugeSampleFailing
         expr: increase(adapter_job_gauge_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The job store could not be read at scrape time.
       - alert: AdapterJobMetricsAbsent
         expr: absent(adapter_job_items)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: The job items gauge is missing. The store may be unreadable or the loop may be down.
 ```
@@ -907,37 +975,43 @@ groups:
       - alert: MessagingUnknownOutcome
         expr: messaging_dispatch_jobs{state="unknown"} > 0
         for: 5m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: A message has an unknown provider outcome. Settle it with messagingctl.
       - alert: MessagingDispatchBacklog
         expr: messaging_dispatch_jobs{state="pending"} > 0
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: Messages have stayed pending. The dispatch worker may be stopped.
       - alert: MessagingTransientFailures
         expr: increase(messaging_provider_attempts_total{outcome="transient"}[15m]) > 0
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The provider keeps failing temporarily. Messages that run out of attempts become failed. Run messagingctl messages list.
       - alert: MessagingPermanentFailures
         expr: increase(messaging_provider_attempts_total{outcome="permanent"}[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The provider refused messages permanently.
       - alert: MessagingMetricsSampleFailing
         expr: increase(messaging_metrics_sample_failures_total[15m]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The dispatch queue could not be read at scrape time.
       - alert: MessagingMetricsAbsent
         expr: absent(messaging_dispatch_jobs)
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Messaging dispatch gauge is missing. The database may be unreachable.
 ```
@@ -953,7 +1027,8 @@ groups:
           sum by (source) (rate(evidence_source_requests_total{outcome!="success"}[5m]))
             / sum by (source) (rate(evidence_source_requests_total[5m])) > 0.2
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: More than a fifth of calls to a governed source are failing.
       - alert: EvidenceSignerFailing
@@ -961,25 +1036,29 @@ groups:
           sum by (signer) (rate(evidence_signer_requests_total{outcome!="success"}[5m]))
             / sum by (signer) (rate(evidence_signer_requests_total[5m])) > 0.05
         for: 10m
-        labels: {severity: page}
+        labels:
+          severity: page
         annotations:
           summary: Signer calls are failing.
       - alert: EvidenceSourceShapeDrift
         expr: increase(evidence_source_shape_drift_total[1h]) > 0
         for: 0m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: A source answered in a shape the bundle does not describe.
       - alert: EvidenceRateLimiterNearCeiling
         expr: evidence_rate_limiter_tracked_keys > 80000
         for: 15m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The rate limiter is nearing its ceiling of 100,000 tracked keys.
       - alert: EvidenceOid4vciStoreNearCapacity
         expr: evidence_oid4vci_store_entries / evidence_oid4vci_store_capacity > 0.8
         for: 10m
-        labels: {severity: warn}
+        labels:
+          severity: warn
         annotations:
           summary: The OID4VCI store is above 80 percent of its capacity.
 ```

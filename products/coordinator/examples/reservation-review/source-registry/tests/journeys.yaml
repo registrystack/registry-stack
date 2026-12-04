@@ -12,7 +12,8 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: invoke
       idempotencyKey: source-submit-temporary
@@ -27,8 +28,11 @@ journeys:
         attendees: 12
         agreementRequired: true
         capacityPolicy: temporary-commitment
-    expect: {outcome: success, status: 200}
-    captureResults: {reservation: request}
+    expect:
+      outcome: success
+      status: 200
+    captureResults:
+      reservation: request
   - id: obtain-held-condition
     action: record-capacity-held
     accessProfile: reservation-workflow
@@ -37,11 +41,16 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: target-conditions
-      input: {reservationId: {recordCapture: request}}
-    expect: {outcome: success, status: 200}
+      input:
+        reservationId:
+          recordCapture: request
+    expect:
+      outcome: success
+      status: 200
     capture: held-condition
   - id: record-capacity-held
     action: record-capacity-held
@@ -51,18 +60,24 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: invoke
       idempotencyKey: source-held-temporary
       input:
-        reservationId: {recordCapture: request}
+        reservationId:
+          recordCapture: request
         holdId: 00000000-0000-4000-8000-000000000235
         decisionDeadline: '2026-10-26T09:00:00Z'
       preconditions:
-        reservationId: {conditionCapture: held-condition}
-    expect: {outcome: success, status: 200}
-    captureResults: {reservation: held-request}
+        reservationId:
+          conditionCapture: held-condition
+    expect:
+      outcome: success
+      status: 200
+    captureResults:
+      reservation: held-request
   - id: obtain-rejection-condition
     action: record-review-rejected
     accessProfile: reservation-workflow
@@ -71,11 +86,16 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: target-conditions
-      input: {reservationId: {recordCapture: held-request}}
-    expect: {outcome: success, status: 200}
+      input:
+        reservationId:
+          recordCapture: held-request
+    expect:
+      outcome: success
+      status: 200
     capture: rejection-condition
   - id: record-rejection
     action: record-review-rejected
@@ -85,17 +105,23 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: invoke
       idempotencyKey: source-reject-temporary
       input:
-        reservationId: {recordCapture: held-request}
+        reservationId:
+          recordCapture: held-request
         reviewResultId: review-rejected
       preconditions:
-        reservationId: {conditionCapture: rejection-condition}
-    expect: {outcome: success, status: 200}
-    captureResults: {reservation: rejected-request}
+        reservationId:
+          conditionCapture: rejection-condition
+    expect:
+      outcome: success
+      status: 200
+    captureResults:
+      reservation: rejected-request
   - id: obtain-release-condition
     action: record-capacity-released
     accessProfile: reservation-workflow
@@ -104,12 +130,16 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: target-conditions
       input:
-        reservationId: {recordCapture: rejected-request}
-    expect: {outcome: success, status: 200}
+        reservationId:
+          recordCapture: rejected-request
+    expect:
+      outcome: success
+      status: 200
     capture: release-condition
   - id: record-release
     action: record-capacity-released
@@ -119,17 +149,23 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
+      directClaims:
+        reservation_source: reservation-source-agent
     request:
       type: invoke
       idempotencyKey: source-release-temporary
       input:
-        reservationId: {recordCapture: rejected-request}
+        reservationId:
+          recordCapture: rejected-request
         outcome: rejected
       preconditions:
-        reservationId: {conditionCapture: release-condition}
-    expect: {outcome: success, status: 200}
-    captureResults: {reservation: released-request}
+        reservationId:
+          conditionCapture: release-condition
+    expect:
+      outcome: success
+      status: 200
+    captureResults:
+      reservation: released-request
   - id: read-terminal-facts
     recordType: reservation-request
     accessProfile: reservation-workflow
@@ -138,8 +174,11 @@ journeys:
       scopes: [reservations:workflow]
       actorKind: service
       requesterClient: reservation-source-agent
-      directClaims: {reservation_source: reservation-source-agent}
-    request: {type: get, recordCapture: released-request}
+      directClaims:
+        reservation_source: reservation-source-agent
+    request:
+      type: get
+      recordCapture: released-request
     expect:
       outcome: success
       status: 200
