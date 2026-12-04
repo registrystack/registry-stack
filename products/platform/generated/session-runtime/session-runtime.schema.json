@@ -735,7 +735,7 @@
           "default": 32,
           "description": "The most sends in flight across every session. Default: 32.",
           "format": "uint32",
-          "maximum": 256,
+          "maximum": 64,
           "minimum": 1,
           "type": "integer"
         },

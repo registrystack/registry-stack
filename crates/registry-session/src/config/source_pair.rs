@@ -41,7 +41,7 @@ const MAXIMUM_REQUEST_BYTES: u32 = 1_048_576;
 /// The request body bound when the file names none: 256 KiB.
 const DEFAULT_REQUEST_BYTES: u32 = 262_144;
 /// The most sends in flight across every session.
-const MAXIMUM_CONCURRENT_SENDS: u32 = 256;
+const MAXIMUM_CONCURRENT_SENDS: u32 = 64;
 const DEFAULT_CONCURRENT_SENDS: u32 = 32;
 /// The most sends in flight for one session.
 const MAXIMUM_CONCURRENT_SENDS_PER_SESSION: u32 = 32;
@@ -926,7 +926,7 @@ pub(crate) mod tests {
             ("deadlineSeconds", "0"),
             ("deadlineSeconds", "61"),
             ("maximumRequestBytes", "1048577"),
-            ("maximumConcurrentSends", "257"),
+            ("maximumConcurrentSends", "65"),
             ("maximumConcurrentSendsPerSession", "33"),
         ] {
             let text = paired().replace(
@@ -945,12 +945,15 @@ pub(crate) mod tests {
         let bounds = load(&paired().replace(
             "      caBundleRef: secret:file/casework-ca.pem\n",
             "      caBundleRef: secret:file/casework-ca.pem\n      deadlineSeconds: 60\n      \
-             maximumRequestBytes: 1048576\n",
+             maximumRequestBytes: 1048576\n      maximumConcurrentSends: 64\n      \
+             maximumConcurrentSendsPerSession: 32\n",
         ))
         .unwrap_or_else(|error| panic!("{error}"));
         let (_, pair) = bounds.source_pair().unwrap();
         assert_eq!(pair.deadline_seconds.get(), 60);
         assert_eq!(pair.maximum_request_bytes.get(), 1_048_576);
+        assert_eq!(pair.maximum_concurrent_sends.get(), 64);
+        assert_eq!(pair.maximum_concurrent_sends_per_session.get(), 32);
     }
 
     #[test]
