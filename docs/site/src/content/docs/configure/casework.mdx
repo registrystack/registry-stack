@@ -825,6 +825,7 @@ With a `sourcePair` on the Casework module, the session service sends the calls 
 It attaches the reviewer's Casework token, their source-audience token and the source profile the runtime file sets for their sign-in kind.
 The page sends neither token nor the profile header, and the session service refuses a page that does.
 Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
+The session service refuses another spelling of the same call, and a `HEAD` on its `GET` path, with 403 `session.refused`.
 
 Configure the source pair only for a Casework project with exactly one current-source provider.
 Casework resolves one provider for a list call that carries the pair, and refuses the call when the project has none or more than one.

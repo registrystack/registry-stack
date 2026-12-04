@@ -79,7 +79,8 @@ The 25 Casework calls that take a source credential go to a third listener, the 
   It sends the call to the one configured Casework peer, with no redirect, proxy or retry.
   That hop uses TLS verified against the configured CA bundle, or a declared loopback hop.
   For these calls the source bearer leaves the service only on that connection.
-  The check refuses the 25 calls, so no check response carries it for them.
+  The check refuses the 25 calls, a `HEAD` on their `GET` paths, and every other spelling Casework reads as one of them.
+  So no check response carries the source bearer for them.
 - A path that the gateway, the service and Casework read differently can only reach the ordinary Casework route, without the source bearer, or a refusal.
   The gateway matches the method and path only.
   So a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
@@ -316,7 +317,6 @@ service alone under one runtime identity.
 
 {/* Evidence: crates/registry-session/src/sender/tests.rs a_refused_renewal_ends_the_session,
     a_session_ended_while_its_body_arrives_sends_nothing,
-    a_session_ended_while_waiting_for_its_slot_sends_nothing,
     a_token_that_falls_due_while_the_body_arrives_is_renewed_before_the_send. */}
 
 ### SESSION-RES-13: the source audience is required at sign-in
