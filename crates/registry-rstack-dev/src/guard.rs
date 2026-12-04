@@ -675,7 +675,7 @@ pub(super) fn runtime_groups(root: &Path) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::net::UnixStream, sync::mpsc};
+    use std::os::unix::net::UnixStream;
 
     fn lock_file(root: &Path) -> PathBuf {
         let path = root.join("guard.lock");
@@ -833,51 +833,36 @@ mod tests {
     #[test]
     fn guard_owns_and_reaps_the_workload_process_group() {
         let scratch = tempfile::tempdir().unwrap();
-        let lock = lock_file(scratch.path());
-        let pid_file = scratch.path().join("guard.pid");
-        let state_file = scratch.path().join("guard.state");
         let nested_file = scratch.path().join("nested.pid");
-        let (mut controller, worker) = UnixStream::pair().unwrap();
-        let (finished_tx, finished_rx) = mpsc::sync_channel(1);
-        let mut command = process::Command::new("/bin/sh");
+        // Acquire the lock in the guard process, outside the parallel test process.
+        let mut command =
+            Command::new(scratch.path(), "guard-fixture", Path::new("/bin/sh")).unwrap();
         command
             .args([
                 "-c",
                 r#"sh -c 'trap "" TERM; printf "%s" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 60' sh "$1" & wait"#,
                 "guard-fixture",
             ])
-            .arg(&nested_file)
-            .process_group(0)
-            .stdin(Stdio::null());
-        let guard_lock = lock.clone();
-        let guard_pid = pid_file.clone();
-        let guard_state = state_file.clone();
-        let guard_thread = thread::spawn(move || {
-            let status = supervise(
-                &guard_lock,
-                &guard_pid,
-                &guard_state,
-                &mut controller,
-                command,
-            )
-            .unwrap();
-            finished_tx.send(status).unwrap();
-        });
+            .arg(&nested_file);
+        let mut child = command.spawn().unwrap();
 
-        let leader = wait_pid(&pid_file);
+        let leader = child.pid;
         let nested = wait_pid(&nested_file);
         assert_eq!(rustix::process::getpgid(Some(leader)).unwrap(), leader);
         assert_eq!(rustix::process::getpgid(Some(nested)).unwrap(), leader);
-        let contender = open_lock(&lock).unwrap();
+        let contender = open_lock(&command.test_launch.lock).unwrap();
         assert_eq!(
             flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap_err(),
             rustix::io::Errno::WOULDBLOCK
         );
 
-        drop(worker);
-        finished_rx.recv_timeout(Duration::from_secs(4)).unwrap();
-        guard_thread.join().unwrap();
-        complete_state(&state_file).unwrap();
+        drop(child.controller.take());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !child.exited().unwrap() {
+            assert!(Instant::now() < deadline, "the process guard did not exit");
+            thread::sleep(POLL);
+        }
+        assert!(child.stop().unwrap().success());
         flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
         assert_eq!(
             rustix::process::getpgid(Some(leader)).unwrap_err(),
