@@ -140,6 +140,7 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    The assembled verifier checks only the gateway file.
    At the check or sender port, it refuses another cluster's endpoint that is a DNS name or a loopback or unspecified address.
    It also refuses the listener's own address and `gateway.service.host` there.
+   It compares addresses in canonical form, so an IPv4-mapped IPv6 address counts as its IPv4 address.
    For a listener bound to every address, it refuses any address at that port.
    It refuses `named_port` endpoints everywhere.
    It cannot tell whether another literal address belongs to the Session host.
@@ -149,10 +150,11 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    Splice them and verify the assembled static configuration before deploying it.
    The verifier refuses a connection manager that rewrites the path before the generated routes match it.
    It refuses an added response header, local reply mapper or body format that copies a credential header into the answer.
+   It refuses a request header added above the routes that copies a credential header.
    It refuses any other connection manager that can reach the check or sender listener.
    With a source pair, it refuses headers removed from the sender's answers above its routes.
    It refuses headers added there too, except a short list of literal security headers.
-   Of those, a content security policy or `x-content-type-options` may only be added where the answer has none, so the sender's own stays.
+   A content security policy or `x-content-type-options` may be appended beside the sender's own, or added only where the answer has none, but never replace it.
    For a checked standalone assembly, regenerate the assembly and re-export the inventory after
    every runtime change. The inventory describes every configured module and page and names one
    selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
