@@ -238,7 +238,7 @@ Every pull request should make the review path clear:
   in [`CONFIG-CONVENTIONS.md`](products/platform/CONFIG-CONVENTIONS.md) keeps
   each refusal until its format's next stable version.
   `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-  earliest predecessor covered by this rehearsal, v0.51.0. For the historical
+  earliest predecessor covered by this rehearsal, v0.52.0. For the historical
   Evidence transition from v0.48.0 to v0.49.0, keep the v0.48.0 authority store
   and the active and sealed files of both audit streams byte-intact and readable.
   Use v0.48.0 for authority history and its audit contracts to inspect the JSON
