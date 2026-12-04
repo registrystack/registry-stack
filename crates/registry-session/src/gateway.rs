@@ -2484,6 +2484,12 @@ end
                 "      cluster: casework\n      prefixRewrite: /\n",
                 "      cluster: casework\n      prefixRewrite: /v0\n",
                 1,
+            )
+            // The ordinary route rewrites as the sender maps the path.
+            .replacen(
+                "peer: https://casework.internal:8543/",
+                "peer: https://casework.internal:8543/v0/",
+                1,
             );
         let routes = sender_routes_of(&crate::config::tests::load(&runtime).expect("loads"));
         assert_eq!(
