@@ -103,6 +103,9 @@ fn compiled() -> Arc<CompiledRegistry> {
 #[tokio::test]
 async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
     let mut project = parse_project_yaml(PROJECT.as_bytes()).expect("action fixture parses");
+    project.package = Some(crate::contract::PackageIdentitySource {
+        source_revision: "action-admission-hook-fixture".to_owned(),
+    });
     project.entities[0].hooks.push(
         serde_json::from_value(json!({
             "id": "case-created",
@@ -122,7 +125,10 @@ async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
             "permissions": {"actions": [{
                 "action": "rename-case",
                 "operations": ["invoke"],
-                "targets": [{"recordType": "case", "rowBoundaries": "unrestricted"}],
+                "targets": [{
+                    "recordType": "case",
+                    "rowBoundaries": [{"field": "id", "claim": "registry_principal", "operator": "equals"}]
+                }],
                 "results": ["renamed"]
             }]}
         }))
@@ -170,7 +176,7 @@ async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
         "aud": audience,
         "sub": "ordinary-registrar",
         "azp": "agent-client",
-        "registry_principal": "ordinary-registrar",
+        "registry_principal": "00000000-0000-4000-8000-000000000001",
         "registry_purpose": "case-management",
         "regions": ["north"],
         "scope": "case.rename"
@@ -183,7 +189,7 @@ async fn internal_hook_profile_is_excluded_from_action_invoke_http_authority() {
         "aud": audience,
         "sub": "hook-caller",
         "azp": "agent-client",
-        "registry_principal": "hook-caller",
+        "registry_principal": "00000000-0000-4000-8000-000000000002",
         "scope": "hook.invoke"
     }));
     let denied = send(hook, "hook-worker").await.expect("router responds");

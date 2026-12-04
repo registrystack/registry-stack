@@ -189,6 +189,8 @@ project:
   version: 0.1.0
   defaultLanguage: en
   canonicalBaseIri: https://authoring.example.test
+package:
+  sourceRevision: proposing-hook-profile-fixture
 datasets:
   cases: {}
 recordTypes:
@@ -243,12 +245,15 @@ accessProfiles:
         - recordType: case
           operations: [get]
           readableFields: [label]
-          rowBoundaries: unrestricted
+          rowBoundaries:
+            - {field: id, claim: registry_principal, operator: equals}
       actions:
         - action: open-followup
           operations: [invoke]
           targets:
-            - {recordType: followup, rowBoundaries: unrestricted}
+            - recordType: followup
+              rowBoundaries:
+                - {field: id, claim: registry_principal, operator: equals}
           results: [followup]
 "#;
 
@@ -4649,7 +4654,9 @@ async fn authenticator_construction_refuses_an_explicit_proposing_hook_profile()
 #[tokio::test]
 async fn an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes() {
     let harness = Harness::with_source(PROPOSING_HOOK_PROFILE_PROJECT).await;
-    let ordinary = harness.valid_token();
+    let mut ordinary_claims = valid_claims();
+    ordinary_claims["registry_principal"] = json!(RECORD_ID);
+    let ordinary = harness.idp.mint_token(ordinary_claims);
     let response = harness
         .send(
             &format!("/v1/records/cases/{RECORD_ID}"),
@@ -4664,7 +4671,7 @@ async fn an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes() {
         json!({
             "aud": AUDIENCE,
             "registry_actor_kind": "service",
-            "registry_principal": PRINCIPAL,
+            "registry_principal": RECORD_ID,
             "scope": "hook.invoke",
             "purpose": "hook-response"
         }),
