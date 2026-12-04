@@ -1996,10 +1996,16 @@ fn tooling_classifies_statistical_grant_direction_and_definition_review() {
     let mut widened_source = source();
     widened_source["statisticalDatasets"]["records-by-category"]["display"] =
         json!({"label":"Updated presentation"});
+    widened_source["statisticalDatasets"]["records-by-category"]["measures"] =
+        json!({"count":{"type":"count","display":{"label":"Record count"}}});
     widened_source["accessProfiles"][OTHER_READER]["display"] =
         json!({"label":"Additional reader"});
     grant(&mut widened_source, OTHER_READER, &["read-releases"]);
     let widened = compile(&widened_source).expect("widened dataset compiles");
+    assert_eq!(
+        baseline.statistical_datasets()["records-by-category"].definition_digest,
+        widened.statistical_datasets()["records-by-category"].definition_digest
+    );
     let diff = classify_registry_diff(&baseline, &widened, "sha256:before");
     assert!(diff.changes.iter().any(|change| {
         change.change.code == CompiledRegistryChangeCode::StatisticalDatasetChanged

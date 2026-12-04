@@ -10,6 +10,132 @@ use std::fs;
 use std::path::Path;
 
 const MEMBER_GRANT: &str = "/accessProfiles/member/permissions/records/0";
+const STATISTICS_PROJECT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../products/breg/fixtures/authoring-display/registry.yaml"
+));
+
+#[test]
+fn statistical_reader_grant_direction_survives_a_historical_spelling_upgrade() {
+    use crate::tooling::{classify_registry_diff, DiffClassification};
+
+    let historical = STATISTICS_PROJECT.replace(
+        "    recordType: entry\n    population:",
+        "    unit: entry\n    measures: [{id: count, type: count}]\n    population:",
+    );
+    let (baseline, _) = PackageSourceMode::Predecessor
+        .project(historical.as_bytes())
+        .unwrap();
+    assert!(baseline.statistical_datasets[0].historical_statistics);
+    let baseline = compile_project_with_assets(&baseline, &[], &[], CompileProfile::Authoring)
+        .expect("the historical dataset compiles");
+
+    let current = format!(
+        "{STATISTICS_PROJECT}\n  directory-reader:\n    principalClaim: registry_principal\n    requiredScopes: [directory:read]\n    permissions:\n      datasets:\n        - {{dataset: entry-counts, operations: [read-releases]}}\n"
+    );
+    let current = parse_project_yaml(current.as_bytes()).expect("the successor project reads");
+    let candidate = compile_project_with_assets(&current, &[], &[], CompileProfile::Authoring)
+        .expect("the successor dataset compiles");
+    assert_eq!(
+        baseline.statistical_datasets()["entry-counts"].definition_digest,
+        candidate.statistical_datasets()["entry-counts"].definition_digest
+    );
+
+    for (before, after, direction) in [
+        (
+            &baseline,
+            &candidate,
+            DiffClassification::DisclosureWidening,
+        ),
+        (
+            &candidate,
+            &baseline,
+            DiffClassification::DisclosureNarrowing,
+        ),
+    ] {
+        let diff = classify_registry_diff(before, after, "sha256:before");
+        assert!(diff.changes.iter().any(|change| {
+            change.change.code == CompiledRegistryChangeCode::StatisticalDatasetChanged
+                && change.classification == direction
+        }));
+    }
+}
+
+#[test]
+fn sealed_sources_refuse_mixed_statistical_spellings_at_the_conflicting_member() {
+    let (prefix, rest) = STATISTICS_PROJECT
+        .split_once("\nstatisticalDatasets:\n")
+        .unwrap();
+    let (_, suffix) = rest.split_once("\nactions:\n").unwrap();
+    let source =
+        |datasets: Value| format!("{prefix}\nstatisticalDatasets: {datasets}\nactions:\n{suffix}");
+    let current = json!({
+        "recordType":"entry", "population":"active eq true", "dimensions":["active"],
+        "period":{"type":"flow","field":"recorded-on","granularity":"month","firstPeriod":"2025-01"}
+    });
+    let mut historical = current.clone();
+    historical.as_object_mut().unwrap().remove("recordType");
+    historical["unit"] = json!("entry");
+    let mut duplicate = current.clone();
+    duplicate["unit"] = json!("entry");
+    let mut historical_with_keyed_measures = historical.clone();
+    historical_with_keyed_measures["measures"] = json!({"count":{"type":"count"}});
+    let mut current_with_list_measures = current.clone();
+    current_with_list_measures["measures"] = json!([{"id":"count","type":"count"}]);
+
+    for (datasets, code, member) in [
+        (
+            json!({"entry-counts": duplicate}),
+            "yaml.duplicate-key",
+            "entry-counts.unit",
+        ),
+        (
+            json!({"entry-counts": historical_with_keyed_measures}),
+            "breg.statistical-dataset.mixed-spelling",
+            "entry-counts.measures",
+        ),
+        (
+            json!({"entry-counts": current_with_list_measures}),
+            "breg.statistical-dataset.mixed-spelling",
+            "entry-counts.measures",
+        ),
+        (
+            json!({"entry-counts": historical, "other-counts": current}),
+            "breg.statistical-dataset.mixed-spelling",
+            "other-counts.recordType",
+        ),
+        (
+            json!({"entry-counts": current, "other-counts": historical}),
+            "breg.statistical-dataset.mixed-spelling",
+            "other-counts.unit",
+        ),
+    ] {
+        let bytes = source(datasets);
+        let error = parse_sealed_project_yaml(bytes.as_bytes()).unwrap_err();
+        assert_eq!(error.diagnostics()[0].code, code, "{member}");
+        assert_eq!(
+            error.diagnostics()[0].path,
+            format!("project.statisticalDatasets.{member}")
+        );
+        for mode in [PackageSourceMode::Strict, PackageSourceMode::Predecessor] {
+            assert_eq!(
+                mode.project(bytes.as_bytes()).err(),
+                Some(PackageError::Integrity),
+                "{member}"
+            );
+        }
+    }
+
+    for dataset in [current, historical] {
+        let bytes = source(json!({"entry-counts": dataset, "other-counts": dataset}));
+        for mode in [PackageSourceMode::Strict, PackageSourceMode::Predecessor] {
+            let (project, _) = mode
+                .project(bytes.as_bytes())
+                .expect("one spelling per file reads");
+            assert_eq!(project.statistical_datasets.len(), 2);
+        }
+    }
+}
 
 fn membership_source() -> Value {
     serde_json::from_slice(include_bytes!(concat!(

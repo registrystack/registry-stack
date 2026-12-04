@@ -156,6 +156,7 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(self.client.registry_contract("reader").statistical_datasets, [])
         self.metadata_document["statisticalDatasets"] = datasets
         datasets[0]["unexpected"] = True
+        datasets[0]["measures"][0]["futureDetail"] = {"enabled": True}
         self.assertEqual(
             self.client.registry_contract("reader").statistical_datasets, datasets
         )
@@ -179,6 +180,10 @@ class StatisticsTests(unittest.TestCase):
         with self.assertRaises(BaseRegistryClientError) as malformed:
             self.client.registry_contract("reader")
         self.assertEqual(malformed.exception.kind, "protocol")
+        self.metadata_document["statisticalDatasets"] = [{**datasets[0], "measures": []}]
+        with self.assertRaises(BaseRegistryClientError) as empty_measures:
+            self.client.registry_contract("reader")
+        self.assertEqual(empty_measures.exception.kind, "protocol")
 
     def test_all_statistics_methods(self) -> None:
         live = self.client.statistics_live(

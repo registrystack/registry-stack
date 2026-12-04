@@ -196,7 +196,7 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
     let dataset = &mut source["statisticalDatasets"][0];
     dataset["display"] = json!({"description": "Registered companies"});
     dataset["measures"] = json!([
-        {"id":"count","type":"count","display":{"label":"Companies"}},
+        {"id":"count","type":"count","display":{"label":"Companies"},"futureDetail":{"enabled":true}},
         {"id":"owners","type":"distinct-count","field":"owner"},
         {"id":"total","type":"sum","field":"amount","scale":2},
         {"id":"mean","type":"mean","field":"amount","scale":3},
@@ -318,6 +318,9 @@ fn statistical_dataset_metadata_validates_known_domains_and_periods() {
         ("empty operations", BRegMetadataErrorKind::Shape, |value| {
             value["statisticalDatasets"][0]["operations"] = json!([]);
         }),
+        ("empty measures", BRegMetadataErrorKind::Shape, |value| {
+            value["statisticalDatasets"][0]["measures"] = json!([]);
+        }),
         (
             "duplicate operation",
             BRegMetadataErrorKind::DuplicateIdentifier,
@@ -387,6 +390,12 @@ fn unsupported_statistical_vocabulary_omits_only_the_affected_dataset() {
         ("operation", |dataset| {
             dataset["operations"] = json!(["future-statistical-operation"]);
         }),
+        ("measure type", |dataset| {
+            dataset["measures"] = json!([
+                {"id":"count","type":"count"},
+                {"id":"range","type":"future-measure","arguments":{"lower":"start","upper":"end"}}
+            ]);
+        }),
     ];
 
     for (name, change) in cases {
@@ -400,6 +409,13 @@ fn unsupported_statistical_vocabulary_omits_only_the_affected_dataset() {
         assert_eq!(
             metadata.statistical_datasets(),
             Some(&json!([supported])),
+            "{name}"
+        );
+        let descriptors = metadata.statistical_dataset_descriptors().unwrap();
+        assert_eq!(descriptors.len(), 1, "{name}");
+        assert_eq!(
+            descriptors[0].id,
+            supported["id"].as_str().unwrap(),
             "{name}"
         );
         assert!(metadata

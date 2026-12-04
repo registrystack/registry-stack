@@ -54,6 +54,7 @@ test('registry metadata retains statistical datasets without entity authority', 
     assert.deepEqual((await client.registryContract('reader')).statisticalDatasets, []);
     metadata.statisticalDatasets = datasets;
     datasets[0].unexpected = true;
+    datasets[0].measures[0].futureDetail = { enabled: true };
     assert.deepEqual((await client.registryContract('reader')).statisticalDatasets, datasets);
     const futureDataset = {
       ...datasets[0], id: 'future-counts', periodKind: 'future-period-kind',
@@ -70,6 +71,8 @@ test('registry metadata retains statistical datasets without entity authority', 
       { ...datasets[0], id: 'malformed-counts', periodKind: true },
       datasets[0],
     ];
+    await assert.rejects(client.registryContract('reader'), error => error.kind === 'protocol');
+    metadata.statisticalDatasets = [{ ...datasets[0], measures: [] }];
     await assert.rejects(client.registryContract('reader'), error => error.kind === 'protocol');
   } finally {
     await new Promise(resolve => server.close(resolve));
