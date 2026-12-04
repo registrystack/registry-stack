@@ -241,7 +241,7 @@ CI_BINARY_PACKAGES = (
     "registry-caseworkctl",
 )
 CI_BINARIES = ("rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl")
-CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke",)
+CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster")
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -2026,6 +2026,24 @@ def classify(
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
             "products/casework/examples/standalone-decision/**",
+            "products/platform/scripts/prepare-service-preview-locks.mjs",
+            ".github/workflows/ci.yml",
+            *SERVICE_PREVIEW_INPUTS,
+        ) for path in paths),
+        # The chart cluster run serves the reference host's preview from the
+        # Helm chart with the shared CI-profile binaries.
+        "chart_cluster": complete
+        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
+            "registry-session", "registry-breg", "registry-bregctl",
+        }))
+        or any(matches(
+            path,
+            "deploy/helm/**",
+            "deploy/one_host_config.py",
+            "deploy/bin/install-helm.sh",
+            "deploy/examples/business-registration/**",
+            "clients/typescript/*.ts",
+            "clients/typescript/tsconfig*.json",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
             *SERVICE_PREVIEW_INPUTS,

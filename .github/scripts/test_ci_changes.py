@@ -963,6 +963,7 @@ class CiChangesTest(unittest.TestCase):
             "release-linux-node-clients",
             "deployment",
             "reference-host-smoke",
+            "chart-cluster",
             "ci-binaries",
             "ci-result",
         }
@@ -1052,6 +1053,7 @@ class CiChangesTest(unittest.TestCase):
                 "release-linux-node-clients",
                 "deployment",
                 "reference-host-smoke",
+                "chart-cluster",
                 "ci-binaries",
             ),
         }
@@ -1103,10 +1105,10 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
-                rust_needs, {"typescript-live", "reference-host-smoke"}
+                rust_needs, {"typescript-live", "reference-host-smoke", "chart-cluster"}
             ),
         )
-        self.assertEqual(52, len(final_needs))
+        self.assertEqual(53, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1476,6 +1478,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-openbao": "adapter_openbao",
             "deployment": "deployment",
             "reference-host-smoke": "reference_host_smoke",
+            "chart-cluster": "chart_cluster",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -4358,6 +4361,35 @@ on:
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
         ])
+
+    def test_chart_changes_run_the_cluster_one_host(self) -> None:
+        for path in (
+            "deploy/helm/registry-stack/templates/session-deployment.yaml",
+            "deploy/helm/registry-stack/tests/cluster/run-one-host.sh",
+            "deploy/one_host_config.py",
+            "deploy/examples/business-registration/session.yaml",
+            "crates/registry-session/src/gateway.rs",
+            "crates/registry-breg/src/lib.rs",
+            "products/platform/examples/service-previews/business-registration/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["chart_cluster"])
+                self.assertTrue(outputs["ci_binaries"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["chart_cluster"])
+        job = self.workflow_jobs["chart-cluster"]
+        self.assertIn("needs.changes.outputs.chart_cluster", job["if"])
+        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        self.assertIn("chart-cluster", self.workflow_jobs["ci-result"]["needs"])
+        self.assertIn("chart_cluster", CI_BINARY_CONSUMERS)
+        for step in job["steps"]:
+            self.assertNotIn("cargo", step.get("run", ""))
+        run = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Serve the preview from the chart on a k3d cluster"
+        )
+        self.assertIn("deploy/helm/registry-stack/tests/cluster/run-one-host.sh", run)
+        self.assertIn('"$RUNNER_TEMP/ci-binaries"', run)
 
     def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
         # registry-rstack-dev pins the digest of this fixture, which the
