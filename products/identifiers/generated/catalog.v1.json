@@ -5820,11 +5820,11 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "8d96c6b411c6d9c8a22618c54f638908e9956f97e5245f2ed78c041122731b0b"
+        "sha256": "d5e741240e362aded79a3395049240d0143700e7235a00bf8c47734d4ae6bab5"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
-        "sha256": "2ba61cde9a3139c5889b66e9da0297950c3262cceb2af061043a395f377df12d",
+        "sha256": "9655a73f34f4eb60c9e4bc1d419be83a9aacba00d25945b54caeeff576d1a506",
         "mediaType": "application/schema+json"
       }
     },
