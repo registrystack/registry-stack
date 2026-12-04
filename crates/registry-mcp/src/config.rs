@@ -666,7 +666,7 @@ impl RuntimeConfig {
                     ..
                 } => {
                     let provider = format!("{pointer}/provider");
-                    if !protected_endpoint(base_url.to_url()) {
+                    if crate::adapter::adapter_destination(base_url.to_url()).is_err() {
                         reject(
                             "adapter-url-invalid",
                             &format!("{provider}/baseUrl"),
