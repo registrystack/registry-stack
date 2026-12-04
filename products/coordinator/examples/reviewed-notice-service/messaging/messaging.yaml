@@ -1,0 +1,28 @@
+# Messaging owns the approval notice: its template, the sender profile and
+# the one caller allowed to send it. The provider's connection is the
+# deployment's.
+apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
+kind: MessagingProject
+project:
+  id: application-notices
+  version: "1"
+providers:
+  mail-relay: {type: smtp}
+senderProfiles:
+  transactional:
+    channel: email
+    provider: mail-relay
+    sender: notices@example.invalid
+templates:
+  - {id: application-approved, version: "1"}
+accessProfiles:
+  case-notices:
+    principalClaim: sub
+    requiredScopes: [messaging:send]
+    requesterClients: [coordinator-notices]
+    actorKind: service
+    actsAs: sender
+    senderProfiles: [transactional]
+    templates: [application-approved]
+    requestsPerMinute: 60
+    burst: 10

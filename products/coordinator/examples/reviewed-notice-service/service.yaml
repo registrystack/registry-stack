@@ -1,0 +1,47 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+# The reviewed-notice workflow as a service: the application register, the
+# review desk, the notice sender and the workflow that joins them. Identity
+# generation reads these roles; the deployment binds people and machine
+# clients to them.
+products:
+  breg:
+    projects:
+      applications: {path: breg}
+  casework: {path: casework}
+  coordinator:
+    projects:
+      reviewed-notice: {path: ../reviewed-notice}
+  messaging: {path: messaging}
+roles:
+  # A person who decides application reviews in Casework and reads the
+  # reviewed facts in BReg.
+  reviewer:
+    actorKind: human
+    accessProfiles:
+      breg: [application-reviewer]
+      casework: [staff]
+  # A person who staffs the review queue.
+  review-administrator:
+    actorKind: human
+    accessProfiles:
+      casework: [administrator]
+  # The intake backend: files an application and starts its review run.
+  intake:
+    actorKind: service
+    accessProfiles:
+      breg: [intake]
+      coordinator: [intake-starter]
+  # Coordinator's three connections, each its own machine client.
+  application-reader:
+    actorKind: service
+    accessProfiles:
+      breg: [follow-up-reader]
+  review-producer:
+    actorKind: service
+    accessProfiles:
+      casework: [coordinator-producer]
+  notice-sender:
+    actorKind: service
+    accessProfiles:
+      messaging: [case-notices]

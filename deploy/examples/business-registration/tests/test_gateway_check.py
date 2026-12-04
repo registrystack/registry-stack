@@ -38,7 +38,7 @@ if args[0] == "check":
 
 assert args[:5] == ["gateway", "envoy", "--posture", "production", "--verify-assembled"]
 assert args[6] == "--route-inventory-out"
-assert args[8:] == ["--checked-route", "businesses"]
+assert args[8:] == ["--checked-route", os.environ["EXPECTED_ROUTE"]]
 staged, inventory = Path(args[5]), Path(args[7])
 source = root / "envoy.json"
 assert staged != source and staged.read_bytes() == source.read_bytes()
@@ -52,11 +52,12 @@ if outcome == "accepted":
 """)
         self.session.chmod(0o700)
 
-    def run_check(self, outcome):
+    def run_check(self, outcome, *route):
         return subprocess.run(
             ["bash", str(EXAMPLE / "check-gateway.sh"), str(self.session),
-             str(self.root), str(self.input), str(self.output)],
-            capture_output=True, text=True, env=dict(os.environ, EXPORT_OUTCOME=outcome),
+             str(self.root), str(self.input), str(self.output), *route],
+            capture_output=True, text=True,
+            env=dict(os.environ, EXPORT_OUTCOME=outcome, EXPECTED_ROUTE=route[0] if route else "businesses"),
         )
 
     def test_installs_exact_bytes_checked_by_strict_export(self):
@@ -66,6 +67,12 @@ if outcome == "accepted":
         self.assertNotEqual(self.input.read_bytes(), original)
         self.assertEqual(self.installed.read_bytes(), original)
         self.assertEqual(list(self.output.iterdir()), [self.installed])
+
+    def test_checks_the_named_route_when_the_profile_names_one(self):
+        original = self.input.read_bytes()
+        result = self.run_check("accepted", "applications")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed.read_bytes(), original)
 
     def test_retains_installed_bytes_when_strict_export_refuses(self):
         result = self.run_check("refused")

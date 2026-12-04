@@ -5,6 +5,8 @@ umask 077
 reference=$2
 input=$3
 output=$4
+# The BReg module whose product-client route inventory the gateway must carry.
+checked_route=${5:-businesses}
 session=("$1" --runtime-config "$reference/session.yaml")
 "${session[@]}" check --posture production --deny-warnings --identity-receipt "$reference/identity-receipt.json"
 
@@ -14,7 +16,7 @@ inventory="$staging/route-inventory.json"
 trap 'rm -f -- "$candidate" "$inventory"; rmdir -- "$staging"' EXIT
 cp -- "$input" "$candidate"
 "${session[@]}" gateway envoy --posture production --verify-assembled "$candidate" \
-  --route-inventory-out "$inventory" --checked-route businesses
+  --route-inventory-out "$inventory" --checked-route "$checked_route"
 if [[ ! -s "$inventory" ]]; then
   printf 'Session did not produce the checked route inventory.\n' >&2
   exit 1

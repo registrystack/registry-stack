@@ -1,0 +1,38 @@
+apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
+kind: MessagingRuntimeConfig
+identity:
+  databaseId: reviewed-notice-messaging
+package:
+  root: /run/messaging/package
+listener:
+  bind: 127.0.0.1:8107
+  tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/messaging/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:messaging
+        scopeClaim: scope
+        allowedClients: [coordinator-notices]
+# The reference relay is a mail sink in the same private namespace. A real
+# deployment names its relay with tls: starttls or implicit.
+providers:
+  mail-relay:
+    type: smtp
+    host: 127.0.0.1
+    port: 1025
+    tls: loopback-plaintext
+audit:
+  destination: file
+  path: /var/lib/messaging/audit.jsonl
+  hashKeyRef: secret:file/audit-key
