@@ -684,12 +684,15 @@ fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
         .unwrap();
     assert!(unguarded_action.get("subject").is_none());
     assert!(unguarded_action.get("submitGuards").is_none());
+    // Submissions frozen under an earlier guarded package keep their
+    // receipt, so the sealed document declares the optional member for
+    // every package, guarded or not.
     let unguarded_openapi = generated_openapi(&unguarded);
     assert!(unguarded_openapi["paths"]
         ["/v1/proposals/{proposal_id}/submissions/{submission_version}"]["get"]["responses"]
         ["200"]["content"]["application/json"]["schema"]["properties"]
         .get("submitGuards")
-        .is_none());
+        .is_some());
     let visible = BTreeSet::from([(
         "register-contact".to_owned(),
         "directory-editor".to_owned(),
