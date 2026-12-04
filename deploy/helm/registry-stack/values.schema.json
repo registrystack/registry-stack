@@ -55,6 +55,14 @@
           }
         },
         "checkPort": {"$ref": "#/definitions/loopbackPort"},
+        "caseworkSender": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"}
+          }
+        },
         "gateway": {
           "type": "object",
           "additionalProperties": false,
@@ -296,6 +304,16 @@
           }
         },
         "networkPolicy": {"$ref": "#/definitions/caseworkNetworkPolicy"},
+        "sessionEdge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "port": {"const": 8443},
+            "tls": {"$ref": "#/definitions/secretReference"},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        },
         "nodeSelector": {"$ref": "#/definitions/stringMap"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "affinity": {"type": "object"}
@@ -465,6 +483,25 @@
           "session": {"$ref": "#/definitions/requiredSession"}
         }
       }
+    },
+    {
+      "if": {"properties": {"casework": {"properties": {"sessionEdge": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}}, "required": ["sessionEdge"]}}},
+      "then": {
+        "properties": {
+          "envoy": {"$ref": "#/definitions/requiredEnvoy"},
+          "casework": {"properties": {"sessionEdge": {
+            "required": ["tls"],
+            "properties": {"tls": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}
+          }}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"session": {"properties": {"caseworkSender": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}}, "required": ["caseworkSender"]}}},
+      "then": {"properties": {"session": {"properties": {"caseworkSender": {
+        "required": ["caBundleKey"],
+        "properties": {"caBundleKey": {"type": "string", "minLength": 1}}
+      }}}}}
     },
     {
       "if": {"properties": {"application": {"properties": {"serve": {"const": true}}}}},
