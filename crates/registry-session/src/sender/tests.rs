@@ -1028,6 +1028,49 @@ async fn over_the_per_session_cap_is_busy_at_once_with_no_body_read() {
     );
 }
 
+/// The session re-read and the body may use up the deadline. A send whose
+/// deadline has passed is refused before the request goes out, so the peer
+/// never gets a request the sender has already given up on.
+#[tokio::test]
+async fn a_send_past_its_deadline_is_a_request_timeout_and_never_dispatched() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let config = crate::config::tests::load(&document_with_peer(&format!(
+        "http://{address}{PEER_BASE}/"
+    )))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let (_, pair) = config.source_pair().expect("the file has a source pair");
+    let peer = Peer::new(
+        pair,
+        PeerPolicy::RefuseDevelopmentPeer,
+        None,
+        Duration::from_secs(5),
+    )
+    .expect("the peer builds");
+    let tokens = Pair::new(
+        registry_platform_httputil::BearerToken::new("casework-token".to_owned()).expect("a token"),
+        registry_platform_httputil::BearerToken::new("source-token".to_owned()).expect("a token"),
+    );
+    let outgoing = Outgoing {
+        method: "GET",
+        relative: "/v1/review-tasks",
+        query: None,
+        profile: "proposal-reviewer",
+        copied: Vec::new(),
+        body: None,
+    };
+    let sent = peer.send(outgoing, &tokens, Instant::now()).await;
+    assert!(matches!(sent, Err(Failure::RequestTimeout)), "{sent:?}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), listener.accept())
+            .await
+            .is_err(),
+        "no connection to the peer"
+    );
+}
+
 #[tokio::test]
 async fn a_session_ended_while_its_body_arrives_sends_nothing() {
     let harness = Harness::new().await;

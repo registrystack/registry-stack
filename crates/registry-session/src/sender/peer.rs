@@ -212,6 +212,12 @@ impl Peer {
         pair: &Pair,
         deadline: Instant,
     ) -> Result<Response, Failure> {
+        // A timeout polls its future once even past its deadline, which could
+        // put the request on a pooled connection: a send already out of time
+        // is refused before it goes out.
+        if Instant::now() >= deadline {
+            return Err(Failure::RequestTimeout);
+        }
         let request = self.request(outgoing, pair, deadline)?;
         let answer = match timeout_at(deadline, self.client.execute(request)).await {
             Err(_) => return Err(Failure::PeerTimeout),
