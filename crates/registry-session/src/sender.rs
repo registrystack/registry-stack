@@ -15,13 +15,15 @@
 //!    headers announce as the shape takes it;
 //! 3. the call comes from the service's own page;
 //! 4. the query holds only the shape's names;
-//! 5. a live session of an admitted kind holds both audiences, renewed when
-//!    due through the check's own renewal;
-//! 6. a slot for the session and a global slot, each at once or busy;
-//! 7. the body, read whole within its bound;
-//! 8. the session read again, as in step 5, and the request built from
+//! 5. the cookie names a live session of an admitted kind;
+//! 6. a slot for that session and a global slot, each at once or busy, so
+//!    no wait below holds more of the shared capacity than its session's cap;
+//! 7. the session holds both audiences, renewed when due through the check's
+//!    own renewal;
+//! 8. the body, read whole within its bound;
+//! 9. the session read again, as in step 7, and the request built from
 //!    scratch with the pair it holds now and sent to the one peer;
-//! 9. the answer, passed on only when it meets the answer rules.
+//! 10. the answer, passed on only when it meets the answer rules.
 //!
 //! One deadline, from the moment the request arrives, bounds every step.
 
@@ -216,8 +218,6 @@ pub(crate) fn reaches_a_sender_operation(config: &RuntimeConfig, method: &str, p
 /// A session that may send, with its pair of tokens.
 struct Granted {
     kind: String,
-    /// Names the session's send slots without holding its cookie.
-    key: [u8; 32],
     pair: Pair,
 }
 
@@ -431,8 +431,11 @@ impl<G: Grants> Sender<G> {
         browser::body_headers(shape, headers, &body, inner.request_bytes)?;
         browser::page_rules(headers, shape.method, &inner.config.origin())?;
         let query = browser::query(shape, parts.uri.query())?;
-        let granted = self.session(call, headers, deadline).await?;
-        let _slots = self.slots(&granted)?;
+        let key = self.admitted(call, headers)?;
+        let _slots = self.slots(key)?;
+        // Renew a token now due, and refuse a session without both grants,
+        // before any body byte is read.
+        self.session(call, headers, deadline).await?;
         let body = if shape.json_body {
             let content_type = headers
                 .get(header::CONTENT_TYPE)
@@ -443,8 +446,9 @@ impl<G: Grants> Sender<G> {
         } else {
             None
         };
-        // The wait for the body may outlast the session or its tokens: read the session again, renewing a token now due, and
-        // send the pair it holds at this moment.
+        // The wait for the body may outlast the session or its tokens: read
+        // the session again, renewing a token now due, and send the pair it
+        // holds at this moment.
         let granted = self.session(call, headers, deadline).await?;
         let profile = call
             .pair
@@ -509,7 +513,6 @@ impl<G: Grants> Sender<G> {
         }
         Ok(Granted {
             kind: live.kind,
-            key: Sha256::digest(cookie.as_bytes()).into(),
             pair: Pair::new(casework.token, source.token),
         })
     }
@@ -529,11 +532,28 @@ impl<G: Grants> Sender<G> {
             .await
     }
 
-    /// A slot of the session, then a global slot, each refused at once when
+    /// The key of the live session the cookie names, when its kind may send
+    /// through the module. It names the session's send slots without holding
+    /// its cookie.
+    fn admitted(&self, call: &SenderCall<'_>, headers: &HeaderMap) -> Result<[u8; 32], Failure> {
+        let cookie = session_cookie(headers, SESSION_COOKIE).ok_or(Failure::Expired)?;
+        let live = self
+            .inner
+            .checker
+            .store()
+            .live(cookie)
+            .ok_or(Failure::Expired)?;
+        if !call.module.admits(&live.kind) {
+            return Err(Failure::Refused("kind"));
+        }
+        Ok(Sha256::digest(cookie.as_bytes()).into())
+    }
+
+    /// A slot of session `key`, then a global slot, each refused at once when
     /// none is free.
-    fn slots(&self, granted: &Granted) -> Result<(SessionSlot, OwnedSemaphorePermit), Failure> {
+    fn slots(&self, key: [u8; 32]) -> Result<(SessionSlot, OwnedSemaphorePermit), Failure> {
         let inner = &self.inner;
-        let session = inner.sessions.take(granted.key)?;
+        let session = inner.sessions.take(key)?;
         let global = inner
             .global
             .clone()
