@@ -638,11 +638,15 @@ fn assert_invalid(schema: &JSONSchema, value: &Value) {
 }
 
 fn generated_openapi(registry: &CompiledRegistry) -> Value {
+    generated_json(registry, "generated/openapi.json")
+}
+
+fn generated_json(registry: &CompiledRegistry, path: &str) -> Value {
     let artifact = registry
         .artifacts()
-        .get("generated/openapi.json")
-        .expect("OpenAPI artifact exists");
-    serde_json::from_slice(&artifact.bytes).expect("OpenAPI parses")
+        .get(path)
+        .unwrap_or_else(|| panic!("missing generated artifact: {path}"));
+    serde_json::from_slice(&artifact.bytes).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
 fn route_path<'a>(
@@ -715,12 +719,13 @@ fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
 
     let guarded = compiled_subject_registry(true);
     let contracts = super::action_contracts(guarded.actions());
-    let guarded_action = contracts["actions"]
+    let action_index = contracts["actions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|action| action["id"] == "register-contact")
+        .position(|action| action["id"] == "register-contact")
         .unwrap();
+    let guarded_action = &contracts["actions"][action_index];
     assert_eq!(guarded_action["subject"], json!({"input":"applicantId"}));
     assert_eq!(
         guarded_action["submitGuards"],
@@ -738,28 +743,96 @@ fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
     let schema = inline_validator(&super::action_contracts_schema());
     assert_valid(&schema, &contracts);
     let mut missing_subject = contracts.clone();
-    missing_subject["actions"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|action| action["id"] == "register-contact")
-        .unwrap()
+    missing_subject["actions"][action_index]
         .as_object_mut()
         .unwrap()
         .remove("subject");
     assert_invalid(&schema, &missing_subject);
+    let mut field_subject = contracts;
+    field_subject["actions"][action_index]["subject"]["field"] = json!("identity-code");
+    assert_invalid(&schema, &field_subject);
 }
 
-/// The minimal example with a subject input on `register-contact`, guarded
-/// by an identity Submit guard when `guarded` is set.
-fn compiled_subject_registry(guarded: bool) -> CompiledRegistry {
-    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+fn minimal_project_source() -> Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
         .scan(include_bytes!(
             "../../../../products/breg/examples/minimal/registry.yaml"
         ))
         .unwrap()
         .unwrap()
-        .to_json_value();
+        .to_json_value()
+}
+
+#[test]
+fn action_contracts_export_the_field_of_a_referenced_record_subject() {
+    let mut source = minimal_project_source();
+    source["recordTypes"]["contact"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"identity-code", "apiName":"identityCode", "type":"string",
+            "maximumLength":64, "required":false, "classification":"internal"
+        }));
+    source["actions"]["register-contact"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"source-contact", "apiName":"sourceContactId", "type":"reference",
+            "target":"contact", "required":true, "classification":"internal"
+        }));
+    source["actions"]["register-contact"]["execution"]["proposal"]["subject"] =
+        json!({"input":"source-contact","field":"identity-code"});
+    source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["name", "email", "jurisdiction", "source-contact"]);
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let mut contracts = generated_json(&registry, "generated/action-contracts.json");
+    let schema = inline_validator(&generated_json(
+        &registry,
+        "generated/action-contracts.schema.json",
+    ));
+    let action_index = contracts["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|action| action["id"] == "register-contact")
+        .unwrap();
+    let action = &contracts["actions"][action_index];
+    assert_eq!(
+        action["subject"],
+        json!({"input":"sourceContactId","field":"identity-code"})
+    );
+    assert_eq!(
+        action["input"]["properties"]["input"]["properties"]["sourceContactId"]["format"],
+        "uuid"
+    );
+    assert!(action.get("submitGuards").is_none());
+    let compiled_action = registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "register-contact")
+        .unwrap();
+    assert_eq!(
+        action["revision"],
+        json!(compiled_action.definition_revision)
+    );
+    // Pin the pre-export-fix Action revision for this authored selector.
+    assert_eq!(
+        compiled_action.definition_revision,
+        "sha256:69db3f613876a7f4f9f96275a88855a77e5a289f4d0f34d68df343207f537389"
+    );
+    assert_valid(&schema, &contracts);
+    contracts["actions"][action_index]["subject"]["value"] = json!("example-subject");
+    assert_invalid(&schema, &contracts);
+    contracts["actions"][action_index]["subject"] = json!({"input":"sourceContactId","field":null});
+    assert_invalid(&schema, &contracts);
+}
+
+/// The minimal example with a subject input on `register-contact`, guarded
+/// by an identity Submit guard when `guarded` is set.
+fn compiled_subject_registry(guarded: bool) -> CompiledRegistry {
+    let mut source = minimal_project_source();
     source["actions"]["register-contact"]["inputs"]
         .as_array_mut()
         .unwrap()
