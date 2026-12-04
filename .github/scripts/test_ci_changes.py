@@ -4345,6 +4345,7 @@ on:
             "products/coordinator/examples/reviewed-notice/workflow.yaml",
             "products/coordinator/examples/reviewed-notice-service/service.yaml",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
+            "products/casework/contracts/source-pair-routes.json",
             "crates/registry-coordinator/src/lib.rs",
             "crates/registry-messaging/src/lib.rs",
         ):
@@ -4440,6 +4441,7 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
                 "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
+                "$recipe/tests/source-pairs.test.mjs",
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
