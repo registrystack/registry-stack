@@ -243,13 +243,19 @@ fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
 ) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
-    load_gateway_config(runtime_config, posture, false)
+    load_gateway_config(runtime_config, posture, false, false)
 }
 
+/// Load the runtime file for a gateway command, as [`load_for_gateway`].
+/// With `listeners`, the Session listeners' addresses must be written out
+/// too: a check that compares cluster endpoints with them would otherwise
+/// read the offline stand-ins. With `checked_routes`, so must the listeners,
+/// the issuer and the sign-in bindings.
 fn load_gateway_config(
     runtime_config: &Path,
     posture: DeclaredPosture,
     checked_routes: bool,
+    listeners: bool,
 ) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
     let (mut file, check) = read_runtime_file(runtime_config, false, posture);
     let Some(loaded) = file.loaded.take() else {
@@ -272,14 +278,13 @@ fn load_gateway_config(
     };
     require("/publicOrigin", file.defers("/publicOrigin"));
     require("/gateway", file.defers_within("/gateway"));
+    if checked_routes || listeners {
+        for pointer in ["/listener", "/checkListener", "/senderListener"] {
+            require(pointer, file.defers_within(pointer));
+        }
+    }
     if checked_routes {
-        for pointer in [
-            "/listener",
-            "/checkListener",
-            "/senderListener",
-            "/issuer",
-            "/signIns",
-        ] {
+        for pointer in ["/issuer", "/signIns"] {
             require(pointer, file.defers_within(pointer));
         }
     }

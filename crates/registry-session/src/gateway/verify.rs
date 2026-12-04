@@ -319,7 +319,7 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .into_iter()
             .flatten()
             .collect(),
-        wildcard: bind.ip().is_unspecified(),
+        wildcard: bind.ip().to_canonical().is_unspecified(),
     })
     .collect()
 }
@@ -362,7 +362,7 @@ pub fn write_standalone<'a>(
         refuse_input_output_alias(output, tls.certificate)?;
         refuse_input_output_alias(output, tls.key)?;
     }
-    let loaded = load_gateway_config(runtime_config, posture, tls.is_some())?;
+    let loaded = load_gateway_config(runtime_config, posture, tls.is_some(), true)?;
     let mut expected = Expected::new(&loaded.config)?;
     let gateway = loaded
         .config
@@ -749,7 +749,8 @@ fn standalone_upstreams<'a>(
 }
 
 /// Check an assembled Envoy configuration offline against what the runtime
-/// file generates now.
+/// file generates now. The Session listeners' addresses must be written out
+/// in the runtime file, as the check compares cluster endpoints with them.
 ///
 /// The file is read as Envoy reads it or refused. Listeners, routes and
 /// filters must be written inline. Every connection manager that could serve
@@ -765,7 +766,7 @@ pub fn verify_assembled(
     assembled: &Path,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_for_gateway(runtime_config, posture)?;
+    let loaded = load_gateway_config(runtime_config, posture, false, true)?;
     verify_loaded(&loaded.config, assembled)?;
     Ok(loaded.posture)
 }
@@ -780,7 +781,7 @@ pub fn write_verified_route_inventory(
     selection: &str,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_gateway_config(runtime_config, posture, true)?;
+    let loaded = load_gateway_config(runtime_config, posture, true, true)?;
     let config = &loaded.config;
     let assembly_bytes = read_assembly_bytes(assembled).map_err(|_| {
         standalone_refusal("Supply a readable, valid Envoy assembly for checked route export.")
@@ -3436,6 +3437,54 @@ mod tests {
         clusters_of(&mut document).push(endpoint_cluster("side", "registry-session", 9000));
         clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8122));
         verified_against(&paired_text(), &document).expect("other endpoints pass");
+    }
+
+    #[test]
+    fn an_ipv4_mapped_unspecified_bind_is_a_wildcard_listener() {
+        // The runtime file refuses this bind for the check listener, so it is
+        // set on the loaded configuration directly.
+        let mut config = crate::config::tests::load(&paired_text()).expect("paired fixture");
+        config.check_listener = registry_platform_config::ListenerBind(
+            "[::ffff:0.0.0.0]:8121".parse().expect("an address"),
+        );
+        let listeners = private_listeners(&config);
+        assert!(listeners[0].wildcard);
+        assert!(listeners[0].could_be("10.0.0.9", 8121));
+    }
+
+    #[test]
+    fn a_deferred_listener_address_is_refused_rather_than_judged_by_its_stand_in() {
+        let document = assembled_from(&paired_text());
+        for (from, to, pointer) in [
+            (
+                "bind: 10.0.0.5:8120",
+                "bind: ${SESSION_TEST_UNSET_BIND}",
+                "/listener",
+            ),
+            (
+                "checkListener: 10.0.0.5:8121",
+                "checkListener: ${SESSION_TEST_UNSET_CHECK}",
+                "/checkListener",
+            ),
+            (
+                "senderListener: 10.0.0.5:8122",
+                "senderListener: ${SESSION_TEST_UNSET_SENDER}",
+                "/senderListener",
+            ),
+        ] {
+            let runtime = paired_text();
+            assert_eq!(runtime.matches(from).count(), 1, "{from}");
+            let runtime = runtime.replacen(from, to, 1);
+            match verify_with_posture(&runtime, &document, TEST_PRODUCTION) {
+                Err(GatewayError::Deferred(found)) => assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.path.starts_with(pointer)),
+                    "{pointer}: {found:?}"
+                ),
+                other => panic!("{pointer}: expected a deferred refusal, got {other:?}"),
+            }
+        }
     }
 
     #[test]
