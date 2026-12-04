@@ -143,21 +143,27 @@ check('reviewer-approved-through-sender')
 
 // What reached Casework: the sender's calls carry the pair with the profile
 // Session chose; the near miss carries none; the refused writes never left
-// the gateway or the sender.
-const calls = caseworkCalls()
+// the gateway or the sender. Envoy writes its access log in batches, so wait
+// for the decision, the last call, to appear. A header that did not come is
+// logged as null.
 // Casework sees each path without the gateway's /casework prefix.
+const decisionPath = `/casework/v1/review-tasks/${task.taskId}/decisions?accessProfile=staff`
+let calls = []
 const reached = (method, path) =>
   calls.filter(call => call.method === method && call.path === path.replace(/^\/casework/, ''))
+for (const deadline = Date.now() + 30_000; !reached('POST', decisionPath).length; await pause(1000)) {
+  assert.ok(Date.now() < deadline, 'Casework\'s relay did not record the decision.')
+  calls = caseworkCalls()
+}
 const [sent] = reached('GET', contextPath)
 assert.deepEqual(sent && [sent.sourceProfile, sent.sourceAuthorization], ['reviewer', 'B'],
   'The sender did not bring the source pair to Casework.')
 const missed = reached('GET', nearMissPath)
 assert.equal(missed.length, 1, 'The near miss did not reach Casework once.')
-assert.deepEqual([missed[0].sourceProfile, missed[0].sourceAuthorization], ['-', '-'],
+assert.deepEqual([missed[0].sourceProfile, missed[0].sourceAuthorization], [null, null],
   'The ordinary route carried a source header to Casework.')
-const decisions = reached('POST', `/casework/v1/review-tasks/${task.taskId}/decisions?accessProfile=staff`)
-assert.equal(decisions.length, 1, 'A refused write reached Casework.')
-assert.ok(calls.filter(call => call.sourceProfile !== '-').every(call => call.sourceProfile === 'reviewer'))
+assert.equal(reached('POST', decisionPath).length, 1, 'A refused write reached Casework.')
+assert.ok(calls.filter(call => call.sourceProfile !== null).every(call => call.sourceProfile === 'reviewer'))
 check('casework-saw-the-pair-only-on-sender-calls', { calls: calls.length })
 
 console.log(JSON.stringify(proof, null, 2))
