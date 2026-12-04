@@ -64,6 +64,7 @@ POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
 MAILPIT_IMAGE = ("ghcr.io/axllent/mailpit:v1.31.2"
                  "@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d")
 DOCKER_INVOCATION_LABEL = "org.registrystack.invocation"
+IMAGE_TOOL_LAUNCH = "COORDINATOR_MESSAGINGCTL_LAUNCH"
 RSTACK_EXIT_WAIT_SECONDS = 5
 # Scope statement logging to each credential-bearing psql connection. Keep
 # ordinary server error messages and the logging settings of other sessions.
@@ -427,11 +428,24 @@ def container_launch_identity(launch):
     return [*inode(directory), *inode(intent), intent.st_ctime_ns]
 
 
+def container_create_receipt(invocation, launch, binding):
+    return {"name": container_name(invocation, launch.name), "engine": binding,
+            "launch": container_launch_identity(launch)}
+
+
 def run_image_tool(receipts, invocation, options):
     if not run_id(invocation) or receipts.name != "containers-" + invocation:
         raise RuntimeError("invalid Messaging tool launch journal")
-    command, environment = verified_docker(docker_binding(receipts), os.environ)
-    cidfile = container_launch(receipts, "messagingctl-" + uuid.uuid4().hex)
+    environment = dict(os.environ)
+    launch_id = environment.pop(IMAGE_TOOL_LAUNCH, None)
+    if launch_id is not None and not run_id(launch_id):
+        raise RuntimeError("invalid Messaging tool launch ID")
+    binding = docker_binding(receipts)
+    command, environment = verified_docker(binding, environment)
+    cidfile = container_launch(receipts, "messagingctl-" + (launch_id or uuid.uuid4().hex))
+    if launch_id is not None:
+        launch = cidfile.parent
+        durable_json(launch / "before-exec", container_create_receipt(invocation, launch, binding))
     os.execve(command[0], [*command, "run", "--rm", "--name", container_name(invocation, cidfile.parent.name),
                            "--cidfile", str(cidfile), *options], environment)
 
@@ -461,11 +475,10 @@ def cleanup_containers(root, invocation, environment, *, verify_only=False):
                 if (not run_id(invocation) or not re.fullmatch(r"[a-z0-9-]+", launch.name)
                         or list(launch.iterdir()) != [failed]):
                     return ["Docker container creation is unconfirmed"]
-                name = container_name(invocation, launch.name)
-                expected = {"name": name, "engine": binding, "launch": container_launch_identity(launch)}
+                expected = container_create_receipt(invocation, launch, binding)
                 if read_owned_json(failed) != expected:
                     return ["Docker container creation is unconfirmed"]
-                failed_creates.append(name)
+                failed_creates.append(expected["name"])
                 continue
             if not owned_file(cidfile):
                 return ["Docker container creation is unconfirmed"]
@@ -943,6 +956,7 @@ class Journey:
                 self.issuer_fixture = binaries / "examples/journey-issuer"
         self.mailpit_url = None
         self.env = os.environ.copy()
+        self.env.pop(IMAGE_TOOL_LAUNCH, None)
         # rstack dev provisions the journey's own managed database through Docker.
         self.env.pop("RSTACK_DEV_DATABASE_URL", None)
         self.env.pop("RSTACK_DEV_DATABASE_CA", None)
@@ -1089,6 +1103,17 @@ class Journey:
     def run_tool(self, command, **options):
         launches = self.settled_launches()
         tool = Path(command[0]).name
+        image_launch = None
+        if self.messaging_image is not None and Path(command[0]) == self.bin / "messagingctl":
+            # Only the direct wrapper shares the process whose exit we observe.
+            receipts = container_receipts(self.root, self.invocation)
+            binding = docker_binding(receipts)
+            launch_id = uuid.uuid4().hex
+            image_launch = receipts / ("messagingctl-" + launch_id)
+            entries = set(receipts.iterdir())
+            if {image_launch, image_launch.with_suffix(".intent")} & entries:
+                raise RuntimeError("Messaging tool launch is already recorded")
+            options["env"] = dict(options["env"], **{IMAGE_TOOL_LAUNCH: launch_id})
         self.active_tool = tool
         launches["tool"] = tool
         write_launches(self.root, self.invocation, launches)
@@ -1104,16 +1129,34 @@ class Journey:
         try:
             if read_launches(self.root, self.invocation) != launches:
                 raise RuntimeError("native launch journal changed during command")
+            if image_launch is not None and result is not None:
+                self.settle_image_tool(image_launch, binding, entries, failed=result.returncode > 0)
             launches["tool"] = None
             write_launches(self.root, self.invocation, launches)
             if read_launches(self.root, self.invocation) != launches:
                 raise RuntimeError("native launch journal did not record completion")
-        except (OSError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             raise RuntimeError(f"{tool} tool completion is unconfirmed") from None
         self.active_tool = None
         if result is None:
             raise RuntimeError(f"{tool} tool is unavailable")
         return result
+
+    def settle_image_tool(self, launch, binding, entries, *, failed):
+        receipts = launch.parent
+        if set(receipts.iterdir()) != entries | {launch, launch.with_suffix(".intent")}:
+            raise RuntimeError("Messaging tool launch is unconfirmed")
+        prepared = launch / "before-exec"
+        expected = container_create_receipt(self.invocation, launch, binding)
+        if docker_binding(receipts) != binding or read_owned_json(prepared) != expected:
+            raise RuntimeError("Messaging tool launch is unconfirmed")
+        artifacts = set(launch.iterdir())
+        if failed and launch / "id" not in artifacts:
+            if artifacts != {prepared}:
+                raise RuntimeError("Messaging tool launch is unconfirmed")
+            verified_docker(binding, self.env)
+            prepared.replace(launch / "create-failed")
+            sync_directory(launch)
 
     def ctl(self, binary, *args, success=True, track_run=False):
         self.log_index += 1
@@ -2313,7 +2356,7 @@ class Journey:
         binding = docker_binding(container_receipts(self.root, self.invocation))
         command, environment = verified_docker(binding, self.env)
         launch = create_cidfile.parent if create_cidfile is not None else None
-        launch_identity = container_launch_identity(launch) if launch is not None else None
+        receipt = container_create_receipt(self.invocation, launch, binding) if launch is not None else None
         result = self.run_tool([*command, *map(str, args)], input=stdin, env=environment,
                                capture_output=True, timeout=120)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
@@ -2326,17 +2369,13 @@ class Journey:
         private(log, output)
         if result.returncode != 0:
             if launch is not None:
-                # Only a settled direct create can record this receipt. The
-                # engine must still prove absence before cleanup can proceed.
+                # The engine must still prove absence before cleanup can proceed.
                 try:
                     create_cidfile.lstat()
                 except FileNotFoundError:
-                    if container_launch_identity(launch) == launch_identity:
+                    if container_create_receipt(self.invocation, launch, binding) == receipt:
                         verified_docker(binding, self.env)
-                        durable_json(launch / "create-failed", {
-                            "name": container_name(self.invocation, launch.name), "engine": binding,
-                            "launch": launch_identity,
-                        })
+                        durable_json(launch / "create-failed", receipt)
             raise RuntimeError(f"docker {args[0]} failed; inspect private {log}")
         return result.stdout
 

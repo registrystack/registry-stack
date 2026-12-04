@@ -1150,6 +1150,155 @@ class OwnedCleanupTests(unittest.TestCase):
                                  ["Docker container creation is unconfirmed"])
             invoke.assert_not_called()
 
+    def test_released_messaging_package_failure_checks_exact_absence_before_earlier_cleanup(self):
+        session_spec = importlib.util.spec_from_file_location(
+            "reviewed_notice_session", SCRIPTS.parent / "examples/reviewed-notice/session.py")
+        session = importlib.util.module_from_spec(session_spec)
+        session_spec.loader.exec_module(session)
+        issues = (None, "occupied name", "timeout", "signalled", "unmatched", "multiple",
+                  "replaced intent", "replaced launch", "changed receipt", "other engine", "changed binding",
+                  "nested invocation", "earlier unconfirmed launch", "success without CID")
+        for issue in issues:
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                journey.bin = journey.root / "bin"
+                journey.bin.mkdir()
+                journey.rstack_install_root = journey.root / "rstack-install"
+                journey.log_index = 0
+                receipts = native.container_receipts(journey.root, journey.invocation)
+                receipts.mkdir()
+                native.durable_json(receipts / "engine", DOCKER_BINDING)
+                database = "c" * 64
+                native.container_launch(receipts, "database").write_text(database)
+                issuer, issuer_receipt = self.rstack_run(journey, "b" * 32)
+                if issue != "nested invocation":
+                    self.record(journey, issuer=dict(issuer_receipt, kind="rstack", confirmed=True))
+                earlier = receipts / "earlier"
+                if issue == "earlier unconfirmed launch":
+                    native.container_launch(receipts, earlier.name)
+
+                with patch.object(journey, "pin_docker", return_value={}), patch.object(journey, "docker"):
+                    session.messaging_image_tools(journey, "ghcr.io/registrystack/messaging@sha256:" + "a" * 64)
+                wrapper = journey.bin / "messagingctl"
+                wrapper_command = shlex.split(wrapper.read_text().splitlines()[-1])[1:-1]
+                suffix = "f" * 32
+                launch = receipts / ("messagingctl-" + suffix)
+                name = native.container_name(journey.invocation, launch.name)
+                name_filter = f"name=^/{name}$"
+                absence = []
+                stopped = []
+                removed = []
+                engine = DOCKER_BINDING["engine"]
+
+                def package(command, env):
+                    nonlocal engine
+                    self.assertEqual(command[0], str(wrapper))
+                    self.assertEqual(command[1:4], ["--format", "json", "package"])
+                    self.assertEqual(wrapper_command[1:5], [str(SCRIPTS / "test-real-services.py"),
+                                     "--run-image-tool", str(receipts), journey.invocation])
+                    if issue == "unmatched":
+                        native.container_launch(receipts, "messagingctl-" + "e" * 32)
+                    else:
+                        with patch.dict(native.os.environ, env, clear=True):
+                            native.run_image_tool(receipts, journey.invocation, [*wrapper_command[5:], *command[1:]])
+                    if issue == "multiple":
+                        native.container_launch(receipts, "messagingctl-" + "e" * 32)
+                    elif issue == "replaced intent":
+                        launch.with_suffix(".intent").rename(journey.root / "original-intent")
+                        native.durable_write(launch.with_suffix(".intent"), "")
+                    elif issue == "replaced launch":
+                        shutil.copytree(launch.rename(journey.root / "original-launch"), launch)
+                    elif issue == "changed receipt":
+                        prepared = launch / "before-exec"
+                        native.durable_json(prepared, dict(native.read_owned_json(prepared), name="other-name"))
+                    elif issue == "other engine":
+                        engine = "other-engine"
+                    elif issue == "changed binding":
+                        native.durable_json(receipts / "engine", dict(DOCKER_BINDING, engine="other-engine"))
+
+                def execute(program, command, environment):
+                    self.assertEqual(program, DOCKER_COMMAND[0])
+                    self.assertEqual(command[:9], [*DOCKER_COMMAND, "run", "--rm", "--name", name,
+                                                   "--cidfile", str(launch / "id")])
+                    self.assertTrue(launch.with_suffix(".intent").is_file())
+                    self.assertNotIn(native.IMAGE_TOOL_LAUNCH, environment)
+                    self.assertIn(f"{native.DOCKER_INVOCATION_LABEL}={journey.invocation}", command)
+                    self.assertEqual(command[command.index("--format"):][:3], ["--format", "json", "package"])
+
+                def invoke(command, *, env, **kwargs):
+                    nested = command[-3:] == ["dev", "issuer", "issuer-project"]
+                    if command[0] == str(wrapper) or nested:
+                        self.assertEqual(kwargs, {"capture_output": True, "timeout": 240})
+                        self.assertEqual(env.get(native.IMAGE_TOOL_LAUNCH), None if nested else suffix)
+                        tool = "rstack" if nested else "messagingctl"
+                        self.assertEqual(native.read_launches(journey.root, journey.invocation)["tool"], tool)
+                        package([str(wrapper), "--format", "json", "package", "issuer-project"]
+                                if nested else command, env)
+                        if issue == "timeout":
+                            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                        status = {"signalled": -15, "success without CID": 0}.get(issue, 42)
+                        return subprocess.CompletedProcess(command, status, b"{}", b"")
+                    if command[0] == str(journey.bin / "rstack"):
+                        self.assertEqual(command[-3:], ["dev", "stop", issuer.name])
+                        self.assertEqual(absence, [name_filter])
+                        stopped.append(issuer.name)
+                        issuer.rename(journey.root / "stopped-issuer")
+                        return subprocess.CompletedProcess(command, 0, b"", b"")
+                    self.assertEqual(command[:3], DOCKER_COMMAND)
+                    operation = command[3:]
+                    if operation[:2] == ["container", "ls"]:
+                        self.assertEqual(operation, ["container", "ls", "--all", "--no-trunc", "--filter",
+                                                     name_filter, "--format", "{{.ID}}"])
+                        absence.append(name_filter)
+                        return subprocess.CompletedProcess(command, 0, "d" * 64 if issue else "", "")
+                    if operation[:2] == ["container", "inspect"]:
+                        self.assertTrue(absence)
+                        self.assertEqual(operation[-1], database)
+                        return subprocess.CompletedProcess(command, 0, f"{database} {journey.invocation}", "")
+                    self.assertEqual(operation, ["rm", "--force", "--volumes", database])
+                    self.assertEqual(absence, [name_filter, name_filter])
+                    removed.append(database)
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                with patch.object(native.uuid, "uuid4", return_value=SimpleNamespace(hex=suffix)), \
+                        patch.object(native.os, "execve", side_effect=execute) as execve, \
+                        patch.object(native, "delegated_docker_environment", return_value={}), \
+                        patch.object(native, "docker_socket", return_value=(DOCKER_BINDING["host"], [1, 2])), \
+                        patch.object(native, "docker_engine", side_effect=lambda *args: engine), \
+                        patch.object(native.subprocess, "run", side_effect=invoke):
+                    if issue == "nested invocation":
+                        with self.assertRaisesRegex(RuntimeError, "rstack launch is unconfirmed"):
+                            journey.ctl("rstack", "dev", "issuer", "issuer-project", track_run=True)
+                    elif issue == "success without CID":
+                        journey.ctl("messagingctl", "package", "project")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "messagingctl"):
+                            journey.messaging_service(None)
+                    if issue == "unmatched":
+                        execve.assert_not_called()
+                    else:
+                        execve.assert_called_once()
+                    failed = launch / "create-failed"
+                    if issue is None or issue in ("occupied name", "earlier unconfirmed launch"):
+                        self.assertEqual(native.read_owned_json(failed), {
+                            "name": name, "engine": DOCKER_BINDING,
+                            "launch": native.container_launch_identity(launch),
+                        })
+                        self.assertEqual(set(launch.iterdir()), {failed})
+                        self.assertFalse((earlier / "create-failed").exists())
+                    else:
+                        self.assertFalse(failed.exists())
+                    if issue is None:
+                        journey.cleanup(False)
+                        self.assertEqual(stopped, [issuer.name])
+                        self.assertEqual(removed, [database])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "unconfirmed|owned cleanup failed"):
+                            journey.cleanup(False)
+                        self.assertEqual(stopped, [])
+                        self.assertEqual(removed, [])
+                        self.assertEqual(absence, [name_filter] if issue == "occupied name" else [])
+
     def test_exited_docker_attachment_still_requires_container_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             journey = self.journey(directory)
