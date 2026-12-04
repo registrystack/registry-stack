@@ -14,8 +14,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shlex
-import signal
 import shutil
 import socket
 import subprocess
@@ -62,6 +62,7 @@ POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
                   "@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675")
 MAILPIT_IMAGE = ("ghcr.io/axllent/mailpit:v1.31.2"
                  "@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d")
+DOCKER_INVOCATION_LABEL = "org.registrystack.invocation"
 # Synthetic server and root certificate extensions for that database. Casework
 # verifies the server by its IP address against the pinned root.
 DATABASE_TLS = """[req]
@@ -90,6 +91,104 @@ def private(path, value):
     else:
         path.write_text(value if isinstance(value, str) else json.dumps(value, indent=2) + "\n")
     path.chmod(0o600)
+
+
+def worker_receipts(root, invocation):
+    return root / ("workers-" + invocation)
+
+
+def workers_exited(root, invocation):
+    receipts = worker_receipts(root, invocation)
+    return (not receipts.is_symlink() and receipts.is_dir()
+            and all(re.fullmatch(r"[0-9a-f]{32}\.done", entry.name)
+                    and not entry.is_symlink() and entry.is_file()
+                    for entry in receipts.iterdir()))
+
+
+def watch_worker(pending, command):
+    """Keep the Popen handle and reap the worker when the controller pipe closes."""
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    while child.poll() is None:
+        # The controller never writes to the pipe. Closing it requests stop
+        # during ordinary cleanup and happens automatically on controller death.
+        if select.select([0], [], [], 0.2)[0]:
+            child.terminate()
+            try:
+                child.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+            break
+    pending.rename(pending.with_suffix(".done"))
+    return child.returncode if child.returncode >= 0 else 1
+
+
+def container_receipts(root, invocation):
+    return root / ("containers-" + invocation)
+
+
+def docker_engine(environment):
+    result = subprocess.run(["docker", "info", "--format", "{{.ID}}"], env=environment,
+                            capture_output=True, text=True, timeout=30)
+    identity = result.stdout.strip()
+    if result.returncode != 0 or not identity:
+        raise RuntimeError("Docker engine identity is unavailable")
+    return identity
+
+
+def cleanup_containers(root, invocation, environment):
+    receipts = container_receipts(root, invocation)
+    if receipts.is_symlink() or not receipts.is_dir():
+        return ["missing or invalid Docker ownership journal"]
+    failures = []
+    containers = []
+    try:
+        for launch in sorted(receipts.iterdir()):
+            if launch.name == "engine":
+                continue
+            cidfile = launch / "id"
+            if launch.is_symlink() or cidfile.is_symlink() or not cidfile.is_file():
+                failures.append("unconfirmed Docker creation")
+                continue
+            container = cidfile.read_text(encoding="ascii").strip()
+            if re.fullmatch(r"[0-9a-f]{64}", container):
+                containers.append(container)
+            else:
+                failures.append("invalid Docker container identity")
+        if not containers:
+            return failures
+        engine = receipts / "engine"
+        if (engine.is_symlink() or not engine.is_file()
+                or engine.read_text(encoding="utf-8").strip() != docker_engine(environment)):
+            return [*failures, "Docker engine ownership could not be verified"]
+    except (OSError, UnicodeError, RuntimeError, subprocess.TimeoutExpired):
+        return [*failures, "Docker ownership could not be verified"]
+
+    def docker(*args, timeout=30):
+        return subprocess.run(["docker", *args], env=environment, capture_output=True,
+                              text=True, timeout=timeout)
+
+    def absent(container):
+        listing = docker("container", "ls", "--all", "--no-trunc", "--filter",
+                         "id=" + container, "--format", "{{.ID}}")
+        return listing.returncode == 0 and not listing.stdout.strip()
+
+    ident = '{{.Id}} {{index .Config.Labels "' + DOCKER_INVOCATION_LABEL + '"}}'
+    for container in reversed(containers):
+        try:
+            inspected = docker("container", "inspect", "--format", ident, container)
+            if inspected.returncode != 0:
+                if absent(container):
+                    continue
+            elif inspected.stdout.strip() == f"{container} {invocation}":
+                removed = docker("rm", "--force", "--volumes", container, timeout=60)
+                if removed.returncode == 0 or absent(container):
+                    continue
+        except (OSError, subprocess.TimeoutExpired):
+            failures.append("could not check or remove Docker container " + container)
+            continue
+        failures.append("could not verify or remove Docker container " + container)
+    return failures
 
 
 def generate_task_authority_key():
@@ -466,8 +565,12 @@ class Journey:
     issuer_fixture = None
 
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
-                 required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False):
+                 required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False,
+                 invocation=None):
         self.root = root
+        self.invocation = invocation or uuid.uuid4().hex
+        worker_receipts(root, self.invocation).mkdir(mode=0o700)
+        container_receipts(root, self.invocation).mkdir(mode=0o700)
         self.started_at = stamp()
         self.source_at_start = source_digest()
         self.binary_digests = {}
@@ -477,7 +580,7 @@ class Journey:
         self.use_dev_issuer = use_dev_issuer
         self.proxies = []
         self.log_index = 0
-        self.children = []
+        self.children = {}
         self.rstack_runs = []
         self.dev_issuer_run = None
         self.dev_issuer_clients = {}
@@ -490,7 +593,6 @@ class Journey:
             self.issuer_fixture = binaries / "journey-issuer"
             if not self.issuer_fixture.is_file():
                 self.issuer_fixture = binaries / "examples/journey-issuer"
-        self.containers = []
         self.mailpit_url = None
         self.env = os.environ.copy()
         self.bin = root / "bin"
@@ -786,8 +888,7 @@ class Journey:
 
     def _start_breg_with_dev_issuer(self, project, resource):
         """Serve BReg directly against the ES256 rstack dev issuer over a TLS database."""
-        admin_url, ca_pem = self.tls_database("breg-database", superuser=True)
-        container = f"{self.root.name}-breg-database"
+        admin_url, ca_pem, container = self.tls_database("breg-database", superuser=True)
         parts = urllib.parse.urlsplit(admin_url)
         host, port = parts.hostname, parts.port or 5432
         secrets_dir = self.root / "breg-secrets"
@@ -1058,7 +1159,7 @@ class Journey:
         """Serve the paired Casework project against the shared issuer and the BReg source."""
         package = self.root / "casework-package"
         self.ctl("caseworkctl", "package", project, "--output", package)
-        database, root_certificate = self.tls_database("casework-database")
+        database, root_certificate, _ = self.tls_database("casework-database")
         keys = self.root / "casework-secrets"
         private(keys / "database", database)
         private(keys / "database-root.pem", root_certificate)
@@ -1130,15 +1231,20 @@ class Journey:
         args = [str(self.bin / binary), "--runtime-config", str(runtime)]
         if binary not in ("coordinator", "breg"):
             args.append("serve")
+        pending = worker_receipts(self.root, self.invocation) / (uuid.uuid4().hex + ".pending")
+        pending.touch(mode=0o600, exist_ok=False)
         with open(self.root / "logs" / f"{label}.log", "wb") as log:
-            child = subprocess.Popen(args, env=self.env, stdout=log, stderr=log)
-            self.children.append((child, log))
+            child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                                      "--watch-worker", str(pending), *args],
+                                     env=self.env, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                                     start_new_session=True)
+            self.children[child] = pending.with_suffix(".done")
         return child
 
     def stop(self, child):
-        if child.poll() is None:
-            child.send_signal(signal.SIGTERM)
-            child.wait(timeout=15)
+        child.stdin.close()
+        child.wait(timeout=25)
+        assert self.children[child].is_file(), "fixture worker exit is unconfirmed"
 
     def ready(self, child, url, path="/ready"):
         for _ in range(300):
@@ -1260,15 +1366,17 @@ class Journey:
         failures = []
         for proxy in self.proxies:
             proxy.close()
-        for child, stream in reversed(self.children):
-            if child.poll() is None:
-                child.send_signal(signal.SIGTERM)
-                try:
-                    child.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5)
-            stream.close()
+        for child in reversed(self.children):
+            try:
+                self.stop(child)
+            except (OSError, AssertionError, subprocess.TimeoutExpired):
+                failures.append("native worker exit is unconfirmed")
+        try:
+            workers_confirmed = workers_exited(self.root, self.invocation)
+        except OSError:
+            workers_confirmed = False
+        if not workers_confirmed:
+            failures.append("native worker journal is incomplete")
         for run in reversed(self.rstack_runs):
             if run == self.dev_issuer_run:
                 if self.ctl("rstack", "dev", "stop", run, success=False) != 0:
@@ -1285,15 +1393,7 @@ class Journey:
                 failures.append("ThunderID fixture")
         # The journey's own database holds nothing a diagnosis needs, so it is
         # removed whether or not the journey passed.
-        for container in reversed(self.containers):
-            result = subprocess.run(["docker", "rm", "--force", "--volumes", container],
-                                    env=self.env, capture_output=True, timeout=60)
-            if result.returncode != 0:
-                listing = subprocess.run(["docker", "container", "ls", "--all", "--format", "{{.Names}}"],
-                                         env=self.env, capture_output=True, timeout=30)
-                if listing.returncode == 0 and container.encode() not in listing.stdout.splitlines():
-                    continue
-                failures.append("docker container " + container)
+        failures.extend(cleanup_containers(self.root, self.invocation, self.env))
         assert not failures, f"owned cleanup failed for {', '.join(failures)}; inspect private logs in {self.root}"
 
     def run(self):
@@ -1704,15 +1804,35 @@ class Journey:
         assert result.returncode == 0, f"docker {args[0]} failed; inspect private {log}"
         return result.stdout
 
+    def docker_launch_options(self):
+        receipts = container_receipts(self.root, self.invocation)
+        engine = receipts / "engine"
+        actual = docker_engine(self.env)
+        if engine.exists():
+            assert engine.read_text(encoding="utf-8").strip() == actual, "Docker engine changed during the journey"
+        else:
+            private(engine, actual)
+        return ["--label", "org.registrystack.journey=coordinator-real-services",
+                "--label", f"{DOCKER_INVOCATION_LABEL}={self.invocation}"]
+
+    def create_container(self, name, *options):
+        labels = self.docker_launch_options()
+        launch = container_receipts(self.root, self.invocation) / name
+        launch.mkdir(mode=0o700)
+        cidfile = launch / "id"
+        output = self.docker("create", "--name", f"coordinator-{self.invocation}-{name}",
+                             *labels, "--cidfile", cidfile, *options)
+        container = cidfile.read_text(encoding="ascii").strip()
+        assert re.fullmatch(r"[0-9a-f]{64}", container) and output.strip() == container.encode(), \
+            "Docker did not record an exact container identity"
+        return container
+
     def tls_database(self, name, *, superuser=False):
         """Own one TLS PostgreSQL database for a runtime that refuses plaintext.
 
-        Returns its URL and the root certificate that signed its server
-        certificate. The container is named after the work directory.
+        Returns its URL, the root certificate that signed its server
+        certificate, and its immutable container ID.
         """
-        container = f"{self.root.name}-{name}"
-        assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container), \
-            "the work directory name must also form a Docker container name"
         tls = self.root / f"{name}-tls"
         tls.mkdir(mode=0o700)
         private(tls / "openssl.cnf", DATABASE_TLS)
@@ -1732,10 +1852,9 @@ class Journey:
         postgres_password = secrets.token_hex(32)
         private(tls / "postgres.env", "POSTGRES_USER=postgres\nPOSTGRES_PASSWORD="
                 + postgres_password + "\nPOSTGRES_DB=postgres\n")
-        self.docker("create", "--name", container, "--label", "org.registrystack.journey=coordinator-real-services",
-                    "--publish", f"127.0.0.1:{port}:5432", "--env-file", tls / "postgres.env", POSTGRES_IMAGE)
-        # Only a container this journey created is removed at cleanup.
-        self.containers.append(container)
+        container = self.create_container(
+            name, "--publish", f"127.0.0.1:{port}:5432", "--env-file", tls / "postgres.env", POSTGRES_IMAGE,
+        )
         for source in ("server.pem", "server.key"):
             self.docker("cp", tls / source, f"{container}:/tmp/journey-{source}")
         self.docker("start", container)
@@ -1764,19 +1883,14 @@ class Journey:
             assert time.monotonic() < deadline, "the journey database did not enable TLS"
             time.sleep(0.2)
         username, credential = ("postgres", postgres_password) if superuser else (role, password)
-        return f"postgresql://{username}:{credential}@127.0.0.1:{port}/casework", (tls / "root.pem").read_text()
+        return (f"postgresql://{username}:{credential}@127.0.0.1:{port}/casework",
+                (tls / "root.pem").read_text(), container)
 
     def mailpit(self):
         """Start the pinned local SMTP sink and return its SMTP port and API."""
-        container = f"{self.root.name}-mailpit"
-        assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container), \
-            "the work directory name must also form a Docker container name"
         smtp_port, api_port = free_ports(2)
-        self.docker("create", "--name", container,
-                    "--label", "org.registrystack.journey=coordinator-real-services",
-                    "--publish", f"127.0.0.1:{smtp_port}:1025",
-                    "--publish", f"127.0.0.1:{api_port}:8025", MAILPIT_IMAGE)
-        self.containers.append(container)
+        container = self.create_container("mailpit", "--publish", f"127.0.0.1:{smtp_port}:1025",
+                                          "--publish", f"127.0.0.1:{api_port}:8025", MAILPIT_IMAGE)
         self.docker("start", container)
         api = f"http://127.0.0.1:{api_port}"
         deadline = time.monotonic() + 60
@@ -1804,7 +1918,7 @@ class Journey:
         self.review_policy_binding = next(binding for binding in checked["policyBindings"] if binding["id"] == "application-review")
         package = self.root / "review-casework-package"
         self.ctl("caseworkctl", "package", project, "--output", package)
-        database, root_certificate = self.tls_database("review-casework-database")
+        database, root_certificate, _ = self.tls_database("review-casework-database")
         private(keys / "casework-database", database)
         private(keys / "casework-database-root.pem", root_certificate)
         private(keys / "casework-audit-key", secrets.token_hex(32))
@@ -2102,9 +2216,7 @@ class Journey:
                 "tls":"loopback-plaintext"}},
             "audit":{"destination":"file","path":str(self.root / "audit/messaging.ndjson"),"hashKeyRef":"secret:file/audit-key"}})
         self.ctl("messagingctl", "apply", "--runtime-config", runtime)
-        with open(self.root / "logs/messaging.log", "wb") as log:
-            child = subprocess.Popen([str(self.bin / "messaging"),"--runtime-config",str(runtime),"serve"], env=self.env, stdout=log, stderr=log)
-            self.children.append((child, log))
+        child = self.spawn("messaging", runtime, "messaging")
         for _ in range(100):
             assert child.poll() is None, "Messaging exited; inspect its private log"
             try:
@@ -2167,4 +2279,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--watch-worker":
+        sys.exit(watch_worker(Path(sys.argv[2]), sys.argv[3:]))
     main()
