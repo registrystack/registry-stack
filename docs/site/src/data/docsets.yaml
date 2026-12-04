@@ -1,5 +1,5 @@
 current: latest
-released: v0.51.0
+released: v0.52.0
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,45 +51,45 @@ docsets:
     label: v0.52.0
     path: /v/0.52.0/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.52.0
     repo_docs_source: monorepo
     published_at: 2026-12-03
-    description: Registry Stack v0.52.0 beta-64 candidate documentation set.
+    description: Released Registry Stack v0.52.0 beta-64 documentation set.
     products:
       registry-stack:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-discovery:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-manifest:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-evidence:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-casework:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-scheduling:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-render:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-messaging:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-breg-services:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-coordinator:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
       registry-adapter:
         version: v0.52.0
-        ref: v0.52.0
+        ref: 71ea8a6ab185cdb546abb3f0c28b16bd14c3c336
   - id: v0.51.0
     label: v0.51.0
     path: /v/0.51.0/
