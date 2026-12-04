@@ -2150,19 +2150,44 @@ const SENDER_ANSWER_HEADERS: [&str; 5] = [
 
 /// The headers of [`SENDER_ANSWER_HEADERS`] the sender sets on every answer
 /// itself. Envoy applies a member's additions after the route's, to the
-/// sender's answer, so above the sender routes these may only be added where
-/// the answer has none (`ADD_IF_ABSENT`, with no legacy `append`): any other
-/// action replaces or extends the sender's closed policy.
+/// sender's answer, so above the sender routes neither may replace the
+/// sender's value. A policy added beside it only tightens what the browser
+/// allows, as the browser applies every policy it gets, and a browser reads
+/// the first `x-content-type-options` value, so an appended one must be
+/// `nosniff` too.
 const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
 
-/// Whether a header addition leaves a header the answer already has alone.
-fn adds_only_if_absent(entry: &Value) -> bool {
-    entry.get("append").is_none()
-        && match entry.get("append_action") {
-            Some(Value::String(action)) => action.eq_ignore_ascii_case("ADD_IF_ABSENT"),
-            Some(Value::Number(action)) => action.as_u64() == Some(1),
-            _ => false,
+/// What a header addition does to a header the answer already has.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Addition {
+    /// Adds a value beside it (`APPEND_IF_EXISTS_OR_ADD`, the default, or
+    /// the legacy `append: true`).
+    Beside,
+    /// Leaves it alone (`ADD_IF_ABSENT`).
+    IfAbsent,
+    /// Replaces it, or says so in a way this check does not read: an
+    /// overwrite action, the legacy `append: false`, or both members at once.
+    Replaces,
+}
+
+fn addition(entry: &Value) -> Addition {
+    match (entry.get("append"), entry.get("append_action")) {
+        (None, None) | (Some(Value::Bool(true)), None) => Addition::Beside,
+        (None, Some(Value::String(action)))
+            if action.eq_ignore_ascii_case("APPEND_IF_EXISTS_OR_ADD") =>
+        {
+            Addition::Beside
         }
+        (None, Some(Value::String(action))) if action.eq_ignore_ascii_case("ADD_IF_ABSENT") => {
+            Addition::IfAbsent
+        }
+        (None, Some(Value::Number(action))) => match action.as_u64() {
+            Some(0) => Addition::Beside,
+            Some(1) => Addition::IfAbsent,
+            _ => Addition::Replaces,
+        },
+        _ => Addition::Replaces,
+    }
 }
 
 /// The rules for the response headers a member above the generated routes
@@ -2197,15 +2222,19 @@ fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<Str
                  them only a literal {} may be added",
                 SENDER_ANSWER_HEADERS.join(", ")
             ));
-        } else if sender
-            && SENDER_SEALED_HEADERS.contains(&key.as_str())
-            && !adds_only_if_absent(entry)
-        {
-            findings.push(format!(
-                "{place} adds the response header {key} to the sender routes' answers in a way \
-                 that replaces or extends the sender's own: add it with append_action \
-                 ADD_IF_ABSENT and no append"
-            ));
+        } else if sender && SENDER_SEALED_HEADERS.contains(&key.as_str()) {
+            let action = addition(entry);
+            let weaker_nosniff = key == "x-content-type-options"
+                && action == Addition::Beside
+                && !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("nosniff"));
+            if action == Addition::Replaces || weaker_nosniff {
+                findings.push(format!(
+                    "{place} adds the response header {key} to the sender routes' answers in a \
+                     way that could replace or weaken the sender's own: append it \
+                     (APPEND_IF_EXISTS_OR_ADD, with nosniff for x-content-type-options) or add \
+                     it with ADD_IF_ABSENT, and never with an overwrite action or append: false"
+                ));
+            }
         }
     }
     if sender {
@@ -4418,7 +4447,7 @@ mod tests {
         let runtime = paired_text();
         // The host's site-wide security headers, as a virtual host or route
         // configuration commonly adds them.
-        let site = |csp: Value, nosniff: Value| {
+        let site = |csp: Value, nosniff: &str, nosniff_action: Value| {
             let mut headers = vec![
                 json!({"header": {"key": "strict-transport-security", "value": "max-age=63072000"},
                        "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
@@ -4428,7 +4457,7 @@ mod tests {
             ];
             for (key, value, action) in [
                 ("Content-Security-Policy", "default-src 'self'", csp),
-                ("x-content-type-options", "nosniff", nosniff),
+                ("x-content-type-options", nosniff, nosniff_action),
             ] {
                 let mut entry = json!({"header": {"key": key, "value": value}});
                 if let Value::Object(action) = action {
@@ -4439,58 +4468,85 @@ mod tests {
             Value::Array(headers)
         };
         let keeps = || json!({"append_action": "ADD_IF_ABSENT"});
+        let appends = || json!({"append_action": "APPEND_IF_EXISTS_OR_ADD"});
         for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
-            for (csp, nosniff) in [
-                (keeps(), keeps()),
+            // Added only where absent, or beside the sender's: a browser
+            // applies every policy it gets, and reads the first nosniff.
+            for (csp, nosniff, nosniff_action) in [
+                (keeps(), "nosniff", keeps()),
                 (
                     json!({"append_action": "add_if_absent"}),
+                    "off",
                     json!({"append_action": 1}),
+                ),
+                (Value::Null, "nosniff", Value::Null),
+                (appends(), "NoSniff", json!({"append": true})),
+                (
+                    json!({"append": true}),
+                    "nosniff",
+                    json!({"append_action": 0}),
                 ),
             ] {
                 let mut document = assembled_from(&runtime);
                 manager(&mut document).pointer_mut(pointer).expect("level")
-                    ["response_headers_to_add"] = site(csp, nosniff);
+                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action);
                 verified_against(&runtime, &document).expect(pointer);
             }
-            for (name, csp, nosniff) in [
+            for (name, csp, nosniff, nosniff_action) in [
                 (
                     "content-security-policy",
                     json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                    "nosniff",
                     keeps(),
                 ),
                 (
                     "content-security-policy",
                     json!({"append_action": "OVERWRITE_IF_EXISTS"}),
+                    "nosniff",
                     keeps(),
                 ),
                 (
                     "content-security-policy",
                     json!({"append_action": 2}),
+                    "nosniff",
                     keeps(),
                 ),
-                ("content-security-policy", json!({"append": false}), keeps()),
-                ("x-content-type-options", keeps(), Value::Null),
+                (
+                    "content-security-policy",
+                    json!({"append": false}),
+                    "nosniff",
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append": true, "append_action": "ADD_IF_ABSENT"}),
+                    "nosniff",
+                    keeps(),
+                ),
                 (
                     "x-content-type-options",
                     keeps(),
-                    json!({"append_action": "APPEND_IF_EXISTS_OR_ADD"}),
+                    "nosniff",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
                 ),
-                ("x-content-type-options", keeps(), json!({"append": true})),
                 (
                     "x-content-type-options",
                     keeps(),
-                    json!({"append_action": "ADD_IF_ABSENT", "append": false}),
+                    "nosniff",
+                    json!({"append": false}),
                 ),
+                ("x-content-type-options", keeps(), "none", Value::Null),
+                ("x-content-type-options", keeps(), "sniff", appends()),
             ] {
                 let mut document = assembled_from(&runtime);
                 manager(&mut document).pointer_mut(pointer).expect("level")
-                    ["response_headers_to_add"] = site(csp, nosniff.clone());
+                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action.clone());
                 let found = paired_findings(&document);
                 assert!(
                     found
                         .iter()
                         .any(|finding| finding.contains(name) && finding.contains("ADD_IF_ABSENT")),
-                    "{pointer} {name} {nosniff}: {found:?}"
+                    "{pointer} {name} {nosniff} {nosniff_action}: {found:?}"
                 );
             }
         }
