@@ -643,13 +643,14 @@ Casework's own answers reach the page unmarked.
     a_peer_answer_outside_the_rules_is_refused_as_upstream_unavailable. */}
 
 Each send writes one `session sender` log line with the outcome, module, Casework operation, status class and duration, and no path, query, header value, body or token.
-An answer refused because it contained a token also logs `sender.token-echo`.
+An answer refused because it contained a token, as written or spelled with JSON string escapes, also logs `sender.token-echo`.
 The [security model](../../security/session/#casework-staff-calls) lists the operator obligations and residuals of the source pair.
 
 {/* Evidence: crates/registry-session/src/sender.rs handle;
     crates/registry-session/src/sender/peer.rs Peer;
     crates/registry-session/src/sender/tests.rs no_log_line_carries_a_token_a_header_value_a_query_value_a_path_or_a_body,
-    an_answer_that_echoes_a_token_is_refused. */}
+    an_answer_that_echoes_a_token_is_refused,
+    an_answer_that_echoes_a_token_in_json_escapes_is_refused. */}
 
 ## Configure access logs
 

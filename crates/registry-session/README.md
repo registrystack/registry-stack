@@ -220,7 +220,11 @@ For each request the sender:
    A send counts as use of the session, as a check does.
 6. takes a slot of the session, then a global slot.
 7. reads a JSON body whole within `maximumRequestBytes`, on the calls that
-   take one, without parsing it. The other calls take no body.
+   take one, without parsing it. The other calls take no body. Then, under
+   the same deadline, it reads the session again, renewing a token that has
+   fallen due, and uses the pair the session holds at that moment. A session
+   that ended while the sender waited for a slot or the body answers 401
+   `session.expired`, and nothing is sent.
 8. builds the request from scratch: the call's method and path under the
    peer's base path, the checked query, the Casework bearer, the source
    bearer, the kind's source profile, `Accept-Encoding: identity`, and only
@@ -231,13 +235,18 @@ For each request the sender:
    within 2 seconds.
 9. passes Casework's status and body on only when the answer is not a
    redirect, has no `Content-Encoding`, is at most 4 MiB, is empty or
-   `application/json` or `application/problem+json`, contains neither token,
+   `application/json` or `application/problem+json`, contains neither token
+   (in a header as written, in the body as written or spelled with JSON
+   string escapes),
    and in production is not marked `Registry-Posture: development`.
    Otherwise the browser gets 502 `session.upstream-unavailable`. These are
    rules on the answer: the call has already reached Casework, so a write
    refused here for its answer may have taken effect. Only
    `Content-Type`, `ETag`, `Retry-After`, `Content-Language` and
-   `Registry-Posture` are passed on.
+   `Registry-Posture` are passed on, plus Casework's `traceparent` when it
+   sent exactly one well-formed value (W3C version `00`, lower-case hex,
+   trace and parent ids not all zero). A malformed or repeated one is
+   dropped.
 
 Every sender answer, Casework's and its own, carries `Cache-Control: no-store`,
 `X-Content-Type-Options: nosniff` and
@@ -246,8 +255,9 @@ no `Set-Cookie`.
 
 Each send writes one `session sender` log line with the outcome, module id,
 Casework operation id, status class and duration. It names no path, query,
-header value, body or token. An answer refused because it contained a token
-also logs the warning `sender.token-echo`, with no value. The service counts
+header value, body or token. An answer refused because it contained a token,
+as written or spelled with JSON string escapes in the body, also logs the
+warning `sender.token-echo`, with no value. The service counts
 sends, refusals, busy answers, request timeouts, peer failures, peer timeouts
 and token echoes in process only. It has no metrics endpoint. Casework
 audits the action with the reviewer as actor. The service writes no audit
@@ -318,8 +328,11 @@ the figure for your values, with room for the session store.
 
 ### A Casework call can end the session
 
-A sender call renews either token when due, as a check does. When the issuer
-refuses either renewal, the whole session ends, not only the Casework call.
+A sender call renews either token when due, as a check does, and reads the
+session again just before it sends, renewing again if a token fell due
+while the body arrived. When the issuer refuses either renewal, the whole
+session ends, not only the Casework call. A session that ended before that
+second read answers 401 `session.expired`, and nothing is sent.
 
 ### What the source bearer can do at Casework
 

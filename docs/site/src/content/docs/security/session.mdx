@@ -85,6 +85,7 @@ The 25 Casework calls that take a source credential go to a third listener, the 
   So a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
   `--verify-assembled` requires the generated sender routes, in order, before the Casework route.
 - The sender passes on only an answer that is not a redirect, is unencoded, bounded, empty or JSON, and holds neither token.
+  It looks for each token as written, and in the body also as spelled with JSON string escapes.
   In production it also refuses an answer marked `Registry-Posture: development`.
   These rules apply to the answer: the call has already reached Casework, so a refused write may have taken effect.
   It drops every response header except a short allow-list, and drops any answer marker from Casework's answers.
@@ -102,7 +103,8 @@ The 25 Casework calls that take a source credential go to a third listener, the 
     the_check_refuses_every_sender_shape, near_misses_are_refused_before_the_session_is_read,
     the_peer_receives_the_pair_the_profile_and_allow_listed_headers_only,
     an_answer_carries_only_allow_listed_headers_and_the_senders_own,
-    only_the_shapes_query_names_are_sent_and_as_written, a_development_peer_is_refused_in_production_only;
+    only_the_shapes_query_names_are_sent_and_as_written, a_development_peer_is_refused_in_production_only,
+    an_answer_that_echoes_a_token_in_json_escapes_is_refused;
     crates/registry-session/src/gateway.rs clusters, the_sender_cluster_is_bounded_by_the_global_cap;
     crates/registry-session/src/gateway/verify.rs a_missing_or_reordered_sender_route_is_refused. */}
 
@@ -298,11 +300,16 @@ service alone under one runtime identity.
 ### SESSION-RES-12: a Casework call can end the session
 
 - Condition: a sender call finds either token due for renewal, and the issuer refuses that renewal.
+  The sender reads the session when the call arrives and again just before it sends, under the same deadline, and renews at either read.
 - Consequence: the whole session ends, not only the Casework call.
   The person signs in again.
+  A session that ends before the second read answers 401 `session.expired`, and nothing is sent.
 - Mitigation: none in the service. A refused renewal on the check ends the session the same way.
 
-{/* Evidence: crates/registry-session/src/sender/tests.rs a_refused_renewal_ends_the_session. */}
+{/* Evidence: crates/registry-session/src/sender/tests.rs a_refused_renewal_ends_the_session,
+    a_session_ended_while_its_body_arrives_sends_nothing,
+    a_session_ended_while_waiting_for_its_slot_sends_nothing,
+    a_token_that_falls_due_while_the_body_arrives_is_renewed_before_the_send. */}
 
 ### SESSION-RES-13: the source audience is required at sign-in
 
