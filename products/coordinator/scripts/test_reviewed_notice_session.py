@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import stat
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest.mock
 
@@ -112,11 +113,11 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             "coordinatorHeaderFile": "synthetic-coordinator.headers",
         }
         cases = (
-            ("settled complete", [
-                ("failed", "pending", None), ("failed", "complete", None), ("failed", "complete", 1),
-            ],
+            ("cleanup completed with a live supervisor", [("failed", "pending", None), ("failed", "complete", None)],
              r"session failed\. Cleanup completed"),
             ("settled failed", [("failed", "pending", None), ("failed", "failed", 1)],
+             r"session failed\. Cleanup is incomplete"),
+            ("cleanup failed with a live supervisor", [("failed", "pending", None), ("failed", "failed", None)],
              r"session failed\. Cleanup is incomplete"),
             ("exited pending", [("failed", "pending", 1)],
              r"session failed\. Cleanup is unconfirmed"),
@@ -308,26 +309,111 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
 
 
 class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
-    def test_supervisor_reports_nonzero_and_preserves_state_on_uncertain_cleanup(self):
+    def test_live_supervisor_retries_failed_startup_and_normal_stop(self):
         session = load_session()
-        fixture = unittest.mock.Mock()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            journey = fixture.Journey.return_value
-            journey.bin = root / "owned/bin"
-            journey.tls_database.side_effect = RuntimeError("synthetic startup interruption")
-            journey.cleanup.side_effect = RuntimeError("issuer launch is unconfirmed")
-            args = SimpleNamespace(session_dir=root, bin_dir=journey.bin, released_clients=False,
-                                   messaging_image=None, invocation=INVOCATION)
-            session.write_private(root / session.STATE, {"invocationId": INVOCATION, "status": "starting"})
-            with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
-                    unittest.mock.patch.object(session.os, "umask"):
-                with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
-                    session.serve(args)
-            state = session.read_state(root)
-            self.assertEqual(state["cleanupStatus"], "failed")
-            self.assertIn("issuer launch is unconfirmed", state["cleanupError"])
-            self.assertFalse((root / "control/stop.done").exists())
+        for failed_start in (False, True):
+            with self.subTest(failed_start=failed_start), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                state_path = root / session.STATE
+                current_journal(session, root, status="starting", cleanupStatus="pending")
+                fixture = unittest.mock.Mock()
+                fixture.free_ports.return_value = (18002, 18003)
+                fixture.http.return_value = {"data": {"recordId": "synthetic-application"}}
+                journey = fixture.Journey.return_value
+                journey.root = root / "owned"
+                journey.urls = {"breg": "http://127.0.0.1:18001"}
+                journey.env = {}
+                journey.tls_database.return_value = ("synthetic-db", None, None)
+                if failed_start:
+                    journey.tls_database.side_effect = RuntimeError("synthetic startup interruption")
+                journey.messaging_service.return_value = ("http://127.0.0.1:18004", root / "messaging.yaml")
+                journey.review_casework.return_value = "http://127.0.0.1:18002"
+                journey.mailpit_url = "http://127.0.0.1:18005"
+                journey.coordinator_service.return_value = (root / "runtime", "http://127.0.0.1:18003", object())
+                journey.inspect.return_value = {"run": {
+                    "step": "await-review", "workflow": "reviewed-notice", "workflowRevision": "synthetic",
+                }}
+                journey.token_file.return_value = {"headerFile": "synthetic.headers"}
+                journey.start.return_value = "synthetic-run"
+                journey.export.return_value = {"resource": "urn:test:messaging"}
+                journey.cleanup.side_effect = [RuntimeError("synthetic cleanup diagnostic"), None]
+                args = SimpleNamespace(session_dir=root, bin_dir=root / "bin", released_clients=False,
+                                       messaging_image=None, invocation=INVOCATION, command_timeout=2)
+                ready = threading.Event()
+                failed = threading.Event()
+                result = []
+                write_private = session.write_private
+
+                def observe_state(path, state):
+                    write_private(path, state)
+                    if path == state_path:
+                        if state["status"] == "ready":
+                            ready.set()
+                        if state["cleanupStatus"] == "failed":
+                            failed.set()
+
+                def supervise():
+                    with session.supervisor_lock(root, INVOCATION) as lock:
+                        result.append(session.take_lock(lock))
+                        try:
+                            session.serve(args)
+                        except BaseException as error:
+                            result.append(error)
+
+                with unittest.mock.patch.object(session, "load_fixture", return_value=fixture), \
+                        unittest.mock.patch.object(session, "write_private", side_effect=observe_state), \
+                        unittest.mock.patch.object(session.os, "umask"), \
+                        unittest.mock.patch.dict(session.os.environ, {}, clear=True), \
+                        unittest.mock.patch.object(session.subprocess, "Popen") as launch:
+                    worker = threading.Thread(target=supervise, daemon=True)
+                    worker.start()
+                    try:
+                        if failed_start:
+                            self.assertTrue(failed.wait(2))
+                        else:
+                            self.assertTrue(ready.wait(2))
+                            with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                                session.signal_command(args, "stop")
+                        state = session.read_state(root)
+                        self.assertEqual(state["cleanupStatus"], "failed")
+                        self.assertIn("synthetic cleanup diagnostic", state["cleanupError"])
+                        self.assertFalse((root / "control/stop.done").exists())
+                        with unittest.mock.patch("builtins.print") as output:
+                            session.status(args)
+                        report = json.loads(output.call_args.args[0])
+                        self.assertEqual(report["cleanupStatus"], "failed")
+                        self.assertTrue(report["supervisorRunning"])
+                        self.assertNotIn("cleanupError", report)
+                        with self.assertRaisesRegex(SystemExit, "already runs"):
+                            session.start(args)
+                        for name in ("restart", "refresh"):
+                            with self.assertRaisesRegex(SystemExit, "cleanup"):
+                                session.signal_command(args, name)
+                            self.assertFalse((root / f"control/{name}.request").exists())
+                        journey.cleanup.assert_called_once_with(True)
+                    finally:
+                        if worker.is_alive():
+                            session.signal_command(args, "stop")
+                            worker.join(2)
+                    self.assertFalse(worker.is_alive())
+                    session.signal_command(args, "stop")
+                self.assertEqual(result[0], True)
+                if failed_start:
+                    self.assertEqual(len(result), 2)
+                    self.assertIsInstance(result[1], SystemExit)
+                    self.assertIn("session failed", str(result[1]))
+                else:
+                    self.assertEqual(result, [True])
+                state = session.read_state(root)
+                self.assertEqual(state["status"], "failed" if failed_start else "stopped")
+                self.assertEqual(state["cleanupStatus"], "complete")
+                self.assertEqual(state["invocationId"], INVOCATION)
+                self.assertNotIn("cleanupError", state)
+                self.assertTrue((root / "control/stop.done").exists())
+                self.assertEqual(journey.cleanup.call_args_list, [unittest.mock.call(True)] * 2)
+                fixture.Journey.assert_called_once()
+                journey.spawn.assert_not_called()
+                launch.assert_not_called()
 
     def test_current_invocation_lock_controls_liveness_independent_of_stale_pid(self):
         session = load_session()
@@ -338,6 +424,116 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                 self.assertTrue(session.take_lock(acquired))
                 self.assertTrue(session.supervisor_running(root, state))
             self.assertFalse(session.supervisor_running(root, state))
+
+    def test_retry_rechecks_launch_receipts_before_any_external_cleanup(self):
+        session = load_session()
+        fixture = session.load_fixture()
+        for invalid in ("missing", "corrupt"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                current_journal(session, root, status="failed", cleanupStatus="pending")
+                journey = fixture.Journey.__new__(fixture.Journey)
+                journey.root = root / "owned"
+                journey.root.mkdir()
+                journey.invocation = INVOCATION
+                journey.children = {}
+                journey.proxies = []
+                journey.check_containers = unittest.mock.Mock()
+                fixture.initialize_launches(journey.root, INVOCATION)
+                journal = journey.root / f"launches-{INVOCATION}.json"
+                saved = journal.with_suffix(".saved")
+                journal.rename(saved)
+                if invalid == "corrupt":
+                    journal.write_text("synthetic invalid JSON")
+                args = SimpleNamespace(session_dir=root, command_timeout=2)
+                failed = threading.Event()
+                write_private = session.write_private
+
+                def observe_state(path, state):
+                    write_private(path, state)
+                    if path == root / session.STATE and state["cleanupStatus"] == "failed":
+                        failed.set()
+
+                def supervise():
+                    with session.supervisor_lock(root, INVOCATION) as lock:
+                        session.take_lock(lock)
+                        session.cleanup_session(root, INVOCATION, journey, False)
+
+                with unittest.mock.patch.object(session, "write_private", side_effect=observe_state):
+                    worker = threading.Thread(target=supervise, daemon=True)
+                    worker.start()
+                    try:
+                        self.assertTrue(failed.wait(2))
+                        with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                            session.signal_command(args, "stop")
+                        self.assertEqual(session.read_state(root)["cleanupStatus"], "failed")
+                        self.assertFalse((root / "control/stop.done").exists())
+                        journey.check_containers.assert_not_called()
+                    finally:
+                        saved.replace(journal)
+                        session.signal_command(args, "stop")
+                        worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(journey.check_containers.call_args_list, [
+                    unittest.mock.call(verify_only=True), unittest.mock.call(),
+                ])
+
+    def test_stop_joins_running_cleanup_and_times_out_without_scheduling_a_retry(self):
+        session = load_session()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current_journal(session, root, status="stopping", cleanupStatus="running", cleanupAttempt=1)
+            request = root / "control/stop.request"
+            original_ticket = {"invocationId": INVOCATION, "attempt": 1}
+            session.write_private(request, original_ticket)
+            args = SimpleNamespace(session_dir=root, command_timeout=0)
+
+            with session.supervisor_lock(root, INVOCATION) as lock:
+                self.assertTrue(session.take_lock(lock))
+                with self.assertRaisesRegex(SystemExit, "cleanup is unconfirmed"):
+                    session.signal_command(args, "stop")
+                self.assertEqual(json.loads(request.read_text()), original_ticket)
+                self.assertFalse((root / "control/stop.done").exists())
+
+                args.command_timeout = 2
+
+                def fail_attempt(_delay):
+                    session.finish_cleanup(root, session.read_state(root), ["synthetic failure"])
+
+                with unittest.mock.patch.object(session.time, "sleep", side_effect=fail_attempt):
+                    with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                        session.signal_command(args, "stop")
+                self.assertEqual(json.loads(request.read_text()), original_ticket)
+                self.assertTrue(session.supervisor_running(root, session.read_state(root)))
+
+    def test_completed_retry_does_not_acknowledge_the_previous_attempt(self):
+        session = load_session()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current_journal(session, root, status="stopping", cleanupStatus="running", cleanupAttempt=1)
+            args = SimpleNamespace(session_dir=root, command_timeout=2)
+
+            def finish_retry(_delay):
+                session.update_state(root / session.STATE, status="stopped", cleanupStatus="complete", cleanupAttempt=2)
+
+            with session.supervisor_lock(root, INVOCATION) as lock:
+                self.assertTrue(session.take_lock(lock))
+                with unittest.mock.patch.object(session.time, "sleep", side_effect=finish_retry):
+                    with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
+                        session.signal_command(args, "stop")
+                session.signal_command(args, "stop")
+
+    def test_stop_request_matches_its_invocation_and_attempt(self):
+        session = load_session()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = root / "control/stop.request"
+            session.write_private(request, {"invocationId": "b" * 32, "attempt": 2})
+            self.assertFalse(session.stop_requested(root, INVOCATION, 2))
+            session.write_private(request, {"invocationId": INVOCATION, "attempt": 1})
+            self.assertFalse(session.stop_requested(root, INVOCATION, 2))
+            session.write_private(request, {"invocationId": INVOCATION, "attempt": 2})
+            self.assertTrue(session.stop_requested(root, INVOCATION, 2))
 
     def test_historic_shared_container_name_never_reaches_docker(self):
         session = load_session()
@@ -415,14 +611,15 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                 current_journal(session, root, status="ready", cleanupStatus="pending")
                 args = SimpleNamespace(session_dir=root, command_timeout=1)
 
-                def supervisor():
+                def supervisor(_delay):
                     self.assertTrue((root / "control/stop.request").exists())
                     if complete:
                         session.finish_cleanup(root, session.read_state(root), [])
-                    return True
+                    lock.close()
 
-                with unittest.mock.patch.object(session, "take_lock", side_effect=[False, False, True]), \
-                        unittest.mock.patch.object(session.time, "sleep", side_effect=lambda _: supervisor()):
+                with session.supervisor_lock(root, INVOCATION) as lock, \
+                        unittest.mock.patch.object(session.time, "sleep", side_effect=supervisor):
+                    self.assertTrue(session.take_lock(lock))
                     if complete:
                         session.signal_command(args, "stop")
                     else:

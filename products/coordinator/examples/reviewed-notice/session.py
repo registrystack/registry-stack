@@ -3,6 +3,7 @@
 """Own the local services used by the reviewed-notice tutorial."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import importlib.util
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 import secrets
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -27,6 +29,7 @@ REPORT_FIELDS = (
 )
 LOCK_UNAVAILABLE = "the reviewed-notice supervisor lock is unavailable. Supervisor status is unconfirmed."
 START_LOCK_UNAVAILABLE = "the reviewed-notice session directory lock is unavailable. Cannot start the session."
+CLEANUP_INCOMPLETE = "reviewed-notice cleanup is incomplete; inspect its private session state"
 
 
 def load_fixture():
@@ -90,6 +93,18 @@ def take_lock(lock, *, unavailable=LOCK_UNAVAILABLE):
         raise SystemExit(unavailable) from None
 
 
+@contextmanager
+def open_session_directory(session_dir, unavailable):
+    try:
+        fd = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise SystemExit(unavailable) from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def update_state(state_path, **updates):
     current = {"supervisorPid": os.getpid()}
     if state_path.exists():
@@ -113,7 +128,7 @@ def finish_cleanup(session_dir, state, failures):
 
 def cleanup_failed(session_dir, state, failures):
     finish_cleanup(session_dir, state, failures)
-    raise SystemExit("reviewed-notice cleanup is incomplete; inspect its private session state")
+    raise SystemExit(CLEANUP_INCOMPLETE)
 
 
 def cleanup_outcome(state):
@@ -161,24 +176,15 @@ def start(args):
         raise SystemExit("Messaging image must use its exact published GHCR digest")
     session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Lock the directory itself through launch. Only the invocation lock follows the supervisor.
-    try:
-        start_lock = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        raise SystemExit(START_LOCK_UNAVAILABLE) from None
-    try:
+    with open_session_directory(session_dir, START_LOCK_UNAVAILABLE) as start_lock:
         if not take_lock(start_lock, unavailable=START_LOCK_UNAVAILABLE):
             raise SystemExit(f"a reviewed-notice start is already in progress at {session_dir}")
         invocation, child = launch_supervisor(args, session_dir)
-    finally:
-        os.close(start_lock)
 
     deadline = time.monotonic() + args.start_timeout
     while True:
         remaining = deadline - time.monotonic()
         exited = child.poll() is not None
-        if remaining <= 0 and not exited:
-            raise SystemExit(f"reviewed-notice session did not become ready within {args.start_timeout} seconds. "
-                             "Cleanup is unconfirmed. Inspect its private session state.")
         try:
             state = read_state(session_dir)
         except (OSError, ValueError, SystemExit):
@@ -186,9 +192,12 @@ def start(args):
         if not isinstance(state, dict) or invocation_id(state) != invocation:
             raise SystemExit("could not confirm the reviewed-notice session invocation. Cleanup is unconfirmed.")
         # A failed startup is published before its supervisor finishes cleanup.
-        if exited:
+        if exited or (state.get("status") == "failed" and state.get("cleanupStatus") in ("failed", "complete")):
             raise SystemExit(f"reviewed-notice session failed. {cleanup_outcome(state)} Inspect its private session state.")
-        if state.get("status") == "ready":
+        if remaining <= 0:
+            raise SystemExit(f"reviewed-notice session did not become ready within {args.start_timeout} seconds. "
+                             "Cleanup is unconfirmed. Inspect its private session state.")
+        if state.get("status") == "ready" and state.get("cleanupStatus") == "pending":
             print(json.dumps(session_report(state), indent=2))
             return
         time.sleep(min(0.2, remaining))
@@ -228,24 +237,83 @@ def signal_command(args, name):
             raise SystemExit("reviewed-notice cleanup is incomplete; supervisor lock is unavailable") from None
         raise SystemExit(LOCK_UNAVAILABLE) from None
     with lock:
-        signal_supervisor(session_dir, name, args, lock, invocation)
+        if name == "stop":
+            signal_stop(session_dir, args, lock, invocation)
+        else:
+            signal_supervisor(session_dir, name, args, lock, invocation)
+
+
+def invocation_state(session_dir, invocation):
+    state = read_state(session_dir)
+    if not isinstance(state, dict) or invocation_id(state) != invocation:
+        raise SystemExit("the reviewed-notice session invocation changed")
+    return state
+
+
+def confirm_cleanup(session_dir, invocation):
+    latest = invocation_state(session_dir, invocation)
+    if latest.get("cleanupStatus") == "complete":
+        return
+    if latest.get("cleanupStatus") == "failed":
+        raise SystemExit(CLEANUP_INCOMPLETE)
+    cleanup_failed(session_dir, latest, ["supervisor exited without confirming cleanup"])
+
+
+def cleanup_attempt(state):
+    attempt = state.get("cleanupAttempt", 0)
+    if type(attempt) is not int or attempt < 0:
+        raise SystemExit("reviewed-notice cleanup is unconfirmed; its private session state is invalid")
+    return attempt
+
+
+def stop_ticket(invocation, attempt):
+    return {"invocationId": invocation, "attempt": attempt}
+
+
+def signal_stop(session_dir, args, lock, invocation):
+    if take_lock(lock):
+        confirm_cleanup(session_dir, invocation)
+        return
+    # Serialize ticket publication. A later stop must not overwrite a newer ticket.
+    unavailable = "the reviewed-notice session directory lock is unavailable. Cannot request cleanup."
+    with open_session_directory(session_dir, unavailable) as directory:
+        if not take_lock(directory, unavailable=unavailable):
+            raise SystemExit("the reviewed-notice session directory is busy. Retry stop.")
+        latest = invocation_state(session_dir, invocation)
+        cleanup = latest.get("cleanupStatus")
+        if cleanup == "complete":
+            return
+        attempt = cleanup_attempt(latest)
+        if cleanup != "running":
+            attempt += 1
+            write_private(session_dir / "control/stop.request", stop_ticket(invocation, attempt))
+    deadline = time.monotonic() + args.command_timeout
+    while True:
+        latest = invocation_state(session_dir, invocation)
+        current_attempt = cleanup_attempt(latest)
+        if current_attempt > attempt or (current_attempt == attempt and latest.get("cleanupStatus") == "failed"):
+            raise SystemExit(f"{CLEANUP_INCOMPLETE}. Retry stop while the supervisor is running.")
+        if latest.get("cleanupStatus") == "complete":
+            return
+        if take_lock(lock):
+            confirm_cleanup(session_dir, invocation)
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit("reviewed-notice cleanup is unconfirmed; inspect its private session state")
+        time.sleep(min(0.2, remaining))
 
 
 def signal_supervisor(session_dir, name, args, lock, invocation):
-    def confirm_cleanup():
-        latest = read_state(session_dir)
-        if invocation_id(latest) != invocation:
-            raise SystemExit("the reviewed-notice session invocation changed")
-        if latest.get("cleanupStatus") != "complete":
-            if latest.get("cleanupStatus") == "failed":
-                raise SystemExit("reviewed-notice cleanup is incomplete; inspect its private session state")
-            cleanup_failed(session_dir, latest, ["supervisor exited without confirming cleanup"])
+    def check_cleanup():
+        state = invocation_state(session_dir, invocation)
+        if state.get("status") == "failed" or state.get("cleanupStatus") != "pending":
+            raise SystemExit("the reviewed-notice supervisor no longer serves commands during cleanup. "
+                             f"{cleanup_outcome(state)}")
 
     if take_lock(lock):
-        if name == "stop":
-            confirm_cleanup()
-            return
         raise SystemExit("the reviewed-notice supervisor is not running")
+    check_cleanup()
     control = session_dir / "control"
     control.mkdir(mode=0o700, exist_ok=True)
     request = control / f"{name}.request"
@@ -257,18 +325,53 @@ def signal_supervisor(session_dir, name, args, lock, invocation):
         if done.exists():
             if name == "restart":
                 status(args)
-            if name == "stop":
-                confirm_cleanup()
             return
+        check_cleanup()
         if take_lock(lock):
-            if name == "stop":
-                confirm_cleanup()
-                return
             raise SystemExit("the reviewed-notice supervisor stopped before completing the command")
         time.sleep(0.2)
-    if name == "stop":
-        raise SystemExit("reviewed-notice cleanup is unconfirmed; inspect its private session state")
     raise SystemExit(f"the reviewed-notice supervisor did not complete {name} in time")
+
+
+def stop_requested(session_dir, invocation, attempt):
+    request_path = session_dir / "control/stop.request"
+    try:
+        with os.fdopen(os.open(request_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            data = stream.read(256)
+        if len(data) == 256:
+            return False
+        request = json.loads(data)
+    except (OSError, ValueError):
+        return False
+    return request == stop_ticket(invocation, attempt) and type(request["attempt"]) is int
+
+
+def cleanup_session(session_dir, invocation, journey, normal_stop):
+    attempt = 1
+    while True:
+        current = invocation_state(session_dir, invocation)
+        if normal_stop:
+            current["status"] = "stopping"
+        current.update(cleanupStatus="running", cleanupAttempt=attempt)
+        write_private(session_dir / STATE, current)
+        failures = []
+        try:
+            journey.cleanup(True)
+        except Exception as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        current = invocation_state(session_dir, invocation)
+        if normal_stop and not failures:
+            current["status"] = "stopped"
+        finish_cleanup(session_dir, current, failures)
+        if not failures:
+            return
+        attempt += 1
+        # Keep the invocation lock and the original Journey, including its worker handles.
+        # Each explicit retry goes through Journey's receipt checks again.
+        while not stop_requested(session_dir, invocation, attempt):
+            time.sleep(0.2)
 
 
 def messaging_image_tools(journey, image):
@@ -403,7 +506,7 @@ def serve(args):
         control = session_dir / "control"
         control.mkdir(mode=0o700, exist_ok=True)
         while True:
-            if (control / "stop.request").exists():
+            if stop_requested(session_dir, args.invocation, 1):
                 break
             if (control / "restart.request").exists():
                 journey.stop(coordinator)
@@ -431,14 +534,7 @@ def serve(args):
         write_private(state_path, current)
     finally:
         if journey is not None:
-            try:
-                journey.cleanup(True)
-            except Exception as error:
-                cleanup_failed(session_dir, read_state(session_dir), [f"{type(error).__name__}: {error}"])
-            current = read_state(session_dir)
-            if succeeded:
-                current["status"] = "stopped"
-            finish_cleanup(session_dir, current, [])
+            cleanup_session(session_dir, args.invocation, journey, succeeded)
         elif owned_created:
             # Construction freezes tools and writes journals before the first launch.
             finish_cleanup(session_dir, read_state(session_dir), [])
