@@ -1487,12 +1487,10 @@ async fn reconcile_completable_target(check_mismatch: bool, legacy: bool) {
     assert!(unresolvable.target_catalog_finding.is_some());
     assert!(unresolvable.active_catalog_finding.is_some());
     assert!(!unresolvable.executed);
-    assert_eq!(
-        reconcile(&database, &package, &active, &base, true)
-            .await
-            .expect_err("an unresolvable outcome is never executed"),
-        ReconcileError::NotExecutable(ReconcileOutcome::Unresolvable)
-    );
+    let refused = reconcile(&database, &package, &active, &base, true)
+        .await
+        .expect_err("an unresolvable outcome is never executed");
+    assert!(refused.to_string().contains(UNRESOLVABLE_CATALOG_UNMATCHED));
     assert_non_ready_target(&database, &active, &package, "failed").await;
 
     database
@@ -5569,12 +5567,14 @@ async fn real_postgres_field_encryption_flip_precondition_refusal_stays_revertib
         Some("the first field-encryption key is bound to the stopped activation")
     );
     assert!(!assessed.executed);
-    assert_eq!(
-        reconcile(&database, &package, &active, &prior, true)
-            .await
-            .expect_err("reconciliation cannot abandon a target that owns the first key binding"),
-        ReconcileError::NotExecutable(ReconcileOutcome::Unresolvable)
-    );
+    let refused = reconcile(&database, &package, &active, &prior, true)
+        .await
+        .expect_err("reconciliation cannot abandon a target that owns the first key binding");
+    assert!(refused.to_string().contains(
+        assessed
+            .unresolvable_reason
+            .expect("assessment names the durable key binding")
+    ));
     assert_non_ready_target(&database, &active, &package, "failed").await;
     assert_eq!(activation_at(&database, 2).await, pinned_activation_id);
     assert_eq!(
