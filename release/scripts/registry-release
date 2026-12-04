@@ -3093,6 +3093,7 @@ def request_release_candidate(
     *,
     print_request: bool,
     unit: str = "stack",
+    coordinator_reference_host: bool = False,
     wait_for_ci: bool = False,
     wait_for_candidate: bool = False,
     verbose_wait: bool = False,
@@ -3100,6 +3101,16 @@ def request_release_candidate(
     try:
         context = prepare_selected_context(repo, version, release_id, unit)
         selected_stack = context["selected"]["data"]["stack"]
+        if coordinator_reference_host:
+            parsed_version = release_roster.parse_version(version)
+            if (
+                unit != "stack"
+                or not release_roster.session_image_in_release(parsed_version)
+                or not release_roster.coordinator_in_release(parsed_version)
+            ):
+                raise ReleasePlanError(
+                    "Coordinator reference host requires a Stack candidate with Session and Coordinator images"
+                )
         remote_default = refresh_protected_main(context["repo"], repository)
         resolved_source = resolve_commit(context["repo"], source_sha, "candidate source")
         resolved_default = resolve_commit(
@@ -3173,6 +3184,8 @@ def request_release_candidate(
         ]
         if unit != "stack":
             command.extend(["-F", f"client_payload[release_unit]={unit}"])
+        if coordinator_reference_host:
+            command.extend(["-F", "client_payload[coordinator_reference_host]=true"])
         if print_request:
             print(" ".join(shlex.quote(part) for part in command))
         else:
@@ -4746,6 +4759,11 @@ def main() -> int:
     candidate_parser.add_argument("--repo", type=Path, default=ROOT)
     candidate_parser.add_argument("--print-request", action="store_true")
     candidate_parser.add_argument(
+        "--coordinator-reference-host",
+        action="store_true",
+        help="also run the Coordinator Compose and browser proof on the sealed Stack candidate",
+    )
+    candidate_parser.add_argument(
         "--wait-for-ci",
         action="store_true",
         help="wait for successful protected-main CI at the exact source before dispatch",
@@ -4882,6 +4900,7 @@ def main() -> int:
             args.repository,
             print_request=args.print_request,
             unit=args.unit,
+            coordinator_reference_host=args.coordinator_reference_host,
             wait_for_ci=args.wait_for_ci,
             wait_for_candidate=args.wait,
             verbose_wait=args.verbose_wait,

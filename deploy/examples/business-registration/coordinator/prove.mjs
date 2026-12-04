@@ -94,7 +94,16 @@ export async function proveCoordinator(key, { fetch = globalThis.fetch, pause = 
         || readback.restoreReviewRequired !== false) {
         throw new Error('Coordinator did not return the expected completion.')
       }
-      return { workflow_id: workflow, workflow_revision: workflowRevision, run_id: runId, state: 'finished' }
+      return {
+        workflow: readback.workflow,
+        workflowRevision: readback.workflowRevision,
+        runId: readback.runId,
+        state: readback.state,
+        outcome: readback.outcome,
+        output: readback.output,
+        uncertain: readback.uncertain,
+        restoreReviewRequired: readback.restoreReviewRequired,
+      }
     }
     if (readback.state !== 'running') {
       const state = ['failed', 'cancelled', 'expired', 'attention', 'cancel-requested', 'cancelled-after-effect']

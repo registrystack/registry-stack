@@ -104,6 +104,29 @@ def receipt_object(pairs):
     return result
 
 
+def expected_coordinator_workflow(stage, binding):
+    tool = stage / "coordinatorctl"
+    tool_digest = binding.get("assets", {}).get("coordinatorctl", {}).get("sha256")
+    require_digest_match(tool, tool_digest)
+    # The stage comes from git archive at the authenticated candidate source.
+    # Coordinator uses the same checked definition at authoring and at runtime.
+    project = stage / "source" / RECIPE / "coordinator/workflow"
+    report = json.loads(subprocess.check_output([
+        str(tool), "--format", "json", "check", "--project", str(project), "--deny-warnings",
+    ], text=True, timeout=30, env={"LC_ALL": "C"}), object_pairs_hook=receipt_object)
+    if (
+        not isinstance(report, dict)
+        or report.get("ok") is not True
+        or report.get("command") != "check"
+        or report.get("status") != "valid"
+        or not isinstance(report.get("workflow"), str)
+        or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", report["workflow"])
+    ):
+        raise CandidateError("sealed coordinatorctl did not report a valid reference workflow")
+    revision = require_digest(report.get("workflowRevision"), "expected Coordinator workflow revision")
+    return report["workflow"], revision
+
+
 def verify_coordinator_receipt(stage, receipt):
     """Check the bounded, recipe-validated proof before retaining it."""
     binding = read_json(stage / "inputs.json")
@@ -120,7 +143,9 @@ def verify_coordinator_receipt(stage, receipt):
     except (ValueError, RecursionError) as exc:
         raise CandidateError("candidate Coordinator receipt is invalid JSON") from exc
 
-    fields = binding.keys() | RECEIPT_SHA256_FIELDS | {"package_digest", "browser", "coordinator"}
+    fields = binding.keys() | RECEIPT_SHA256_FIELDS | {
+        "package_digest", "browser", "coordinator", "coordinator_runtime",
+    }
     if not isinstance(proof, dict) or proof.keys() != fields:
         raise CandidateError("candidate Coordinator receipt has unexpected fields")
     # Keep JSON types exact, including the numeric run ID and attempt.
@@ -138,10 +163,6 @@ def verify_coordinator_receipt(stage, receipt):
     result_fields = {"workflow_id", "workflow_revision", "run_id", "state"}
     if not isinstance(result, dict) or result.keys() != result_fields:
         raise CandidateError("candidate Coordinator receipt has unexpected workflow result fields")
-    workflow_id = result["workflow_id"]
-    if not isinstance(workflow_id, str) or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", workflow_id) is None:
-        raise CandidateError("candidate Coordinator receipt has an invalid workflow identifier")
-    require_digest(result["workflow_revision"], "Coordinator workflow revision")
     run_id = result["run_id"]
     if not isinstance(run_id, str) or re.fullmatch(
         r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", run_id
@@ -149,6 +170,26 @@ def verify_coordinator_receipt(stage, receipt):
         raise CandidateError("candidate Coordinator receipt has an invalid run identifier")
     if result["state"] != "finished":
         raise CandidateError("candidate Coordinator receipt requires a finished run")
+    workflow_id, workflow_revision = expected_coordinator_workflow(stage, binding)
+    if (result["workflow_id"], result["workflow_revision"]) != (workflow_id, workflow_revision):
+        raise CandidateError("candidate receipt differs from the expected Coordinator workflow identity or revision")
+    runtime = proof["coordinator_runtime"]
+    expected_runtime = {
+        "workflow": workflow_id,
+        "workflowRevision": workflow_revision,
+        "runId": run_id,
+        "state": "finished",
+        "outcome": "issuer-checked",
+        "output": {"issuer": "https://identity.reference.test:9443"},
+        "uncertain": False,
+        "restoreReviewRequired": False,
+    }
+    if (
+        runtime != expected_runtime
+        or runtime["uncertain"] is not False
+        or runtime["restoreReviewRequired"] is not False
+    ):
+        raise CandidateError("candidate Coordinator receipt differs from the expected authenticated runtime completion")
 
 
 def verify_and_stage(args):
