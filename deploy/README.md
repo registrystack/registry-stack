@@ -1,10 +1,10 @@
 # Deploy Registry Stack with Helm
 
-This folder is a public reference. It is not a supported product, is not published with Registry Stack releases, and has not been checked for production use.
+This folder is a public reference. It is not a supported product or a release artifact, and has not been checked for production use. Release tags carry it with the rest of the source tree.
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-This guide targets Registry Stack v0.47.0. The example values pin every image by digest from that release manifest. The `deploy/` folder is not part of any release tag. Use it from the commit that carries this guide, and record that commit with the installation. Install `bregctl` v0.47.0 to match the images.
+This guide targets Registry Stack v0.52.0. The example values pin every image by digest from that release manifest. Use `deploy/` from the release tag you install, or from the commit that carries this guide, and record that tag or commit with the installation. Install `bregctl` v0.52.0 to match the images.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -27,7 +27,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Messaging, Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter and Coordinator ship native binaries in v0.47.0, with no image. Check the release manifest before selecting an additional service.
+Coordinator, Messaging, Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter ships native binaries in v0.52.0, with no image. Check the release manifest before selecting an additional service.
 
 ## Install one Ubuntu server
 
@@ -46,11 +46,18 @@ sudo k3s kubectl -n kube-system rollout status deployment/traefik --timeout=3m
 
 The bootstrap waits only for the node to be ready. K3s installs Traefik afterwards through a Job, so the two `wait` commands make the rollout check start after that Job exists and has finished. Applying the configuration restarts Traefik, so the last command waits for the new rollout. If a command reports that the resource is not found, wait a minute and run it again.
 
-Point the application DNS names at the ingress address. Permit inbound 443 and 80 for the HTTPS redirect. Restrict 6443 and SSH to the administrative network. Install a certificate trusted by your clients and include any issuing intermediates. Use an existing certificate renewal mechanism and replace the TLS Secret before expiry. The chart uses the ingress controller for TLS termination. Choose a controller or load balancer policy that drops or redirects HTTP before it can reach an application.
+Point the application DNS names at the ingress address. Permit inbound 80 and 443 only, 80 for the HTTPS redirect. Admit everything else, SSH and the Kubernetes API included, from the administrative network only. Install a certificate trusted by your clients and include any issuing intermediates. Use an existing certificate renewal mechanism and replace the TLS Secret before expiry. The chart uses the ingress controller for TLS termination. Choose a controller or load balancer policy that drops or redirects HTTP before it can reach an application.
 
 ### Prepare and start BReg
 
-Do this step on a build workstation, not the server. Install `bregctl` v0.47.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime) and provide a disposable PostgreSQL 17 database for the schema test. Then run the same-release `bregctl check --production`, `test`, and `package` on your project. The test needs the journey's real authorisation bindings. Follow the [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package). Copy the sealed `package/` root, its digest and the runtime config into a private directory on the server.
+Do this step on a build workstation, not the server. Install `bregctl` v0.52.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime). Then run the same-release `bregctl check --production`, `test`, and `package` on your project. Follow the [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package). Copy the sealed `package/` root, its digest and the runtime config into a private directory on the server.
+
+`bregctl test` needs two things this server does not have yet:
+
+- A PostgreSQL 17 database you delete afterwards. A container on the workstation is enough. Do not point it at the installation's database.
+- Tokens for the journey's authorisation bindings. No issuer is running yet, so make a test copy of `runtime.yaml` whose issuer uses a static JWKS (`jwksSource: {type: static, documentRef: ...}`) for a synthetic signing key, and sign the test tokens with that key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) does exactly this. Keep the synthetic key off the server.
+
+`bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package, for example with `jq -r .packageDigest package-report.json > package-digest`.
 
 A plain `tar` on macOS adds `._*` files and extended attributes to the archive. Make the archive without them, then copy it to the server.
 
@@ -68,7 +75,7 @@ rm breg-inputs.tar
 sudo sh -c 'cd /srv/registry-directory/inputs/package && sha256sum -c --quiet SHA256SUMS'
 ```
 
-Copy [the v0.47.0 example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
+Copy [the v0.52.0 example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
 
 | Path inside the private input directory | Contents |
 | --- | --- |
@@ -133,13 +140,37 @@ The example values admit only PostgreSQL. Helm replaces a list as a whole, so ad
 }
 ```
 
+When the issuer runs in this cluster behind its own ingress, as the [ThunderID reference](identity/README.md) does, three settings work together:
+
+- `breg.hostAliases` maps the issuer's HTTPS host name to the ClusterIP of the ingress controller's Service, so BReg reaches it inside the cluster. Read it with `kubectl -n kube-system get service traefik -o jsonpath='{.spec.clusterIP}'`.
+- `breg.caBundleKey` names the issuer's CA in `breg-runtime/`, unless clients already trust it.
+- The egress rule admits the ingress controller's Pods at their target port, not the Service port. K3s Traefik serves HTTPS on Pod port 8443:
+
+```json
+{
+  "to": {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}
+  },
+  "ports": [{"port": 8443, "protocol": "TCP"}]
+}
+```
+
+Session uses the same three settings: `session.hostAliases`, `session.caBundleKey` and `session.networkPolicy.dependencyEgress`.
+
 Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
+
+Install in three steps, in this order. First prepare the database, storage and inputs:
 
 ```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/prepare_local.py \
   --kube-context default --namespace directory --release directory \
   --inputs /srv/registry-directory/inputs
+```
 
+Then start the issuer. The `install` below runs BReg's doctor check, which refuses with `startup.oidc.refused` unless the issuer is reachable, trusted and publishing keys. The [ThunderID reference](identity/README.md) uses the PostgreSQL that `prepare_local.py` just created. Wait until the issuer's discovery document answers over HTTPS. Then install BReg:
+
+```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
   --helm-bin /usr/local/lib/registry-stack/helm --kube-context default \
   --namespace directory --release directory --database-id directory-db \
@@ -149,7 +180,7 @@ sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
 curl --fail https://directory.example.org/ready
 ```
 
-The first command prepares the local database and retained storage, then stages immutable named inputs. The second command checks the BReg plan, applies the exact initial package, verifies the ledger and doctor report, and starts serving. Reuse the same inputs to retry. Use a new package claim and versioned input names for a changed package.
+`prepare_local.py` prepares the local database and retained storage, then stages immutable named inputs. `install` checks the BReg plan, applies the exact initial package, verifies the ledger and doctor report, and starts serving. Reuse the same inputs to retry. If the doctor check refused because the issuer was not ready, the initial activation is already recorded: start the issuer and run the same `install` again, which activates nothing new. Use a new package claim and versioned input names for a changed package.
 
 Before DNS exists, send the check to the server's address. Add `--cacert /srv/registry-directory/inputs/ingress.crt` for a self-signed certificate.
 
@@ -157,7 +188,7 @@ Before DNS exists, send the check to the server's address. Add `--cacert /srv/re
 curl --fail --resolve directory.example.org:443:<address> https://directory.example.org/ready
 ```
 
-Use your identity provider to register the exact clients and return the claims the package requires. Test with one allowed and one denied request before opening the service. The [ThunderID reference](identity/README.md) illustrates the identity contracts with synthetic users and secrets. Its ThunderID namespace is `registry-identity-qualification`, separate from the product namespace (`directory` in this guide).
+Register the exact clients in your identity provider and return the claims the package requires. Test with one allowed and one denied request before opening the service. The [ThunderID reference](identity/README.md) illustrates the identity contracts with synthetic users and secrets. Its ThunderID namespace is `registry-identity-qualification`, separate from the product namespace (`directory` in this guide).
 
 ### Enable other components
 
