@@ -157,10 +157,6 @@ pub enum AuthenticationConfigError {
     HookProfileHttpReachable,
     #[error("an access profile that reads the principal, names requester clients or attests a Submit guard is reachable from more than one issuer entry")]
     PrincipalAcrossIssuers,
-    #[error(
-        "an access profile that attests a Submit guard is unreachable from all issuer entries"
-    )]
-    AttestingProfileUnreachable,
 }
 
 /// A closed request failure. Platform verifier details and the bearer value
@@ -529,9 +525,6 @@ impl RegistryAuthenticator {
                     .count();
                 if reaching > 1 {
                     return Err(AuthenticationConfigError::PrincipalAcrossIssuers);
-                }
-                if reaching == 0 && facts.attests_submit_guard {
-                    return Err(AuthenticationConfigError::AttestingProfileUnreachable);
                 }
             }
         }

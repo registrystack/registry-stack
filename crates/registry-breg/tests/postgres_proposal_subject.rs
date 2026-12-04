@@ -254,7 +254,7 @@ fn attested_source() -> Value {
 }
 
 #[test]
-fn an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers() {
+fn an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers() {
     use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 
     let mut project = attested_source();
@@ -292,11 +292,9 @@ fn an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers() {
             Some("breg.runtime.principal-across-issuers"),
         ),
         (other_profiles.to_owned(), "alternate-desk".to_owned(), None),
-        (
-            other_profiles.to_owned(),
-            "admin".to_owned(),
-            Some("breg.runtime.attesting-profile-unreachable"),
-        ),
+        // An attesting profile no issuer reaches files nothing, so it is
+        // accepted: a channel may ship in the package before it is switched on.
+        (other_profiles.to_owned(), "admin".to_owned(), None),
     ] {
         let mut test_runtime = runtime.clone();
         test_runtime.replace_range(
@@ -327,6 +325,73 @@ fn an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers() {
             expected,
             "{:?}",
             checked.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_authenticator_holds_an_attesting_profile_to_at_most_one_of_multiple_issuers() {
+    use registry_breg::auth::{
+        AuthenticationConfigError, AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator,
+    };
+    use registry_platform_httputil::FetchUrlPolicy;
+    use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
+    use registry_platform_testing::{oidc_verifier_config, MockIdp};
+
+    let mut project = attested_source();
+    // As in the runtime check, only the attestation binds this profile to
+    // an issuer boundary.
+    project["accessProfiles"]["alternate-desk"]["permissions"]["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    let registry = compile(&project);
+    let first = MockIdp::start().await;
+    let second = MockIdp::start().await;
+    let issuer = |id: &str, idp: &MockIdp, client: &str, profiles: &[&str]| {
+        let mut verifier = oidc_verifier_config(idp.issuer(), vec!["registry".to_owned()]);
+        verifier.allowed_clients = vec![client.to_owned()];
+        AuthenticatorIssuer::new(
+            id,
+            verifier,
+            std::sync::Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                idp.jwks_uri(),
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+        )
+        .with_access_profiles(profiles.iter().map(|profile| (*profile).to_owned()))
+    };
+    let others = ["admin", "desk", "citizen", "connector", "follower"];
+    let with_alternate = [
+        "admin",
+        "desk",
+        "citizen",
+        "connector",
+        "follower",
+        "alternate-desk",
+    ];
+    for (first_profiles, second_profiles, expected) in [
+        (
+            &with_alternate[..],
+            &["alternate-desk"][..],
+            Some(AuthenticationConfigError::PrincipalAcrossIssuers),
+        ),
+        (&others[..], &["alternate-desk"][..], None),
+        (&others[..], &["admin"][..], None),
+    ] {
+        let built = RegistryAuthenticator::with_issuers(
+            &registry,
+            vec![
+                issuer("first", &first, "licence-portal", first_profiles),
+                issuer("second", &second, "second-issuer-client", second_profiles),
+            ],
+            AuthorityClaimConfig::new("sub", None),
+        );
+        assert_eq!(
+            built.err(),
+            expected,
+            "first {first_profiles:?}, second {second_profiles:?}"
         );
     }
 }

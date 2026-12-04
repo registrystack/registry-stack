@@ -320,11 +320,12 @@ invariants:
     refusal: An invalid authored grant fails the project check. BReg conceals a malformed compiled grant and leaves the draft unchanged.
     negativeId: BREG-NEG-292
     negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: a_loaded_submit_grant_without_attestation_is_concealed_and_leaves_no_effect}
+  # Authenticator construction: crates/registry-breg/tests/postgres_proposal_subject.rs::the_authenticator_holds_an_attesting_profile_to_at_most_one_of_multiple_issuers
   - id: BREG-SEC-293
     state: enforced
     targetWave: W5
     threat: A second issuer admits callers to an attesting profile outside its reviewed filing channel.
-    enforcementPoint: Runtime configuration validation and authenticator construction require exactly one issuer for an attesting profile in a multi-issuer deployment.
-    refusal: Refuse an attesting profile reachable through multiple issuers or through none.
+    enforcementPoint: Runtime configuration validation and authenticator construction allow at most one issuer to reach an attesting profile in a multi-issuer deployment.
+    refusal: Refuse an attesting profile reachable through more than one issuer with breg.runtime.principal-across-issuers. A profile no issuer reaches files nothing and is accepted.
     negativeId: BREG-NEG-293
-    negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: an_attesting_profile_must_be_reached_by_exactly_one_of_multiple_issuers}
+    negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers}
