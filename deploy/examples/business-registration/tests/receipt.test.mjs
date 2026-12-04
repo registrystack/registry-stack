@@ -147,6 +147,52 @@ test('the stopped edge ledger must agree with the browser receipt at final valid
   }
 })
 
+test('the stopped edge ledger preserves observed lifecycle events and accepts later events', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-final-edge-lifecycle-'))
+  try {
+    const report = join(scratch, 'report.json')
+    const edgeLog = join(scratch, 'edge.jsonl')
+    const requestRows = ledgerLine('app-1') + ledgerLine('issuer-1')
+    const eventLine = (id, event) => JSON.stringify({ id, event }) + '\n'
+    const appHeaders = eventLine('app-1', 'upstreamHeaders')
+    const appFinished = eventLine('app-1', 'downstreamFinished')
+    const appClosed = eventLine('app-1', 'downstreamClosed')
+    const issuerHeaders = eventLine('issuer-1', 'upstreamHeaders')
+    const observed = requestRows + appHeaders + appFinished + appClosed + issuerHeaders
+    const later = observed + eventLine('issuer-1', 'downstreamFinished') + eventLine('issuer-1', 'downstreamClosed')
+    const evidence = {
+      ...browserAuthorization,
+      recordedRequests: [
+        edgeRow('app-1', { upstreamHeaders: true, downstreamFinished: true, downstreamClosed: true }),
+        edgeRow('issuer-1', { upstreamHeaders: true }),
+      ],
+    }
+
+    for (const [profile, receipt] of [['breg', baseline], ['casework', casework]]) {
+      writeFileSync(report, JSON.stringify({ ...receipt, browserAuthorization: evidence }))
+      const command = [fileURLToPath(new URL('./receipt.mjs', import.meta.url)), profile, report, edgeLog]
+      for (const ledger of [observed, later]) {
+        writeFileSync(edgeLog, ledger)
+        const result = spawnSync(process.execPath, command, { encoding: 'utf8' })
+        assert.equal(result.status, 0, result.stderr)
+      }
+      for (const [missing, ledger] of [
+        ['all events', requestRows],
+        ['issuer headers', requestRows + appHeaders + appFinished + appClosed],
+        ['app finish', requestRows + appHeaders + appClosed + issuerHeaders],
+        ['app close', requestRows + appHeaders + appFinished + issuerHeaders],
+      ]) {
+        writeFileSync(edgeLog, ledger)
+        const result = spawnSync(process.execPath, command, { encoding: 'utf8' })
+        assert.equal(result.status, 1, `${profile} ledger missing ${missing}`)
+        assert.match(result.stderr, /Browser edge records changed after browser finalization/u)
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
 test('browser authorization records match each observed request across both origins', async () => {
   const observed = new BrowserAuthorizationEvidence(10)
   const app = {}
@@ -190,6 +236,24 @@ test('an unresolved issuer logout document reports its redirect parent and unmat
       + '\nedge issuer-2: route-class=logout method=GET upstream-headers=no downstream-finished=no downstream-closed=yes'
       + '\nedge app-2: route-class=other method=other upstream-headers=no downstream-finished=no downstream-closed=no',
   })
+})
+
+test('an unresolved request leaves a row with duplicated markers unmatched', async () => {
+  for (const duplicateScope of ['app', 'issuer']) {
+    const observed = new BrowserAuthorizationEvidence(4)
+    for (const [scope, id] of [
+      [duplicateScope, 'app-1'], ['app', 'app-1'], ['issuer', 'issuer-1'], ['issuer', undefined],
+    ]) {
+      const request = {}
+      observed.observe(request, scope)
+      observed.observeResponse(request, id)
+    }
+    await observed.waitForResponses()
+    assert.throws(() => observed.receipt(recordedRequests), error => {
+      assert.match(error.message, /\nUnmatched recorded edge rows: app=1 issuer=0\.\nedge app-1:/u)
+      return true
+    })
+  }
 })
 
 test('a valid response marker delivered during Chromium shutdown completes the evidence', { timeout: 1_000 }, async () => {
