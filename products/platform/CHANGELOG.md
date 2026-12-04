@@ -47,22 +47,27 @@
   contains a token is refused and logged as `sender.token-echo`.
 - With a `sourcePair`, `registry-session gateway envoy` writes 25 sender
   routes before the Casework route, a `registry-session-sender` cluster
-  bounded by `maximumConcurrentSends`, a local reply mapper for an
-  unreachable sender, and a fifth fragment, `runtime-layer.yaml`, that raises
+  bounded by `maximumConcurrentSends`, local reply mappers that answer a full
+  sender cluster with the sender's own `session.busy` and an unreachable
+  sender with `session.unavailable`, and a fifth fragment, `runtime-layer.yaml`, that raises
   Envoy's `re2.max_program_size.error_level` for the sender routes' path
   patterns. A host with its own `layered_runtime` appends that layer last.
   `--verify-assembled` checks the sender routes, and refuses a paired
   assembly whose last static layer setting that key sets it below the
   generated value. In every assembly it requires the generated Session
   clusters and refuses a host route or cluster that reaches a Session
-  listener, any other connection manager that names the check or sender
+  listener, another cluster whose endpoint at the check or sender port could
+  be that listener (a DNS name, loopback, the unspecified address, the
+  listener's own address, any address when it is bound to all, or a
+  `named_port`), any other connection manager that names the check or sender
   cluster, a change above the generated routes to a header the sender
   reads, CDS, and clusters whose endpoints it cannot read. It also refuses a
   response header added above the routes, a later local reply mapper or a
   body format that copies `authorization`, `registry-source-authorization`,
   `cookie` or `set-cookie`, and, with a `sourcePair`, any change above the
   routes to the sender's answer headers other than five literal security
-  headers. The checked route inventory lists the sender's calls under
+  headers, of which `content-security-policy` and `x-content-type-options`
+  may only be added with `append_action: ADD_IF_ABSENT`. The checked route inventory lists the sender's calls under
   `senderRoutes`.
 - BREAKING: every connection manager that routes to a Session cluster must
   set `normalize_path: false`, `merge_slashes: false` and

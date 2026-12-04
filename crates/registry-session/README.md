@@ -555,11 +555,14 @@ route. Each matches one call's method and exact path pattern and goes to the
 cookie kept, `Registry-Source-Authorization` removed in both directions,
 `Cache-Control: no-store`, every host filter off, no retry and
 a timeout of `deadlineSeconds` plus one second. A sender route keeps the
-answer marker. Casework's answers lose theirs at the sender. The local reply
-fragment gains a third mapper: when the gateway cannot reach the sender, or
-the sender cluster's circuit breaker overflows, the browser gets a marked 503
-`session.unavailable`. It matches the 25 calls by method and path, so a
-failure of the ordinary Casework route keeps its own answer.
+answer marker. Casework's answers lose theirs at the sender. The sender
+cluster's circuit breaker holds `maximumConcurrentSends` calls. The local
+reply fragment gains two mappers. When that cluster is full, the browser gets
+the sender's own marked 503 `session.busy`, with `Retry-After: 1` and the
+sender's `nosniff` and content security policy. When the gateway cannot reach
+the sender, the browser gets a marked 503 `session.unavailable`. Both match
+the 25 calls by method and path, so a failure of the ordinary Casework route
+keeps its own answer.
 
 The fifth fragment, `runtime-layer.yaml`, is a static runtime layer named
 `registry-session` that sets `re2.max_program_size.error_level` to 1024. The
@@ -597,6 +600,16 @@ it does not try to model the rest of Envoy.
   them the authority's host. It may route to module and page clusters, but it may
   not name the check or sender cluster, or pick its cluster at request time, since
   either listener answers a session cookie with credentials.
+- **Private listener endpoints.** At the check or sender listener's port (as the
+  gateway reaches it or as it is bound), no other cluster may have an endpoint
+  that is a DNS name, a loopback or unspecified address, the listener's own
+  address or `gateway.service.host`. For a listener bound to every address, no
+  address at that port passes. A `named_port` endpoint is refused everywhere.
+  The check reads only the gateway file. It cannot tell whether another literal
+  address belongs to the Session host, and it cannot see a NAT rule, port
+  mapping or proxy that forwards to the listeners, or the network itself.
+  Keeping both listeners unreachable except from the gateway stays an operator
+  duty.
 - **Path as sent.** Every connection manager whose routes name one of the service's
   clusters sets `normalize_path: false`, `merge_slashes: false` and
   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`), written
@@ -614,7 +627,9 @@ it does not try to model the rest of Envoy.
   `raw_value`, a format read from a file). With a `sourcePair`, those levels may
   add only the literal headers `strict-transport-security`,
   `x-content-type-options`, `x-frame-options`, `referrer-policy` and
-  `content-security-policy` to the sender's answers, and remove none.
+  `content-security-policy` to the sender's answers, and remove none. The
+  last two only with `append_action: ADD_IF_ABSENT` and no `append`, so the
+  sender's own policy stays.
 - **Filter order.** The four filters (`registry-session.strip-source-authorization`,
   `registry-session.csrf`, `registry-session.check`,
   `registry-session.strip-cookies`) go at the head of the
@@ -624,7 +639,8 @@ it does not try to model the rest of Envoy.
 - **Local reply.** The generated mappers must be the first mappers of the
   connection manager's `local_reply_config`, as generated and in order: a 503 from
   a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
-  path under `/session/`, then, with a `sourcePair`, a 503 with an upstream failure
+  path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
+  sender call answered as `session.busy`, then a 503 with an upstream failure
   flag on a sender call. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add
   the answer marker.
