@@ -566,7 +566,7 @@ Use the predecessor release's `bregctl` to run `bregctl verify --runtime-config 
 Update a copy of that runtime file to `v1` and keep its original `package.root` and `package.expectedDigest`.
 Run the successor release's `bregctl verify` with the edited runtime. If it verifies, start the
 successor release's BReg on the restored deployment with that file. Check `/ready`, confirm the
-original digest and activation in `bregctl status`, and repeat the same authorized reads, including
+original digest and activation in `bregctl status`, and repeat the same authorised reads, including
 any derived values. If those checks pass, you can upgrade with the original sealed package.
 
 For a new package, run the successor release's `bregctl check` on the edited project. Use
@@ -587,7 +587,7 @@ metadata-only successor with the same access rules and schema fingerprint. Keep
 
 When the plan shows a pending successor, rehearse `bregctl apply` with the same runtime and
 package arguments. Restart BReg with the verified successor runtime file, check `/ready` and
-the successor digest in `bregctl status`, and repeat the same authorized reads. Use fresh ETags
+the successor digest in `bregctl status`, and repeat the same authorised reads. Use fresh ETags
 for conditional writes after activation. Follow [Plan and apply registry changes](../../breg-changes/).
 
 If the project declares `statisticalDatasets`, rename `unit` to `recordType` and convert each
