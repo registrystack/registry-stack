@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
 import { maxRequestBodySize } from './host.mjs'
+import { sourcePairShapes } from './source-pair.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
 const maxStaticSize = 32 * 1024 * 1024
@@ -32,7 +33,7 @@ class RequestError extends Error {
 
 // A route segment that stands for one product-assigned UUID. `{revision}`
 // stands for one Record revision number.
-const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{runId}'])
+const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{runId}', '{requestId}'])
 
 function compilePaths(paths = []) {
   if (!Array.isArray(paths)) throw new Error('Expected a list of preview routes per method.')
@@ -41,15 +42,15 @@ function compilePaths(paths = []) {
     if (parts.length < 2 || parts.filter(part => placeholders.has(part)).length > 1
       || parts.filter(part => part === '{revision}').length > 1
       || !parts.every(part => segment.test(part) || placeholders.has(part) || part === '{revision}')) {
-      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId} or {runId} and at most one {revision}.')
+      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} and at most one {revision}.')
     }
     return parts
   })
 }
 
-// The exact GET and POST routes one actor may reach on one product.
+// The exact GET, POST, PUT and DELETE routes one actor may reach on one product.
 export function compileRoutes(routes = {}) {
-  const compiled = new Map([['GET', compilePaths(routes.get)], ['POST', compilePaths(routes.post)]])
+  const compiled = new Map(['GET', 'POST', 'PUT', 'DELETE'].map(method => [method, compilePaths(routes[method.toLowerCase()])]))
   return (method, path) => {
     const parts = path.slice(1).split('/')
     return Boolean(compiled.get(method)?.some(route =>
@@ -66,7 +67,9 @@ export function compileRoutes(routes = {}) {
 // The gateway options for each actor, in plan order. An actor's gateway gets
 // only that actor's credential files, and for each product only the routes the
 // actor declares for its kind. Functions run under the actor's own BReg
-// credential, and an actor without one serves no function route.
+// credential, and an actor without one serves no function route. A Casework
+// product also carries the actor's BReg credential and profile as the source
+// pair its review routes need.
 export function actorGatewayOptions(artifact, actors) {
   const policy = previewPolicy(artifact.preview)
   const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
@@ -74,6 +77,7 @@ export function actorGatewayOptions(artifact, actors) {
   const none = compileRoutes({})
   return actors.map(actor => {
     const routes = policy.actors.get(actor.name)
+    const breg = Object.hasOwn(actor.products, artifact.product.id) ? actor.products[artifact.product.id] : undefined
     const products = Object.fromEntries(Object.entries(actor.products).map(([id, product]) => {
       const kind = kinds.get(id)
       return [id, {
@@ -81,9 +85,12 @@ export function actorGatewayOptions(artifact, actors) {
         profile: product.profile,
         authorization: () => readAuthorization(product.authorizationFile),
         allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
+        ...(kind === 'casework' && breg ? { sourcePair: {
+          profile: breg.profile,
+          authorization: () => readAuthorization(breg.authorizationFile),
+        } } : {}),
       }]
     }))
-    const breg = Object.hasOwn(actor.products, artifact.product.id) ? actor.products[artifact.product.id] : undefined
     return {
       origin: actor.origin,
       port: actor.port,
@@ -200,11 +207,51 @@ async function readResponseBody(response) {
 }
 
 const responseSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+const sourcePairSecurity = { ...responseSecurity, 'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
 
-function sendError(response, status, message) {
-  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/json' })
+function sendError(response, status, message, headers = responseSecurity) {
+  response.writeHead(status, { ...headers, connection: 'close', 'content-type': 'application/json' })
   response.end(JSON.stringify({ message }))
 }
+
+// The rules the session service applies when it sends a source-pair call, so a
+// page behaves the same in the preview as behind that service.
+const sourcePairBodySize = 256 * 1024
+const sourcePairQueryValueSize = 512
+const sourcePairQuerySize = 2048
+const sourcePairRequestHeaders = ['accept', 'accept-language', 'content-type', 'idempotency-key', 'if-match', 'traceparent']
+const sourcePairResponseHeaders = ['content-type', 'etag', 'retry-after', 'content-language', 'registry-posture']
+const sourceHeaders = ['registry-source-authorization', 'registry-source-profile']
+const lowerUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
+const compiledShapes = sourcePairShapes.map(shape => ({ ...shape, parts: shape.path.slice(1).split('/'), names: new Set(shape.query) }))
+
+class SourcePairError extends RequestError {}
+
+// The source-pair shape a request matches by method and path, with the task or
+// review request ID in lower-case hyphenated form only.
+function sourcePairShape(method, path) {
+  const parts = path.slice(1).split('/')
+  return compiledShapes.find(shape => shape.method === method && shape.parts.length === parts.length
+    && shape.parts.every((part, index) => part.startsWith('{') ? lowerUuid.test(parts[index]) : part === parts[index]))
+}
+
+// Only the shape's own query names, each once and not percent-encoded, with
+// bounded values. An empty query is no query.
+function sourcePairQuery(shape, query) {
+  if (query === '') return ''
+  if (query.length > sourcePairQuerySize) throw new SourcePairError(400, 'The query is too long')
+  const seen = new Set()
+  for (const member of query.split('&')) {
+    const [name, ...value] = member.split('=')
+    if (!shape.names.has(name) || seen.has(name) || value.join('=').length > sourcePairQueryValueSize) {
+      throw new SourcePairError(400, 'The query is not one this route takes')
+    }
+    seen.add(name)
+  }
+  return '?' + query
+}
+
+const echoes = (text, secrets) => secrets.some(secret => secret.length > 0 && text.includes(secret))
 
 // The products one gateway reaches, keyed by service product ID. Each carries
 // its loopback origin, the access profile the gateway pins (or null for a
@@ -260,7 +307,7 @@ export async function startPreviewGateway({
     }
     const upstream = await fetch(target, {
       method: request.method,
-      body: request.method === 'POST' ? await readRequestBody(request) : undefined,
+      body: request.method === 'POST' || request.method === 'PUT' ? await readRequestBody(request) : undefined,
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
@@ -272,6 +319,70 @@ export async function startPreviewGateway({
       if (value !== null) result[name] = value
     }
     response.writeHead(upstream.status, result).end(body)
+  }
+
+  // Sends one source-pair call as the session service does: the actor's
+  // Casework credential plus its BReg credential and profile, the page's own
+  // query (the access profile included), and only a JSON answer back.
+  async function sendSourcePair(request, response, product, shape, path, rawQuery) {
+    const { headers } = request
+    if (headers.authorization !== undefined) throw new SourcePairError(403, 'A page cannot send a credential')
+    if (sourcePairRequestHeaders.some(name => (request.headersDistinct[name]?.length ?? 0) > 1)) {
+      throw new SourcePairError(400, 'A header is repeated')
+    }
+    const query = sourcePairQuery(shape, rawQuery)
+    let body
+    if (shape.method === 'POST' || shape.method === 'PUT') {
+      if (!/^application\/json(?:; ?charset=utf-8)?$/iu.test(headers['content-type'] ?? '')) {
+        throw new SourcePairError(415, 'The body must be JSON')
+      }
+      const chunks = []
+      let length = 0
+      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+        length += chunk.length
+        if (length > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
+        chunks.push(chunk)
+      }
+      body = Buffer.concat(chunks)
+    } else if (Number(headers['content-length'] ?? 0) > 0 || headers['transfer-encoding'] !== undefined) {
+      throw new SourcePairError(400, 'This route takes no body')
+    }
+    const authorization = await product.authorization()
+    const sourceAuthorization = await product.sourcePair.authorization()
+    const outgoing = new Headers({
+      authorization,
+      'registry-source-authorization': sourceAuthorization,
+      'registry-source-profile': product.sourcePair.profile,
+    })
+    for (const name of sourcePairRequestHeaders) {
+      if (typeof headers[name] === 'string') outgoing.set(name, headers[name])
+    }
+    let upstream
+    let answer
+    try {
+      upstream = await fetch(product.origin + path + query, {
+        method: shape.method, body, headers: outgoing, redirect: 'error', signal: AbortSignal.timeout(timeout),
+      })
+      answer = await readResponseBody(upstream)
+    } catch {
+      // Unreachable, redirected, too slow or too large: the page sees the same
+      // 502 the session service gives, with the sender's security headers.
+      throw new SourcePairError(502, 'Preview service unavailable')
+    }
+    const type = upstream.headers.get('content-type')
+    const json = type !== null && /^application\/(?:problem\+)?json(?:;|$)/iu.test(type)
+    const secrets = [authorization, sourceAuthorization].map(value => value.replace(/^Bearer /u, ''))
+    if ((answer.length > 0 || upstream.status !== 204) && !json
+      || echoes(answer.toString('latin1'), secrets)
+      || [...upstream.headers].some(([, value]) => echoes(value, secrets))) {
+      throw new SourcePairError(502, 'Preview service unavailable')
+    }
+    const result = { ...sourcePairSecurity }
+    for (const name of sourcePairResponseHeaders) {
+      const value = upstream.headers.get(name)
+      if (value !== null) result[name] = value
+    }
+    response.writeHead(upstream.status, result).end(answer)
   }
 
   async function route(request, response) {
@@ -320,8 +431,12 @@ export async function startPreviewGateway({
     if (headers['registry-client'] !== 'page'
       || (headers.origin !== undefined && headers.origin !== origin)
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (method === 'POST' && headers.origin !== origin)) {
+      || (method !== 'GET' && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')
+    }
+    // The gateway adds the source credential and profile itself.
+    if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
+      throw new RequestError(403, 'A page cannot send a source credential')
     }
     if (applicationOrigin && functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
       const name = rawPath.slice('/api/functions/'.length)
@@ -334,6 +449,11 @@ export async function startPreviewGateway({
     const product = prefix === 'registry' ? products.get(id) : undefined
     if (product && rest.length) {
       const productPath = '/' + rest.join('/')
+      const shape = product.sourcePair ? sourcePairShape(method, productPath) : undefined
+      if (shape && product.allows(method, productPath)) {
+        await sendSourcePair(request, response, product, shape, productPath, search.join('?'))
+        return
+      }
       if (product.allows(method, productPath)) {
         if (product.profile === null) {
           // A product that selects no profile by query takes no query at all.
@@ -360,7 +480,8 @@ export async function startPreviewGateway({
     route(request, response).catch((error) => {
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')
       sendError(response, error instanceof RequestError ? error.status : 502,
-        error instanceof RequestError ? error.message : 'Preview service unavailable')
+        error instanceof RequestError ? error.message : 'Preview service unavailable',
+        error instanceof SourcePairError ? sourcePairSecurity : responseSecurity)
     })
   })
   server.setTimeout(timeout, socket => socket.destroy())
