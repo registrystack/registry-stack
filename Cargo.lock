@@ -8602,6 +8602,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "rcgen",
+ "regex",
  "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-config",

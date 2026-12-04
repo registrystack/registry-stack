@@ -23,6 +23,7 @@ use crate::{
         RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RUNTIME_KIND, SESSION_COOKIE,
         SESSION_PREFIX,
     },
+    sender::shapes::{Shape, SHAPES},
     wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS,
         SOURCE_AUTHORIZATION_HEADER,
@@ -114,6 +115,28 @@ const COOKIE_HEADER: &str = "cookie";
 /// The clusters that reach the service's two listeners.
 pub(crate) const PUBLIC_CLUSTER: &str = "registry-session-public";
 pub(crate) const CHECK_CLUSTER: &str = "registry-session-check";
+/// The cluster that reaches the sender listener, generated only with a source
+/// pair. It receives the session cookie, so only the generated sender routes
+/// may name it.
+pub(crate) const SENDER_CLUSTER: &str = "registry-session-sender";
+
+/// The prefix of the generated sender routes' names, before the shape's
+/// operation.
+const SENDER_ROUTE_PREFIX: &str = "registry-session.sender.";
+
+/// The Envoy runtime key that bounds the compiled size of an RE2 pattern, and
+/// the bound the sender routes need. The identifier pattern alone compiles to
+/// about 70 instructions, so a sender route's pattern exceeds Envoy's default
+/// limit of 100 for any but the shortest prefix, and Envoy then refuses the
+/// whole configuration. A literal byte compiles to one instruction and the
+/// prefix holds at most 256 bytes, so this bound admits the longest prefix
+/// the loader accepts.
+const REGEX_SIZE_KEY: &str = "re2.max_program_size.error_level";
+const REGEX_PROGRAM_SIZE: u32 = 1024;
+
+/// An identifier segment as an Envoy (RE2) pattern: a UUID in lower-case
+/// hyphenated form, the only spelling `identifier_segment` admits.
+const IDENTIFIER_PATTERN: &str = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
 /// The names of the filters the service adds to the host's chain. Every
 /// per-route switch is keyed by these names, never by a filter's type name: a
@@ -165,24 +188,49 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         return Err(GatewayError::NoGatewayBlock);
     }
     let guarded = guarded_routes(config)?;
-    Ok(vec![
+    let sender = sender(config, &guarded)?;
+    let mut files = vec![
         GeneratedFile {
             name: "http-filters.yaml",
             content: http_filters(gateway.check_timeout_milliseconds.get()),
         },
         GeneratedFile {
             name: "routes.yaml",
-            content: routes(config, &guarded),
+            content: routes(config, &guarded, sender.as_ref()),
         },
         GeneratedFile {
             name: "clusters.yaml",
-            content: clusters(config),
+            content: clusters(config, sender.as_ref()),
         },
         GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(),
+            content: local_reply(sender.as_ref()),
         },
-    ])
+    ];
+    if sender.is_some() {
+        files.push(GeneratedFile {
+            name: "runtime-layer.yaml",
+            content: runtime_layer(),
+        });
+    }
+    Ok(files)
+}
+
+/// The static runtime layer the sender routes need: without it Envoy refuses
+/// to load their path patterns, so a host that leaves it out fails to start
+/// rather than routing differently.
+fn runtime_layer() -> String {
+    let mut out = header(
+        "static runtime layer, to add to the host's bootstrap layered_runtime after its \
+         other layers: the sender routes' path patterns compile larger than Envoy's default \
+         limit on a regular expression",
+    );
+    out.push_str(&format!(
+        "name: {}\nstatic_layer:\n  {}: {REGEX_PROGRAM_SIZE}\n",
+        quoted(OWN_PREFIX.trim_end_matches('.')),
+        quoted(REGEX_SIZE_KEY),
+    ));
+    out
 }
 
 /// Load the runtime file for the gateway commands. The output must not depend
@@ -223,7 +271,13 @@ fn load_gateway_config(
     require("/publicOrigin", file.defers("/publicOrigin"));
     require("/gateway", file.defers_within("/gateway"));
     if checked_routes {
-        for pointer in ["/listener", "/checkListener", "/issuer", "/signIns"] {
+        for pointer in [
+            "/listener",
+            "/checkListener",
+            "/senderListener",
+            "/issuer",
+            "/signIns",
+        ] {
             require(pointer, file.defers_within(pointer));
         }
     }
@@ -256,6 +310,14 @@ fn load_gateway_config(
                         file.defers(&pointer)
                     },
                 );
+            }
+            // The sender routes' timeout and the sender cluster's bounds are
+            // written from these two.
+            if list == "modules" {
+                for field in ["deadlineSeconds", "maximumConcurrentSends"] {
+                    let pointer = format!("/modules/{index}/sourcePair/{field}");
+                    require(&pointer, file.defers(&pointer));
+                }
             }
         }
     }
@@ -478,6 +540,9 @@ struct GuardedRoute<'a> {
     prefix: &'a str,
     upstream: &'a UpstreamConfig,
     page: bool,
+    /// Whether the route is the module that carries the source pair: the
+    /// sender routes go just before it.
+    source_pair: bool,
 }
 
 /// The guarded routes in the order the service resolves them: the longest
@@ -491,6 +556,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &module.prefix,
             upstream: module.upstream.as_ref()?,
             page: false,
+            source_pair: module.source_pair.is_some(),
         })
     });
     let pages = config.pages.iter().filter_map(|page| {
@@ -499,6 +565,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: &page.prefix,
             upstream: page.upstream.as_ref()?,
             page: true,
+            source_pair: false,
         })
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).collect();
@@ -534,6 +601,120 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
     } else {
         Err(GatewayError::Refused(findings))
     }
+}
+
+/// The gateway's part of the source pair: one route per shape, each sent to
+/// the sender listener. The routes only choose where a call goes. The sender
+/// matches the shape again and decides, so a route that matches too little
+/// sends a call to the ordinary Casework route, which carries no source pair.
+pub(crate) struct Sender {
+    /// The id of the module that carries the source pair.
+    pub(crate) module: String,
+    /// One route per shape, in the shape table's order.
+    pub(crate) routes: Vec<SenderRoute>,
+    /// The route timeout: the sender's deadline plus one second, so the
+    /// sender's own answer at its deadline arrives first.
+    timeout_seconds: u64,
+    /// The sender's global cap on calls in flight, which the cluster's
+    /// circuit breaker repeats.
+    maximum_concurrent_sends: u32,
+    /// The port of the sender listener on the service's host.
+    port: u32,
+}
+
+/// One generated sender route.
+pub(crate) struct SenderRoute {
+    pub(crate) name: String,
+    pub(crate) shape: &'static Shape,
+    /// The path as an RE2 pattern over the whole path, without the query:
+    /// the module prefix and the fixed segments literally, an identifier as
+    /// [`IDENTIFIER_PATTERN`].
+    pattern: String,
+    /// The path as Casework's template below the module prefix, for the
+    /// route inventory.
+    pub(crate) template: String,
+}
+
+/// `text` as an RE2 pattern that matches it literally. Route prefixes may hold
+/// regex characters (`.`, `+`, `(` and others), which would otherwise widen
+/// the route to paths of other routes.
+fn regex_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        if "\\.+*?()|[]{}^$".contains(character) {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// The sender routes for `config`'s source-pair module, or `None` without
+/// one. The shape path is joined to the module prefix at a segment boundary,
+/// as the service strips the prefix: `/casework/` and `/casework` both give
+/// `/casework/v1/...`.
+fn sender(
+    config: &RuntimeConfig,
+    guarded: &[GuardedRoute<'_>],
+) -> Result<Option<Sender>, GatewayError> {
+    let Some((module, pair)) = config.source_pair() else {
+        return Ok(None);
+    };
+    let gateway = config
+        .gateway
+        .as_ref()
+        .ok_or(GatewayError::NoGatewayBlock)?;
+    let mut findings = Vec::new();
+    if !guarded.iter().any(|route| route.source_pair) {
+        findings.push(format!(
+            "the source-pair module {} has no upstream, so no route places the sender routes",
+            quoted(module.id.as_str())
+        ));
+    }
+    let Some(port) = gateway.service.sender_port else {
+        findings
+            .push("a module has sourcePair, but gateway.service names no senderPort".to_owned());
+        return Err(GatewayError::Refused(findings));
+    };
+    if !findings.is_empty() {
+        return Err(GatewayError::Refused(findings));
+    }
+    let base = module.prefix.trim_end_matches('/');
+    let routes = SHAPES
+        .iter()
+        .map(|shape| {
+            let mut pattern = regex_literal(base);
+            let mut template = base.to_owned();
+            for segment in shape.path[1..].split('/') {
+                pattern.push('/');
+                template.push('/');
+                template.push_str(segment);
+                if segment.starts_with('{') {
+                    pattern.push_str(IDENTIFIER_PATTERN);
+                } else {
+                    pattern.push_str(&regex_literal(segment));
+                }
+            }
+            SenderRoute {
+                name: format!("{SENDER_ROUTE_PREFIX}{}", shape.operation),
+                shape,
+                pattern,
+                template,
+            }
+        })
+        .collect();
+    Ok(Some(Sender {
+        module: module.id.as_str().to_owned(),
+        routes,
+        timeout_seconds: pair.deadline_seconds.get() + 1,
+        maximum_concurrent_sends: pair.maximum_concurrent_sends.get(),
+        port: port.get(),
+    }))
+}
+
+/// The sender routes `config` generates, if it has a source pair.
+pub(crate) fn sender_of(config: &RuntimeConfig) -> Result<Option<Sender>, GatewayError> {
+    sender(config, &guarded_routes(config)?)
 }
 
 /// A route's path match. No route matches the authority itself: the routes
@@ -601,7 +782,57 @@ fn strip_off(out: &mut String) {
     ));
 }
 
-fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
+/// The rules of a route the service answers itself, the public routes and
+/// the sender routes: no store, no source authorization either way, the
+/// cross-site defence on, the cookies kept for the service, every host filter
+/// off. The check stays off, as the chain leaves it, and the answer marker
+/// stays, so a page can tell the service's own answer.
+fn service_route_rules(out: &mut String, host_filters: &[&str]) {
+    response_header_lines(out, "cache-control", "no-store");
+    out.push_str(&format!(
+        "  request_headers_to_remove:\n    - {}\n  response_headers_to_remove:\n    - {}\n",
+        quoted(SOURCE_AUTHORIZATION_HEADER),
+        quoted(SOURCE_AUTHORIZATION_HEADER),
+    ));
+    out.push_str("  typed_per_filter_config:\n");
+    csrf_on(out);
+    strip_off(out);
+    for filter in host_filters {
+        switch_off(out, filter);
+    }
+}
+
+/// One route per shape to the sender listener: the path matched exactly, as
+/// [`SenderRoute::pattern`], and the method exactly. Retries are off on the
+/// route itself, so a virtual host's retry policy never applies: a write is
+/// sent once.
+fn sender_routes(out: &mut String, sender: &Sender, host_filters: &[&str]) {
+    for route in &sender.routes {
+        out.push_str(&format!(
+            "- name: {}\n\
+             \x20 match:\n\
+             \x20   safe_regex:\n\
+             \x20     regex: {}\n\
+             \x20   headers:\n\
+             \x20     - name: \":method\"\n\
+             \x20       string_match:\n\
+             \x20         exact: {}\n\
+             \x20 route:\n\
+             \x20   cluster: {}\n\
+             \x20   timeout: {}s\n\
+             \x20   retry_policy:\n\
+             \x20     num_retries: 0\n",
+            quoted(&route.name),
+            quoted(&route.pattern),
+            quoted(route.shape.method),
+            quoted(SENDER_CLUSTER),
+            sender.timeout_seconds,
+        ));
+        service_route_rules(out, host_filters);
+    }
+}
+
+fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&Sender>) -> String {
     let host_filters: Vec<&str> = config
         .gateway
         .iter()
@@ -623,18 +854,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             "  route:\n    cluster: {}\n",
             quoted(PUBLIC_CLUSTER)
         ));
-        response_header_lines(&mut out, "cache-control", "no-store");
-        out.push_str(&format!(
-            "  request_headers_to_remove:\n    - {}\n  response_headers_to_remove:\n    - {}\n",
-            quoted(SOURCE_AUTHORIZATION_HEADER),
-            quoted(SOURCE_AUTHORIZATION_HEADER),
-        ));
-        out.push_str("  typed_per_filter_config:\n");
-        csrf_on(&mut out);
-        strip_off(&mut out);
-        for filter in &host_filters {
-            switch_off(&mut out, filter);
-        }
+        service_route_rules(&mut out, &host_filters);
     }
     out.push_str(&format!(
         "- name: {}\n",
@@ -652,6 +872,9 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
         }
     }
     for route in guarded {
+        if let Some(sender) = sender.filter(|_| route.source_pair) {
+            sender_routes(&mut out, sender, &host_filters);
+        }
         out.push_str(&format!("- name: {}\n", quoted(&route.name)));
         // A prefix without a closing `/` holds its own path and the paths
         // below it at a segment boundary, as `prefix_holds` does.
@@ -722,7 +945,7 @@ fn cluster(out: &mut String, name: &str, host: &str, port: u32) {
     ));
 }
 
-fn clusters(config: &RuntimeConfig) -> String {
+fn clusters(config: &RuntimeConfig, sender: Option<&Sender>) -> String {
     let mut out = header("clusters, to splice into the host's cluster list");
     if let Some(gateway) = &config.gateway {
         let service = &gateway.service;
@@ -738,6 +961,21 @@ fn clusters(config: &RuntimeConfig) -> String {
             service.host.as_str(),
             service.check_port.get(),
         );
+        if let Some(sender) = sender {
+            cluster(&mut out, SENDER_CLUSTER, service.host.as_str(), sender.port);
+            // The gateway holds no more calls to the sender than the sender
+            // takes, so sender load cannot queue in front of it.
+            let cap = sender.maximum_concurrent_sends;
+            out.push_str(&format!(
+                "  circuit_breakers:\n\
+                 \x20   thresholds:\n\
+                 \x20     - priority: DEFAULT\n\
+                 \x20       max_connections: {cap}\n\
+                 \x20       max_pending_requests: {cap}\n\
+                 \x20       max_requests: {cap}\n\
+                 \x20       max_retries: 0\n"
+            ));
+        }
     }
     out
 }
@@ -747,21 +985,73 @@ fn clusters(config: &RuntimeConfig) -> String {
 /// termination, retries exhausted, no cluster, DNS failure, and local reset.
 const UNREACHABLE_FLAGS: [&str; 9] = ["UF", "UH", "UO", "UR", "UC", "URX", "NC", "DF", "LR"];
 
-fn local_reply() -> String {
-    let mut out = header(
-        "local reply configuration, to splice into the host's HTTP connection manager as its \
-         first mappers, in this order: the answer when the check itself fails, then the answer \
-         when the service's own routes under /session/ cannot reach it",
-    );
+fn local_reply(sender: Option<&Sender>) -> String {
+    let order = "local reply configuration, to splice into the host's HTTP connection manager as \
+                 its first mappers, in this order: the answer when the check itself fails, then \
+                 the answer when the service's own routes under /session/ cannot reach it";
+    let mut out = match sender {
+        None => header(order),
+        Some(_) => header(&format!(
+            "{order}, then the answer when a source-pair route cannot reach the sender"
+        )),
+    };
     out.push_str("local_reply_config:\n  mappers:\n");
     unavailable_mapper(&mut out, &["UAEX"], None);
-    unavailable_mapper(&mut out, &UNREACHABLE_FLAGS, Some(SESSION_PREFIX));
+    unavailable_mapper(
+        &mut out,
+        &UNREACHABLE_FLAGS,
+        Some(&path_prefix_filter(SESSION_PREFIX)),
+    );
+    if let Some(sender) = sender {
+        unavailable_mapper(&mut out, &UNREACHABLE_FLAGS, Some(&sender_filter(sender)));
+    }
+    out
+}
+
+/// A mapper filter for a request path under `prefix`.
+fn path_prefix_filter(prefix: &str) -> String {
+    format!(
+        "\x20           - header_filter:\n\
+         \x20               header:\n\
+         \x20                 name: \":path\"\n\
+         \x20                 string_match:\n\
+         \x20                   prefix: {}\n",
+        quoted(prefix)
+    )
+}
+
+/// A mapper filter for a request that a sender route takes: its method and
+/// its path, with or without a query. `:path` carries the query, which the
+/// route's own match does not read. A call the ordinary Casework route takes
+/// matches none, so its failure is never relabelled as the service's.
+fn sender_filter(sender: &Sender) -> String {
+    let mut out = "\x20           - or_filter:\n\x20               filters:\n".to_owned();
+    for route in &sender.routes {
+        out.push_str(&format!(
+            "\x20                 - and_filter:\n\
+             \x20                     filters:\n\
+             \x20                       - header_filter:\n\
+             \x20                           header:\n\
+             \x20                             name: \":method\"\n\
+             \x20                             string_match:\n\
+             \x20                               exact: {method}\n\
+             \x20                       - header_filter:\n\
+             \x20                           header:\n\
+             \x20                             name: \":path\"\n\
+             \x20                             string_match:\n\
+             \x20                               safe_regex:\n\
+             \x20                                 regex: {path}\n",
+            method = quoted(route.shape.method),
+            path = quoted(&format!("{}(?:\\?.*)?", route.pattern)),
+        ));
+    }
     out
 }
 
 /// A mapper that answers a 503 with one of `flags`, and, when given, a
-/// request path under `path_prefix`, with the marked `unavailable` problem.
-fn unavailable_mapper(out: &mut String, flags: &[&str], path_prefix: Option<&str>) {
+/// request that `request_filter` matches, with the marked `unavailable`
+/// problem.
+fn unavailable_mapper(out: &mut String, flags: &[&str], request_filter: Option<&str>) {
     let unavailable = ProblemKind::Unavailable;
     out.push_str(&format!(
         "\x20   - filter:\n\
@@ -780,15 +1070,8 @@ fn unavailable_mapper(out: &mut String, flags: &[&str], path_prefix: Option<&str
     for flag in flags {
         out.push_str(&format!("                  - {flag}\n"));
     }
-    if let Some(path_prefix) = path_prefix {
-        out.push_str(&format!(
-            "\x20           - header_filter:\n\
-             \x20               header:\n\
-             \x20                 name: \":path\"\n\
-             \x20                 string_match:\n\
-             \x20                   prefix: {}\n",
-            quoted(path_prefix)
-        ));
+    if let Some(request_filter) = request_filter {
+        out.push_str(request_filter);
     }
     out.push_str(&format!(
         "\x20     headers_to_add:\n\
@@ -1829,6 +2112,566 @@ end
                     && diagnostic.message.contains("lower-case")),
             "{found:?}"
         );
+    }
+
+    /// [`FIXTURE`] with a source pair on its Casework module. The deadline and
+    /// the cap differ from their defaults, so the route timeout and the
+    /// circuit breaker show that they are derived from them.
+    pub(super) fn paired_fixture_text() -> String {
+        let mut text = FIXTURE.to_owned();
+        for (from, to) in [
+            (
+                "checkListener: 10.0.0.5:8121\n",
+                "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
+            ),
+            (
+                "    checkPort: 8121\n",
+                "    checkPort: 8121\n    senderPort: 8122\n",
+            ),
+            (
+                "    signIns: [staff]\n    upstream:\n      cluster: casework\n",
+                "    signIns: [staff]\n    sourcePair:\n      sourceAudience: person\n      \
+                 sourceProfiles:\n        staff: proposal-reviewer\n      peer: \
+                 https://casework.internal:8543/\n      caBundleRef: \
+                 secret:file/casework-ca.pem\n      deadlineSeconds: 14\n      \
+                 maximumConcurrentSends: 24\n    upstream:\n      cluster: casework\n",
+            ),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replacen(from, to, 1);
+        }
+        text
+    }
+
+    pub(super) fn paired_fixture() -> RuntimeConfig {
+        crate::config::tests::load(&paired_fixture_text()).expect("paired gateway fixture")
+    }
+
+    const SENDER_PREFIX: &str = "registry-session.sender.";
+    const TASK: &str = "00000000-0000-4000-8000-00000000000a";
+
+    /// A request path for `shape` under `prefix`, with [`TASK`] for every
+    /// identifier.
+    fn shape_path(prefix: &str, shape: &crate::sender::shapes::Shape) -> String {
+        let mut path = prefix.trim_end_matches('/').to_owned();
+        for segment in shape.path[1..].split('/') {
+            path.push('/');
+            path.push_str(if segment.starts_with('{') {
+                TASK
+            } else {
+                segment
+            });
+        }
+        path
+    }
+
+    /// The generated sender routes, parsed, in output order.
+    fn sender_routes_of(config: &RuntimeConfig) -> Vec<Value> {
+        sequence(fragment_of(&files(config), "routes.yaml"))
+            .into_iter()
+            .filter(|route| text(route, "name").is_some_and(|name| name.starts_with(SENDER_PREFIX)))
+            .collect()
+    }
+
+    /// The route's path pattern as a whole-string Rust regex. Envoy's RE2
+    /// matches the whole path too; the pattern uses only syntax both read
+    /// alike.
+    fn path_pattern(route: &Value) -> regex::Regex {
+        let pattern = route
+            .pointer("/match/safe_regex/regex")
+            .and_then(Value::as_str)
+            .expect("a safe_regex path match");
+        regex::Regex::new(&format!("^(?:{pattern})$")).expect("the pattern compiles")
+    }
+
+    fn route_method(route: &Value) -> &str {
+        route
+            .pointer("/match/headers/0/string_match/exact")
+            .and_then(Value::as_str)
+            .expect("a method match")
+    }
+
+    /// The names of the sender routes `method` and `path` would match.
+    fn matching_sender_routes(routes: &[Value], method: &str, path: &str) -> Vec<String> {
+        routes
+            .iter()
+            .filter(|route| route_method(route) == method && path_pattern(route).is_match(path))
+            .map(|route| text(route, "name").expect("a name").to_owned())
+            .collect()
+    }
+
+    fn assert_golden(directory: &Path, config: &RuntimeConfig) {
+        if std::env::var_os("REGISTRY_SESSION_UPDATE_GOLDEN").is_some() {
+            fs::create_dir_all(directory).expect("golden directory");
+            for file in files(config) {
+                fs::write(directory.join(file.name), file.content).expect("gateway fixture output");
+            }
+        }
+        for file in &files(config) {
+            let committed = fs::read_to_string(directory.join(file.name))
+                .unwrap_or_else(|_| panic!("{} is committed", file.name));
+            assert_eq!(file.content, committed, "{} differs", file.name);
+        }
+    }
+
+    // Test 17: the gateway's part of the source pair.
+
+    #[test]
+    fn the_source_pair_fixture_produces_the_committed_files_byte_for_byte() {
+        assert_golden(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden-source-pair"),
+            &paired_fixture(),
+        );
+    }
+
+    #[test]
+    fn one_sender_route_per_shape_sits_just_before_the_casework_route() {
+        let generated = files(&paired_fixture());
+        let names = route_names(file(&generated, "routes.yaml"));
+        let casework = names
+            .iter()
+            .position(|name| name == "module-casework")
+            .expect("the Casework route");
+        let expected: Vec<String> = crate::sender::shapes::SHAPES
+            .iter()
+            .map(|shape| format!("{SENDER_PREFIX}{}", shape.operation))
+            .collect();
+        assert!(casework >= expected.len(), "{names:?}");
+        assert_eq!(names[casework - expected.len()..casework], expected[..]);
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.starts_with(SENDER_PREFIX))
+                .count(),
+            25
+        );
+        assert_eq!(names.len(), 14 + 25);
+        assert_eq!(
+            sender_routes_of(&fixture()),
+            Vec::<Value>::new(),
+            "a file without a source pair generates no sender route"
+        );
+    }
+
+    #[test]
+    fn a_sender_route_keeps_the_cookie_and_the_marker_and_skips_the_check() {
+        let routes = sender_routes_of(&paired_fixture());
+        assert_eq!(routes.len(), 25);
+        for (route, shape) in routes.iter().zip(crate::sender::shapes::SHAPES) {
+            let name = text(route, "name").expect("a name");
+            assert_eq!(
+                route["match"]["headers"],
+                json!([{"name": ":method", "string_match": {"exact": shape.method}}]),
+                "{name}"
+            );
+            assert_eq!(
+                route["route"],
+                json!({
+                    "cluster": "registry-session-sender",
+                    "timeout": "15s",
+                    "retry_policy": {"num_retries": 0},
+                }),
+                "{name}: the deadline plus one second, no retry, no rewrite"
+            );
+            assert_eq!(
+                route["request_headers_to_remove"],
+                json!(["registry-source-authorization"]),
+                "{name}: the cookie stays for the sender"
+            );
+            assert_eq!(
+                route["response_headers_to_remove"],
+                json!(["registry-source-authorization"]),
+                "{name}: the answer marker stays, so a page can tell the service's answer"
+            );
+            assert_eq!(
+                route["response_headers_to_add"],
+                json!([{"header": {"key": "cache-control", "value": "no-store"},
+                        "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}]),
+                "{name}"
+            );
+            let switches = route["typed_per_filter_config"]
+                .as_object()
+                .expect("per-filter switches");
+            let keys: Vec<&str> = switches.keys().map(String::as_str).collect();
+            assert_eq!(
+                keys,
+                [
+                    "envoy.filters.http.basic_auth",
+                    "envoy.filters.http.cors",
+                    "envoy.filters.http.rbac",
+                    "registry-session.csrf",
+                    "registry-session.strip-cookies",
+                ],
+                "{name}: no check switch, so the check stays off"
+            );
+            assert_eq!(
+                switches["registry-session.csrf"]["@type"],
+                json!("type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy")
+            );
+            for off in [
+                "registry-session.strip-cookies",
+                "envoy.filters.http.basic_auth",
+                "envoy.filters.http.cors",
+                "envoy.filters.http.rbac",
+            ] {
+                assert_eq!(switches[off]["disabled"], json!(true), "{name}: {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sender_path_pattern_admits_exactly_the_identifier_segment() {
+        use crate::sender::shapes::{identifier_segment, SHAPES};
+        let routes = sender_routes_of(&paired_fixture());
+        for shape in SHAPES {
+            let path = shape_path("/api/casework/", &shape);
+            assert_eq!(
+                matching_sender_routes(&routes, shape.method, &path),
+                [format!("{SENDER_PREFIX}{}", shape.operation)],
+                "{path}"
+            );
+        }
+        let get = routes
+            .iter()
+            .find(|route| text(route, "name") == Some("registry-session.sender.getReviewTask"))
+            .map(path_pattern)
+            .expect("the single-task route");
+        for segment in [
+            TASK,
+            "00000000-0000-4000-8000-00000000000A",
+            "00000000000040008000000000000001",
+            "{00000000-0000-4000-8000-000000000001}",
+            "urn:uuid:00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-0000000000011",
+            "00000000%2D0000-4000-8000-000000000001",
+            "0000000g-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-00000000000a;x",
+            "next",
+            "",
+        ] {
+            let path = format!("/api/casework/v1/review-tasks/{segment}");
+            assert_eq!(
+                get.is_match(&path),
+                identifier_segment(segment),
+                "{segment}"
+            );
+        }
+        let task = format!("/api/casework/v1/review-tasks/{TASK}");
+        for (method, near_miss) in [
+            ("GET", format!("{task}/")),
+            ("GET", format!("{task}/context/x")),
+            ("GET", "/api/casework/v1/review-tasks/".to_owned()),
+            ("GET", "/api/casework/V1/review-tasks".to_owned()),
+            ("GET", "/api/casework/v1/Review-Tasks".to_owned()),
+            ("GET", "/api/casework/v1/review%2Dtasks".to_owned()),
+            ("GET", "/api/casework/v1/./review-tasks".to_owned()),
+            ("GET", "/api/casework/v1/review-tasks;x".to_owned()),
+            ("GET", "/api/casework/v1%2Freview-tasks".to_owned()),
+            ("GET", "/api/casework//v1/review-tasks".to_owned()),
+            ("GET", "/api/Casework/v1/review-tasks".to_owned()),
+            ("GET", "/v1/review-tasks".to_owned()),
+            ("GET", "/api/casework/v1/review-policies".to_owned()),
+            ("POST", task.clone()),
+            ("HEAD", task.clone()),
+            ("OPTIONS", task.clone()),
+            ("get", task.clone()),
+            ("PATCH", format!("{task}/draft")),
+        ] {
+            assert_eq!(
+                matching_sender_routes(&routes, method, &near_miss),
+                Vec::<String>::new(),
+                "{method} {near_miss}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_module_prefix_with_regex_characters_is_matched_literally() {
+        let prefix = "/api/case.work+(v)*[x]{2}|^/";
+        let runtime = paired_fixture_text().replacen(
+            "    prefix: /api/casework/\n",
+            &format!("    prefix: {}\n", quoted(prefix)),
+            1,
+        );
+        let config = crate::config::tests::load(&runtime).expect("the fixture loads");
+        let routes = sender_routes_of(&config);
+        assert_eq!(routes.len(), 25);
+        let list = routes
+            .iter()
+            .find(|route| text(route, "name") == Some("registry-session.sender.listReviewTasks"))
+            .expect("the task list route");
+        assert_eq!(
+            list.pointer("/match/safe_regex/regex"),
+            Some(&json!(
+                r"/api/case\.work\+\(v\)\*\[x\]\{2\}\|\^/v1/review-tasks"
+            ))
+        );
+        let pattern = path_pattern(list);
+        assert!(pattern.is_match("/api/case.work+(v)*[x]{2}|^/v1/review-tasks"));
+        for other in [
+            "/api/caseXwork+(v)*[x]{2}|^/v1/review-tasks",
+            "/api/case.workk(v)*[x]{2}|^/v1/review-tasks",
+            "/api/case.work+vvv[x]{2}|^/v1/review-tasks",
+            "/api/case.work+(v)*xx|^/v1/review-tasks",
+            "/v1/review-tasks",
+        ] {
+            assert!(!pattern.is_match(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_without_a_slash_joins_the_shape_path_at_a_segment() {
+        let runtime = paired_fixture_text()
+            .replacen(
+                "    prefix: /api/casework/\n",
+                "    prefix: /api/casework\n",
+                1,
+            )
+            .replacen(
+                "      cluster: casework\n      prefixRewrite: /\n",
+                "      cluster: casework\n      prefixRewrite: /v0\n",
+                1,
+            );
+        let routes = sender_routes_of(&crate::config::tests::load(&runtime).expect("loads"));
+        assert_eq!(
+            matching_sender_routes(&routes, "GET", "/api/casework/v1/review-tasks"),
+            ["registry-session.sender.listReviewTasks"]
+        );
+        assert_eq!(
+            matching_sender_routes(&routes, "GET", "/api/caseworkv1/review-tasks"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_sender_cluster_is_bounded_by_the_global_cap() {
+        let clusters = sequence(fragment_of(&files(&paired_fixture()), "clusters.yaml"));
+        let names: Vec<&str> = clusters.iter().filter_map(|c| text(c, "name")).collect();
+        assert_eq!(
+            names,
+            [
+                "registry-session-public",
+                "registry-session-check",
+                "registry-session-sender"
+            ]
+        );
+        let sender = &clusters[2];
+        assert_eq!(
+            sender.pointer(
+                "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"
+            ),
+            Some(&json!({"address": "registry-session", "port_value": 8122}))
+        );
+        assert_eq!(
+            sender["circuit_breakers"],
+            json!({"thresholds": [{
+                "priority": "DEFAULT",
+                "max_connections": 24,
+                "max_pending_requests": 24,
+                "max_requests": 24,
+                "max_retries": 0,
+            }]})
+        );
+        for cluster in &clusters[..2] {
+            assert!(cluster.get("circuit_breakers").is_none(), "{cluster}");
+        }
+    }
+
+    /// Whether the local reply filter `filter` matches a request with `method`
+    /// and `path`, for the members the generated mappers use. A status or flag
+    /// filter is taken as matched: the case is an unreachable upstream's 503.
+    fn reply_filter_matches(filter: &Value, method: &str, path: &str) -> bool {
+        if let Some(filters) = filter.pointer("/and_filter/filters") {
+            return filters
+                .as_array()
+                .expect("filters")
+                .iter()
+                .all(|inner| reply_filter_matches(inner, method, path));
+        }
+        if let Some(filters) = filter.pointer("/or_filter/filters") {
+            return filters
+                .as_array()
+                .expect("filters")
+                .iter()
+                .any(|inner| reply_filter_matches(inner, method, path));
+        }
+        if let Some(header) = filter.pointer("/header_filter/header") {
+            let value = match text(header, "name") {
+                Some(":method") => method,
+                Some(":path") => path,
+                other => panic!("an unexpected header {other:?}"),
+            };
+            let matcher = &header["string_match"];
+            if let Some(exact) = text(matcher, "exact") {
+                return value == exact;
+            }
+            if let Some(prefix) = text(matcher, "prefix") {
+                return value.starts_with(prefix);
+            }
+            let pattern = matcher
+                .pointer("/safe_regex/regex")
+                .and_then(Value::as_str)
+                .expect("an exact, prefix or regex match");
+            return regex::Regex::new(&format!("^(?:{pattern})$"))
+                .expect("the pattern compiles")
+                .is_match(value);
+        }
+        assert!(
+            filter.get("status_code_filter").is_some()
+                || filter.get("response_flag_filter").is_some(),
+            "{filter}"
+        );
+        true
+    }
+
+    #[test]
+    fn the_local_reply_marks_an_unreachable_sender_route_and_no_casework_failure() {
+        let reply = fragment_of(&files(&paired_fixture()), "local-reply.yaml");
+        let mappers = reply
+            .pointer("/local_reply_config/mappers")
+            .and_then(Value::as_array)
+            .expect("mappers");
+        assert_eq!(mappers.len(), 3);
+        let sender = &mappers[2];
+        let filters = sender
+            .pointer("/filter/and_filter/filters")
+            .and_then(Value::as_array)
+            .expect("an and_filter");
+        assert_eq!(filters.len(), 3, "status, flags and request: {filters:?}");
+        assert_eq!(
+            filters[0].pointer("/status_code_filter/comparison/value/default_value"),
+            Some(&json!(503))
+        );
+        assert_eq!(
+            filters[1].pointer("/response_flag_filter/flags"),
+            Some(&json!(UNREACHABLE_FLAGS))
+        );
+        assert_eq!(sender["headers_to_add"], mappers[0]["headers_to_add"]);
+        assert_eq!(
+            sender["body_format_override"],
+            mappers[0]["body_format_override"]
+        );
+        let matches =
+            |method: &str, path: &str| reply_filter_matches(&sender["filter"], method, path);
+        for shape in crate::sender::shapes::SHAPES {
+            let path = shape_path("/api/casework/", &shape);
+            assert!(matches(shape.method, &path), "{} {path}", shape.method);
+            assert!(
+                matches(shape.method, &format!("{path}?accessProfile=staff&limit=2")),
+                "{} {path} with a query",
+                shape.method
+            );
+            assert!(matches(shape.method, &format!("{path}?")), "{path}?");
+        }
+        let task = format!("/api/casework/v1/review-tasks/{TASK}");
+        for (method, path) in [
+            ("GET", "/api/casework/v1/review-policies".to_owned()),
+            ("GET", "/api/casework/v1/review-policies?x=1".to_owned()),
+            ("POST", task.clone()),
+            ("HEAD", task.clone()),
+            ("GET", format!("{task}/")),
+            ("GET", format!("{task}/?x")),
+            ("GET", format!("{task}x?y")),
+            ("GET", "/api/casework/v1/review-tasks/next/x".to_owned()),
+            ("GET", "/api/casework/".to_owned()),
+            ("GET", "/api/registry/v1/review-tasks".to_owned()),
+            ("GET", "/session/me".to_owned()),
+        ] {
+            assert!(!matches(method, &path), "{method} {path}");
+        }
+        let unpaired = fragment_of(&files(&fixture()), "local-reply.yaml");
+        assert_eq!(
+            unpaired
+                .pointer("/local_reply_config/mappers")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn every_mode_writes_and_checks_the_sender_files() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        fs::write(&runtime, paired_fixture_text()).expect("fixture copy");
+        let out = root.join("out");
+        run_envoy(&runtime, Mode::Write(&out), TEST_PRODUCTION).expect("files are written");
+        run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION).expect("fresh output passes");
+        for (name, needle) in [
+            ("routes.yaml", "registry-session.sender.decideReviewTask"),
+            ("clusters.yaml", "registry-session-sender"),
+            ("local-reply.yaml", "or_filter"),
+        ] {
+            let path = out.join(name);
+            let written = fs::read_to_string(&path).expect("written file");
+            assert!(written.contains(needle), "{name}");
+            fs::write(&path, written.replacen(needle, "changed", 1)).expect("changed file");
+            let error = run_envoy(&runtime, Mode::Check(&out), TEST_PRODUCTION)
+                .expect_err("a changed sender part fails the check");
+            assert!(matches!(&error, GatewayError::Differs(names) if names == &[name]));
+            run_envoy(&runtime, Mode::Write(&out), TEST_PRODUCTION).expect("rewritten");
+        }
+    }
+
+    #[test]
+    fn a_route_nested_under_the_casework_prefix_over_a_shape_is_refused_before_generation() {
+        let nested = paired_fixture_text().replacen(
+            "  - prefix: /staff/\n",
+            "  - prefix: /api/casework/v1/review-tasks/\n",
+            1,
+        );
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime = root.join("runtime.yaml");
+        fs::write(&runtime, nested).expect("runtime file");
+        let error = run_envoy(&runtime, Mode::Write(&root.join("out")), TEST_PRODUCTION)
+            .expect_err("a shadowing route is refused");
+        let GatewayError::Config(refused) = &error else {
+            panic!("expected the configuration's refusal, got {error:?}");
+        };
+        assert!(
+            refused.diagnostics.iter().any(|diagnostic| diagnostic.code
+                == "platform.session-runtime.source-pair-shape-shadowed"),
+            "{error}"
+        );
+        assert!(!root.join("out").exists());
+    }
+
+    #[test]
+    fn the_sender_patterns_come_with_a_runtime_layer_that_admits_them() {
+        let generated = files(&paired_fixture());
+        let layer = fragment_of(&generated, "runtime-layer.yaml");
+        assert_eq!(
+            layer,
+            json!({"name": "registry-session",
+                   "static_layer": {"re2.max_program_size.error_level": 1024}})
+        );
+        assert!(
+            files(&fixture())
+                .iter()
+                .all(|file| file.name != "runtime-layer.yaml"),
+            "a file without a source pair needs no runtime layer"
+        );
+    }
+
+    #[test]
+    fn the_source_pair_files_are_valid_yaml_and_quote_their_names() {
+        for file in files(&paired_fixture()) {
+            parse_fragment(&file).unwrap_or_else(|_| panic!("{} is not valid YAML", file.name));
+            assert!(!file.content.contains(" \n"), "{}", file.name);
+            for line in file.content.lines() {
+                if let Some(name) = line.trim_start_matches([' ', '-']).strip_prefix("name: ") {
+                    assert!(name.starts_with('"'), "{line}");
+                }
+            }
+        }
     }
 
     pub(super) fn sequence(value: Value) -> Vec<Value> {

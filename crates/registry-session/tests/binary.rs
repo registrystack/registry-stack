@@ -606,6 +606,207 @@ fn envoy_validates_the_generated_standalone_configuration() {
     );
 }
 
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_the_generated_standalone_configuration_with_a_source_pair() {
+    // The longest prefix the loader accepts, made of regex characters, gives
+    // the largest path patterns: the runtime layer must admit them too.
+    let long: String = "x.+*()|[]{}^$".chars().cycle().take(254).collect();
+    let long_prefix = paired_standalone_runtime().replace(
+        "    prefix: /api/casework/\n",
+        &format!("    prefix: \"/{long}/\"\n"),
+    );
+    for text in [paired_standalone_runtime(), long_prefix] {
+        validate_paired_standalone(&text);
+    }
+}
+
+fn validate_paired_standalone(text: &str) {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, text).expect("runtime");
+    let config = root.path().join("envoy.json");
+    let output = runtime_command(&runtime)
+        .args(["gateway", "envoy", "--standalone-out"])
+        .arg(&config)
+        .args(PAIRED_UPSTREAMS)
+        .output()
+        .expect("write complete Envoy configuration");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("configuration")).expect("JSON");
+    let routes = document
+        .pointer("/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes")
+        .and_then(serde_json::Value::as_array)
+        .expect("routes");
+    assert_eq!(
+        routes
+            .iter()
+            .filter(|route| route["route"]["cluster"] == "registry-session-sender")
+            .count(),
+        25
+    );
+    assert_eq!(
+        document["layered_runtime"],
+        json!({"layers": [{"name": "registry-session",
+                           "static_layer": {"re2.max_program_size.error_level": 1024}}]})
+    );
+
+    let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+    let mount = format!(
+        "type=bind,source={},target=/envoy.json,readonly",
+        config.display()
+    );
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--mount",
+            &mount,
+            "--entrypoint",
+            "/usr/local/bin/envoy",
+            image,
+            "--mode",
+            "validate",
+            "--config-path",
+            "/envoy.json",
+        ])
+        .output()
+        .expect("run the pinned Envoy validator");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `--listen` and `--upstream` arguments for [`paired_standalone_runtime`].
+const PAIRED_UPSTREAMS: [&str; 8] = [
+    "--listen",
+    "127.0.0.1:8080",
+    "--upstream",
+    "registry=127.0.0.1:8100",
+    "--upstream",
+    "pages=127.0.0.1:8200",
+    "--upstream",
+    "casework=127.0.0.1:8400",
+];
+
+/// [`standalone_runtime`] with a Casework module that carries a source pair,
+/// its sender listener and the gateway's sender port, on an https loopback
+/// origin so the checked route export accepts it.
+fn paired_standalone_runtime() -> String {
+    standalone_runtime()
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "checkListener: 127.0.0.1:8121\n",
+            "checkListener: 127.0.0.1:8121\nsenderListener: 127.0.0.1:8122\n",
+        )
+        .replace(
+            "checkPort: 8121}",
+            "checkPort: 8121, senderPort: 8122}",
+        )
+        .replace(
+            "pages:\n",
+            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    \
+             audience: https://casework.example/api\n    signIns: [citizen]\n    \
+             upstream: {cluster: casework, prefixRewrite: /}\n    sourcePair:\n      \
+             sourceAudience: person\n      sourceProfiles:\n        citizen: proposal-reviewer\n      \
+             peer: https://casework.internal:8543/\n      caBundleRef: secret:file/casework-ca.pem\n\
+             pages:\n",
+        )
+}
+
+#[test]
+fn gateway_inventory_describes_the_sender_routes() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let source = paired_standalone_runtime();
+    assert!(source.contains("senderPort: 8122") && source.contains("senderListener"));
+    std::fs::write(&runtime, &source).expect("runtime");
+    let assembly = root.path().join("envoy.json");
+    let routes = root.path().join("routes.json");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args(PAIRED_UPSTREAMS)
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let inventory: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("route inventory")).expect("JSON");
+    let sender = inventory["senderRoutes"].as_array().expect("sender routes");
+    assert_eq!(sender.len(), 25);
+    assert_eq!(
+        sender[7],
+        json!({"module": "casework", "operation": "listReviewTasks", "method": "GET",
+               "path": "/api/casework/v1/review-tasks"})
+    );
+    assert_eq!(
+        sender[21],
+        json!({"module": "casework", "operation": "saveReviewDecisionDraft", "method": "PUT",
+               "path": "/api/casework/v1/review-tasks/{taskId}/draft"})
+    );
+    #[cfg(feature = "schema")]
+    {
+        use registry_session::schema::{schema_documents, ROUTE_INVENTORY_SCHEMA_FILE};
+        let schemas = schema_documents().expect("Session schemas");
+        let schema = serde_json::from_str(&schemas[ROUTE_INVENTORY_SCHEMA_FILE])
+            .expect("inventory schema is JSON");
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .expect("inventory schema compiles");
+        assert!(
+            validator.is_valid(&inventory),
+            "the inventory with sender routes violates its schema"
+        );
+    }
+
+    // The checked export compares the sender socket with the runtime file.
+    std::fs::write(
+        &runtime,
+        source.replace(
+            "senderListener: 127.0.0.1:8122\n",
+            "senderListener: 127.0.0.1:8123\n",
+        ),
+    )
+    .expect("moved sender listener");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("Session sockets"), "{stderr}");
+}
+
 fn generate_standalone(runtime: &std::path::Path, config: &std::path::Path) {
     let output = runtime_command(runtime)
         .args(["gateway", "envoy", "--standalone-out"])
