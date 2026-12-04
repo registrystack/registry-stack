@@ -31,9 +31,10 @@ async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   context.on('request', request => {
     const url = new URL(request.url())
     const scope = url.origin === origin ? 'app' : url.origin === issuer ? 'issuer' : undefined
-    authorizationEvidence.observe(request, scope, stage, url.pathname)
+    const method = request.method()
+    authorizationEvidence.observe(request, scope, stage, url.pathname, method)
     if (url.origin === origin && url.pathname === '/session/sign-in') starts.push(request)
-    if (request.method() === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
+    if (method === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
       && url.searchParams.get('redirect_uri') === origin + '/session/callback') {
       // The issuer can revisit the authorize URL within the same OIDC state.
       const state = url.searchParams.get('state')
