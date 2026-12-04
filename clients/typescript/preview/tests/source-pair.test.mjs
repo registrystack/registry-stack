@@ -465,10 +465,20 @@ test('a shape has one address: HEAD on a read shape and other identifier spellin
     await refused('PUT', '/v1/review-tasks/' + id + '/draft', { body: '{}' }, 'PUT ' + label)
     await refused('GET', '/v1/review-requests/' + id + '/clocks', {}, 'request ' + label)
   }
+  // Every segment is percent-decoded, literal ones too, in either hex case,
+  // and a brace may be encoded.
+  for (const path of ['/v1/review%2Dtasks/' + task, '/v1/review%2dtasks/' + task, '/v1/%72eview-tasks/supervision',
+    '/v1/review-tasks/%7B' + task + '%7D', '/v1/review-tasks/%7b' + task.toUpperCase() + '%7d/context',
+    '/v1/review-tasks/%30%30' + task.slice(2, -1) + '%61']) {
+    await refused('GET', path, {}, 'GET ' + path)
+  }
   assert.equal(seen.length, 0)
   // A near miss that names no operation takes the ordinary route.
   for (const [method, path] of [['GET', '/v1/review-tasks/' + task.toUpperCase() + '/elsewhere'], ['HEAD', '/v1/review-tasks/' + task + '/release'],
-    ['GET', '/v1/review-tasks/' + task.slice(1)], ['DELETE', '/v1/review-tasks/' + task.toUpperCase()]]) {
+    ['GET', '/v1/review-tasks/' + task.slice(1)], ['DELETE', '/v1/review-tasks/' + task.toUpperCase()],
+    ['GET', '/v1/review-tasks/' + task + '/'], ['GET', '/v1/review-tasks/' + task + '/draft/extra'], ['GET', '/v1/review-tasks/not-a-task'],
+    ['GET', '/v1/review-tasks/{' + hex + '}'], ['GET', '/v1/review-tasks/urn:uuid:' + hex], ['GET', '/v1/review-tasks/%zz' + task.slice(1)],
+    ['GET', '/v1/review-tasks/%FF' + task.slice(1)]]) {
     const answer = await call(method, path)
     assert.equal(answer.headers.get('registry-session-answer'), null, method + ' ' + path)
   }

@@ -318,16 +318,33 @@ function sourcePairShape(method, path) {
     && shape.parts.every((part, index) => part.startsWith('{') ? lowerUuid.test(parts[index]) : part === parts[index]))
 }
 
-// The canonical spelling of a path segment Casework would read as a UUID:
-// percent-decoded, then hyphenated, 32 hex digits, braced or `urn:uuid:`, in
-// any case. Anything else is not an identifier.
-function canonicalUuid(part) {
-  let text
+const utf8 = new TextDecoder('utf-8', { fatal: true })
+
+// A path segment percent-decoded: each `%XX` in either hex case becomes its
+// byte, and a malformed `%` stays as written. Undefined when the bytes are
+// not UTF-8.
+function percentDecoded(part) {
+  const bytes = []
+  for (let index = 0; index < part.length; index += 1) {
+    const pair = part.slice(index + 1, index + 3)
+    if (part[index] === '%' && /^[0-9a-f]{2}$/iu.test(pair)) {
+      bytes.push(Number.parseInt(pair, 16))
+      index += 2
+    } else {
+      bytes.push(...Buffer.from(part[index]))
+    }
+  }
   try {
-    text = decodeURIComponent(part)
+    return utf8.decode(Uint8Array.from(bytes))
   } catch {
     return undefined
   }
+}
+
+// The canonical spelling of a decoded path segment Casework would read as a
+// UUID: hyphenated, 32 hex digits, or hyphenated within braces or after
+// `urn:uuid:`, in any case. Anything else is not an identifier.
+function canonicalUuid(text) {
   if (text.length === 38 && text.startsWith('{') && text.endsWith('}')) text = text.slice(1, -1)
   else if (text.length === 45 && text.slice(0, 9).toLowerCase() === 'urn:uuid:') text = text.slice(9)
   const hex = text.length === 32 ? text
@@ -550,9 +567,13 @@ export async function startPreviewGateway({
     const [, prefix, id, ...rest] = rawPath.split('/')
     const product = prefix === 'registry' ? products.get(id) : undefined
     if (!product?.sourcePair || !rest.length) return false
-    const parts = rest.map(part => canonicalUuid(part) ?? part)
-    if (method !== 'HEAD' && parts.every((part, index) => part === rest[index])) return false
-    return sourcePairShape(method === 'HEAD' ? 'GET' : method, '/' + parts.join('/')) !== undefined
+    const asked = method === 'HEAD' ? 'GET' : method
+    if (sourcePairShape(asked, '/' + rest.join('/')) !== undefined) return method === 'HEAD'
+    // Casework percent-decodes every segment and reads an identifier in any
+    // spelling its UUID parser accepts.
+    const decoded = rest.map(percentDecoded)
+    if (decoded.some(part => part === undefined)) return false
+    return sourcePairShape(asked, '/' + decoded.map(part => canonicalUuid(part) ?? part).join('/')) !== undefined
   }
 
   // The declared source-pair call `method` and `rawPath` name, if any.
