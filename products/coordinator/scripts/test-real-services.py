@@ -4,6 +4,7 @@
 import argparse
 import base64
 import datetime as dt
+import fcntl
 import hashlib
 import http.server as http_server
 import importlib.util
@@ -15,9 +16,9 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import signal
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -55,12 +56,21 @@ _cargo_spec.loader.exec_module(cargo_runtime)
 
 AUTHORITY = "https://casework.local.example"
 SOURCE = "coordinator-source"
+REVIEW_COMPLETION_KEY_REF = "secret:file/reviewed-notice-completion-key"
 # The PostgreSQL image the local dev runners pin, for the databases this
 # journey owns directly.
 POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
                   "@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675")
 MAILPIT_IMAGE = ("ghcr.io/axllent/mailpit:v1.31.2"
                  "@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d")
+DOCKER_INVOCATION_LABEL = "org.registrystack.invocation"
+IMAGE_TOOL_LAUNCH = "COORDINATOR_MESSAGINGCTL_LAUNCH"
+RSTACK_EXIT_WAIT_SECONDS = 5
+# Scope statement logging to each credential-bearing psql connection. Keep
+# ordinary server error messages and the logging settings of other sessions.
+PASSWORD_SETUP_PGOPTIONS = ("-c log_statement=none -c log_min_error_statement=panic "
+                            "-c log_min_duration_statement=-1 -c log_min_duration_sample=-1 "
+                            "-c log_transaction_sample_rate=0")
 # Synthetic server and root certificate extensions for that database. Casework
 # verifies the server by its IP address against the pinned root.
 DATABASE_TLS = """[req]
@@ -89,6 +99,450 @@ def private(path, value):
     else:
         path.write_text(value if isinstance(value, str) else json.dumps(value, indent=2) + "\n")
     path.chmod(0o600)
+
+
+def worker_receipts(root, invocation):
+    return root / ("workers-" + invocation)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def durable_write(path, value, mode=0o600):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        os.fchmod(stream.fileno(), mode)
+        stream.write(value)
+        stream.flush()
+        os.fsync(stream.fileno())
+    Path(stream.name).replace(path)
+    sync_directory(path.parent)
+
+
+def durable_json(path, value):
+    durable_write(path, json.dumps(value))
+
+
+def owned_file(path):
+    return not path.is_symlink() and path.is_file()
+
+
+def owned_directory(path):
+    return not path.is_symlink() and path.is_dir()
+
+
+def read_owned_json(path):
+    if not owned_file(path):
+        raise RuntimeError("missing or invalid ownership receipt")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def run_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def initialize_launches(root, invocation):
+    worker_receipts(root, invocation).mkdir(mode=0o700)
+    write_launches(root, invocation, {"workers": [], "runs": [], "issuer": None, "tool": None})
+
+
+def write_launches(root, invocation, launches):
+    durable_json(root / ("launches-" + invocation + ".json"), launches)
+
+
+def read_launches(root, invocation):
+    if not owned_directory(root):
+        raise RuntimeError("native launch journal is missing or invalid")
+    try:
+        launches = read_owned_json(root / ("launches-" + invocation + ".json"))
+    except (OSError, ValueError, RuntimeError):
+        raise RuntimeError("native launch journal is missing or invalid") from None
+    if (not isinstance(launches, dict) or set(launches) != {"workers", "runs", "issuer", "tool"}
+            or not isinstance(launches["workers"], list) or not all(map(run_id, launches["workers"]))
+            or len(set(launches["workers"])) != len(launches["workers"])
+            or not isinstance(launches["runs"], list)
+            or (launches["tool"] is not None and not isinstance(launches["tool"], str))):
+        raise RuntimeError("native launch journal is missing or invalid")
+    return launches
+
+
+def settled_tool_launches(root, invocation):
+    launches = read_launches(root, invocation)
+    if launches["tool"] is not None:
+        raise RuntimeError(f'{launches["tool"]} tool completion is unconfirmed')
+    return launches
+
+
+def confirmed_runs(launches):
+    runs = launches["runs"]
+    if not all(isinstance(run, dict) and run_id(run.get("id")) for run in runs):
+        raise RuntimeError("rstack managed run launch is unconfirmed")
+    if len({run["id"] for run in runs}) != len(runs):
+        raise RuntimeError("duplicate rstack managed run identity")
+    return runs
+
+
+def confirmed_issuer(launches):
+    issuer = launches["issuer"]
+    if issuer is not None and (not isinstance(issuer, dict) or issuer.get("confirmed") is not True):
+        raise RuntimeError("issuer launch is unconfirmed")
+    return issuer
+
+
+def inode(info):
+    return [info.st_dev, info.st_ino]
+
+
+def worker_lock_identity(info):
+    # Unlinking rstack's copy changes ctime, but leaves mtime intact.
+    return [*inode(info), info.st_mtime_ns]
+
+
+def record_rstack_run(root, invocation, run):
+    source = root / "rstack-runs" / run / "worker.lock"
+    receipt = worker_receipts(root, invocation) / (run + ".lock")
+    if (not owned_directory(source.parent.parent) or not owned_directory(source.parent)
+            or not owned_directory(receipt.parent) or not owned_file(source)):
+        raise RuntimeError("rstack launch is missing its worker lock")
+    os.link(source, receipt, follow_symlinks=False)
+    sync_directory(receipt.parent)
+    return {"id": run, "lock": worker_lock_identity(receipt.stat())}
+
+
+def rstack_run_paths(root, invocation, receipt, *, expect_absent=False):
+    run = receipt.get("id")
+    run_root = root / "rstack-runs"
+    if not run_id(run) or not owned_directory(run_root):
+        raise RuntimeError("rstack run ownership is unconfirmed")
+    run_dir = run_root / run
+    lock_path = worker_receipts(root, invocation) / (run + ".lock")
+    if (run_dir.is_symlink() or not owned_directory(lock_path.parent) or not owned_file(lock_path)
+            or worker_lock_identity(lock_path.stat()) != receipt.get("lock")):
+        raise RuntimeError("rstack run ownership is unconfirmed")
+    try:
+        source = (run_dir / "worker.lock").lstat()
+    except FileNotFoundError:
+        if run_dir.exists() or run_dir.is_symlink():
+            raise RuntimeError("rstack run ownership is unconfirmed") from None
+        return run_dir, lock_path, False
+    except NotADirectoryError:
+        raise RuntimeError("rstack run ownership is unconfirmed") from None
+    if not stat.S_ISREG(source.st_mode) or worker_lock_identity(source) != receipt["lock"]:
+        raise RuntimeError("rstack run ownership is unconfirmed")
+    if expect_absent or receipt.get("stopped") is True:
+        raise RuntimeError("rstack run exit is unconfirmed")
+    return run_dir, lock_path, True
+
+
+def confirm_rstack_exit(run_dir, lock_path, receipt):
+    """A missing run directory alone cannot prove that rstack exited."""
+    try:
+        with os.fdopen(os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW), "rb+") as lock:
+            info = os.fstat(lock.fileno())
+            if not stat.S_ISREG(info.st_mode) or worker_lock_identity(info) != receipt.get("lock"):
+                raise RuntimeError("rstack run ownership is unconfirmed")
+            deadline = time.monotonic() + RSTACK_EXIT_WAIT_SECONDS
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(0.1, remaining))
+            # The descriptor can still refer to the original lock after its path changes.
+            retained = lock_path.lstat()
+            if (not owned_directory(lock_path.parent) or not owned_directory(run_dir.parent)
+                    or not stat.S_ISREG(retained.st_mode) or worker_lock_identity(retained) != receipt.get("lock")):
+                raise RuntimeError("rstack run ownership is unconfirmed")
+            try:
+                run_dir.lstat()
+            except FileNotFoundError:
+                return
+            else:
+                raise RuntimeError("rstack run exit is unconfirmed")
+    except OSError:
+        raise RuntimeError("rstack run exit is unconfirmed") from None
+
+
+def stop_rstack_run(root, invocation, receipt, stop, *, clean=False, expect_absent=False):
+    run_dir, lock_path, present = rstack_run_paths(root, invocation, receipt, expect_absent=expect_absent)
+    run = run_dir.name
+    clean_pending = clean and receipt.get("stopped") is not True
+    if present:
+        flags = ("--clean",) if clean else ()
+        if stop(run, *flags) == 0:
+            clean_pending = False
+        else:
+            # A supported rstack recovery is scoped to the same recorded run.
+            _, _, present = rstack_run_paths(root, invocation, receipt)
+            if present and stop(run, "--recover") != 0:
+                raise RuntimeError("rstack run cleanup is unconfirmed")
+    confirm_rstack_exit(run_dir, lock_path, receipt)
+    if clean_pending:
+        # Rstack looks up retained managed project state by the ended run ID.
+        if stop(run, "--clean") != 0:
+            raise RuntimeError("rstack run cleanup is unconfirmed")
+        confirm_rstack_exit(run_dir, lock_path, receipt)
+    receipt["stopped"] = True
+
+
+def container_receipts(root, invocation):
+    return root / ("containers-" + invocation)
+
+
+def docker_engine(command, environment):
+    result = subprocess.run([*command, "info", "--format", "{{.ID}}"], env=environment,
+                            capture_output=True, text=True, timeout=30)
+    identity = result.stdout.strip()
+    if result.returncode != 0 or not re.fullmatch(r"[A-Za-z0-9:_-]+", identity):
+        raise RuntimeError("Docker engine identity is unavailable")
+    return identity
+
+
+def docker_socket(host):
+    if (not isinstance(host, str) or not host.startswith("unix:///")
+            or any(character in host for character in "\r\n\0?#")):
+        raise RuntimeError("the journey requires a local Unix socket for Docker")
+    path = Path(host.removeprefix("unix://")).resolve(strict=True)
+    info = path.stat()
+    if not stat.S_ISSOCK(info.st_mode):
+        raise RuntimeError("the Docker endpoint is not a local Unix socket")
+    return "unix://" + str(path), inode(info)
+
+
+def docker_endpoint_command(binding, environment):
+    # Keep the caller's Docker configuration for registry auth. Transport
+    # selection is explicit and applies only to these child processes.
+    scoped = {key: value for key, value in environment.items()
+              if key not in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")}
+    program, host = binding.get("program"), binding.get("host")
+    if not isinstance(program, str) or not Path(program).is_absolute():
+        raise RuntimeError("Docker executable ownership is unconfirmed")
+    endpoint = docker_socket(host)
+    if endpoint[0] != host:
+        raise RuntimeError("Docker socket path changed during the journey")
+    command = [program, "--host", host]
+    actual = docker_engine(command, scoped)
+    if docker_socket(host) != endpoint:
+        raise RuntimeError("Docker socket changed during engine verification")
+    return command, scoped, actual
+
+
+def discover_docker(environment):
+    program = shutil.which("docker", path=environment.get("PATH", os.defpath))
+    if not program:
+        raise RuntimeError("Docker CLI is unavailable")
+    # Multicall launchers such as OrbStack select Docker by the invoked basename.
+    program = str(Path(program).absolute())
+    # With no CLI flags, Docker gives a nonempty DOCKER_HOST precedence over
+    # DOCKER_CONTEXT. Otherwise inspect the context that Docker selects.
+    host = environment.get("DOCKER_HOST")
+    if not host:
+        command = [program, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            raise RuntimeError("Docker context endpoint is unavailable")
+        host = result.stdout.strip()
+    binding = {"program": program, "host": docker_socket(host)[0]}
+    _, _, binding["engine"] = docker_endpoint_command(binding, environment)
+    if docker_engine([program], environment) != binding["engine"]:
+        raise RuntimeError("the local Docker socket and the default Docker command selected different engines")
+    return binding
+
+
+def docker_binding(receipts):
+    if not owned_directory(receipts):
+        raise RuntimeError("missing or invalid Docker ownership journal")
+    binding = read_owned_json(receipts / "engine")
+    if not isinstance(binding, dict) or set(binding) != {"program", "host", "engine"}:
+        raise RuntimeError("Docker engine ownership could not be verified")
+    return binding
+
+
+def verified_docker(binding, environment):
+    command, scoped, actual = docker_endpoint_command(binding, environment)
+    if binding["engine"] != actual:
+        raise RuntimeError("Docker engine changed during the journey")
+    return command, scoped
+
+
+def docker_wrapper(root, invocation):
+    command = ["python3", str(Path(__file__).resolve()), "--owned-docker",
+               str(container_receipts(root, invocation))]
+    return "#!/bin/sh\nexec " + shlex.join(command) + ' "$@"\n'
+
+
+def delegated_docker_environment(root, invocation, environment):
+    bin_dir = root / "bin"
+    wrapper = bin_dir / "docker"
+    if not owned_directory(bin_dir):
+        raise RuntimeError("the owned Docker command is unavailable")
+    verified_docker(docker_binding(container_receipts(root, invocation)), environment)
+    expected = docker_wrapper(root, invocation)
+    if not wrapper.exists() and not wrapper.is_symlink():
+        durable_write(wrapper, expected, mode=0o700)
+    if (not owned_file(wrapper) or not os.access(wrapper, os.X_OK)
+            or wrapper.read_text(encoding="utf-8") != expected):
+        raise RuntimeError("the owned Docker command is unavailable")
+    return dict(environment, PATH=str(bin_dir) + os.pathsep + environment.get("PATH", os.defpath))
+
+
+def run_owned_docker(receipts, args):
+    if not args or args[0] not in {
+        "cp", "exec", "image", "info", "port", "ps", "pull", "rm", "run", "start", "version", "volume",
+    }:
+        raise RuntimeError("unsupported operation for the owned Docker command")
+    command, environment = verified_docker(docker_binding(receipts), os.environ)
+    os.execve(command[0], [*command, *args], environment)
+
+
+def container_launch(receipts, name):
+    """Keep intent outside the directory Docker writes its CID file into."""
+    if not owned_directory(receipts) or not re.fullmatch(r"[a-z0-9-]+", name):
+        raise RuntimeError("invalid Docker launch journal")
+    launch = receipts / name
+    intent = launch.with_suffix(".intent")
+    if intent.exists() or intent.is_symlink() or launch.exists() or launch.is_symlink():
+        raise RuntimeError("Docker launch is already recorded")
+    durable_write(intent, "")
+    launch.mkdir(mode=0o700)
+    sync_directory(receipts)
+    return launch / "id"
+
+
+def container_name(invocation, name):
+    return f"coordinator-{invocation}-{name}"
+
+
+def container_launch_identity(launch):
+    directory = launch.lstat()
+    intent = launch.with_suffix(".intent").lstat()
+    if not stat.S_ISDIR(directory.st_mode) or not stat.S_ISREG(intent.st_mode) or intent.st_size != 0:
+        raise RuntimeError("Docker launch ownership is unconfirmed")
+    return [*inode(directory), *inode(intent), intent.st_ctime_ns]
+
+
+def container_create_receipt(invocation, launch, binding):
+    return {"name": container_name(invocation, launch.name), "engine": binding,
+            "launch": container_launch_identity(launch)}
+
+
+def run_image_tool(receipts, invocation, options):
+    if not run_id(invocation) or receipts.name != "containers-" + invocation:
+        raise RuntimeError("invalid Messaging tool launch journal")
+    environment = dict(os.environ)
+    launch_id = environment.pop(IMAGE_TOOL_LAUNCH, None)
+    if launch_id is not None and not run_id(launch_id):
+        raise RuntimeError("invalid Messaging tool launch ID")
+    binding = docker_binding(receipts)
+    command, environment = verified_docker(binding, environment)
+    cidfile = container_launch(receipts, "messagingctl-" + (launch_id or uuid.uuid4().hex))
+    if launch_id is not None:
+        launch = cidfile.parent
+        durable_json(launch / "before-exec", container_create_receipt(invocation, launch, binding))
+    os.execve(command[0], [*command, "run", "--rm", "--name", container_name(invocation, cidfile.parent.name),
+                           "--cidfile", str(cidfile), *options], environment)
+
+
+def cleanup_containers(root, invocation, environment, *, verify_only=False):
+    receipts = container_receipts(root, invocation)
+    if receipts.is_symlink() or not receipts.is_dir():
+        return ["missing or invalid Docker ownership journal"]
+    failures = []
+    containers = []
+    failed_creates = []
+    try:
+        entries = {entry for entry in receipts.iterdir() if entry.name != "engine"}
+        intents = {entry for entry in entries if entry.suffix == ".intent" and owned_file(entry)}
+        launches = {intent.with_suffix("") for intent in intents}
+        if entries != intents | launches:
+            return ["Docker launch directory or durable intent is missing"]
+        if not launches:
+            return failures
+        binding = docker_binding(receipts)
+        for launch in sorted(launches):
+            cidfile = launch / "id"
+            if not owned_directory(launch):
+                return ["Docker container creation is unconfirmed"]
+            failed = launch / "create-failed"
+            if failed.exists() or failed.is_symlink():
+                if (not run_id(invocation) or not re.fullmatch(r"[a-z0-9-]+", launch.name)
+                        or list(launch.iterdir()) != [failed]):
+                    return ["Docker container creation is unconfirmed"]
+                expected = container_create_receipt(invocation, launch, binding)
+                if read_owned_json(failed) != expected:
+                    return ["Docker container creation is unconfirmed"]
+                failed_creates.append(expected["name"])
+                continue
+            if not owned_file(cidfile):
+                return ["Docker container creation is unconfirmed"]
+            container = cidfile.read_text(encoding="ascii").strip()
+            if re.fullmatch(r"[0-9a-f]{64}", container):
+                containers.append(container)
+            else:
+                return ["invalid Docker container identity"]
+        if failed_creates:
+            settled_tool_launches(root, invocation)
+    except (OSError, ValueError, RuntimeError):
+        return [*failures, "Docker ownership could not be verified"]
+
+    def docker(*args, timeout=30):
+        command, scoped = verified_docker(binding, environment)
+        result = subprocess.run([*command, *args], env=scoped, capture_output=True,
+                                text=True, timeout=timeout)
+        if result.returncode < 0:
+            raise RuntimeError("Docker cleanup command completion is unconfirmed")
+        return result
+
+    def absent(exact_filter):
+        listing = docker("container", "ls", "--all", "--no-trunc", "--filter",
+                         exact_filter, "--format", "{{.ID}}")
+        return listing.returncode == 0 and not listing.stdout.strip()
+
+    for name in failed_creates:
+        try:
+            # A conflict at the exact name is ambiguous without a CID,
+            # including a container with a matching invocation label.
+            confirmed_absent = absent(f"name=^/{name}$")
+            if confirmed_absent:
+                verified_docker(binding, environment)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            confirmed_absent = False
+        if not confirmed_absent:
+            return ["could not confirm absence after Docker create failed for " + name]
+
+    ident = '{{.Id}} {{index .Config.Labels "' + DOCKER_INVOCATION_LABEL + '"}}'
+    owned = []
+    for container in reversed(containers):
+        try:
+            inspected = docker("container", "inspect", "--format", ident, container)
+            if inspected.returncode != 0:
+                if absent("id=" + container):
+                    continue
+            elif inspected.stdout.strip() == f"{container} {invocation}":
+                owned.append(container)
+                continue
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            failures.append("could not check Docker container " + container)
+            continue
+        failures.append("could not verify Docker container " + container)
+    if failures or verify_only:
+        return failures
+    for container in owned:
+        try:
+            removed = docker("rm", "--force", "--volumes", container, timeout=60)
+            settled = removed.returncode == 0 or absent("id=" + container)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            settled = False
+        if not settled:
+            return ["could not remove owned Docker container " + container]
+    return failures
 
 
 def generate_task_authority_key():
@@ -169,9 +623,12 @@ def http(method, url, token=None, body=None, headers=None, expected=(200,)):
         response = opener.open(request, timeout=10)
     except urllib.error.HTTPError as error:
         response = error
-    raw = response.read(1_048_577)
-    assert len(raw) <= 1_048_576, "response exceeds fixture bound"
-    assert response.status in expected, f"{method} {urllib.parse.urlparse(url).path}: HTTP {response.status}"
+    with response:
+        raw = response.read(1_048_577)
+        if len(raw) > 1_048_576:
+            raise AssertionError("response exceeds fixture bound")
+        if response.status not in expected:
+            raise AssertionError(f"{method} {urllib.parse.urlparse(url).path}: HTTP {response.status}")
     return json.loads(raw) if raw else None
 
 
@@ -215,11 +672,14 @@ def subject(token):
 
 
 def database_environment(database, base):
+    # libpq does not expand a URI supplied through PGDATABASE. Pass its
+    # parts through private environment values, never credentials in argv.
     parts = urllib.parse.urlsplit(database)
     parameters = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT",
                   "sslkey": "PGSSLKEY", "connect_timeout": "PGCONNECT_TIMEOUT", "application_name": "PGAPPNAME"}
     query = urllib.parse.parse_qsl(parts.query)
-    assert all(key in parameters for key, _ in query), "disposable URLs cannot override search_path"
+    if any(key not in parameters for key, _ in query):
+        raise RuntimeError("disposable database URL has unsupported query settings")
     env = {key: value for key, value in base.items() if not key.startswith("PG")}
     env.update(PGHOST=parts.hostname, PGPORT=str(parts.port or 5432),
                PGDATABASE=urllib.parse.unquote(parts.path.lstrip("/")), PGCONNECT_TIMEOUT="5")
@@ -463,10 +923,16 @@ def prepare_native(destination, environment=None):
 class Journey:
     dev_issuer_run = None
     issuer_fixture = None
+    messaging_image = None
+    active_tool = None
 
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
-                 required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False):
+                 required_binaries=None, require_reviewed_notice_starter=True, use_dev_issuer=False,
+                 invocation=None):
         self.root = root
+        self.invocation = invocation or uuid.uuid4().hex
+        initialize_launches(root, self.invocation)
+        container_receipts(root, self.invocation).mkdir(mode=0o700)
         self.started_at = stamp()
         self.source_at_start = source_digest()
         self.binary_digests = {}
@@ -476,8 +942,7 @@ class Journey:
         self.use_dev_issuer = use_dev_issuer
         self.proxies = []
         self.log_index = 0
-        self.children = []
-        self.rstack_runs = []
+        self.children = {}
         self.dev_issuer_run = None
         self.dev_issuer_clients = {}
         self.issuer_root = root / "thunderid"
@@ -489,27 +954,34 @@ class Journey:
             self.issuer_fixture = binaries / "journey-issuer"
             if not self.issuer_fixture.is_file():
                 self.issuer_fixture = binaries / "examples/journey-issuer"
-        self.containers = []
         self.mailpit_url = None
         self.env = os.environ.copy()
+        self.env.pop(IMAGE_TOOL_LAUNCH, None)
+        # rstack dev provisions the journey's own managed database through Docker.
+        self.env.pop("RSTACK_DEV_DATABASE_URL", None)
+        self.env.pop("RSTACK_DEV_DATABASE_CA", None)
         self.bin = root / "bin"
         self.bin.mkdir(mode=0o700)
+        # An empty installation root makes rstack use the frozen binary overrides.
+        self.rstack_install_root = root / "rstack-install"
+        self.rstack_install_root.mkdir(mode=0o700)
         # Freeze executable bytes so a concurrent build cannot change a worker
-        # at its restart. Library selection comes from the exact Cargo build.
+        # at its restart. Source builds select the library from Cargo.
         frozen_binaries = root / "native-binaries"
         frozen_binaries.mkdir(mode=0o700)
         dylibs = sorted({str(p.parent) for p in (binaries / "build").glob("aws-lc-fips-sys-*/out/build/artifacts/*.dylib")})
         self.library_digests = {}
+        release_bundles = None
+        linked_release_tools = False
         if sys.platform == "darwin" and not self.build_provenance:
-            # Release archives place their relocated FIPS libraries alongside
-            # each executable. Preserve that loader-relative layout on restart.
-            for library in sorted(binaries.glob("libaws_lc_fips_*.dylib")):
-                assert library.is_file() and not library.is_symlink(), "released runtime library must be a regular file"
-                destination = frozen_binaries / library.name
-                shutil.copy2(library, destination)
-                destination.chmod(0o500)
-                self.library_digests[library.name] = file_digest(library)
-                assert file_digest(destination) == self.library_digests[library.name]
+            bundles = binaries / ".bundles"
+            if bundles.is_symlink() or (bundles.exists() and not bundles.is_dir()):
+                raise RuntimeError("released macOS bundles must be a directory")
+            if bundles.is_dir():
+                release_bundles = bundles
+            else:
+                # The tutorial runner can supply links to extracted archives.
+                linked_release_tools = any(binaries.glob("libaws_lc_fips_*.dylib"))
         if sys.platform == "darwin" and self.build_provenance:
             library_dir = root / "native-libraries"
             library_dir.mkdir(mode=0o700)
@@ -528,15 +1000,45 @@ class Journey:
                 self.library_digests[library.name] = digest
             assert self.library_digests, "exact Cargo FIPS library evidence is required on macOS"
             dylibs = [str(library_dir)]
+        if release_bundles is not None or linked_release_tools:
+            dylibs = []
         required_binaries = required_binaries or NATIVE_BINARIES
         for name in required_binaries:
             binary = binaries / name
-            assert binary.is_file(), f"build {name} before running this journey"
-            self.binary_digests[name] = file_digest(binary)
             frozen = frozen_binaries / name
+            if name != "rstack" and (release_bundles is not None or linked_release_tools):
+                # Released tools have loader-relative loads. Freeze each closure
+                # beside its own executable so a restart uses the same bytes.
+                if release_bundles is not None:
+                    binary = release_bundles / name / name
+                elif binary.is_symlink():
+                    binary = binary.resolve()
+                else:
+                    raise RuntimeError("rerun the tutorial preparation to create per-tool macOS bundles")
+                if binary.parent.is_symlink() or binary.is_symlink() or not binary.is_file():
+                    raise RuntimeError(f"released macOS bundle is missing a regular executable for {name}")
+                libraries = sorted(binary.parent.glob("libaws_lc_fips_*.dylib"))
+                if not libraries:
+                    raise RuntimeError(f"released macOS bundle is missing FIPS libraries for {name}")
+                frozen.mkdir(mode=0o700)
+                for library in libraries:
+                    if library.is_symlink() or not library.is_file():
+                        raise RuntimeError(f"released runtime library must be a regular file: {name}/{library.name}")
+                    destination = frozen / library.name
+                    digest = file_digest(library)
+                    shutil.copy2(library, destination)
+                    destination.chmod(0o500)
+                    if file_digest(destination) != digest:
+                        raise RuntimeError(f"released runtime library changed while freezing: {name}/{library.name}")
+                    self.library_digests[f"{name}/{library.name}"] = digest
+                frozen /= name
+            if not binary.is_file():
+                raise RuntimeError(f"build {name} before running this journey")
+            self.binary_digests[name] = file_digest(binary)
             shutil.copy2(binary, frozen)
             frozen.chmod(0o500)
-            assert file_digest(frozen) == self.binary_digests[name]
+            if file_digest(frozen) != self.binary_digests[name]:
+                raise RuntimeError(f"{name} changed while freezing")
             wrapper = self.bin / name
             env = f"export DYLD_FALLBACK_LIBRARY_PATH={shlex.quote(':'.join(dylibs))}\n" if sys.platform == "darwin" and dylibs else ""
             private(wrapper, "#!/bin/sh\n" + env + f"exec {shlex.quote(str(frozen))} \"$@\"\n")
@@ -591,36 +1093,135 @@ class Journey:
             listener.close()
         self.urls = {key: f"http://127.0.0.1:{port}" for key, port in self.ports.items()}
 
+    def settled_launches(self):
+        # A failed journal write can still leave a readable file. Also require
+        # this supervisor to have observed the command and recorded its exit.
+        if self.active_tool is not None:
+            raise RuntimeError(f"{self.active_tool} tool completion is unconfirmed")
+        return settled_tool_launches(self.root, self.invocation)
+
+    def run_tool(self, command, **options):
+        launches = self.settled_launches()
+        tool = Path(command[0]).name
+        image_launch = None
+        if self.messaging_image is not None and Path(command[0]) == self.bin / "messagingctl":
+            # Only the direct wrapper shares the process whose exit we observe.
+            receipts = container_receipts(self.root, self.invocation)
+            binding = docker_binding(receipts)
+            launch_id = uuid.uuid4().hex
+            image_launch = receipts / ("messagingctl-" + launch_id)
+            entries = set(receipts.iterdir())
+            if {image_launch, image_launch.with_suffix(".intent")} & entries:
+                raise RuntimeError("Messaging tool launch is already recorded")
+            options["env"] = dict(options["env"], **{IMAGE_TOOL_LAUNCH: launch_id})
+        self.active_tool = tool
+        launches["tool"] = tool
+        write_launches(self.root, self.invocation, launches)
+        try:
+            result = subprocess.run(command, **options)
+        except FileNotFoundError:
+            result = None
+        except (OSError, subprocess.TimeoutExpired):
+            # A CLI can leave delegated work behind after an interrupted call.
+            raise RuntimeError(f"{tool} tool completion is unconfirmed") from None
+        if result is not None and result.returncode < 0:
+            raise RuntimeError(f"{tool} tool completion is unconfirmed")
+        try:
+            if read_launches(self.root, self.invocation) != launches:
+                raise RuntimeError("native launch journal changed during command")
+            if image_launch is not None and result is not None:
+                self.settle_image_tool(image_launch, binding, entries, failed=result.returncode > 0)
+            launches["tool"] = None
+            write_launches(self.root, self.invocation, launches)
+            if read_launches(self.root, self.invocation) != launches:
+                raise RuntimeError("native launch journal did not record completion")
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            raise RuntimeError(f"{tool} tool completion is unconfirmed") from None
+        self.active_tool = None
+        if result is None:
+            raise RuntimeError(f"{tool} tool is unavailable")
+        return result
+
+    def settle_image_tool(self, launch, binding, entries, *, failed):
+        receipts = launch.parent
+        if set(receipts.iterdir()) != entries | {launch, launch.with_suffix(".intent")}:
+            raise RuntimeError("Messaging tool launch is unconfirmed")
+        prepared = launch / "before-exec"
+        expected = container_create_receipt(self.invocation, launch, binding)
+        if docker_binding(receipts) != binding or read_owned_json(prepared) != expected:
+            raise RuntimeError("Messaging tool launch is unconfirmed")
+        artifacts = set(launch.iterdir())
+        if failed and launch / "id" not in artifacts:
+            if artifacts != {prepared}:
+                raise RuntimeError("Messaging tool launch is unconfirmed")
+            verified_docker(binding, self.env)
+            prepared.replace(launch / "create-failed")
+            sync_directory(launch)
+
     def ctl(self, binary, *args, success=True, track_run=False):
         self.log_index += 1
-        result = subprocess.run([str(self.bin / binary), "--format", "json", *map(str, args)],
-                                env=self.env, capture_output=True, timeout=240)
+        command = [str(self.bin / binary), "--format", "json"]
+        if binary == "rstack":
+            command.extend(("--install-root", str(self.rstack_install_root)))
+        environment = self.env
+        if binary == "rstack" and args[:2] in (("dev", "issuer"), ("dev", "start"), ("dev", "stop")):
+            environment = (self.pin_docker() if track_run else
+                           delegated_docker_environment(self.root, self.invocation, self.env))
+        if track_run:
+            launches = read_launches(self.root, self.invocation)
+            is_issuer = args[:2] == ("dev", "issuer")
+            if is_issuer:
+                if launches["issuer"] is not None:
+                    raise RuntimeError("rstack issuer launch already recorded")
+                launches["issuer"] = {"kind": "rstack", "confirmed": False}
+            else:
+                launches["runs"].append(None)
+            write_launches(self.root, self.invocation, launches)
+        result = self.run_tool([*command, *map(str, args)],
+                               env=environment, capture_output=True, timeout=240)
         log = self.root / "logs" / f"command-{self.log_index:03d}.txt"
         private(log, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace"))
         if track_run:
+            if result.returncode != 0:
+                raise RuntimeError(f"rstack launch is unconfirmed; inspect private {log}")
             report = json.loads(result.stdout)
-            if run := report.get("run_id"):
-                self.rstack_runs.append(run)
+            run = report.get("run_id") if isinstance(report, dict) else None
+            if not run_id(run):
+                raise RuntimeError("rstack launch is missing its exact run ID")
+            receipt = record_rstack_run(self.root, self.invocation, run)
+            if is_issuer:
+                launches["issuer"] = {"kind": "rstack", "confirmed": True, **receipt}
+            else:
+                launches["runs"][-1] = receipt
+            write_launches(self.root, self.invocation, launches)
         if success:
-            assert result.returncode == 0, f"{binary} {args[0]} failed; inspect private {log}"
+            if result.returncode != 0:
+                raise RuntimeError(f"{binary} {args[0]} failed; inspect private {log}")
             report = json.loads(result.stdout)
-            if report.get("kind") == "CaseworkReport":
-                assert report["ok"] and report["status"] == "complete"
+            if report.get("kind") == "CaseworkReport" and not (report["ok"] and report["status"] == "complete"):
+                raise RuntimeError(f"{binary} {args[0]} did not complete; inspect private {log}")
             return report
         return result.returncode
 
     def issuer_command(self, *args):
         self.log_index += 1
-        result = subprocess.run([str(self.issuer_fixture), *map(str, args)], env=self.env,
-                                capture_output=True, timeout=240)
+        environment = self.env
+        if args[0] == "start":
+            environment = self.pin_docker()
+        if args[0] == "stop":
+            environment = delegated_docker_environment(self.root, self.invocation, self.env)
+        result = self.run_tool([str(self.issuer_fixture), *map(str, args)], env=environment,
+                               capture_output=True, timeout=240)
         log = self.root / "logs" / f"issuer-{self.log_index:03d}.txt"
         private(log, result.stderr)
-        assert result.returncode == 0, f"issuer fixture failed; inspect private {log}"
+        if result.returncode != 0:
+            raise RuntimeError(f"issuer fixture failed; inspect private {log}")
         return result.stdout.decode().strip()
 
-    def start_dev_issuer(self, breg_project, coordinator_project):
+    def start_dev_issuer(self, breg_project, coordinator_project, completion_url):
         """Start rstack dev issuer over a dev.yaml covering BReg, Casework, Messaging, and Coordinator."""
-        assert self.use_dev_issuer, "start_dev_issuer requires use_dev_issuer=True"
+        if not self.use_dev_issuer:
+            raise RuntimeError("start_dev_issuer requires use_dev_issuer=True")
         issuer_dir = self.root / "dev-issuer"
         issuer_dir.mkdir(mode=0o700)
         breg_dir = issuer_dir / "breg"
@@ -631,16 +1232,35 @@ class Journey:
         coord_dir = issuer_dir / "coordinator"
         coord_dir.mkdir(mode=0o700)
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
+        # Compile the original project so the compiler can resolve its referenced assets.
+        workflow_id = self.ctl("coordinatorctl", "explain", "--project", coordinator_project).get("workflow")
+        if not isinstance(workflow_id, str) or not workflow_id:
+            raise RuntimeError("coordinatorctl explain did not report a workflow ID")
+        issuer = "https://dev-issuer.local.test"
         private(coord_dir / "runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
             "kind": "CoordinatorRuntimeConfig",
-            "connections": {},
+            # Identity facts validate this binding's shape. The served runtime
+            # binds the actual endpoints and exported credentials after registration.
+            "connections": {"applications": {
+                "type": "breg",
+                "baseUrl": self.urls["breg"],
+                "profile": "follow-up-reader",
+                "authorization": {
+                    "tokenEndpoint": self.urls["issuer"] + "/oauth2/token",
+                    "clientId": "application-reader",
+                    "clientAssertionAudience": issuer,
+                    "signingKeyRef": "secret:file/bootstrap-breg-assertion-key",
+                    "resource": self.issuer_resource,
+                    "scopes": ["records:get"],
+                },
+            }},
             "deployment": {"authentication": {"accessProfiles": {
                 "coordinator-producer": {
                     "requesterClients": ["coordinator-producer"],
                     "subjects": ["coordinator-producer"],
                     "requiredScopes": ["coordinator:start", "coordinator:operate"],
-                    "workflows": [json.loads((coord_dir / "workflow.yaml").read_text())["project"]["id"]],
+                    "workflows": [workflow_id],
                     "actions": ["start", "status", "inspect", "reconcile", "retry-same", "cancel"],
                     "operator": True,
                 },
@@ -649,9 +1269,14 @@ class Journey:
         private(issuer_dir / "casework/runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
             "kind": "CaseworkRuntimeConfig",
+            # Identity facts validate the policy's destination binding before
+            # the fixture starts Casework and provisions its delivery key.
+            "destinations": {"hooks": {"coordinator": {
+                "url": completion_url, "hmacSha256KeyRef": REVIEW_COMPLETION_KEY_REF,
+            }}},
             "taskAuthority": {
                 "issuer": AUTHORITY,
-                "exchangeAudience": "https://dev-issuer.local.test",
+                "exchangeAudience": issuer,
                 "signingKeyRef": "secret:file/task-authority-signing-key",
                 "statusClients": {"status-client": self.issuer_resource},
             },
@@ -677,7 +1302,7 @@ class Journey:
             "review-producer": (CASEWORK_PRINCIPALS["review-producer"], "service", {"casework": ["coordinator-producer"]}, {}),
             "staff": (CASEWORK_PRINCIPALS["staff"], "human", {"casework": ["staff"], "breg": ["reviewer"]}, {"breg": {"tenant_claim": "tenant-a"}}),
             "administrator": (CASEWORK_PRINCIPALS["administrator"], "human", {"casework": ["administrator"]}, {}),
-            "case-system": ("case-system", "service", {"messaging": ["case-system"]}, {}),
+            "case-system": ("case-system", "service", {"messaging": ["case-notices"]}, {}),
             "coordinator-producer": ("coordinator-producer", "service", {"coordinator": ["coordinator-producer"]}, {}),
             "status-client": ("status-client", "service", {"casework": ["task-status"]}, {}),
         }
@@ -696,7 +1321,7 @@ class Journey:
         private(issuer_dir / "dev.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
             "kind": "RStackDev",
-            "issuer": "https://dev-issuer.local.test",
+            "issuer": issuer,
             "journeyFile": "dev-journeys.yaml",
             "products": {
                 "breg": {"projects": {"breg": {"path": "breg"}}},
@@ -719,6 +1344,8 @@ class Journey:
                 for alias, (principal, _, profiles, claims) in authorities.items()
             },
         })
+        self.env["RSTACK_COORDINATORCTL_BIN"] = str(self.bin / "coordinatorctl")
+        self.env["RSTACK_MESSAGINGCTL_BIN"] = str(self.bin / "messagingctl")
         report = self.ctl("rstack", "dev", "issuer", issuer_dir, track_run=True)
         self.dev_issuer_run = report["run_id"]
         self.urls["issuer"] = report["issuer"]
@@ -754,8 +1381,7 @@ class Journey:
 
     def _start_breg_with_dev_issuer(self, project, resource):
         """Serve BReg directly against the ES256 rstack dev issuer over a TLS database."""
-        admin_url, ca_pem = self.tls_database("breg-database", superuser=True)
-        container = f"{self.root.name}-breg-database"
+        admin_url, ca_pem, container = self.tls_database("breg-database", superuser=True)
         parts = urllib.parse.urlsplit(admin_url)
         host, port = parts.hostname, parts.port or 5432
         secrets_dir = self.root / "breg-secrets"
@@ -787,8 +1413,7 @@ class Journey:
                 f"REVOKE ALL ON DATABASE {label} FROM PUBLIC;\n"
                 f"GRANT CONNECT ON DATABASE {label} TO {mig_role}, {run_role};\n"
             )
-            self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                        "-U", "postgres", "-d", "postgres", stdin=create_sql.encode(), redact=(mig_pw, run_pw))
+            self.docker_password_setup(container, create_sql, redact=(mig_pw, run_pw))
             schema_sql = "CREATE EXTENSION btree_gist;\n" + "".join(
                 f'CREATE SCHEMA "{schema}" AUTHORIZATION {mig_role};\nREVOKE ALL ON SCHEMA "{schema}" FROM PUBLIC;\n'
                 for schema in breg_schemas
@@ -927,8 +1552,18 @@ class Journey:
         authored = json.loads(registration.read_text())
         if self.issuer_clients is None:
             self.issuer_clients = registration
-            self.issuer_command("start", self.issuer_root, registration, uuid.uuid4(),
+            self.pin_docker()
+            launches = read_launches(self.root, self.invocation)
+            if launches["issuer"] is not None:
+                raise RuntimeError("ThunderID fixture launch already recorded")
+            issuer = {"kind": "thunderid", "id": str(uuid.uuid4()), "confirmed": False}
+            launches["issuer"] = issuer
+            write_launches(self.root, self.invocation, launches)
+            self.issuer_command("start", self.issuer_root, registration, issuer["id"],
                                 self.ports["issuer"], self.issuer_resource)
+            self.check_thunderid_receipt(issuer)
+            issuer["confirmed"] = True
+            write_launches(self.root, self.invocation, launches)
         issuer = self.urls["issuer"]
         resource = resource or self.issuer_resource
         external = {"schemaTestHeaders": {}}
@@ -1028,7 +1663,7 @@ class Journey:
         """Serve the paired Casework project against the shared issuer and the BReg source."""
         package = self.root / "casework-package"
         self.ctl("caseworkctl", "package", project, "--output", package)
-        database, root_certificate = self.tls_database("casework-database")
+        database, root_certificate, _ = self.tls_database("casework-database")
         keys = self.root / "casework-secrets"
         private(keys / "database", database)
         private(keys / "database-root.pem", root_certificate)
@@ -1097,22 +1732,46 @@ class Journey:
                 "clientAssertionAudience": self.urls["issuer"], "resource": resource, "clientIdFile": str(client_id), "assertionKeyFile": str(key)}
 
     def spawn(self, binary, runtime, label):
-        args = [str(self.bin / binary), "--runtime-config", str(runtime)]
+        runtime_args = ["--runtime-config", str(runtime)]
         if binary not in ("coordinator", "breg"):
-            args.append("serve")
+            runtime_args.append("serve")
+        args, environment = [str(self.bin / binary), *runtime_args], self.env
+        if binary == "messaging" and self.messaging_image:
+            container = self.create_container("messaging-service", *self.messaging_image_options("messaging"), *runtime_args)
+            binding = docker_binding(container_receipts(self.root, self.invocation))
+            command, environment = verified_docker(binding, self.env)
+            args = [*command, "start", "--attach", container]
         with open(self.root / "logs" / f"{label}.log", "wb") as log:
-            child = subprocess.Popen(args, env=self.env, stdout=log, stderr=log)
-            self.children.append((child, log))
+            worker = uuid.uuid4().hex
+            launches = read_launches(self.root, self.invocation)
+            launches["workers"].append(worker)
+            write_launches(self.root, self.invocation, launches)
+            try:
+                child = subprocess.Popen(args, env=environment, stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=log, start_new_session=True)
+            except OSError:
+                # Popen reports a failed exec after reaping the child.
+                launches["workers"].remove(worker)
+                write_launches(self.root, self.invocation, launches)
+                raise
+            self.children[child] = worker
         return child
 
     def stop(self, child):
-        if child.poll() is None:
-            child.send_signal(signal.SIGTERM)
-            child.wait(timeout=15)
+        launches = self.settled_launches()
+        if self.children.get(child) not in launches["workers"]:
+            raise RuntimeError("worker ownership is unconfirmed")
+        try:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=25)
+        except (OSError, subprocess.TimeoutExpired):
+            raise RuntimeError("worker exit is unconfirmed") from None
 
     def ready(self, child, url, path="/ready"):
         for _ in range(300):
-            assert child.poll() is None, "fixture service exited; inspect private logs"
+            if child.poll() is not None:
+                raise RuntimeError("fixture service exited; inspect private logs")
             try:
                 http("GET", url + path)
                 return
@@ -1128,7 +1787,7 @@ class Journey:
         report = self.token_file("application-reader")
         output = self.root / "reviewed-notice-inputs" / f"{application}.json"
         output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        result = subprocess.run([
+        result = self.run_tool([
             str(self.bin / "reviewed-notice-input"),
             "--breg-url", self.urls["breg"],
             "--record-id", application,
@@ -1192,7 +1851,8 @@ class Journey:
                 assert current["application"]["submissionVersion"] == binding["submissionVersion"]
                 assert current["application"]["effectDigest"] == binding["effectDigest"]
                 break
-            assert current["state"] == "submitted" and time.monotonic() < deadline, "the no-review mutation did not apply"
+            if current["state"] != "submitted" or time.monotonic() >= deadline:
+                raise RuntimeError("the no-review mutation did not apply")
             time.sleep(0.1)
         return http("GET", self.urls["breg"] +
                     f"/v1/records/applications/{application}?accessProfile=seeder",
@@ -1200,7 +1860,8 @@ class Journey:
 
     def start(self, owner, url, label, data, flow="deferred-appointment"):
         contract = self.producer_request(owner, "GET", url + "/v1/workflows/" + urllib.parse.quote(flow, safe=""))
-        assert contract["workflow"] == flow, "the served workflow contract must match the selected workflow"
+        if contract["workflow"] != flow:
+            raise AssertionError("the served workflow contract must match the selected workflow")
         body = {"workflow": flow, "workflowRevision": contract["workflowRevision"], "input": data}
         first = self.producer_request(owner, "POST", url + "/v1/runs", body, {"Idempotency-Key": label})
         repeat = self.producer_request(owner, "POST", url + "/v1/runs", body, {"Idempotency-Key": label})
@@ -1227,44 +1888,72 @@ class Journey:
         raise AssertionError("coordinator did not settle within fixture deadline")
 
     def cleanup(self, success):
-        failures = []
+        launches = self.settled_launches()
+        if set(launches["workers"]) != set(self.children.values()):
+            raise RuntimeError("worker ownership is unconfirmed")
+        issuer = confirmed_issuer(launches)
+        runs = confirmed_runs(launches)
+        rstack_runs = runs.copy()
+        if issuer is not None:
+            if issuer.get("kind") == "rstack":
+                if any(run["id"] == issuer.get("id") for run in runs):
+                    raise RuntimeError("duplicate rstack run identity")
+                rstack_runs.append(issuer)
+            elif issuer.get("kind") == "thunderid":
+                self.check_thunderid_receipt(issuer)
+            else:
+                raise RuntimeError("issuer ownership is unconfirmed")
+        absent_runs = set()
+        for receipt in rstack_runs:
+            run_dir, lock_path, present = rstack_run_paths(self.root, self.invocation, receipt)
+            if not present:
+                confirm_rstack_exit(run_dir, lock_path, receipt)
+                absent_runs.add(receipt["id"])
+                if receipt is issuer and receipt.get("stopped") is not True:
+                    receipt["stopped"] = True
+                    write_launches(self.root, self.invocation, launches)
+        self.check_containers(verify_only=True)
+        for child in reversed(self.children):
+            self.stop(child)
+
+        def stop_run(run, *options):
+            return self.ctl("rstack", "dev", "stop", run, *options, success=False)
+
+        if issuer is not None:
+            if issuer.get("kind") == "rstack":
+                if issuer["id"] not in absent_runs:
+                    stop_rstack_run(self.root, self.invocation, issuer, stop_run)
+                    write_launches(self.root, self.invocation, launches)
+            else:
+                try:
+                    self.check_thunderid_receipt(issuer)
+                    self.issuer_command("stop", self.issuer_root)
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                    raise RuntimeError("ThunderID fixture exit is unconfirmed") from None
+        for run in reversed(runs):
+            stop_rstack_run(self.root, self.invocation, run, stop_run, clean=True,
+                            expect_absent=run["id"] in absent_runs)
+            write_launches(self.root, self.invocation, launches)
         for proxy in self.proxies:
             proxy.close()
-        for child, stream in reversed(self.children):
-            if child.poll() is None:
-                child.send_signal(signal.SIGTERM)
-                try:
-                    child.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5)
-            stream.close()
-        for run in reversed(self.rstack_runs):
-            if run == self.dev_issuer_run:
-                if self.ctl("rstack", "dev", "stop", run, success=False) != 0:
-                    if self.ctl("rstack", "dev", "stop", run, "--recover", success=False) != 0:
-                        failures.append("rstack " + run)
-            elif self.ctl("rstack", "dev", "stop", run, "--clean", success=False) != 0:
-                if (self.ctl("rstack", "dev", "stop", run, "--recover", success=False) != 0
-                        or self.ctl("rstack", "dev", "stop", run, "--clean", success=False) != 0):
-                    failures.append("rstack " + run)
-        if self.issuer_fixture is not None and (self.issuer_root / "fixture.json").exists():
-            try:
-                self.issuer_command("stop", self.issuer_root)
-            except AssertionError:
-                failures.append("ThunderID fixture")
         # The journey's own database holds nothing a diagnosis needs, so it is
         # removed whether or not the journey passed.
-        for container in reversed(self.containers):
-            result = subprocess.run(["docker", "rm", "--force", "--volumes", container],
-                                    env=self.env, capture_output=True, timeout=60)
-            if result.returncode != 0:
-                listing = subprocess.run(["docker", "container", "ls", "--all", "--format", "{{.Names}}"],
-                                         env=self.env, capture_output=True, timeout=30)
-                if listing.returncode == 0 and container.encode() not in listing.stdout.splitlines():
-                    continue
-                failures.append("docker container " + container)
-        assert not failures, f"owned cleanup failed for {', '.join(failures)}; inspect private logs in {self.root}"
+        self.check_containers()
+
+    def check_containers(self, *, verify_only=False):
+        failures = cleanup_containers(self.root, self.invocation, self.env, verify_only=verify_only)
+        if failures:
+            raise RuntimeError(f"owned cleanup failed for {', '.join(failures)}; inspect private logs in {self.root}")
+
+    def check_thunderid_receipt(self, issuer):
+        try:
+            if owned_directory(self.issuer_root):
+                receipt = read_owned_json(self.issuer_root / "fixture.json")
+                if isinstance(receipt, dict) and issuer.get("id") and receipt.get("id") == issuer["id"]:
+                    return
+        except (OSError, ValueError, RuntimeError):
+            raise RuntimeError("ThunderID fixture exit is unconfirmed") from None
+        raise RuntimeError("ThunderID fixture exit is unconfirmed")
 
     def run(self):
         # Start the issuer owner before compiling the task-grant policy. Its
@@ -1336,7 +2025,8 @@ class Journey:
             item = next((row for row in page["items"] if row["state"] == "open" and row["subject"]["id"] == submitted["id"]), None)
             if item is not None:
                 break
-            assert time.monotonic() < deadline, "BReg's exact review submission never reached Casework"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("BReg's exact review submission never reached Casework")
             time.sleep(0.2)
         task_url = self.urls["casework"] + "/v1/review-tasks/" + item["taskId"]
         http("POST", task_url + "/claim?accessProfile=staff", human, headers={**human_headers,
@@ -1367,10 +2057,11 @@ class Journey:
     def isolated_database(self, variable, prefix):
         database = os.environ[variable]
         schema = prefix + uuid.uuid4().hex
-        result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"],
+        result = self.run_tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"],
             input=f"CREATE SCHEMA {schema};\n".encode(), env=database_environment(database, self.env),
             capture_output=True, timeout=15)
-        assert result.returncode == 0, "disposable schema creation failed"
+        if result.returncode != 0:
+            raise RuntimeError("disposable schema creation failed")
         parts = urllib.parse.urlsplit(database)
         query = urllib.parse.parse_qsl(parts.query) + [("options", "-csearch_path=" + schema)]
         return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
@@ -1454,10 +2145,13 @@ class Journey:
         password = uuid.uuid4().hex + uuid.uuid4().hex
         # The owned disposable role is created through stdin, with no credential
         # in argv or a captured SQL echo. It cannot migrate or activate.
-        result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"],
+        environment = database_environment(database, self.env)
+        environment["PGOPTIONS"] = PASSWORD_SETUP_PGOPTIONS
+        result = self.run_tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q"],
             input=f"CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';\n".encode(),
-            env=database_environment(database, self.env), capture_output=True, timeout=15)
-        assert result.returncode == 0, "owned split Coordinator role creation failed"
+            env=environment, capture_output=True, timeout=15)
+        if result.returncode != 0:
+            raise RuntimeError("owned split Coordinator role creation failed; check disposable database privileges and connectivity")
         parts = urllib.parse.urlsplit(database)
         host = parts.hostname
         if ":" in host:
@@ -1658,11 +2352,15 @@ class Journey:
         print("Expired, unknown, and mismatched approvals refused without product effects.", flush=True)
         return results
 
-    def docker(self, *args, stdin=None, redact=None):
+    def docker(self, *args, stdin=None, redact=None, create_cidfile=None):
         """Run one Docker command, keeping its output with any credential redacted."""
         self.log_index += 1
-        result = subprocess.run(["docker", *map(str, args)], input=stdin, env=self.env,
-                                capture_output=True, timeout=120)
+        binding = docker_binding(container_receipts(self.root, self.invocation))
+        command, environment = verified_docker(binding, self.env)
+        launch = create_cidfile.parent if create_cidfile is not None else None
+        receipt = container_create_receipt(self.invocation, launch, binding) if launch is not None else None
+        result = self.run_tool([*command, *map(str, args)], input=stdin, env=environment,
+                               capture_output=True, timeout=120)
         output = result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
         if redact:
             secrets_to_redact = (redact,) if isinstance(redact, str) else redact
@@ -1671,24 +2369,70 @@ class Journey:
                     output = output.replace(secret, "<redacted>")
         log = self.root / "logs" / f"command-{self.log_index:03d}.txt"
         private(log, output)
-        assert result.returncode == 0, f"docker {args[0]} failed; inspect private {log}"
+        if result.returncode != 0:
+            if launch is not None:
+                # The engine must still prove absence before cleanup can proceed.
+                try:
+                    create_cidfile.lstat()
+                except FileNotFoundError:
+                    if container_create_receipt(self.invocation, launch, binding) == receipt:
+                        verified_docker(binding, self.env)
+                        durable_json(launch / "create-failed", receipt)
+            raise RuntimeError(f"docker {args[0]} failed; inspect private {log}")
         return result.stdout
+
+    def docker_password_setup(self, container, statements, *, redact):
+        self.docker("exec", "--env", f"PGOPTIONS={PASSWORD_SETUP_PGOPTIONS}", "-i", container,
+                    "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
+                    stdin=statements.encode(), redact=redact)
+
+    def pin_docker(self):
+        receipts = container_receipts(self.root, self.invocation)
+        engine = receipts / "engine"
+        wrapper = self.bin / "docker"
+        if not owned_directory(receipts) or not owned_directory(self.bin):
+            raise RuntimeError("missing or invalid Docker ownership directory")
+        if not engine.exists() and not engine.is_symlink():
+            if any(receipts.iterdir()) or wrapper.exists() or wrapper.is_symlink():
+                raise RuntimeError("missing Docker engine ownership receipt")
+            durable_json(engine, discover_docker(self.env))
+        return delegated_docker_environment(self.root, self.invocation, self.env)
+
+    def docker_launch_options(self):
+        self.pin_docker()
+        return ["--label", "org.registrystack.journey=coordinator-real-services",
+                "--label", f"{DOCKER_INVOCATION_LABEL}={self.invocation}"]
+
+    def messaging_image_options(self, tool):
+        return ["--platform", "linux/amd64", "--network", "host",
+                "--user", f"{os.getuid()}:{os.getgid()}",
+                "--mount", f"type=bind,source={self.root},target={self.root}",
+                "--env", "REGISTRY_STACK_POSTURE=development",
+                "--entrypoint", "/usr/local/bin/" + tool, self.messaging_image]
+
+    def create_container(self, name, *options):
+        labels = self.docker_launch_options()
+        cidfile = container_launch(container_receipts(self.root, self.invocation), name)
+        output = self.docker("create", "--name", container_name(self.invocation, name),
+                             *labels, "--cidfile", cidfile, *options, create_cidfile=cidfile)
+        container = cidfile.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container) or output.strip() != container.encode():
+            raise RuntimeError("Docker did not record an exact container identity")
+        return container
 
     def tls_database(self, name, *, superuser=False):
         """Own one TLS PostgreSQL database for a runtime that refuses plaintext.
 
-        Returns its URL and the root certificate that signed its server
-        certificate. The container is named after the work directory.
+        Returns its URL, the root certificate that signed its server
+        certificate, and its immutable container ID.
         """
-        container = f"{self.root.name}-{name}"
-        assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container), \
-            "the work directory name must also form a Docker container name"
         tls = self.root / f"{name}-tls"
         tls.mkdir(mode=0o700)
         private(tls / "openssl.cnf", DATABASE_TLS)
         def openssl(*args):
-            result = subprocess.run(["openssl", *map(str, args)], env=self.env, capture_output=True, timeout=30)
-            assert result.returncode == 0, f"openssl {args[0]} failed for the journey database certificate"
+            result = self.run_tool(["openssl", *map(str, args)], env=self.env, capture_output=True, timeout=30)
+            if result.returncode != 0:
+                raise RuntimeError(f"openssl {args[0]} failed for the journey database certificate")
         for key in ("root.key", "server.key"):
             openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", tls / key)
         openssl("req", "-new", "-x509", "-key", tls / "root.key", "-out", tls / "root.pem", "-days", "2",
@@ -1702,17 +2446,22 @@ class Journey:
         postgres_password = secrets.token_hex(32)
         private(tls / "postgres.env", "POSTGRES_USER=postgres\nPOSTGRES_PASSWORD="
                 + postgres_password + "\nPOSTGRES_DB=postgres\n")
-        self.docker("create", "--name", container, "--label", "org.registrystack.journey=coordinator-real-services",
-                    "--publish", f"127.0.0.1:{port}:5432", "--env-file", tls / "postgres.env", POSTGRES_IMAGE)
-        # Only a container this journey created is removed at cleanup.
-        self.containers.append(container)
+        container = self.create_container(
+            name, "--publish", f"127.0.0.1:{port}:5432", "--env-file", tls / "postgres.env", POSTGRES_IMAGE,
+        )
         for source in ("server.pem", "server.key"):
             self.docker("cp", tls / source, f"{container}:/tmp/journey-{source}")
         self.docker("start", container)
         deadline = time.monotonic() + 60
-        while subprocess.run(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                             env=self.env, capture_output=True, timeout=30).returncode != 0:
-            assert time.monotonic() < deadline, "the journey database did not become ready"
+        binding = docker_binding(container_receipts(self.root, self.invocation))
+        while True:
+            command, environment = verified_docker(binding, self.env)
+            result = self.run_tool([*command, "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                                   env=environment, capture_output=True, timeout=30)
+            if result.returncode == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the journey database did not become ready")
             time.sleep(0.5)
         self.docker("exec", "--user", "root", container, "chown", "postgres:postgres",
                     "/tmp/journey-server.pem", "/tmp/journey-server.key")
@@ -1720,33 +2469,29 @@ class Journey:
         role = "casework_review"
         password = secrets.token_hex(32)
         # The superuser works over the container's local socket. The role's
-        # password reaches psql through stdin only and is redacted from its log.
+        # password reaches psql through stdin only. The setup connection limits
+        # server statement logging, and the command log redacts the password.
         statements = ("ALTER SYSTEM SET ssl = 'on';\n"
                       "ALTER SYSTEM SET ssl_cert_file = '/tmp/journey-server.pem';\n"
                       "ALTER SYSTEM SET ssl_key_file = '/tmp/journey-server.key';\n"
                       "SELECT pg_reload_conf();\n"
                       f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{password}';\n"
                       f"CREATE DATABASE casework OWNER {role};\n")
-        self.docker("exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-                    "-d", "postgres", stdin=statements.encode(), redact=password)
+        self.docker_password_setup(container, statements, redact=password)
         deadline = time.monotonic() + 30
         while self.docker("exec", container, "psql", "-X", "-A", "-t", "-U", "postgres", "-c", "SHOW ssl").strip() != b"on":
-            assert time.monotonic() < deadline, "the journey database did not enable TLS"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the journey database did not enable TLS")
             time.sleep(0.2)
         username, credential = ("postgres", postgres_password) if superuser else (role, password)
-        return f"postgresql://{username}:{credential}@127.0.0.1:{port}/casework", (tls / "root.pem").read_text()
+        return (f"postgresql://{username}:{credential}@127.0.0.1:{port}/casework",
+                (tls / "root.pem").read_text(), container)
 
     def mailpit(self):
         """Start the pinned local SMTP sink and return its SMTP port and API."""
-        container = f"{self.root.name}-mailpit"
-        assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container), \
-            "the work directory name must also form a Docker container name"
         smtp_port, api_port = free_ports(2)
-        self.docker("create", "--name", container,
-                    "--label", "org.registrystack.journey=coordinator-real-services",
-                    "--publish", f"127.0.0.1:{smtp_port}:1025",
-                    "--publish", f"127.0.0.1:{api_port}:8025", MAILPIT_IMAGE)
-        self.containers.append(container)
+        container = self.create_container("mailpit", "--publish", f"127.0.0.1:{smtp_port}:1025",
+                                          "--publish", f"127.0.0.1:{api_port}:8025", MAILPIT_IMAGE)
         self.docker("start", container)
         api = f"http://127.0.0.1:{api_port}"
         deadline = time.monotonic() + 60
@@ -1758,12 +2503,14 @@ class Journey:
             except (OSError, urllib.error.URLError):
                 # Connection failures are expected while the owned container starts.
                 pass
-            assert time.monotonic() < deadline, "Mailpit did not become ready"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Mailpit did not become ready")
             time.sleep(0.2)
         return smtp_port, api
 
     def mailpit_messages(self):
-        assert self.mailpit_url, "Mailpit must be started before its mailbox is read"
+        if not self.mailpit_url:
+            raise RuntimeError("Mailpit must be started before its mailbox is read")
         with urllib.request.urlopen(self.mailpit_url + "/api/v1/messages", timeout=10) as response:
             return json.load(response)["messages"]
 
@@ -1774,7 +2521,7 @@ class Journey:
         self.review_policy_binding = next(binding for binding in checked["policyBindings"] if binding["id"] == "application-review")
         package = self.root / "review-casework-package"
         self.ctl("caseworkctl", "package", project, "--output", package)
-        database, root_certificate = self.tls_database("review-casework-database")
+        database, root_certificate, _ = self.tls_database("review-casework-database")
         private(keys / "casework-database", database)
         private(keys / "casework-database-root.pem", root_certificate)
         private(keys / "casework-audit-key", secrets.token_hex(32))
@@ -1795,7 +2542,7 @@ class Journey:
             "audit": {"path": str(self.root / "audit/review-casework.ndjson"), "hashKeyRef": "secret:file/casework-audit-key"},
             "contextProviders": {},
             "destinations": {"hooks": {"coordinator": {
-                "url": completion_url, "hmacSha256KeyRef": "secret:file/reviewed-notice-completion-key",
+                "url": completion_url, "hmacSha256KeyRef": REVIEW_COMPLETION_KEY_REF,
                 "attemptTimeoutMilliseconds": 5000, "maximumAttempts": 10}}},
         })
         self.ctl("caseworkctl", "apply", "--runtime-config", runtime)
@@ -1878,7 +2625,8 @@ class Journey:
         for _, run in runs.values():
             while (status := self.inspect(owner, url, run)["run"])["step"] != "await-review":
                 assert status["state"] == "running", f"a reviewed-notice run stopped before its wait ({status['failureCode']})"
-                assert time.monotonic() < deadline, "a reviewed-notice run never reached its wait"
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("a reviewed-notice run never reached its wait")
                 time.sleep(0.2)
             assert status["state"] == "running"
         print("Reviewed-notice runs submitted current BReg applications and wait for review.", flush=True)
@@ -1892,7 +2640,8 @@ class Journey:
         deadline = time.monotonic() + 30
         while (timeout_status := self.inspect(owner, url, timeout_run)["run"])["step"] != "await-review":
             assert timeout_status["state"] == "running"
-            assert time.monotonic() < deadline, "the short-timeout run never reached its review wait"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the short-timeout run never reached its review wait")
             time.sleep(0.05)
         timeout_started = time.monotonic()
         timeout_status, _ = self.drive(owner, url, timeout_run)
@@ -1942,7 +2691,8 @@ class Journey:
         settled = {"operator-cancel": operator_status["run"], "timeout": timeout_status["run"]}
         deadline = time.monotonic() + 120
         while len(settled) < len(runs):
-            assert time.monotonic() < deadline, "a completion event did not wake its run before the fallback read"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("a completion event did not wake its run before the fallback read")
             for outcome, (_, run) in runs.items():
                 status = self.inspect(owner, url, run)["run"]
                 if outcome not in settled and status["state"] != "running":
@@ -1968,7 +2718,8 @@ class Journey:
         while not delivered:
             delivered = [item for item in self.mailpit_messages() if item["ID"] not in mailbox_before]
             assert len(delivered) <= 1, "suppressed review outcomes must not deliver mail"
-            assert time.monotonic() < deadline, "the accepted notice did not reach local Mailpit"
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the accepted notice did not reach local Mailpit")
             if not delivered:
                 time.sleep(0.2)
         assert delivered[0]["To"][0]["Address"] == "approve@example.invalid"
@@ -2026,24 +2777,12 @@ class Journey:
         database = os.environ["COORDINATOR_MESSAGING_TEST_DATABASE_URL"]
         parts = urllib.parse.urlsplit(database)
         query = urllib.parse.parse_qsl(parts.query)
-        # libpq does not expand a URI supplied through PGDATABASE. Pass its
-        # parts through private environment values, never credentials in argv.
-        parameters = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT",
-                      "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY",
-                      "connect_timeout": "PGCONNECT_TIMEOUT", "application_name": "PGAPPNAME"}
-        assert all(key in parameters for key, _ in query), "use a disposable URL without unsupported query settings or search_path overrides"
-        pg_env = {key: value for key, value in self.env.items() if not key.startswith("PG")}
-        pg_env.update(PGHOST=parts.hostname, PGPORT=str(parts.port or 5432),
-                      PGDATABASE=urllib.parse.unquote(parts.path.lstrip("/")), PGCONNECT_TIMEOUT="5")
-        if parts.username is not None:
-            pg_env["PGUSER"] = urllib.parse.unquote(parts.username)
-        if parts.password is not None:
-            pg_env["PGPASSWORD"] = urllib.parse.unquote(parts.password)
-        pg_env.update({parameters[key]: value for key, value in query})
+        pg_env = database_environment(database, self.env)
         schema = "coordinator_messaging_" + uuid.uuid4().hex
-        result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q", "-c", f"CREATE SCHEMA {schema}"],
-                                env=pg_env, capture_output=True, timeout=15)
-        assert result.returncode == 0, "disposable Messaging schema creation failed"
+        result = self.run_tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-q", "-c", f"CREATE SCHEMA {schema}"],
+                               env=pg_env, capture_output=True, timeout=15)
+        if result.returncode != 0:
+            raise RuntimeError("disposable Messaging schema creation failed")
         query.append(("options", "-csearch_path=" + schema))
         private(secret / "database", urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query))))
         if trusted_root_certificate is not None:
@@ -2072,11 +2811,10 @@ class Journey:
                 "tls":"loopback-plaintext"}},
             "audit":{"destination":"file","path":str(self.root / "audit/messaging.ndjson"),"hashKeyRef":"secret:file/audit-key"}})
         self.ctl("messagingctl", "apply", "--runtime-config", runtime)
-        with open(self.root / "logs/messaging.log", "wb") as log:
-            child = subprocess.Popen([str(self.bin / "messaging"),"--runtime-config",str(runtime),"serve"], env=self.env, stdout=log, stderr=log)
-            self.children.append((child, log))
+        child = self.spawn("messaging", runtime, "messaging")
         for _ in range(100):
-            assert child.poll() is None, "Messaging exited; inspect its private log"
+            if child.poll() is not None:
+                raise RuntimeError("Messaging exited; inspect its private log")
             try:
                 socket.create_connection(("127.0.0.1",port),timeout=0.1).close()
                 break
@@ -2097,7 +2835,7 @@ def main():
     parser.add_argument("--build-manifest", type=Path, help="Private source and binary digest evidence from the native build")
     parser.add_argument("--work-dir", type=Path, help="New owner-only directory for retained private diagnostics")
     parser.add_argument("--wait-seconds", type=int, default=961,
-                        help="Actual durable wait; less than 901 is a smoke check only")
+                        help="Actual durable wait in seconds (1 to 1800, default 961). Below 901 is a smoke check only")
     args = parser.parse_args()
     os.umask(0o077)
     if args.prepare:
@@ -2105,20 +2843,24 @@ def main():
             parser.error("--prepare cannot be combined with --build-manifest or --work-dir")
         prepare_native(args.prepare)
         return
+    if not 1 <= args.wait_seconds <= 1800:
+        parser.error("--wait-seconds must be between 1 and 1800")
+    database_keys = ("COORDINATOR_TEST_DATABASE_URL", "COORDINATOR_MESSAGING_TEST_DATABASE_URL")
+    for key in database_keys:
+        if not os.environ.get(key):
+            parser.error(f"set {key} to a disposable local database")
+        try:
+            database = urllib.parse.urlsplit(os.environ[key])
+            local = database.hostname == "localhost" or ipaddress.ip_address(database.hostname).is_loopback
+            valid = database.scheme in ("postgres", "postgresql") and local and bool(database.path.strip("/"))
+        except ValueError:
+            valid = False
+        if not valid:
+            parser.error(f"{key} must identify a disposable database on loopback")
+    if os.environ[database_keys[0]] == os.environ[database_keys[1]]:
+        parser.error("use distinct disposable database URLs")
     if args.bin_dir is None:
         args.bin_dir = Path(cargo_metadata(os.environ)["target_directory"]) / "debug"
-    assert 1 <= args.wait_seconds <= 1800
-    for key in ["COORDINATOR_TEST_DATABASE_URL", "COORDINATOR_MESSAGING_TEST_DATABASE_URL"]:
-        assert os.environ.get(key), f"set {key} to a disposable local database"
-        database = urllib.parse.urlsplit(os.environ[key])
-        try:
-            local = database.hostname == "localhost" or ipaddress.ip_address(database.hostname).is_loopback
-        except ValueError:
-            local = False
-        assert database.scheme in ("postgres", "postgresql") and local and database.path.strip("/"), \
-            f"{key} must identify a disposable database on loopback"
-    assert os.environ["COORDINATOR_TEST_DATABASE_URL"] != os.environ["COORDINATOR_MESSAGING_TEST_DATABASE_URL"]
-    os.umask(0o077)
     root = args.work_dir
     if root:
         root = root.parent.resolve() / root.name
@@ -2137,4 +2879,14 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 5 and sys.argv[1] == "--run-image-tool":
+        try:
+            run_image_tool(Path(sys.argv[2]), sys.argv[3], sys.argv[4:])
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            sys.exit("owned Messaging tool could not start on the journey's original local Docker engine")
+    if len(sys.argv) >= 3 and sys.argv[1] == "--owned-docker":
+        try:
+            run_owned_docker(Path(sys.argv[2]), sys.argv[3:])
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            sys.exit("owned Docker command refused; verify the journey's original local Docker engine")
     main()

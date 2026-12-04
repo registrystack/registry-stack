@@ -10,9 +10,11 @@ on your own infrastructure.
 The chart targets the v0.52.0 Registry Stack images and is not part of any
 release artifact. Every component is rendered and contract-tested, and the
 Session Pod had one local K3s run with the v0.52.0 `registry-session`
-executable. A CI job serves the business-registration
-preview on a K3s cluster from each commit's own binaries, not from a release;
-its result will be recorded here once it has passed.
+executable. The `chart-cluster` CI job runs on every change to the chart and
+passes: it installs BReg, Session, the gateway and the application from this
+chart on a K3s cluster and serves the business-registration preview through
+them, from each commit's own binaries, not from a release. The other
+workloads are rendered and contract-tested only.
 Adopters pin every image by digest from the release manifest of the version
 they run. The chart `appVersion` stays 0.52.0 until the chart targets a later
 release, so it does not follow newer releases automatically.

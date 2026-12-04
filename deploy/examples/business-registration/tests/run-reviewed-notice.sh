@@ -384,7 +384,15 @@ own 10001:10001 "${thunderid_inputs[@]}"
 # generated machine clients and their exact public keys.
 agent_secrets="$REFERENCE_CONFIG/thunderid/agent-secrets"
 install -d "$agent_secrets"
-if [[ "$(uname -s)" == Linux ]]; then sudo -n cp "$REFERENCE_CONFIG/thunderid/"{bootstrap-secrets/ADMIN_PASSWORD,secrets/*} "$agent_secrets/"; else cp "$REFERENCE_CONFIG/thunderid/"{bootstrap-secrets/ADMIN_PASSWORD,secrets/*} "$agent_secrets/"; fi
+# On Linux the issuer's secrets already belong to ThunderID's user, so the copy
+# and its glob run in a root shell; this shell cannot list them.
+# shellcheck disable=SC2016 # The positional parameters expand in the inner shell.
+copy_issuer_secrets='cp -- "$1/bootstrap-secrets/ADMIN_PASSWORD" "$1"/secrets/* "$2/"'
+if [[ "$(uname -s)" == Linux ]]; then
+  sudo -n sh -c "$copy_issuer_secrets" sh "$REFERENCE_CONFIG/thunderid" "$agent_secrets"
+else
+  sh -c "$copy_issuer_secrets" sh "$REFERENCE_CONFIG/thunderid" "$agent_secrets"
+fi
 own 10001:10001 "$agent_secrets"
 agent_mounts=(--volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro")
 index=80
