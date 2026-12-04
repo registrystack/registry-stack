@@ -255,8 +255,63 @@ pub(super) fn source_pair_findings(
             ));
         }
         shadow_findings(config, index, module, findings);
+        rewrite_findings(index, module, pair, defers, findings);
     }
     sender_listener_findings(config, first, defers, findings);
+}
+
+/// The paired module's ordinary route rewrites its prefix, if at all, to the
+/// Casework path the sender sends to: the peer's base path, without its
+/// closing `/` when the prefix has none. Any other rewrite could take a public
+/// path other than the sender's own to a Casework call only the sender sends,
+/// past the check that refuses those calls by their public path.
+fn rewrite_findings(
+    index: usize,
+    module: &ModuleConfig,
+    pair: &SourcePairConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    let pointer = format!("/modules/{index}/upstream/prefixRewrite");
+    // A value still to come from the environment is compared once it does.
+    if [
+        pointer.clone(),
+        format!("/modules/{index}/prefix"),
+        format!("/modules/{index}/sourcePair/peer"),
+    ]
+    .iter()
+    .any(|deferred| defers(deferred))
+    {
+        return;
+    }
+    let Some(rewrite) = module
+        .upstream
+        .as_ref()
+        .and_then(|upstream| upstream.prefix_rewrite.as_ref())
+    else {
+        return;
+    };
+    // A peer that is no URL is refused on its own.
+    let Ok(peer) = url::Url::parse(pair.peer.as_str()) else {
+        return;
+    };
+    let base = peer.path();
+    let sender = if module.prefix.as_str().ends_with('/') {
+        base
+    } else {
+        base.strip_suffix('/').unwrap_or(base)
+    };
+    if rewrite.as_str() != sender {
+        findings.push(Finding::new(
+            "platform.session-runtime.source-pair-rewrite-differs",
+            &pointer,
+            "the ordinary route of the module with sourcePair rewrites its prefix to another \
+             Casework path than the sender sends to, so another public path could reach a \
+             Casework call only the sender may send",
+            "Rewrite the prefix to the peer's base path (without its closing / when the prefix \
+             has none), or remove prefixRewrite.",
+        ));
+    }
 }
 
 /// The module names its kinds, and the profiles name exactly those kinds: the
@@ -908,6 +963,76 @@ pub(crate) mod tests {
                 code("sender-listener-unspecified"),
                 "/senderListener".to_owned()
             )]
+        );
+    }
+
+    /// The paired module's ordinary route may rewrite its prefix only to the
+    /// Casework path the sender sends to, so no other public path reaches a
+    /// Casework call the sender alone sends.
+    #[test]
+    fn the_paired_modules_ordinary_rewrite_keeps_the_senders_mapping() {
+        let routed = |prefix: &str, upstream: &str, peer: &str| {
+            paired()
+                .replace(
+                    "    prefix: /api/casework/\n",
+                    &format!("    prefix: {prefix}\n"),
+                )
+                .replace(
+                    "    signIns: [staff]\n    sourcePair:\n",
+                    &format!("{upstream}    signIns: [staff]\n    sourcePair:\n"),
+                )
+                .replace(
+                    "      peer: https://casework.internal:8543/\n",
+                    &format!("      peer: {peer}\n"),
+                )
+        };
+        let rewrite = |to: &str| {
+            format!("    upstream:\n      cluster: casework\n      prefixRewrite: {to}\n")
+        };
+        let differs = |text: &str| {
+            findings_of(text).contains(&(
+                code("source-pair-rewrite-differs"),
+                "/modules/2/upstream/prefixRewrite".to_owned(),
+            ))
+        };
+        let root = "https://casework.internal:8543/";
+        let based = "https://casework.internal:8543/casework/";
+        for text in [
+            routed("/api/casework/", "", root),
+            routed(
+                "/api/casework/",
+                "    upstream:\n      cluster: casework\n",
+                root,
+            ),
+            routed("/api/casework/", &rewrite("/"), root),
+            routed("/api/casework/", &rewrite("/casework/"), based),
+            routed("/api/casework", &rewrite("/casework"), based),
+        ] {
+            assert!(!differs(&text), "{text}");
+        }
+        for text in [
+            routed("/api/casework/", &rewrite("/v1/"), root),
+            routed("/api/casework/", &rewrite("/api/"), root),
+            routed("/api/casework/", &rewrite("/"), based),
+            routed("/api/casework/", &rewrite("/casework/v1/"), based),
+        ] {
+            assert!(differs(&text), "{text}");
+        }
+        // A peer still to come from the environment is compared once it does.
+        let deferred = routed(
+            "/api/casework/",
+            &rewrite("/casework/"),
+            "${SESSION_TEST_UNSET_PEER}",
+        );
+        let (_directory, path) = written(&deferred);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(
+            !check
+                .diagnostics
+                .iter()
+                .any(|found| found.code == code("source-pair-rewrite-differs")),
+            "{:?}",
+            check.diagnostics
         );
     }
 
