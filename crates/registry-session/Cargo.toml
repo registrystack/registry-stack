@@ -57,6 +57,7 @@ zeroize.workspace = true
 jsonschema.workspace = true
 rcgen.workspace = true
 registry-platform-testing.workspace = true
+regex.workspace = true
 tokio-rustls.workspace = true
 tower = { workspace = true, features = ["util"] }
 
