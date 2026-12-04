@@ -1937,7 +1937,8 @@ fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
 /// does, but nothing in it may name the check or the sender cluster: those
 /// listeners answer a session cookie with credentials and trust the gateway
 /// in front of them to hold the generated routes. A route that picks its
-/// cluster at request time could reach either, so it is refused too.
+/// cluster at request time could reach either, so it is refused too, and so
+/// is a virtual host whose routes sit in a `matcher` this check cannot read.
 fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
     for cluster in [CHECK_CLUSTER, SENDER_CLUSTER] {
         if mentions(manager, cluster) {
@@ -1949,6 +1950,13 @@ fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
     }
     let configuration = manager.get("route_config").unwrap_or(&Value::Null);
     for host in array(configuration, "virtual_hosts") {
+        if host.get("matcher").is_some() {
+            findings.push(format!(
+                "virtual host {} has matcher, which this check cannot read: write its routes \
+                 inline",
+                name_of(host)
+            ));
+        }
         for route in array(host, "routes") {
             let Some(action) = route.get("route") else {
                 continue;
@@ -4689,6 +4697,26 @@ mod tests {
             &document,
             "weighted cluster 0 of route host-api of virtual host app picks its cluster at \
              request time (cluster_header)",
+        );
+    }
+
+    #[test]
+    fn a_virtual_host_matcher_in_an_internal_manager_is_refused() {
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
+        internal["filter_chains"][0]["filters"][0]["typed_config"]["route_config"]
+            ["virtual_hosts"][0]["matcher"] = json!({"matcher_tree": {
+                "input": {"name": "target", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                    "header_name": "x-target"}},
+                "exact_match_map": {"map": {"any": {"action": {"name": "route",
+                    "typed_config": {"@type": "type.googleapis.com/envoy.config.route.v3.Route",
+                        "match": {"prefix": "/"}, "route": {"cluster_header": "x-target"}}}}}}}});
+        listeners(&mut document).push(internal);
+        paired_refuses(
+            &document,
+            "listener internal: virtual host internal has matcher",
         );
     }
 
