@@ -387,7 +387,31 @@ Regenerate and splice again when the runtime changes, then repeat both checks.
 The assembled verifier supports inline static listeners, routes and filters.
 It refuses dynamic route delivery, hidden filter configuration and redirects.
 An HTTP-to-HTTPS redirect must run outside this Envoy.
-It also refuses each of these:
+
+With a source pair, the verifier is closed around the sender routes.
+It accepts only listed members there, and refuses any other, even a harmless one.
+The virtual host that holds the generated routes may set only its name, its single domain, its routes and literal security response headers.
+Its routes are the generated ones followed by your own.
+The security headers must leave the sender's own in place.
+The route configuration around it may set only its name, its virtual hosts and those security headers.
+The connection manager and its router may set only what the generator writes, plus settings that cannot change the sender's paths, headers or routing.
+Keep any other member on a separate virtual host, or ask for it to be added to the list.
+
+| Place | Members allowed |
+| --- | --- |
+| Connection manager | What the generator writes (`@type`, `stat_prefix`, `normalize_path`, `merge_slashes`, `path_with_escaped_slashes_action`, `strip_trailing_host_dot`, `strip_matching_host_port`, `route_config`, `local_reply_config`, `http_filters`). Also `strip_any_host_port`, `upgrade_configs`, `access_log`, `stream_idle_timeout`, `request_timeout` and `common_http_protocol_options`, each held by its own check. Also `codec_type`, `use_remote_address`, `xff_num_trusted_hops`, `request_headers_timeout`, `max_request_headers_kb`, `drain_timeout` and `delayed_close_timeout`. |
+| Router filter | `@type`, `dynamic_stats`, `start_child_span`, `suppress_envoy_headers`, `upstream_log`, `upstream_log_options` |
+| Route configuration | `name`, `virtual_hosts`, `response_headers_to_add` |
+| Virtual host of the sender routes | `name`, `domains`, `routes`, `response_headers_to_add` |
+
+{/* Evidence: crates/registry-session/src/gateway/verify.rs SENDER_MANAGER_KEYS, SENDER_ROUTER_KEYS,
+    SENDER_ROUTE_CONFIGURATION_KEYS, SENDER_VIRTUAL_HOST_KEYS, closed_members,
+    a_manager_that_holds_the_sender_routes_takes_only_listed_keys,
+    the_router_of_the_sender_routes_takes_only_listed_keys,
+    around_the_sender_routes_the_route_configuration_takes_only_listed_keys,
+    the_virtual_host_of_the_sender_routes_takes_only_listed_keys. */}
+
+The specific checks below still apply. The verifier also refuses each of these:
 
 - missing path settings from step 6
 - with a source pair, a missing or lowered runtime layer from step 5

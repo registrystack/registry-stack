@@ -155,6 +155,8 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    It refuses any other connection manager that can reach the check or sender listener.
    It also refuses a host filter in the public manager that names either listener's cluster.
    It holds a host filter's per-route configuration to the rules for the filter itself, and refuses `upstream_http_filters` on any router.
+   With a source pair, it is closed around the sender routes: their virtual host, route configuration, connection manager and router may set only listed members.
+   Any other member is refused, even a harmless one, so keep it on a separate virtual host.
    With a source pair, it refuses headers removed from the sender's answers above its routes.
    It refuses headers added there too, except a short list of literal security headers.
    A content security policy or `x-content-type-options` may be appended beside the sender's own, or added only where the answer has none, but never replace it.
