@@ -75,12 +75,15 @@ class PublishedNoticePreparationTests(unittest.TestCase):
                     archive.addfile(member, io.BytesIO(payload))
         wheel = self.assets / f"registry_stack_client-{VERSION}-cp311-abi3-{wheel_suffix}.whl"
         wheel.write_bytes(b"synthetic wheel")
+        self.write_checksums()
+        return wheel
+
+    def write_checksums(self):
         (self.assets / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
             for path in sorted(self.assets.iterdir())
             if path.name != "SHA256SUMS"
         ))
-        return wheel
 
     def prepare(self, system, machine, *, previous=False):
         simulate_host = """\
@@ -219,8 +222,24 @@ exit "$status"
         self.assertIn("mkdir:", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_manifest_failure_leaves_no_paths_and_can_retry(self):
-        wheel = self.write_assets("linux-amd64", "manylinux_2_17_x86_64.manylinux2014_x86_64")
+    def test_manifest_checksum_mismatch_leaves_no_paths_and_can_retry(self):
+        wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
+        valid_manifest = self.manifest.read_text()
+        checksums = self.assets / "SHA256SUMS"
+        inventory = checksums.read_bytes()
+        self.manifest.write_text(valid_manifest + "\n")
+
+        result = self.prepare("Darwin", "arm64", previous=True)
+        self.assertEqual(result.stderr, "Release manifest checksum is missing or does not match SHA256SUMS.\n")
+        self.assert_preparation_failed(result)
+        self.assertEqual(list(self.work.iterdir()), [])
+        self.assertEqual(checksums.read_bytes(), inventory)
+
+        self.manifest.write_text(valid_manifest)
+        self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
+
+    def test_invalid_manifest_metadata_leaves_no_paths_and_can_retry(self):
+        wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
         valid_manifest = self.manifest.read_text()
         payload = json.loads(valid_manifest)
         messaging = payload["images"][0]
@@ -237,12 +256,19 @@ exit "$status"
         for case, manifest in manifests.items():
             with self.subTest(case=case):
                 self.manifest.write_text(manifest)
-                result = self.prepare("Linux", "x86_64", previous=True)
+                self.write_checksums()
+                previous_attempts = set(self.work.iterdir())
+                result = self.prepare("Darwin", "arm64", previous=True)
+                self.assertEqual(
+                    result.stderr,
+                    "Use the verified release manifest with one Messaging image digest for this version.\n",
+                )
                 self.assert_preparation_failed(result)
-                self.assertIn("manifest", result.stderr)
+                self.assertEqual(set(self.work.iterdir()), previous_attempts)
 
-        self.manifest.write_text(valid_manifest)
-        self.assert_prepared(self.prepare("Linux", "x86_64"), wheel, macos=False)
+                self.manifest.write_text(valid_manifest)
+                self.write_checksums()
+                self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
 
 
 if __name__ == "__main__":
