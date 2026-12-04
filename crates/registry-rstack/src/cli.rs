@@ -71,6 +71,7 @@ enum RequestedReportFormat {
 )]
 struct Cli {
     /// Report encoding. Defaults to human even when stdout is piped.
+    /// Supply `--format` at most once.
     /// Only forwarded evidence test and evidence fixtures run commands accept junit.
     #[arg(long, global = true, value_enum, action = ArgAction::Append, default_value = "human")]
     format: Vec<ReportFormat>,
@@ -113,6 +114,8 @@ enum Command {
         command: ComponentCommand,
     },
     /// Install one or more components at the selected release.
+    ///
+    /// Select either one or more component names or `--all`.
     Install {
         /// Install every product available for the selected platform.
         #[arg(long)]
@@ -131,6 +134,8 @@ enum Command {
         preview: bool,
     },
     /// Remove one or more installed components.
+    ///
+    /// Select either one or more component names or `--all`.
     Uninstall {
         /// Remove the complete managed installation.
         #[arg(long)]
@@ -144,12 +149,17 @@ enum Command {
     /// Check selected binaries, paths, and component availability.
     Doctor,
     /// Show offline product help.
+    ///
+    /// Omit the product for the launcher overview. Use `rstack help dev` for local development help.
+    /// For a specific product action, run `rstack <product> <action> --help`.
     Help {
         /// Product whose offline command reference to show.
         #[arg(value_name = "PRODUCT")]
         product: Option<String>,
     },
-    /// Generate shell completion script.
+    /// Generate a Zsh completion script.
+    ///
+    /// Run `rstack completions zsh` and omit `--format`.
     Completions {
         /// Shell whose completion script to generate.
         #[arg(value_name = "SHELL")]
@@ -671,11 +681,11 @@ enum ComponentCommand {
     List,
 }
 
-/// The installer's global path flags mean nothing to a development run, so
-/// `dev` and its subcommands carry hidden copies that keep them out of their
-/// help while still accepting them.
+/// Build the launcher tree with help tailored to each command. Development
+/// hides the installer's path flags. Completions hides the report format flag
+/// so the handler can still give its dedicated refusal when it is supplied.
 pub fn command() -> clap::Command {
-    Cli::command().mut_subcommand("dev", |dev| {
+    let command = Cli::command().mut_subcommand("dev", |dev| {
         [
             ("install_root", "install-root"),
             ("bin_dir", "bin-dir"),
@@ -691,6 +701,14 @@ pub fn command() -> clap::Command {
                     .value_parser(value_parser!(PathBuf)),
             )
         })
+    });
+    let format = command
+        .get_arguments()
+        .find(|argument| argument.get_id() == "format")
+        .expect("the launcher has a global report format")
+        .clone();
+    command.mut_subcommand("completions", |completions| {
+        completions.arg(format.hide(true))
     })
 }
 

@@ -559,8 +559,8 @@ cookie kept, `Registry-Source-Authorization` removed in both directions,
 a timeout and an `idle_timeout` of `deadlineSeconds` plus one second. A sender route keeps the
 answer marker. Casework's answers lose theirs at the sender. The sender
 cluster's circuit breaker holds `maximumConcurrentSends` calls. The local
-reply fragment gains six mappers, and every sender answer the gateway gives
-carries the sender's `nosniff` and content security policy. When that cluster is full (`UO`), the
+reply fragment gains six mappers. The sender's own answers and these six
+carry the sender's `nosniff` and content security policy. When that cluster is full (`UO`), the
 browser gets the sender's own marked 503 `session.busy`, with `Retry-After: 1`
 and the sender's `nosniff` and content security policy. When the gateway does
 not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
@@ -569,13 +569,21 @@ not reach the sender (`UF`, `UH`, `NC`, `DF`), the browser gets a marked 503
 `session.upstream-unavailable`: the call may have reached Casework, so a write
 may have taken effect, and the TypeScript client reports a write's outcome
 as unknown. When Envoy ends a sender call for time, by the route timeout (504,
-`UT`) or a stream ended for time (408, `SI`, `DT`, `UMSDR`), the browser gets
+`UT`) or a stream Envoy ends for time (`SI`, `DT` or `UMSDR`, answered 408
+or 504), the browser gets
 a marked 504 `session.upstream-timeout`, with the same caution about writes.
 A 408 from the manager's `request_timeout` carries none of those flags and
 stays unmarked: nothing was sent then. An upstream protocol error (502,
 `UPE`) is a marked 502 `session.upstream-unavailable`. All six match
 the 25 calls by method and path, so a failure of the ordinary Casework route
 keeps its own answer.
+
+Other answers on a sender route stay unsealed: no marker and no sealing
+headers from the gateway. They include the cross-site defence's 403
+`Invalid origin`, Envoy's 408 from `request_timeout` or
+`request_headers_timeout` (both before dispatch), codec refusals such as 400
+and 431, an overload manager's 503, and a 500 if the generated
+source-authorization filter fails. None of them carries data from Casework.
 
 The fifth fragment, `runtime-layer.yaml`, is a static runtime layer named
 `registry-session` that sets `re2.max_program_size.error_level` to 1024. The
@@ -646,7 +654,12 @@ it does not try to model the rest of Envoy.
   timeout settings that cannot change the sender's paths, headers or routing
   (`SENDER_MANAGER_KEYS` and `SENDER_ROUTER_KEYS` in `gateway/verify.rs`). Any
   other member there is refused, even a harmless one. Keep it on a separate
-  virtual host, or ask for it to be added to the list.
+  virtual host, or ask for it to be added to the list. The local reply
+  configuration holds only the generated mappers, with no host mapper and no
+  `body_format`. No host filter in that manager, nor its per-route
+  configuration at any level, may run code (Lua, Wasm, Go or a dynamic
+  module, wrapped or not). The service's own filters are not host filters,
+  and `ext_authz` or `ext_proc` host filters stay under the cluster checks.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or
@@ -688,8 +701,9 @@ it does not try to model the rest of Envoy.
   path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
   sender call answered as `session.busy`, then a 503 with a flag for a sender
   not reached, then a 503 with a flag for a failure after dispatch, answered as
-  a 502 `session.upstream-unavailable`, then a 504 `UT` and a 408 `SI`, `DT` or
-  `UMSDR` on a sender call, each answered as a 504 `session.upstream-timeout`,
+  a 502 `session.upstream-unavailable`, then a 504 with `UT`, `SI`, `DT` or
+  `UMSDR` and a 408 with `SI`, `DT` or `UMSDR` on a sender call, each answered
+  as a 504 `session.upstream-timeout`,
   then a 502 `UPE` on a sender call answered as a 502
   `session.upstream-unavailable`. Envoy uses the first mapper that matches. A host route's
   503 matches neither. A later mapper may not answer with a 3xx status or add

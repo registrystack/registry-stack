@@ -114,7 +114,7 @@ A route that takes a body needs `application/json` of at most 256 KiB. Any other
 It passes back a JSON answer, or an empty one, with its content type, `ETag`, `Retry-After`,
 `Content-Language` and `Registry-Posture` headers, and one well-formed `traceparent`.
 It reads both credential files before reading any body byte, and again just before sending.
-A credential file it cannot read gets 503.
+A credential file it cannot read gets 503, or 408 once the deadline has passed.
 One 9-second deadline runs from the call's arrival. If it passes before the call is sent, the gateway
 answers 408 and sends nothing. If Casework has not answered by then, it answers 504.
 Each of these answers is the session service's marked problem.

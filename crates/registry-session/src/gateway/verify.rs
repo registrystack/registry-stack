@@ -1887,7 +1887,11 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             quoted(&expected.authority)
         ));
     }
-    host_filter_overrides(configuration, findings);
+    host_filter_overrides(
+        configuration,
+        expected.sender_timeout_seconds.is_some(),
+        findings,
+    );
     if let Some(timeout) = expected.sender_timeout_seconds {
         sender_call_timeouts(manager, timeout, findings);
         closed_members(
@@ -1896,6 +1900,22 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             &SENDER_MANAGER_KEYS,
             findings,
         );
+        // A host mapper or body format would rewrite the sender routes'
+        // answers the generated mappers leave alone, such as the CSRF
+        // refusal, and could put request data into a page.
+        let reply = manager.get("local_reply_config").unwrap_or(&Value::Null);
+        closed_members(
+            reply,
+            "the local reply configuration",
+            &["mappers"],
+            findings,
+        );
+        for index in expected.mappers.len()..array(reply, "mappers").len() {
+            findings.push(format!(
+                "local reply mapper {index} follows the generated mappers, which around the \
+                 sender routes must be the only ones: it could rewrite a sender route's answer"
+            ));
+        }
         for router in array(manager, "http_filters")
             .iter()
             .filter(|filter| is_router(filter))
@@ -2051,17 +2071,37 @@ fn closed_members(value: &Value, place: &str, allowed: &[&str], findings: &mut V
 /// routes in front of them.
 const PRIVATE_CLUSTERS: [&str; 2] = [CHECK_CLUSTER, SENDER_CLUSTER];
 
+/// The type names of the HTTP filters that run code this check cannot read,
+/// inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules. Such
+/// a filter can call any cluster and read any header, so the literal checks
+/// on host filters cannot hold for it.
+const CODE_FILTER_TYPES: [&str; 4] = [
+    "envoy.extensions.filters.http.lua.",
+    "envoy.extensions.filters.http.wasm.",
+    "envoy.extensions.filters.http.golang.",
+    "envoy.extensions.filters.http.dynamic_modules.",
+];
+
+/// Whether a host filter's configuration, or anything it wraps, runs code.
+fn runs_code(config: &Value) -> bool {
+    CODE_FILTER_TYPES.iter().any(|kind| mentions(config, kind))
+}
+
 /// Refuses a per-route configuration of a host filter, at any level of the
 /// route configuration, that names the check or sender cluster: the host
-/// filter would call that listener outside the generated flow.
-fn host_filter_overrides(value: &Value, findings: &mut Vec<String>) {
+/// filter would call that listener outside the generated flow. Around the
+/// sender routes (`sender`), one that runs code is refused too.
+fn host_filter_overrides(value: &Value, sender: bool, findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
                 if key == "typed_per_filter_config" {
                     for (name, config) in child.as_object().into_iter().flatten() {
+                        if name.starts_with(OWN_PREFIX) {
+                            continue;
+                        }
                         for cluster in PRIVATE_CLUSTERS {
-                            if !name.starts_with(OWN_PREFIX) && mentions(config, cluster) {
+                            if mentions(config, cluster) {
                                 findings.push(format!(
                                     "a per-route configuration of the host filter {name} names \
                                      the cluster {cluster}, which only the generated routes and \
@@ -2069,15 +2109,22 @@ fn host_filter_overrides(value: &Value, findings: &mut Vec<String>) {
                                 ));
                             }
                         }
+                        if sender && runs_code(config) {
+                            findings.push(format!(
+                                "a per-route configuration of the host filter {name} runs code \
+                                 (Lua, Wasm, Go or a dynamic module), which this check cannot \
+                                 read: around the sender routes a host filter may not"
+                            ));
+                        }
                     }
                 } else {
-                    host_filter_overrides(child, findings);
+                    host_filter_overrides(child, sender, findings);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                host_filter_overrides(item, findings);
+                host_filter_overrides(item, sender, findings);
             }
         }
         _ => {}
@@ -2285,6 +2332,13 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                      generated routes and filters may reach"
                 ));
             }
+        }
+        if expected.sender_timeout_seconds.is_some() && runs_code(typed) {
+            findings.push(format!(
+                "the host filter {name} runs code (Lua, Wasm, Go or a dynamic module), which \
+                 this check cannot read: around the sender routes a host filter may not, as it \
+                 could call a private cluster or copy a credential unseen"
+            ));
         }
         if expected.kept.iter().any(|kept| kept == name)
             && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
@@ -2500,7 +2554,10 @@ const SENDER_ANSWER_HEADERS: [&str; 5] = [
 /// sender's value. A policy added beside it only tightens what the browser
 /// allows, as the browser applies every policy it gets, and a browser reads
 /// the first `x-content-type-options` value, so an appended one must be
-/// `nosniff` too.
+/// `nosniff` too. One added only where absent leaves the sender's answers and
+/// the generated mappers' answers alone, as both carry these headers; it does
+/// apply, as written, to a gateway answer on a sender route that no generated
+/// mapper matches, such as the CSRF refusal.
 const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
 
 /// What a header addition does to a header the answer already has.
@@ -4796,6 +4853,127 @@ mod tests {
         router["dynamic_stats"] = json!(false);
         router["start_child_span"] = json!(false);
         verified_against(&runtime, &document).expect("listed router keys pass");
+    }
+
+    #[test]
+    fn around_the_sender_routes_a_host_filter_that_runs_code_is_refused() {
+        let runtime = paired_text();
+        let lua = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua";
+        for typed in [
+            json!({"@type": lua, "default_source_code": {"inline_string": "function envoy_on_request(h) end"}}),
+            json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm", "config": {}}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.golang.v3alpha.Config", "library_path": "/lib/x.so"}),
+            json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter"}),
+            // Wrapped in a matcher, the code still runs.
+            json!({"@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                   "extension_config": {"name": "inner", "typed_config": {"@type": lua}}}),
+        ] {
+            let mut document = assembled_from(&runtime);
+            let at = chain(&mut document)
+                .iter()
+                .position(|filter| filter["name"] == "envoy.filters.http.cors")
+                .expect("a host filter");
+            chain(&mut document)[at]["typed_config"] = typed.clone();
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("envoy.filters.http.cors")
+                        && finding.contains("runs code")),
+                "{typed}: {found:?}"
+            );
+        }
+        // Its per-route source, at any level.
+        let per_route = json!({"envoy.filters.http.cors": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute",
+            "source_code": {"filename": "/etc/envoy/route.lua"}}});
+        for level in [
+            "route configuration",
+            "virtual host",
+            "route",
+            "weighted cluster",
+        ] {
+            let mut document = assembled_from(&runtime);
+            match level {
+                "route configuration" => {
+                    manager(&mut document)["route_config"]["typed_per_filter_config"] =
+                        per_route.clone();
+                }
+                "virtual host" => {
+                    virtual_hosts_of(&mut document)[0]["typed_per_filter_config"] =
+                        per_route.clone();
+                }
+                "route" => {
+                    route(&mut document, "host-api")["typed_per_filter_config"] = per_route.clone();
+                }
+                _ => {
+                    route(&mut document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
+                        {"name": "api", "weight": 1, "typed_per_filter_config": per_route.clone()},
+                    ]}});
+                }
+            }
+            let found = paired_findings(&document);
+            assert!(
+                found
+                    .iter()
+                    .any(|finding| finding.contains("envoy.filters.http.cors")
+                        && finding.contains("runs code")),
+                "{level}: {found:?}"
+            );
+        }
+        // Without a source pair a host may run its own code.
+        let mut document = assembled();
+        chain(&mut document)[4]["typed_config"] =
+            json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}});
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers() {
+        let runtime = paired_text();
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
+                "body_format_override": {"text_format": "<h1>Refused</h1>", "content_type": "text/html"},
+            }));
+        let found = paired_findings(&document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("local reply mapper 8")
+                    && finding.contains("sender routes")),
+            "{found:?}"
+        );
+        let mut document = assembled_from(&runtime);
+        manager(&mut document)["local_reply_config"]["body_format"] = json!({"text_format_source": {"inline_string": "%REQ(:path)%"}, "content_type": "text/html"});
+        closed_world_refuses_in(&mut document, "body_format");
+        // Without a source pair, a host mapper after the generated ones stays.
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {
+                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
+                "body_format_override": {"text_format": "Refused", "content_type": "text/plain"},
+            }));
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    fn closed_world_refuses_in(document: &mut Value, key: &str) {
+        let found = paired_findings(document);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains(&format!("sets {key},"))
+                    && finding.contains("sender routes")),
+            "{key}: {found:?}"
+        );
     }
 
     #[test]

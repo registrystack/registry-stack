@@ -12,6 +12,38 @@ fn cli(arguments: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn serve_help_documents_the_runtime_file_and_stream_requirements() {
+    let output = cli(&["serve", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("Supply `--runtime-config <FILE>`"), "{help}");
+    assert!(help.contains("Omit `--format`"), "{help}");
+
+    for (arguments, diagnostic) in [
+        (&["serve"][..], "serve requires --runtime-config"),
+        (
+            &[
+                "serve",
+                "--runtime-config",
+                "unused.yaml",
+                "--format",
+                "human",
+            ],
+            "--format does not apply to serve",
+        ),
+    ] {
+        let output = cli(arguments);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
 fn runtime_check_is_offline_until_environment_is_explicitly_requested() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().canonicalize().unwrap().join("runtime.yaml");

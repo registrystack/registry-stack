@@ -188,8 +188,8 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Draft saves and deletes move the task's revision on** without returning it, so the helper reads
   the task again and returns it. If that read fails, the error is `client.read-after-write` with the
   task id and the write's key, and the next write on that task reads it first. Retrying the same
-  save or deletion on the same copy sends nothing again: the helper only reads the task, and a
-  failure keeps the first attempt's key.
+  save or deletion on the same copy sends the first attempt's request again, with its revision, key
+  and body, so Casework answers it as it answered the first attempt and does not save twice.
 - **`decide` returns nothing**, as Casework does. Read the task again to show it decided.
 - **`draft` returns null** when Casework answers its empty `404` for a task without a saved draft. A
   `404` with a problem document is a refusal and throws.
