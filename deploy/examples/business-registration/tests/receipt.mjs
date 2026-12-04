@@ -47,9 +47,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     assertBrowserAuthorizationEvidence({ ...evidence, recordedRequests })
     // Lifecycle events may still arrive between browser finalization and edge shutdown.
     if (recordedRequests.length !== evidence.recordedRequests.length
-      || recordedRequests.some(({ id, route, method }, index) => {
+      || recordedRequests.some((row, index) => {
         const prior = evidence.recordedRequests[index]
-        return id !== prior.id || route !== prior.route || method !== prior.method
+        return row.id !== prior.id || row.route !== prior.route || row.method !== prior.method
+          || (prior.upstreamHeaders && !row.upstreamHeaders)
+          || (prior.downstreamFinished && !row.downstreamFinished)
+          || (prior.downstreamClosed && !row.downstreamClosed)
       })) {
       throw new BrowserAuthorizationError('Browser edge records changed after browser finalization.')
     }

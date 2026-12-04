@@ -141,7 +141,7 @@ function checkedRecordedRequests(recordedRequests) {
   return recorded
 }
 
-function unmatchedRecordedRows(recordedRequests, observedRequestIds) {
+function unmatchedRecordedRows(recordedRequests, observations) {
   let recorded
   try {
     recorded = checkedRecordedRequests(recordedRequests)
@@ -149,8 +149,17 @@ function unmatchedRecordedRows(recordedRequests, observedRequestIds) {
     if (!(error instanceof BrowserAuthorizationError)) throw error
     return 'Unmatched recorded edge rows unavailable (edge records failed validation).'
   }
-  // Only a same-scope response marker can tie a browser observation to a row.
-  for (const id of observedRequestIds) recorded.delete(id)
+  // A marker can tie an observation to a row only if it appears once and matches the scope.
+  const uniqueMatches = new Map()
+  for (const entry of observations) {
+    const marker = responseMarkerState(entry)
+    if (marker === 'same-scope-marker' || marker === 'wrong-scope-marker') {
+      uniqueMatches.set(entry.id, marker === 'same-scope-marker' && !uniqueMatches.has(entry.id))
+    }
+  }
+  for (const [id, matches] of uniqueMatches) {
+    if (matches) recorded.delete(id)
+  }
   const counts = { app: 0, issuer: 0 }
   for (const id of recorded.keys()) counts[id.slice(0, id.indexOf('-'))] += 1
   const lines = [`Unmatched recorded edge rows: app=${counts.app} issuer=${counts.issuer}.`]
@@ -274,7 +283,7 @@ export class BrowserAuthorizationEvidence {
     }
     if (missingCount > missing.length) missing.push(`${missingCount - missing.length} more unresolved browser requests`)
     if (missing.length) {
-      missing.push(unmatchedRecordedRows(recordedRequests, observedRequestIds))
+      missing.push(unmatchedRecordedRows(recordedRequests, this.#requests.values()))
       throw new BrowserAuthorizationError(missing.join('\n'))
     }
     const evidence = { observedRequestIds, recordedRequests }
