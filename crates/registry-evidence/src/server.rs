@@ -511,9 +511,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let request_slot = match tokio::time::timeout(
         admission_budget,
@@ -529,9 +527,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let body = match tokio::time::timeout(
         body_budget,
@@ -587,11 +583,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
     let result = match evaluation.await {
         Ok(result) => result,
         Err(_) => {
-            return problem_response(
-                PlainCode::ServiceUnavailable,
-                "evaluation-task",
-                &operation,
-            )
+            return problem_response(PlainCode::ServiceUnavailable, "evaluation-task", &operation)
         }
     };
 
@@ -650,9 +642,7 @@ async fn create_evidence_batch_negotiated(
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let request_slot = match tokio::time::timeout(
         admission_budget,
@@ -668,9 +658,7 @@ async fn create_evidence_batch_negotiated(
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let body = match tokio::time::timeout(
         body_budget,
@@ -718,11 +706,7 @@ async fn create_evidence_batch_negotiated(
     let result = match evaluation.await {
         Ok(result) => result,
         Err(_) => {
-            return problem_response(
-                PlainCode::ServiceUnavailable,
-                "evaluation-task",
-                &operation,
-            )
+            return problem_response(PlainCode::ServiceUnavailable, "evaluation-task", &operation)
         }
     };
 
@@ -756,9 +740,7 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let request_slot = match tokio::time::timeout(
         admission_budget,
@@ -774,9 +756,7 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let body = match tokio::time::timeout(
         body_budget,
@@ -821,11 +801,7 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
     let result = match evaluation.await {
         Ok(result) => result,
         Err(_) => {
-            return problem_response(
-                PlainCode::ServiceUnavailable,
-                "evaluation-task",
-                &operation,
-            )
+            return problem_response(PlainCode::ServiceUnavailable, "evaluation-task", &operation)
         }
     };
 
@@ -910,9 +886,7 @@ async fn discover_evidence(
     }
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     let _request_slot = match tokio::time::timeout(
         admission_budget,
@@ -927,9 +901,7 @@ async fn discover_evidence(
     };
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     match tokio::time::timeout(body_budget, to_bytes(request.into_body(), 0)).await {
         Ok(Ok(body)) if body.is_empty() => {}
@@ -942,9 +914,7 @@ async fn discover_evidence(
     }
     let discovery_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
-        None => {
-            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
-        }
+        None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
     match tokio::time::timeout(discovery_budget, state.runtime.discover(&access_token)).await {
         Ok(Ok(definitions)) => {
@@ -1283,11 +1253,7 @@ pub(crate) fn corpus_response_layers(
 /// raised no failure. It matters most under the coarse public codes, where
 /// several unrelated internal steps share `service.unavailable` and the
 /// category is the only field that separates them.
-fn problem_response(
-    code: PlainCode,
-    category: &'static str,
-    operation: &OperationId,
-) -> Response {
+fn problem_response(code: PlainCode, category: &'static str, operation: &OperationId) -> Response {
     answer(FailureProblem::Plain(code), category, operation)
 }
 
