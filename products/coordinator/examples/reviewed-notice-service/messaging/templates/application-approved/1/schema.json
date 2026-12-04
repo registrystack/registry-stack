@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["applicationReference", "reviewResult"],
+  "properties": {
+    "applicationReference": {"type": "string"},
+    "reviewResult": {"type": "string"}
+  }
+}

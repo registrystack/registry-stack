@@ -81,6 +81,8 @@ project, its mappings, waits, and checks.
   ordinary default; these examples also demonstrate the optional exact-pin form.
 - [Reviewed notice](examples/reviewed-notice/README.md) combines standalone review with a fresh
   record and permission check before Messaging.
+- [Reviewed notice service](examples/reviewed-notice-service/README.md) deploys that workflow with
+  its BReg, Casework and Messaging projects and the roles a generated issuer creates.
 - [Product events](examples/product-events/README.md) admits committed BReg events and a
   conforming alternate-source fixture through Standard Webhooks with a distinct key for each trigger.
 - [External directory](examples/external-directory/README.md) performs a configured HTTP GET.
