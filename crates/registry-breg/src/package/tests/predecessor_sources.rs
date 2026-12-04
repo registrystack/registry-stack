@@ -136,6 +136,10 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
         predecessor.schema_fingerprint(),
         prepared.manifest.schema_fingerprint
     );
+    assert_eq!(
+        reconstructed.entities(),
+        &predecessor.migration_baseline().entities
+    );
     assert_eq!(reconstructed.ddl(), prepared.registry.ddl());
     assert_eq!(
         reconstructed.event_deliveries().deliveries[0]
@@ -145,7 +149,7 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     );
 
     let diff = crate::tooling::classify_registry_diff(
-        &reconstructed.with_migration_baseline_schema(predecessor.migration_baseline()),
+        &reconstructed,
         &prepared.registry,
         predecessor.package_digest(),
     );
