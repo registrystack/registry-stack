@@ -66,7 +66,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -87,8 +87,8 @@
       "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:7d60df9d0b05587cb11f25e8d6234e5bda731f6e7fc1c45402be4b889189d2cc",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
         "files": [
@@ -117,7 +117,7 @@
             "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
           }
         ],
-        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+        "definition_digest": "sha256:b518bcf7c0553d95a237705104c5c66796eacd597a7a85d27819d0906730f610"
       }
     },
     {
@@ -128,7 +128,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -149,8 +149,8 @@
       "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:7d60df9d0b05587cb11f25e8d6234e5bda731f6e7fc1c45402be4b889189d2cc",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
         "files": [
@@ -179,7 +179,7 @@
             "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
           }
         ],
-        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+        "definition_digest": "sha256:b518bcf7c0553d95a237705104c5c66796eacd597a7a85d27819d0906730f610"
       }
     },
     {
@@ -190,7 +190,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -211,8 +211,8 @@
       "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:7d60df9d0b05587cb11f25e8d6234e5bda731f6e7fc1c45402be4b889189d2cc",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
         "files": [
@@ -241,7 +241,7 @@
             "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
           }
         ],
-        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+        "definition_digest": "sha256:b518bcf7c0553d95a237705104c5c66796eacd597a7a85d27819d0906730f610"
       }
     },
     {
@@ -252,7 +252,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -273,8 +273,8 @@
       "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:7d60df9d0b05587cb11f25e8d6234e5bda731f6e7fc1c45402be4b889189d2cc",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
         "files": [
@@ -303,7 +303,7 @@
             "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
           }
         ],
-        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+        "definition_digest": "sha256:b518bcf7c0553d95a237705104c5c66796eacd597a7a85d27819d0906730f610"
       }
     },
     {
@@ -314,7 +314,7 @@
       "status": "accepted_risk",
       "owner": "@jeremi",
       "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-03",
+      "reviewed_at": "2026-12-04",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -335,8 +335,8 @@
       "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
-        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_image_digest": "sha256:7d60df9d0b05587cb11f25e8d6234e5bda731f6e7fc1c45402be4b889189d2cc",
+        "reference_source_revision": "48a146564fd168947f9ebce421af5847bcc751a3",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
         "files": [
@@ -365,7 +365,7 @@
             "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
           }
         ],
-        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+        "definition_digest": "sha256:b518bcf7c0553d95a237705104c5c66796eacd597a7a85d27819d0906730f610"
       }
     }
   ]
