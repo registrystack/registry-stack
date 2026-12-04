@@ -933,9 +933,10 @@ This export is a build artifact, not an activated-package discovery endpoint.
 It describes the authored contract without a caller's grants, so use runtime metadata and promoted Proposal links for current permissions and availability.
 Regenerate it when the authored Action changes.
 
-A guarded Proposal Action includes `submitGuards` and `subject.input` in the build-time contract.
+A Proposal Action that declares a subject includes `subject.input` in the build-time contract.
+A guarded Action also includes `submitGuards`, and always has a subject.
 Use `subject.input` to find the input's API member in the export's JSON Schema.
-Validate a guarded export against its newly generated schema if your consumer uses a pinned schema.
+Validate the export against its newly generated schema if your consumer uses a pinned schema.
 
 A caller-visible Proposal Action includes declared `attachments` summaries: slot `id`, `required`, `contentTypes`, and `maximumBytes`.
 A starter can explain document requirements before creating a draft.
