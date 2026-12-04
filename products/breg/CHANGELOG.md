@@ -7,8 +7,12 @@
   every Submit grant. BReg freezes the attesting channel's label with the
   exact submission. `action-contracts/v1` exports add `subject` for every
   Proposal Action that declares one, and `submitGuards` for a guarded
-  Action. Action revisions do not change. Regenerate the export and its
-  paired schema if a form generator validates against a pinned schema.
+  Action. A Record-reference subject includes the declared field ID
+  in `subject.field`. The `subject.input` member uses the Action input's
+  API name for both forms. Exporting an already-declared subject preserves its Action
+  revision. Changing a guard ID changes the revision. Editing a guard
+  label alone preserves it. Regenerate the export and its paired schema
+  if a form generator validates against a pinned schema.
   Generated OpenAPI declares the optional `submitGuards` member of a
   submission read for every package, so a submission keeps a valid receipt
   after a successor package removes its guard. A v0.52 binary cannot read a

@@ -306,24 +306,31 @@ the applicant's identity. Declare the subject as a required string input.
 execution:
   mode: proposal
   proposal:
-    review: {type: none}
-    retention: {mode: retain}
-    subject: {input: applicant}
+    review:
+      type: none
+    retention:
+      mode: retain
+    subject:
+      input: applicant
     submitGuards:
       identity:
         - id: applicant-identity
-          display: {label: Applicant identity}
+          display:
+            label: Applicant identity
 ```
 
 Add an `attests` entry to each Proposal grant with `submit`. Give it a source label that describes the
 channel's identity check. A channel is a portal connector, a service desk, or a self-service sign-in.
 
-A portal connector is a service that files for the applicant the portal signed in:
+A portal connector is a service that files for the applicant the portal signed in.
+Set `principalClaim` to the verified connector claim. The named client limits this profile to the portal connector.
 
 ```yaml
 accessProfiles:
   portal-intake:
+    principalClaim: registry_principal
     actorKind: service
+    requiredScopes: unrestricted
     requesterClients: [portal-connector]
     permissions:
       proposals:
