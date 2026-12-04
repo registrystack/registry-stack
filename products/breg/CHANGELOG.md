@@ -31,12 +31,12 @@
   predicate can fail on that Create before any effect runs. Update clients that handled the early
   refusal as `412` to handle `403 write.outside-boundary`.
 
-- BREAKING: A Record hook that declares a proposal `principal` makes that
-  project access profile internal-only. It must use unrestricted scopes and
-  have no live caller requirements. BReg automatically excludes it from
-  issuer HTTP reach when `accessProfiles` is omitted and refuses a runtime
-  issuer that lists it explicitly. Keep ordinary HTTP access on another
-  profile, and omit `principal` for a notification-only hook.
+- BREAKING: BReg reserves a Record hook's proposal `principal` for hook
+  delivery. When `accessProfiles` is omitted, issuer HTTP access includes only
+  HTTP-reachable profiles. BReg refuses an issuer that lists the reserved
+  profile explicitly. Applying a hook Proposal requires an Action grant that
+  runs without caller context. Keep ordinary HTTP access on another profile,
+  and omit `principal` for a notification-only hook.
 - PublicSchema derivation classifies application and decision subject
   references as restricted in their respective Record types. Review the
   access profiles of existing derived projects before redeploying.
