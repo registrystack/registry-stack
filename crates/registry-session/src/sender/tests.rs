@@ -345,7 +345,6 @@ struct Options {
     peer_policy: PeerPolicy,
     ca_bundle: Option<Vec<u8>>,
     deadline: Duration,
-    session_wait: Duration,
     refresh_limit: Option<usize>,
 }
 
@@ -357,7 +356,6 @@ impl Default for Options {
             peer_policy: PeerPolicy::RefuseDevelopmentPeer,
             ca_bundle: None,
             deadline: Duration::from_secs(5),
-            session_wait: Duration::from_secs(2),
             refresh_limit: None,
         }
     }
@@ -423,8 +421,7 @@ impl Harness {
         )
         .expect("the sender builds")
         .expect("the file has a source pair")
-        .with_deadline(options.deadline)
-        .with_session_wait(options.session_wait);
+        .with_deadline(options.deadline);
         Self {
             clock,
             issuer,
@@ -988,7 +985,7 @@ async fn over_the_global_cap_is_busy_at_once_with_no_body_read() {
 }
 
 #[tokio::test]
-async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
+async fn over_the_per_session_cap_is_busy_at_once_with_no_body_read() {
     let harness = Harness::with(Options {
         edit: Box::new(|text| {
             text.replace(
@@ -996,7 +993,6 @@ async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
                 "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
             )
         }),
-        session_wait: Duration::from_millis(300),
         ..Options::default()
     })
     .await;
@@ -1005,49 +1001,31 @@ async fn over_the_per_session_cap_waits_briefly_then_is_busy() {
     harness.casework.hold();
     let held = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
     harness.casework.until_arrived(1).await;
+    let decide = format!("/v1/review-tasks/{TASK}/decisions");
     let started = tokio::time::Instant::now();
-    let busy = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
-    let waited = started.elapsed();
+    let busy = harness
+        .run(harness.call(Some(&cookie), "POST", &decide).body(stalled()))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the per-session cap does not wait"
+    );
     assert_problem(&busy, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
     assert_eq!(busy.header("retry-after"), Some("1"));
-    assert!(waited >= Duration::from_millis(250), "{waited:?}");
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert_eq!(harness.casework.arrived(), 1);
+    assert_eq!(harness.sender.counts().busy, 1);
     // Another session is not held up by this one's cap.
     let elsewhere = harness.spawn(harness.get(&other, "/v1/review-tasks"));
     harness.casework.until_arrived(2).await;
     harness.casework.release();
     assert_sent(&held.await.expect("task"));
     assert_sent(&elsewhere.await.expect("task"));
-}
-
-#[tokio::test]
-async fn a_send_waiting_on_the_per_session_cap_goes_when_a_slot_frees() {
-    let harness = Harness::with(Options {
-        edit: Box::new(|text| {
-            text.replace(
-                "      peerTransport: controlled-loopback\n",
-                "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
-            )
-        }),
-        session_wait: Duration::from_secs(3),
-        ..Options::default()
-    })
-    .await;
-    let cookie = harness.sign_in("staff");
-    harness.casework.hold();
-    let first = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
-    harness.casework.until_arrived(1).await;
-    let second = harness.spawn(harness.get(&cookie, "/v1/review-tasks/next"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        harness.casework.arrived(),
-        1,
-        "the second send waits for a slot"
+    // The freed slot takes the next send.
+    assert_sent(
+        &harness
+            .run(harness.get(&cookie, "/v1/review-tasks/next"))
+            .await,
     );
-    harness.casework.release();
-    assert_sent(&first.await.expect("task"));
-    assert_sent(&second.await.expect("task"));
-    assert_eq!(harness.casework.arrived(), 2);
 }
 
 #[tokio::test]
@@ -1064,33 +1042,6 @@ async fn a_session_ended_while_its_body_arrives_sends_nothing() {
     let reply = pending.await.expect("task");
     assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
     assert_eq!(harness.casework.arrived(), 0);
-}
-
-#[tokio::test]
-async fn a_session_ended_while_waiting_for_its_slot_sends_nothing() {
-    let harness = Harness::with(Options {
-        edit: Box::new(|text| {
-            text.replace(
-                "      peerTransport: controlled-loopback\n",
-                "      peerTransport: controlled-loopback\n      maximumConcurrentSendsPerSession: 1\n",
-            )
-        }),
-        session_wait: Duration::from_secs(3),
-        ..Options::default()
-    })
-    .await;
-    let cookie = harness.sign_in("staff");
-    harness.casework.hold();
-    let first = harness.spawn(harness.get(&cookie, "/v1/review-tasks"));
-    harness.casework.until_arrived(1).await;
-    let second = harness.spawn(harness.get(&cookie, "/v1/review-tasks/next"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(harness.store.remove(&cookie).is_some());
-    harness.casework.release();
-    assert_sent(&first.await.expect("task"));
-    let reply = second.await.expect("task");
-    assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-    assert_eq!(harness.casework.arrived(), 1);
 }
 
 #[tokio::test]
