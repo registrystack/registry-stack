@@ -211,7 +211,7 @@ def record_rstack_run(root, invocation, run):
     return {"id": run, "lock": worker_lock_identity(receipt.stat())}
 
 
-def rstack_run_paths(root, invocation, receipt):
+def rstack_run_paths(root, invocation, receipt, *, require_clean):
     run = receipt.get("id")
     run_root = root / "rstack-runs"
     if not run_id(run) or not owned_directory(run_root):
@@ -226,12 +226,14 @@ def rstack_run_paths(root, invocation, receipt):
     except FileNotFoundError:
         if run_dir.exists() or run_dir.is_symlink():
             raise RuntimeError("rstack run ownership is unconfirmed") from None
-        if receipt.get("stopped") is not True:
+        # A managed run can leave project state behind even after its worker exits.
+        if require_clean and receipt.get("stopped") is not True:
             raise RuntimeError("rstack run directory is missing before confirmed stop") from None
+        return run_dir, lock_path, False
     else:
         if not stat.S_ISREG(source.st_mode) or worker_lock_identity(source) != receipt["lock"]:
             raise RuntimeError("rstack run ownership is unconfirmed")
-    return run_dir, lock_path
+    return run_dir, lock_path, True
 
 
 def confirm_rstack_exit(run_dir, lock_path, receipt, *, wait_seconds=0):
@@ -250,28 +252,30 @@ def confirm_rstack_exit(run_dir, lock_path, receipt, *, wait_seconds=0):
                     if time.monotonic() >= deadline:
                         raise
                     time.sleep(0.1)
-            if run_dir.exists() or run_dir.is_symlink():
+            try:
+                run_dir.lstat()
+            except FileNotFoundError:
+                return
+            else:
                 raise RuntimeError("rstack run exit is unconfirmed")
     except OSError:
         raise RuntimeError("rstack run exit is unconfirmed") from None
 
 
 def stop_rstack_run(root, invocation, receipt, stop, *, clean=False):
-    run_dir, lock_path = rstack_run_paths(root, invocation, receipt)
+    run_dir, lock_path, present = rstack_run_paths(root, invocation, receipt, require_clean=clean)
     run = run_dir.name
     flags = ("--clean",) if clean else ()
-    if not run_dir.exists():
-        confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5)
-        return
-    if stop(run, *flags) != 0:
+    if present and stop(run, *flags) != 0:
         # A supported rstack recovery is scoped to the same recorded run.
-        rstack_run_paths(root, invocation, receipt)
-        if stop(run, "--recover") != 0:
-            raise RuntimeError("rstack run cleanup is unconfirmed")
-        confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5)
-        if clean and stop(run, "--clean") != 0:
-            raise RuntimeError("rstack run cleanup is unconfirmed")
-    confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5)
+        _, _, present = rstack_run_paths(root, invocation, receipt, require_clean=clean)
+        if present:
+            if stop(run, "--recover") != 0:
+                raise RuntimeError("rstack run cleanup is unconfirmed")
+            confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5)
+            if clean and stop(run, "--clean") != 0:
+                raise RuntimeError("rstack run cleanup is unconfirmed")
+    confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5 if present else 0)
     receipt["stopped"] = True
 
 
@@ -1797,10 +1801,19 @@ class Journey:
                 self.check_thunderid_receipt(issuer)
             else:
                 raise RuntimeError("issuer ownership is unconfirmed")
+        issuer_exited = False
         for receipt in rstack_runs:
-            run_dir, lock_path = rstack_run_paths(self.root, self.invocation, receipt)
-            if not run_dir.exists():
+            is_issuer = receipt is issuer
+            run_dir, lock_path, present = rstack_run_paths(
+                self.root, self.invocation, receipt, require_clean=not is_issuer,
+            )
+            if not present:
                 confirm_rstack_exit(run_dir, lock_path, receipt)
+                if is_issuer:
+                    issuer_exited = True
+                    if receipt.get("stopped") is not True:
+                        receipt["stopped"] = True
+                        write_launches(self.root, self.invocation, launches)
         self.check_containers(verify_only=True)
         for child in reversed(self.children):
             self.stop(child)
@@ -1810,8 +1823,9 @@ class Journey:
 
         if issuer is not None:
             if issuer.get("kind") == "rstack":
-                stop_rstack_run(self.root, self.invocation, issuer, stop_run)
-                write_launches(self.root, self.invocation, launches)
+                if not issuer_exited:
+                    stop_rstack_run(self.root, self.invocation, issuer, stop_run)
+                    write_launches(self.root, self.invocation, launches)
             else:
                 try:
                     self.check_thunderid_receipt(issuer)

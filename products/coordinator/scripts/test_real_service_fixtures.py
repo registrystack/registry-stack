@@ -612,23 +612,88 @@ class OwnedCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             journey = self.journey(directory)
             journey.ctl = Mock()
+            journey.proxies = [Mock()]
             run = "b" * 32
             run_dir, receipt = self.rstack_run(journey, run)
             run_dir.rename(run_dir.with_name("stopped"))
             lock_path = native.worker_receipts(journey.root, journey.invocation) / (run + ".lock")
-            self.record(journey, issuer={"kind": "rstack", "confirmed": True, **receipt})
-            with patch.object(native, "cleanup_containers", return_value=[]) as docker, lock_path.open("r+") as held:
-                with self.assertRaisesRegex(RuntimeError, "missing before confirmed stop"):
-                    journey.cleanup(False)
-                self.record(journey, issuer={"kind": "rstack", "confirmed": True, "stopped": True, **receipt})
+            issuer = {"kind": "rstack", "confirmed": True, **receipt}
+            stopped = dict(issuer, stopped=True)
+            self.record(journey, issuer=issuer)
+
+            def cleanup_containers(*args, **kwargs):
+                self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], stopped)
+                return []
+
+            with patch.object(native, "cleanup_containers", side_effect=cleanup_containers) as docker, \
+                    lock_path.open("r+") as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                with self.assertRaisesRegex(RuntimeError, "rstack run exit is unconfirmed"):
-                    journey.cleanup(False)
+                for recorded in (issuer, stopped):
+                    with self.subTest(stopped=recorded.get("stopped", False)):
+                        self.record(journey, issuer=recorded)
+                        with self.assertRaisesRegex(RuntimeError, "rstack run exit is unconfirmed"):
+                            journey.cleanup(False)
+                        self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], recorded)
                 docker.assert_not_called()
+                journey.proxies[0].close.assert_not_called()
                 fcntl.flock(held, fcntl.LOCK_UN)
+                self.record(journey, issuer=issuer)
                 journey.cleanup(False)
             self.assertEqual(docker.call_count, 2)
+            journey.proxies[0].close.assert_called_once_with()
             journey.ctl.assert_not_called()
+
+    def test_absent_rstack_issuer_still_needs_its_exact_retained_lock(self):
+        for issue in ("missing", "mismatched"):
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                journey.ctl = Mock()
+                run = "b" * 32
+                run_dir, receipt = self.rstack_run(journey, run)
+                run_dir.rename(run_dir.with_name("stopped"))
+                lock_path = native.worker_receipts(journey.root, journey.invocation) / (run + ".lock")
+                lock_path.rename(lock_path.with_suffix(".original"))
+                if issue == "mismatched":
+                    native.private(lock_path, "")
+                issuer = {"kind": "rstack", "confirmed": True, **receipt}
+                self.record(journey, issuer=issuer)
+                with patch.object(journey, "check_containers") as containers, \
+                        self.assertRaisesRegex(RuntimeError, "rstack run ownership is unconfirmed"):
+                    journey.cleanup(False)
+                containers.assert_not_called()
+                journey.ctl.assert_not_called()
+                self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], issuer)
+
+    def test_absent_managed_rstack_run_needs_confirmed_clean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.ctl = Mock()
+            run_dir, receipt = self.rstack_run(journey, "b" * 32)
+            run_dir.rename(run_dir.with_name("stopped"))
+            self.record(journey, runs=[receipt])
+            with patch.object(journey, "check_containers") as containers, \
+                    self.assertRaisesRegex(RuntimeError, "missing before confirmed stop"):
+                journey.cleanup(False)
+            containers.assert_not_called()
+            journey.ctl.assert_not_called()
+
+    def test_dev_issuer_expiry_during_stop_does_not_trigger_recovery(self):
+        run = "b" * 32
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            run_dir, receipt = self.rstack_run(journey, run)
+            issuer = {"kind": "rstack", "confirmed": True, **receipt}
+            self.record(journey, issuer=issuer)
+
+            def stop(*args, **kwargs):
+                run_dir.rename(run_dir.with_name("stopped"))
+                return 1
+
+            journey.ctl = Mock(side_effect=stop)
+            with patch.object(native, "cleanup_containers", return_value=[]):
+                journey.cleanup(False)
+            journey.ctl.assert_called_once_with("rstack", "dev", "stop", run, success=False)
+            self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], dict(issuer, stopped=True))
 
     def test_reaped_child_with_no_launch_intent_still_fails_stop(self):
         child = Mock()
