@@ -140,13 +140,16 @@ COORDINATOR_SCHEDULING_TEST_DATABASE_URL=<owned-loopback-scheduling-database-url
   products/coordinator/scripts/test-postgres.sh
 ```
 
-The native-service
-fixture script runs the controlled BReg, Casework, Scheduling and Messaging
-journey. It requires Python 3, OpenSSL, PostgreSQL client tools matching the test server,
-Docker, and distinct disposable PostgreSQL databases. Use the explicit preparation command below
-to build all ten service/operator binaries and the `reviewed-notice-input` helper with the required
+The native-service fixture script runs the controlled BReg, Casework, Scheduling and Messaging
+journey. It requires Python 3, OpenSSL, `psql` matching the test server, a local Docker engine,
+and distinct disposable PostgreSQL databases on loopback. Use the preparation command below
+to build the service and operator binaries, `rstack`, and the two journey helpers with the required
 features. Those contributor checks do not replace the deployment guide or imply
 production credentials are needed to author a project.
+
+Use a disposable Coordinator database administrator that can create roles and
+set session statement-logging parameters. The native-service fixture sets those
+parameters on the `psql` connection that creates the password-bearing role.
 
 Run the generated TypeScript and Python client proofs with one owned disposable PostgreSQL 17+
 database. The identity must create and drop the fixtures' unique schemas and roles. The helper
@@ -192,8 +195,9 @@ public HTTP contracts with Casework review tasks, exact policy bindings, and dur
 Prepare native executables once from the checkout, using a new private output directory outside
 its source roots. Preparation needs the Rust/native build toolchain but starts no service and
 requires no database URLs. It honors `CARGO_TARGET_DIR`, captures source identities before and
-after the build, and refuses a source change during compilation. It freezes all ten executables,
-`reviewed-notice-input`, and the exact macOS FIPS library with their hashes in `build-manifest.json`.
+after the build, and refuses a source change during compilation. It freezes the ten service
+and operator executables, `rstack`, `journey-issuer`, `reviewed-notice-input`, and the exact macOS
+FIPS library, with their hashes in `build-manifest.json`.
 Existing output is never overwritten.
 
 ```sh
@@ -212,6 +216,8 @@ uv run --no-project --with PyYAML==6.0.2 python3 products/coordinator/scripts/te
 A supplied `--bin-dir` uses existing executables without rebuilding. Without it, the helper uses
 Cargo metadata's `target_directory/debug`; that directory must already contain every required
 executable. Retain the preparation directory until the journey has finished.
+If a command's exit or launch journal is unconfirmed, the fixture preserves its private state
+and reports incomplete cleanup. Inspect that state before starting another run.
 
 The reservation-review example has its own compiled-service proof. It composes BReg, Casework
 (a real task grant and the BReg task-grant context read), Scheduling, Messaging and Coordinator,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -390,20 +390,58 @@ test('Coordinator rehearsal selects the exact candidate wheel and digest-pinned 
 });
 
 
-test('given release binaries retain their adjacent FIPS library when served for a frozen session', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'toolset-release-fips-'));
-  const source = join(root, 'released');
-  await mkdir(source);
-  const binary = join(source, 'coordinator');
-  await writeFile(binary, 'native binary');
+test('supplied release tools serve from separate FIPS bundles ready for native freezing', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "reader's release tools "));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const library = 'libaws_lc_fips_0_14_2_crypto.dylib';
-  await writeFile(join(source, library), 'release FIPS bytes');
+  const wrapperLibrary = 'libaws_lc_fips_0_14_2_rust_wrapper.dylib';
+  const entries = [];
+  const tools = ['breg', 'coordinator'];
+  for (const name of tools) {
+    const stem = `${name}-v0.53.0-macos-arm64`;
+    const source = join(root, stem);
+    const executable = join(source, stem);
+    await mkdir(source);
+    await writeFile(executable, [
+      '#!/bin/sh',
+      'test -z "${DYLD_FALLBACK_LIBRARY_PATH+x}" || exit 1',
+      `IFS= read -r library < "\${0%/*}/${library}" || exit 1`,
+      'printf "%s\\n" "${0##*/}" "$library" "$@"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    await writeFile(join(source, library), `${name} FIPS bytes\n`);
+    await writeFile(join(source, wrapperLibrary), `${name} wrapper bytes\n`);
+    entries.push([name, executable]);
+  }
+  const plain = join(root, 'rstack-v0.53.0-macos-arm64');
+  await writeFile(plain, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  entries.push(['rstack', plain]);
+
   const bin = join(root, 'bin');
-  await serveBinaries(bin, [['coordinator', binary]]);
-  assert.equal(readFileSync(join(bin, library), 'utf8'), 'release FIPS bytes');
-  const other = join(root, 'another-release');
-  await mkdir(other);
-  await writeFile(join(other, 'breg'), 'another native binary');
-  await writeFile(join(other, library), 'conflicting FIPS bytes');
-  await assert.rejects(serveBinaries(bin, [['breg', join(other, 'breg')]]), /conflicting FIPS/u);
+  await serveBinaries(bin, entries);
+
+  assert.deepEqual((await readdir(bin)).sort(), ['.bundles', ...tools, 'rstack']);
+  assert.deepEqual((await readdir(join(bin, '.bundles'))).sort(), tools);
+  assert.equal(realpathSync(join(bin, 'rstack')), realpathSync(plain));
+  for (const [name, executable] of entries.slice(0, -1)) {
+    const bundle = join(bin, '.bundles', name);
+    for (const file of [name, library, wrapperLibrary]) {
+      assert.ok((await lstat(join(bundle, file))).isFile());
+    }
+    assert.deepEqual(readFileSync(join(bundle, name)), readFileSync(executable));
+    assert.equal(readFileSync(join(bundle, library), 'utf8'), `${name} FIPS bytes\n`);
+    assert.equal(readFileSync(join(bundle, wrapperLibrary), 'utf8'), `${name} wrapper bytes\n`);
+  }
+
+  // Model the published loader-relative lookup through PATH without any loader overrides.
+  for (const [name] of entries) {
+    const run = spawnSync('/bin/sh', ['-c', 'exec "$@"', 'sh', name, 'argument with spaces'], {
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr, '');
+    const loaded = name === 'rstack' ? '' : `${name}\n${name} FIPS bytes\n`;
+    assert.equal(run.stdout, `${loaded}argument with spaces\n`);
+  }
 });
