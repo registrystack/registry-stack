@@ -295,23 +295,26 @@ install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/
 # The serving issuer keeps the supplied base and takes the generated stores.
 node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
   "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
-# Casework trusts BReg's generated machine subject as the producer, and the
-# issuer as the one that names each proposal's initiator.
-node --input-type=module - "$yaml" "$generated" "$projects/casework/casework.yaml" <<'JS'
+# Casework names the producer by the principal its requester profile reads,
+# registry_principal, which the deployment sets for BReg's machine client, and
+# trusts the generated issuer for it and for each proposal's initiator.
+node --input-type=module - "$yaml" "$generated" "$REFERENCE_CONFIG/identity/identity-deployment.yaml" \
+  "$projects/casework/casework.yaml" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-const [yaml, generated, casework] = process.argv.slice(2)
+const [yaml, generated, deployment, casework] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const read = path => parse(readFileSync(path, 'utf8'))
 const receipt = read(join(generated, 'identity-receipt.json'))
-const client = receipt.clients['registry-producer']
-if (client?.kind !== 'machine' || typeof client.sub !== 'string' || !client.sub) {
+if (receipt.clients['registry-producer']?.kind !== 'machine') {
   throw new Error('The identity generator did not bind machine client registry-producer.')
 }
+const principal = read(deployment).clients.find(client => client.id === 'registry-producer')?.claims?.registry_principal
+if (typeof principal !== 'string' || !principal) throw new Error('The deployment names no producer principal.')
 const policy = read(casework)
 Object.assign(policy.trustedProducers.registry, {
-  issuer: receipt.issuer, subject: client.sub, trustedInitiatorIssuer: receipt.issuer,
+  issuer: receipt.issuer, subject: principal, trustedInitiatorIssuer: receipt.issuer,
 })
 writeFileSync(casework, stringify(policy))
 JS
