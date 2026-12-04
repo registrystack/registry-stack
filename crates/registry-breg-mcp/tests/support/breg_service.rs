@@ -177,7 +177,7 @@ impl Breg {
         let address = listener.local_addr().unwrap();
         let runtime = |database: usize, package: &Path| {
             json!({
-                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1alpha1", "kind":"BRegRuntimeConfig",
+                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1", "kind":"BRegRuntimeConfig",
             "listener":{"bind":address.to_string()},
                 "identity":{"environment":"test", "instanceId":"native-citizen-proof", "databaseId":"native-citizen-proof"},
                 "secretProviders":{"file":{"root":service.root}},

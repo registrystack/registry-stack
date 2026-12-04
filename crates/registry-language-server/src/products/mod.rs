@@ -151,7 +151,11 @@ pub(crate) fn declares_root(root: &Path, product: ProductKind) -> bool {
                 .is_some_and(|value| {
                     if matches!(
                         product,
-                        ProductKind::Manifest | ProductKind::Breg | ProductKind::Coordinator
+                        ProductKind::Manifest
+                            | ProductKind::Breg
+                            | ProductKind::Casework
+                            | ProductKind::Coordinator
+                            | ProductKind::Discovery
                     ) {
                         value.value == rules.version_prefix
                     } else {
@@ -960,14 +964,31 @@ mod tests {
     }
 
     #[test]
-    fn a_casework_and_a_discovery_root_are_declared_by_the_format_each_file_names() {
-        for (product, marker, source, declared) in [
+    fn stable_headers_declare_product_roots() {
+        for (product, marker, format) in [
+            (ProductKind::Breg, "registry.yaml", "breg/project"),
+            (ProductKind::Casework, "casework.yaml", "casework/project"),
             (
-                ProductKind::Casework,
-                "casework.yaml",
-                "apiVersion: id.registrystack.org/formats/casework/project/v1alpha1\n",
-                true,
+                ProductKind::Coordinator,
+                "workflow.yaml",
+                "coordinator/project",
             ),
+            (ProductKind::Discovery, "origins.yaml", "discovery/origins"),
+            (ProductKind::Manifest, "metadata.yaml", "manifest/metadata"),
+        ] {
+            for (version, declared) in [("v1", true), ("v1alpha1", false), ("v10", false)] {
+                let source =
+                    format!("apiVersion: id.registrystack.org/formats/{format}/{version}\n");
+                let directory = project(&[(marker, &source)]);
+                let root = directory.path().canonicalize().unwrap();
+                assert_eq!(declares_root(&root, product), declared, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_supported_kind_can_declare_a_root_while_the_header_is_being_edited() {
+        for (product, marker, source, declared) in [
             (
                 ProductKind::Casework,
                 "casework.yaml",
@@ -977,13 +998,14 @@ mod tests {
             (
                 ProductKind::Discovery,
                 "origins.yaml",
-                "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\n",
+                "kind: DiscoveryOrigins\n",
                 true,
             ),
             (
-                ProductKind::Discovery,
-                "origins.yaml",
-                "kind: DiscoveryOrigins\n",
+                ProductKind::Casework,
+                "casework.yaml",
+                "apiVersion: id.registrystack.org/formats/casework/project/v1alpha1\n\
+                 kind: CaseworkProject\n",
                 true,
             ),
             (
@@ -1004,7 +1026,7 @@ mod tests {
         let directory = project(&[
             (
                 "origins.yaml",
-                "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\n\
+                "apiVersion: id.registrystack.org/formats/discovery/origins/v1\n\
                  kind: DiscoveryOrigins\n",
             ),
             ("mappings/adult.yaml", "mappingId: adult\n"),

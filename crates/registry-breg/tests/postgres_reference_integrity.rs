@@ -812,7 +812,7 @@ async fn decision_rows(fixture: &Fixture) -> i64 {
 fn event_record_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"reference-integrity-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"records": {}},
@@ -1115,7 +1115,7 @@ async fn active_reference_races_never_commit_a_broken_lifecycle() {
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"reference-integrity-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"records": {}},

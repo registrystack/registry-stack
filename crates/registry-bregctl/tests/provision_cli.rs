@@ -53,7 +53,7 @@ fn write_runtime(directory: &Path) -> String {
         &runtime,
         format!(
             "\
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:0

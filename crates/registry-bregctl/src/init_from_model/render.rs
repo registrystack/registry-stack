@@ -259,7 +259,7 @@ fn registry(plan: &Plan) -> String {
     let title = &plan.registry_title;
     yaml.line(
         0,
-        "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json",
+        "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json",
     );
     yaml.comment(
         0,
@@ -274,7 +274,7 @@ fn registry(plan: &Plan) -> String {
     );
     yaml.line(
         0,
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1",
     );
     yaml.line(0, "kind: BRegProject");
     yaml.blank();
@@ -1700,7 +1700,7 @@ mod tests {
     fn authored_identifier_reads_back_in_create_data_and_both_expectations() {
         let selection = Selection::parse(
             "people",
-            b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+            b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -2152,7 +2152,7 @@ recordTypes:
 
     #[test]
     fn the_reporting_selection_refuses_contextually_sensitive_subjects() {
-        let source = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+        let source = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -2310,7 +2310,7 @@ recordTypes:
 
     #[test]
     fn the_readme_names_what_no_field_links_and_the_concepts_that_would() {
-        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
              kind: BRegModelSelection\nmodel: publicschema\nregistry:\n  id: example\n  title: Example\n\
              recordTypes:\n  - concept: Household\n    properties:\n      - name: name\n\
              \x20 - concept: Person\n    properties:\n      - name: given_name\n\
@@ -2349,7 +2349,7 @@ recordTypes:
         let (linked, _) = starter_plan("household");
         assert!(!readme(&linked).contains("## What is not linked"));
 
-        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1\n\
+        let document = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
              kind: BRegModelSelection\nmodel: publicschema\nregistry:\n  id: example\n  title: Example\n\
              recordTypes:\n  - concept: Household\n    properties:\n      - name: name\n\
              \x20 - concept: Person\n    properties:\n      - name: given_name\n\

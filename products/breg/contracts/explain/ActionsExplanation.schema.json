@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1alpha7.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json",
   "title": "ActionsExplanation",
   "description": "Author inspection of normalized Action definitions. Reviewed asset paths and module identities are included; program bytes are absent.",
   "type": "object",
@@ -20,7 +20,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/actions-explanation/v1alpha7"
+      "const": "id.registrystack.org/formats/breg/actions-explanation/v1"
     },
     "kind": {
       "const": "BRegActionsExplanation"

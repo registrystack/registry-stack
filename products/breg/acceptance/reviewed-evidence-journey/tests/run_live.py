@@ -182,7 +182,7 @@ class JourneyHarness(Harness):
 
 def breg_runtime(h, name, package, origin, casework):
     return {
-        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
         "kind": "BRegRuntimeConfig",
         "listener": {"bind": origin.removeprefix("http://")},
         "identity": {
@@ -356,7 +356,7 @@ def activate_casework(h, source_package, source, origin):
     package = h.output / "review-package"
     h.ctl("caseworkctl", "review-package", "package", project, "--output", package)
     config = {
-        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
         "kind": "CaseworkRuntimeConfig",
         "identity": {"databaseId": "reviewed-evidence-casework"},
         "package": {"root": str(package)},

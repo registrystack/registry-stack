@@ -323,7 +323,7 @@ impl Breg {
         );
         private_file(&service.root.join("fixture-token"), token.as_bytes());
         let mut registry = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "adapter-connector-proof",
@@ -580,7 +580,7 @@ impl Breg {
         let address = listener.local_addr().unwrap();
         let runtime = |database: usize, package: &Path| {
             json!({
-                "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
                 "kind": "BRegRuntimeConfig",
                 "listener": {"bind": address.to_string()},
                 "identity": {

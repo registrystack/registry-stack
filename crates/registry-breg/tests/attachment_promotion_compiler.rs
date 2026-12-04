@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 const CODE: &str = "breg.action.attachment-invalid";
 
 fn source() -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"promotion-compiler","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://promotion.example.test"},
         "datasets":{"directory":{}},

@@ -11,7 +11,7 @@ use registry_breg::{
 use serde_json::{json, Value};
 fn project() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"action-handler-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"test-dataset": {}},
         "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","fields":[
@@ -279,7 +279,7 @@ fn plan_capabilities_are_not_an_authored_grant() {
     let module_report = read_module_yaml(
         "module.json",
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule", "id":"actions", "version":"1",
             "actions":{"register-person": source["actions"]["register-person"].clone()}
         }))

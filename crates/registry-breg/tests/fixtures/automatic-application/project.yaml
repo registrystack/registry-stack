@@ -1,5 +1,5 @@
 # Synthetic project for journeys that wait for automatic Proposal application.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: journey-automatic-application, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://journey-automatic-application.example.test'}
 package: {sourceRevision: fixture-project-source}

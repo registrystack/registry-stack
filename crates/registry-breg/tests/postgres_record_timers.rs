@@ -7492,7 +7492,7 @@ fn compiled_timer_free_registry() -> registry_breg::CompiledRegistry {
 
 fn timer_project_source() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":PACKAGE_ID,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://timers.example.test"},
         "datasets":{"services": {}},

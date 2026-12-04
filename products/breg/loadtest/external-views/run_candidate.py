@@ -143,7 +143,7 @@ def create_fixture_identity(work, keys, identities=IDENTITIES, token_lifetime=18
 
 def runtime_config(work, roles, pack, listener, prefix="", identities=IDENTITIES, token_lifetime=1800, **source):
     return {
-        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1", "kind": "BRegRuntimeConfig",
+        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1", "kind": "BRegRuntimeConfig",
         "listener": {"bind": listener},
         "identity": {
             "environment": "acceptance", "instanceId": "external-views-fixture",

@@ -244,7 +244,7 @@ def cmd_breg_project(args: argparse.Namespace) -> None:
         },
     }
     project = {
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": SOURCE,
@@ -412,7 +412,7 @@ def cmd_breg_project(args: argparse.Namespace) -> None:
 
 def cmd_breg_runtime(args: argparse.Namespace) -> None:
     runtime = {
-        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
         "kind": "BRegRuntimeConfig",
         "logLevel": "info",
         "listener": {"bind": f"127.0.0.1:{args.port}"},
@@ -491,7 +491,7 @@ def cmd_casework_project(args: argparse.Namespace) -> None:
     (root / "schemas").mkdir(parents=True, exist_ok=True)
     (root / "schemas/application-email.schema.json").write_bytes(raw)
     project = {
-        "apiVersion": "id.registrystack.org/formats/casework/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/project/v1",
         "kind": "CaseworkProject",
         "project": {"id": "journey-composed-casework", "version": "1"},
         "accessProfiles": {
@@ -608,7 +608,7 @@ def cmd_casework_project(args: argparse.Namespace) -> None:
 
 def cmd_casework_runtime(args: argparse.Namespace) -> None:
     runtime = {
-        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
         "kind": "CaseworkRuntimeConfig",
         "identity": {"databaseId": "journey-composed-casework"},
         "package": {"root": args.package},

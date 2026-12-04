@@ -482,7 +482,7 @@ fn a_module_defines_membership_and_its_profile_round_trips() {
     let mut facility = records.remove("facility").unwrap();
     facility["accessProfiles"] = json!({"member":profile});
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"membership-core","version":"1",
         "recordTypes":{"facility":facility,"membership":records.remove("membership").unwrap()}
     });

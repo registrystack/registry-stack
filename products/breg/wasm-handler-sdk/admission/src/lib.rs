@@ -99,7 +99,7 @@ pub fn corpus() -> Vec<FixtureCase> {
 pub fn phone_project() -> Value {
     serde_json::from_str(
         r#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"wasm-template-proof","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"proof-dataset": {}},

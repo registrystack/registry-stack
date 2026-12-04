@@ -15,7 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const CANARY: &str = "private-canary-value";
-const WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+const WORKFLOW: &str = r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: compare-worker, version: '1'}
 workflow:

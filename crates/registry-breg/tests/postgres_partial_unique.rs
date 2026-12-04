@@ -21,7 +21,7 @@ const DATABASE_ID: &str = "partial-unique-database";
 async fn real_postgres_partial_unique_index_enforces_only_the_closed_predicate() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",

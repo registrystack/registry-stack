@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moving_first_period_forward_hides_old_releases_without_changing_the_definition() {
     let mut source = json!({"datasets":{"load": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"statistics-load","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://load.example.test","timezone":"UTC"},
         "recordTypes":{"unit": {"route":"units","primaryDataset":"load","mutationMode":"mutable","fields":[{"id":"active","type":"boolean","required":true,"classification":"internal"},{"id":"event-date","type":"date","required":true,"classification":"internal"}]}},
         "accessProfiles":{"publisher": {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{"recordType":"unit","operations":["list"],"allowCount":true,"rowBoundaries":"unrestricted","readableFields":["active","event-date"],"filterableFields":["active","event-date"]}],"datasets":[{"dataset":"units-by-category","operations":["read-live","publish","read-releases"]}]}},"reader": {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"datasets":[{"dataset":"units-by-category","operations":["read-releases"]}]}}},

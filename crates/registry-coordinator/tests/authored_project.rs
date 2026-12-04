@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 
 fn project() -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {
             "id": "tiny",
@@ -47,7 +47,7 @@ fn project() -> Value {
 
 fn declared_refusal_project() -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject",
         "project": {
             "id": "declared-refusal",
@@ -566,7 +566,7 @@ fn reads_and_evaluations_accept_on_failure_but_mutations_refuse_it() {
     assert_eq!(error.field.as_deref(), Some("/replies/act/1"));
 
     let evaluation = json!({
-        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1",
         "kind":"CoordinatorProject",
         "project":{"id":"evaluation-failure-route","version":"1"},
         "transforms":{"command":{

@@ -12,7 +12,7 @@ use support::{
 };
 
 const WORKFLOW: &str = r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: editor-workflow, version: v1}
 types:
@@ -170,7 +170,7 @@ fn coordinator_native_review_and_event_edges_resolve_without_claiming_external_n
 #[test]
 fn native_fixture_step_and_outcome_references_resolve() {
     let fixture = r#"
-apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
 kind: CoordinatorFixture
 id: record-found
 replies:
@@ -318,7 +318,7 @@ async fn coordinator_discovery_unsaved_diagnostics_and_watched_assets_use_the_re
 async fn coordinator_roots_do_not_adopt_foreign_or_future_documents() {
     for document in [
         "kind: UnrelatedWorkflow\nworkflow: {start: unknown}\n",
-        "apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1-retired\n",
+        "apiVersion: id.registrystack.org/formats/coordinator/project/v1-retired\n",
     ] {
         let project = Project::new(&[file("workflow.yaml", document)]);
         let path = project.path("workflow.yaml");

@@ -39,7 +39,7 @@ async fn restoring_an_older_backup_cannot_repeat_a_real_accepted_message() {
     std::fs::write(
         root.path().join("workflow.yaml"),
         r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: restore-proof

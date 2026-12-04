@@ -31,7 +31,7 @@ pub const CODELIST_SCHEMA_FILE: &str = "codelist.schema.json";
 
 /// The code list schema `$id` (CFG-SCHEMA-3).
 pub const CODELIST_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/evidence/codelist/codelist.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/evidence/codelist/codelist.v1.schema.json";
 
 /// Every code list schema document, by file name.
 pub fn codelist_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
@@ -254,7 +254,7 @@ mod tests {
             .should_validate_formats(true)
             .compile(&schema())
             .expect("the code list schema compiles");
-        const E: &str = "apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\n";
+        const E: &str = "apiVersion: id.registrystack.org/formats/evidence/codelist/v1\nkind: EvidenceCodelist\n";
         let prefix = "urn:example:codelist:";
         let boundary = format!("{prefix}{}", "é".repeat(512 - prefix.chars().count()));
         assert!(boundary.len() > 512, "the boundary exceeds 512 UTF-8 bytes");
@@ -267,7 +267,8 @@ mod tests {
                 .replace('\u{85}', "\\u0085");
             format!("{E}uri: urn:example:codelist:status\nversion: {quoted}\ntype: code-list\ncodes: [A]\n")
         };
-        let cases: [(String, &str); 27] = [
+        let cases: [(String, &str); 28] = [
+            ("apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1\nkind: EvidenceCodelist\nuri: urn:example:codelist:status\nversion: '1'\ntype: code-list\ncodes: [ACTIVE]\n".to_owned(), "refused"),
             (versioned(&"é".repeat(128)), "accepted"),
             (versioned(&"é".repeat(129)), "refused"),
             (versioned("v\0x"), "refused"),

@@ -88,7 +88,7 @@ fn sha256(bytes: &[u8]) -> String {
 fn wasm_project() -> Value {
     serde_json::from_str(
         r#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"wasm-admission","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"test-dataset": {}},

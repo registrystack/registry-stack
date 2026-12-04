@@ -1309,7 +1309,7 @@ fn compiled_webhooks(destinations: &[(&str, u32, u8)]) -> registry_breg::Compile
         )
         .collect::<Vec<Value>>();
     let project = json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "runtime-event-destinations", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "recordTypes": {"case": {
@@ -1703,32 +1703,36 @@ fn runtime_document_identity_is_required_and_exact() {
     );
     assert_eq!(
         RUNTIME_CONFIG_API_VERSION,
-        "id.registrystack.org/formats/breg/runtime/v1alpha1"
+        "id.registrystack.org/formats/breg/runtime/v1"
     );
-    let retired = parse_runtime_config_with_env(
-        &base.replace(
-            RUNTIME_CONFIG_API_VERSION,
-            "registry.registrystack.org/breg-runtime/v1alpha1",
-        ),
-        env_lookup,
-        PRODUCTION_POSTURE,
-    )
-    .expect_err("the retired apiVersion is refused");
-    assert_eq!(
-        reader_refusal(&retired),
-        ("config.retired-api-version", "/apiVersion")
-    );
-    let RuntimeConfigError::Reader(refusal) = &retired else {
-        panic!("the shared reader decides this refusal: {retired:?}");
-    };
-    assert!(
-        refusal
-            .deciding_diagnostic()
-            .suggested_action
-            .contains("id.registrystack.org/formats/breg/runtime/v1alpha1"),
-        "the refusal names the replacement: {:?}",
-        refusal.deciding_diagnostic()
-    );
+    parse_runtime_config_with_env(&base, env_lookup, PRODUCTION_POSTURE)
+        .expect("the stable runtime envelope loads");
+    for version in [
+        "registry.registrystack.org/breg-runtime/v1alpha1",
+        "id.registrystack.org/formats/breg/runtime/v1alpha1",
+    ] {
+        let retired = parse_runtime_config_with_env(
+            &base.replace(RUNTIME_CONFIG_API_VERSION, version),
+            env_lookup,
+            PRODUCTION_POSTURE,
+        )
+        .expect_err("the retired apiVersion is refused");
+        assert_eq!(
+            reader_refusal(&retired),
+            ("config.retired-api-version", "/apiVersion")
+        );
+        let RuntimeConfigError::Reader(refusal) = &retired else {
+            panic!("the shared reader decides this refusal: {retired:?}");
+        };
+        assert!(
+            refusal
+                .deciding_diagnostic()
+                .suggested_action
+                .contains("id.registrystack.org/formats/breg/runtime/v1"),
+            "the refusal names the replacement: {:?}",
+            refusal.deciding_diagnostic()
+        );
+    }
     let wrong_kind = parse_runtime_config_with_env(
         &base.replace(RUNTIME_CONFIG_KIND, "RegistryProject"),
         env_lookup,

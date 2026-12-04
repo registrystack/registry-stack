@@ -966,7 +966,7 @@
       "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/casework/runtime/runtime.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "allOf": [
@@ -1233,7 +1233,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+      "const": "id.registrystack.org/formats/casework/runtime/v1",
       "type": "string"
     },
     "audit": {

@@ -130,7 +130,7 @@ fn compiled_spatial_registry() -> registry_breg::CompiledRegistry {
     compile_project(
         &parse_project_json(
             br#"{"datasets":{"test-dataset": {}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"spatial-storage","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","tombstone":true,"classification":"internal",
@@ -159,7 +159,7 @@ fn compiled_spatial_registry() -> registry_breg::CompiledRegistry {
 fn compiled_spatial_derived_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"spatial-derived-storage","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",
@@ -169,7 +169,7 @@ fn compiled_spatial_derived_registry() -> registry_breg::CompiledRegistry {
             ],
             "geojson":{"geometryField":"location"},
             "derived":[{
-              "id":"labels","sql":"sql/site-labels.sql","key":"id","execution":"live",
+              "id":"labels","sql":"sql/site-labels.sql","key":"id",
               "fields":[{"id":"map-label","type":"string","maximumLength":64,"classification":"internal"}]
             }]
           }},
@@ -202,7 +202,7 @@ fn compiled_spatial_derived_registry() -> registry_breg::CompiledRegistry {
 fn compiled_spatial_cross_entity_derived_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"spatial-cross-derived-storage","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"zone": {"primaryDataset":"test-dataset","route":"zones","mutationMode":"mutable","classification":"internal",
@@ -218,7 +218,7 @@ fn compiled_spatial_cross_entity_derived_registry() -> registry_breg::CompiledRe
             ],
             "geojson":{"geometryField":"location"},
             "derived":[{
-              "id":"labels","sql":"sql/site-zone-labels.sql","key":"id","execution":"live",
+              "id":"labels","sql":"sql/site-zone-labels.sql","key":"id",
               "fields":[{"id":"map-label","type":"string","maximumLength":96,"classification":"internal"}]
             }]
           }},
@@ -358,7 +358,7 @@ fn crs84_point_without_bbox_keeps_non_gis_ddl_and_inventory_stable() {
     let registry = compile_project(
         &parse_project_json(
             br#"{"datasets":{"test-dataset": {}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"ordinary-point","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",

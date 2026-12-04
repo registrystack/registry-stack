@@ -1,5 +1,5 @@
 # Synthetic project for the Proposal message thread journey operations.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: journey-messages, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://journey-messages.example.test'}
 package: {sourceRevision: fixture-project-source}

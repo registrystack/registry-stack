@@ -5320,7 +5320,7 @@ mod tests {
                 secret["encrypted"] = json!(true);
             }
             let source = json!({
-                "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/breg/project/v1",
                 "kind": "BRegProject",
                 "project": {
                     "id": "field-encryption-scan-keys",

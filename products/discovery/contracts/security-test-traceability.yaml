@@ -10,7 +10,7 @@
       "tests": [
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"},
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_preserves_evidence_type_profile_correlation"},
-        {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "historical_relay_profile_fixture_is_refused_by_current_rust"}
+        {"path": "crates/registry-evidence/src/runtime_tests.rs", "name": "provider_discovery_description_serves_exact_bytes_without_authentication_or_side_effects"}
       ]
     },
     {
@@ -35,6 +35,8 @@
       "tests": [
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "unknown_or_remote_context_is_refused_without_resolution"},
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "duplicate_members_are_refused_before_deserialization"},
+        {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "retired_context_and_profile_are_refused_individually"},
+        {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "retired_profile_media_type_requires_republishing_before_rebuilding"},
         {"path": "crates/registry-discoveryctl/tests/schema_contract.rs", "name": "shared_negative_corpus_is_refused_by_both_schema_and_rust"},
         {"path": "products/discovery/scripts/test_standards_oracle.py", "name": "test_json_ld_oracle_preserves_fragment_iris"},
         {"path": "crates/registry-discovery/src/model.rs", "name": "semantic_uri_identifiers_accept_rdf_fragment_iris"},
@@ -121,7 +123,10 @@
       "tests": [
         {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_refuses_a_pre_retirement_mixed_package_with_rebuild_guidance"},
         {"path": "crates/registry-discovery/src/model.rs", "name": "pre_retirement_mixed_index_is_refused_as_a_whole"},
-        {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "historical_relay_profile_fixture_is_refused_by_current_rust"},
+        {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "historical_descriptions_are_refused_by_context_before_service_parsing"},
+        {"path": "crates/registry-discovery/src/model.rs", "name": "relay_is_an_invalid_service_kind_in_a_stable_index"},
+        {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "relay_in_a_stable_description_is_invalid_and_leaves_the_previous_output_untouched"},
+        {"path": "products/discovery/scripts/test_standards_v1.py", "name": "test_stable_jsonld_and_shacl_accept_evidence_and_refuse_relay"},
         {"path": "crates/registry-discovery-client/src/selection.rs", "name": "persisted_relay_selection_is_refused_by_the_current_wire_type"}
       ]
     },

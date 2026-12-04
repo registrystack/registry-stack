@@ -7,7 +7,7 @@ use super::*;
 
 /// A project with recipients, a purpose vocabulary, and a subject entity, but
 /// no consent module yet. `food-targeting` is the profile an adopter gates.
-const BASE_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const BASE_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: consent-generator

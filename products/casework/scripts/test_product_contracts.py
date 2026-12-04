@@ -4,6 +4,7 @@
 import hashlib
 import json
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -93,6 +94,11 @@ class ProductContractTests(unittest.TestCase):
             self.assertIn(field, policy["properties"])
         self.assertNotIn("sourceProfile", properties["contextProviders"]["additionalProperties"]["properties"])
 
+    def test_openapi_info_version_matches_stack_package_version(self):
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        document = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        self.assertEqual(document["info"]["version"], manifest["workspace"]["package"]["version"])
+
     def test_http_contract_has_policy_binding_and_review_staffing(self):
         document = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
         paths = document["paths"]
@@ -181,11 +187,11 @@ class ProductContractTests(unittest.TestCase):
         schema = json.loads((PRODUCT / "contracts/cli/report.schema.json").read_text())
         self.assertEqual(
             schema["$id"],
-            "https://id.registrystack.org/schemas/casework/report/report.v1alpha2.schema.json",
+            "https://id.registrystack.org/schemas/casework/report/report.v1.schema.json",
         )
         self.assertEqual(
             schema["properties"]["apiVersion"]["const"],
-            "id.registrystack.org/formats/casework/report/v1alpha2",
+            "id.registrystack.org/formats/casework/report/v1",
         )
         self.assertEqual(schema["properties"]["kind"]["const"], "CaseworkReport")
         self.assertEqual(

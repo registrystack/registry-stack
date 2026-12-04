@@ -22,7 +22,7 @@ pub(crate) fn approval_project(pattern: &str) -> Result<Value> {
         bail!("unknown approval pattern");
     }
     let mut project = json!({
-        "apiVersion": "id.registrystack.org/formats/casework/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/project/v1",
         "kind": "CaseworkProject",
         "project": {"id": pattern, "version": "1"},
         "accessProfiles": {
@@ -96,7 +96,7 @@ pub(crate) fn approval_project(pattern: &str) -> Result<Value> {
 pub(crate) fn approval_fixture(pattern: &str) -> Result<Value> {
     let project = approval_project(pattern)?;
     Ok(json!({
-        "apiVersion":"id.registrystack.org/formats/casework/fixture/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/casework/fixture/v1",
         "kind":"CaseworkFixture", "id":"approval-pattern-offline",
         "review":{"policy":pattern,"display":{"summary":"Review the prepared synthetic change","reference":"synthetic-change-0042"}},
         "expect":{"queue":project["reviewPolicies"][pattern]["stages"][0]["queue"],"outcomes":["approved","changes-requested","rejected"]}

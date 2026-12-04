@@ -1154,7 +1154,7 @@
       }
     ]
   },
-  "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v1alpha9",
+  "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v1",
   "claimContract": {
     "directClaims": {
       "jurisdiction": {

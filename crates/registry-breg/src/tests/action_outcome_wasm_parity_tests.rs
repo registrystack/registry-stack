@@ -41,7 +41,7 @@ use serde_json::{json, Map, Value};
 /// cases have real declarations to check against.
 fn person_action(script: &str) -> CompiledAction {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"wasm-parity","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"parity": {}},"recordTypes":{"person": {"primaryDataset":"parity","route":"people","mutationMode":"mutable","fields":[
             {"id":"name","type":"string","maximumLength":160,"required":true,"classification":"restricted"},
@@ -86,7 +86,7 @@ fn person_inputs() -> Map<String, Value> {
 /// The fixture with int64 and decimal fields, for exact-value parity.
 fn record_action(script: &str) -> CompiledAction {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"wasm-parity-records","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"parity": {}},"recordTypes":{"record": {"primaryDataset":"parity","route":"records","mutationMode":"mutable","fields":[
             {"id":"label","type":"string","maximumLength":160,"required":true,"classification":"restricted"},

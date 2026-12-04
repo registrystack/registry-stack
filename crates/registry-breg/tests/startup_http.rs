@@ -65,7 +65,7 @@ const TRACESTATE_CANARY: &str = "registry=breg-v1-25-tracestate-canary";
 static TRACING_CAPTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: startup-http
@@ -1734,7 +1734,7 @@ fn assert_forbidden_values_absent(text: &str) {
 
 fn canary_runtime_document() -> String {
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 telemetry:
   rawPrincipal: {RAW_PRINCIPAL_CANARY}
@@ -1756,7 +1756,7 @@ telemetry:
 fn runtime_without_telemetry(root: &Path) -> String {
     let audit_path = root.join("audit").join("audit.jsonl").display().to_string();
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080

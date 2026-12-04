@@ -99,7 +99,6 @@ fn optional_stored_fields_warn_only_when_no_supported_writer_can_fill_them() {
         "id": "display",
         "sql": "derived/directory-entry.sql",
         "key": "id",
-        "execution": "live",
         "fields": [{
             "id": "display-name",
             "type": "string",
@@ -1100,13 +1099,26 @@ fn local_types_cannot_be_overridden_at_use_sites() {
 }
 #[test]
 fn retired_project_shapes_are_not_read() {
-    let source = std::str::from_utf8(MINIMAL)
-        .unwrap()
-        .replace("v1alpha1", "v2alpha1");
-    assert!(parse_project_yaml(source.as_bytes()).is_err());
-    let source = std::str::from_utf8(MINIMAL)
-        .unwrap()
-        .replace("recordTypes:", "entities:");
+    let minimal = std::str::from_utf8(MINIMAL).unwrap();
+    let current_header = format!(
+        "apiVersion: {}",
+        registry_breg::compiler::AUTHORING_API_VERSION
+    );
+    for version in ["v1alpha1", "v2alpha1"] {
+        let retired_header =
+            format!("apiVersion: id.registrystack.org/formats/breg/project/{version}");
+        let source = minimal.replacen(&current_header, &retired_header, 1);
+        assert_ne!(
+            source, minimal,
+            "the current project header must be replaced"
+        );
+        assert!(parse_project_yaml(source.as_bytes()).is_err(), "{version}");
+    }
+    let source = minimal.replacen("recordTypes:", "entities:", 1);
+    assert_ne!(
+        source, minimal,
+        "the current record types key must be replaced"
+    );
     assert!(parse_project_yaml(source.as_bytes()).is_err());
 }
 
@@ -1134,7 +1146,7 @@ fn retired_request_authority_keys_are_rejected_in_record_and_module_profiles() {
             parse_project_json(&serde_json::to_vec(&project).unwrap()).is_err(),
             "retired record permission {key}"
         );
-        let mut module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"records","version":"1","recordTypes":{"record": {"primaryDataset":"records","route":"records","mutationMode":"mutable","fields":[{"id":"name","type":"string","maximumLength":32,"classification":"internal"}],"accessProfiles":{"reader": {"principalClaim":"sub","requiredScopes":"unrestricted","operations":["get"],"readableFields":["name"],"rowBoundaries":"unrestricted"}}}}});
+        let mut module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"records","version":"1","recordTypes":{"record": {"primaryDataset":"records","route":"records","mutationMode":"mutable","fields":[{"id":"name","type":"string","maximumLength":32,"classification":"internal"}],"accessProfiles":{"reader": {"principalClaim":"sub","requiredScopes":"unrestricted","operations":["get"],"readableFields":["name"],"rowBoundaries":"unrestricted"}}}}});
         module["recordTypes"]["record"]["accessProfiles"]["reader"][key] = retired;
         assert!(
             parse_module_json(&serde_json::to_vec(&module).unwrap()).is_err(),
@@ -1855,7 +1867,7 @@ fn retired_authoring_keys_point_to_governed_replacements() {
             report.render_human()
         );
     }
-    let module = json!({"apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+    let module = json!({"apiVersion": "id.registrystack.org/formats/breg/module/v1",
         "kind": "BRegModule", "recordTypes": {"record": retired.clone()}, "extendRecordTypes": {"record": retired}, "actions": actions});
     let report =
         read_module_yaml("module.json", &serde_json::to_vec(&module).unwrap()).unwrap_err();

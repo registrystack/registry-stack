@@ -25,7 +25,7 @@ const MODULE_TASK_GRANT_FORBIDDEN: &str = "breg.access-profile.task-grant-module
 
 fn project() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"standing-agent-ceiling","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://standing-agent.example.test"},
         "datasets":{"test-dataset": {}},
         "recordTypes":{
@@ -258,7 +258,7 @@ fn imported_proposal_action_uses_the_global_requester_client_binding() {
         .expect("project parses");
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule",
             "id":"proposal-actions",
             "version":"1",
@@ -495,7 +495,7 @@ fn compile_with_module_unit_profile(
         .expect("project parses");
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id": "assistant-extension", "version": "1",
             "extendRecordTypes": {"note": {
                 "accessProfiles": {"statistician": { "principalClaim": "registry_principal",
@@ -648,7 +648,7 @@ fn module_contributed_standing_agent_profiles_meet_the_same_ceiling() {
     ] {
         let module = parse_module_json(
             &serde_json::to_vec(&json!({
-                "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+                "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
                 "id": "assistant-extension", "version": "1",
                 "extendRecordTypes": {entity: {
                     "accessProfiles": {"module-assistant": { "principalClaim": "registry_principal",
@@ -746,12 +746,12 @@ fn module_contributed_profiles_cannot_declare_a_task_grant() {
     });
     for module in [
         json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id": "assistant-extension", "version": "1",
             "extendRecordTypes": {"note": { "accessProfiles": {"module-assistant": delegated_profile.clone()}}}
         }),
         json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id": "assistant-extension", "version": "1",
             "recordTypes": {"archive": { "primaryDataset": "test-dataset", "route": "archives",
                 "mutationMode": "mutable", "classification": "internal",

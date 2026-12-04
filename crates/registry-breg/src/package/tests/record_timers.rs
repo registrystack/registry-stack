@@ -114,7 +114,7 @@ fn compile(source: &Value) -> CompiledRegistry {
 
 fn source(timer_at: Option<&str>, effect_value: bool) -> Value {
     let mut source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"timer-package", "version":"1", "defaultLanguage":"en",

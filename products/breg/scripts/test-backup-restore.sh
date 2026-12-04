@@ -324,7 +324,7 @@ render_runtime_config() {
   local database_prefix=$2
   local instance_id=$3
   cat >"$output" <<EOF
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: $listener

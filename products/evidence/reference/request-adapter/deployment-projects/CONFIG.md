@@ -734,11 +734,13 @@ array, and number bounded, because they shape what a response may disclose.
 Fixtures use the exact contract in [the fixture contract](https://docs.registrystack.org/reference/evidence-fixtures/).
 
 Codelists under `codelists/` open with the `apiVersion` and `kind` envelope,
-name their form with `type`, and use one of two closed YAML shapes:
+name their form with `type`, and follow the
+[Evidence codelist v1 schema](https://id.registrystack.org/schemas/evidence/codelist/codelist.v1.schema.json).
+The schema defines two closed YAML shapes.
 
 ```yaml
 # Exact code set
-apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/codelist/v1
 kind: EvidenceCodelist
 uri: urn:gov:example:codelist:status
 version: '1'
@@ -748,7 +750,7 @@ codes: [active, inactive]
 
 ```yaml
 # Exact source-to-output mapping
-apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/codelist/v1
 kind: EvidenceCodelist
 uri: urn:gov:example:codelist:region-map
 version: '1'
@@ -769,12 +771,16 @@ artifact version and startup rejects a mismatch. Active and temporarily
 published service keys live under `public-keys/` as exact public P-256 JWK JSON
 files. Private signing material is never a bundle artifact.
 
+Project authoring reports `config.retired-api-version` for the preceding alpha
+header. The bundle loader still reads codelists with that header after it
+verifies and captures the package's original bytes.
+
 ## Runtime configuration
 
 `runtime.yaml` contains only process-local bindings:
 
 ```yaml
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -848,7 +854,7 @@ with `evidence.target.trust-profile-unused` at
 
 | Key | Required | Meaning and Version 1 bounds |
 |---|---|---|
-| `apiVersion` | yes | Literal `id.registrystack.org/formats/evidence/runtime/v1alpha1`. Names the grammar the document is written in. The earlier value `registry.registrystack.org/evidence-runtime/v1alpha1` is refused as `config.retired-api-version` with this one named. |
+| `apiVersion` | yes | Literal `id.registrystack.org/formats/evidence/runtime/v1`. Names the grammar the document is written in. Both earlier runtime headers produce `config.retired-api-version` with this replacement. |
 | `kind` | yes | Literal `EvidenceRuntimeConfig`. Together with `apiVersion` it tells an Evidence runtime file apart from another product's runtime configuration. |
 | `package.root` | yes | Absolute path to the single governed package directory. No alternate, overlay, or fallback package exists. |
 | `authority.root`, `authority.target` | normalized packages | Absolute owned activation-store directory and exact governed target identifier. Startup requires a committed authority snapshot for this project, target and package digest. Activation prepares the next controlled restart. |

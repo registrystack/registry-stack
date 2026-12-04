@@ -586,7 +586,7 @@ fn compiled_registry(tombstone: bool) -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         format!(
             r#"{{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"tombstone-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "datasets":{{"test-dataset": {{}}}},

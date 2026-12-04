@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10",
+  "apiVersion": "id.registrystack.org/formats/breg/lifecycle-explanation/v1",
   "kind": "BRegLifecycleExplanation",
   "lifecycles": [
     {

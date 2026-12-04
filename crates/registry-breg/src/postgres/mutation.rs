@@ -2626,7 +2626,7 @@ mod ingestion_context_tests {
     use crate::task_grant::TaskGrantBinding;
 
     const CONTEXT_FIXTURE: &str = r#"{
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"run-context-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
@@ -2781,7 +2781,7 @@ mod ingestion_context_tests {
         const ISSUER: &str = "https://issuer.example.test";
         let project = parse_project_json(
             r#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"issuer-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"public",

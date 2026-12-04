@@ -1614,7 +1614,7 @@ mod tests {
 
     fn bindings_registry() -> crate::model::CompiledRegistry {
         let fixture = r#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"bindings-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
@@ -1744,7 +1744,7 @@ mod tests {
             .join(",");
         let fixture = format!(
             r#"{{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"bindings-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "datasets":{{"test-dataset": {{}}}},"recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",

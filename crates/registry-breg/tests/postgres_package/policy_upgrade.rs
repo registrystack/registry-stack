@@ -253,7 +253,7 @@ async fn unrelated_optional_field_applies_without_reviewing_proposal_actions() {
 
 fn proposal_policy_sources(add_submitter: bool, add_optional_field: bool) -> (Vec<u8>, Vec<u8>) {
     let mut module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1", "kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1", "kind":"BRegModule",
         "id": "core", "version": "1", "recordTypes": {"asset": { "primaryDataset": "neutral-registry", "route": "assets",
             "mutationMode": "mutable", "mutationPolicy": {"patch": "proposal-required"},
             "fields": [{"id": "label", "type": "string", "maximumLength": 40,

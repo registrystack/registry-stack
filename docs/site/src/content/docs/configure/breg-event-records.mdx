@@ -300,7 +300,8 @@ The client event record view passes the served text through (only letter case is
 
 The Rust, Node and Python clients project a Record plus its creation revision into an event record view for any declared Record type through one reader.
 The view is inert data.
-Its format identifier is `id.registrystack.org/formats/breg/event-record-view/v1alpha1`, and its JSON Schema ships with the BReg contracts, which the client tests hold to the projection output.
+Its `contract` field is `id.registrystack.org/formats/breg/event-record-view/v1`.
+Its JSON Schema ships with the BReg contracts, and the client tests validate the projection output against it.
 
 The view carries these members:
 

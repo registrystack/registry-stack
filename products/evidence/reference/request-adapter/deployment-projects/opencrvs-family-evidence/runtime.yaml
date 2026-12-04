@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle

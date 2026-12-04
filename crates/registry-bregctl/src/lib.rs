@@ -10370,39 +10370,39 @@ struct ExplainFormat {
 }
 
 const MODEL_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/model-explanation/v1alpha8",
+    api_version: "id.registrystack.org/formats/breg/model-explanation/v1",
     kind: "BRegModelExplanation",
 };
 const ACCESS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/access-explanation/v1alpha9",
+    api_version: "id.registrystack.org/formats/breg/access-explanation/v1",
     kind: "BRegAccessExplanation",
 };
 const ACCESS_PREVIEW: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/access-preview/v1alpha4",
+    api_version: "id.registrystack.org/formats/breg/access-preview/v1",
     kind: "BRegAccessPreview",
 };
 const ROUTES_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/routes-explanation/v1alpha6",
+    api_version: "id.registrystack.org/formats/breg/routes-explanation/v1",
     kind: "BRegRoutesExplanation",
 };
 const QUERIES_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/queries-explanation/v1alpha5",
+    api_version: "id.registrystack.org/formats/breg/queries-explanation/v1",
     kind: "BRegQueriesExplanation",
 };
 const ACTIONS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/actions-explanation/v1alpha7",
+    api_version: "id.registrystack.org/formats/breg/actions-explanation/v1",
     kind: "BRegActionsExplanation",
 };
 const PROPOSALS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/proposals-explanation/v1alpha3",
+    api_version: "id.registrystack.org/formats/breg/proposals-explanation/v1",
     kind: "BRegProposalsExplanation",
 };
 const EVENTS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/events-explanation/v1alpha6",
+    api_version: "id.registrystack.org/formats/breg/events-explanation/v1",
     kind: "BRegEventsExplanation",
 };
 const LIFECYCLE_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10",
+    api_version: "id.registrystack.org/formats/breg/lifecycle-explanation/v1",
     kind: "BRegLifecycleExplanation",
 };
 
@@ -19376,7 +19376,7 @@ mod tests {
     fn publication_refuses_a_destination_created_after_staging() {
         let project = parse_project_yaml(
             br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: example-registry
@@ -19617,7 +19617,7 @@ accessProfiles:
         /// A module that declares derived SQL and both Rhai entry points, so
         /// each declared asset stays bound to the module's directory descriptor.
         const MODULE_WITH_ASSETS: &[u8] =
-            br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: persons
 version: 0.1.0

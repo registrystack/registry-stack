@@ -53,6 +53,27 @@ fn refused(text: &str) -> registry_coordinator::CoordinatorError {
     }
 }
 
+#[test]
+fn runtime_load_accepts_v1_and_names_the_retired_runtime_header() {
+    let current = "id.registrystack.org/formats/coordinator/runtime/v1";
+    let retired = "id.registrystack.org/formats/coordinator/runtime/v1alpha1";
+    assert_eq!(
+        load(RUNTIME).unwrap().document().unwrap()["apiVersion"],
+        current
+    );
+
+    let error = refused(&RUNTIME.replacen(
+        &format!("apiVersion: {current}\n"),
+        &format!("apiVersion: {retired}\n"),
+        1,
+    ));
+    let finding = &error.diagnostics[0];
+    assert_eq!(finding.code, "config.retired-api-version");
+    assert_eq!(finding.path, "/apiVersion");
+    assert!(finding.message.contains(&format!("`{retired}`")));
+    assert!(finding.message.contains(&format!("`{current}`")));
+}
+
 #[cfg(unix)]
 fn write_ownership_test_runtime(directory: &Path) -> PathBuf {
     let path = directory.join("runtime.yaml");

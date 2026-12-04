@@ -20,7 +20,7 @@ fn boundary() -> Value {
 
 fn source() -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"access-example","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://access-example.example.test"},
         "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
           "fields":[{"id":"code","type":"string","maximumLength":32,"classification":"internal"},
@@ -267,7 +267,7 @@ fn an_access_requirement_only_narrows_so_it_takes_no_empty_list_and_no_unrestric
         }
     }
 
-    let module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessRequirements":{"requiredScopes":[]}
+    let module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule", "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessRequirements":{"requiredScopes":[]}
     }}});
     let failure = parse_module_yaml(&serde_json::to_vec(&module).unwrap())
         .expect_err("a module requirement written empty is refused");
@@ -493,13 +493,13 @@ fn module_profile() -> Value {
 
 /// A module that contributes `profile` to `entry` by extension.
 fn extension_module(profile: Value) -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessProfiles":{"mod":profile}}}})
 }
 
 /// A module that introduces an entity carrying `profile`.
 fn entity_module(profile: Value) -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"extra","version":"1","recordTypes":{"other": {"primaryDataset":"test-dataset","route":"others","mutationMode":"mutable",
         "classification":"internal",
         "fields":[{"id":"code","type":"string","maximumLength":32,"classification":"internal"}],
@@ -625,7 +625,7 @@ fn a_module_profile_writes_row_reach_as_unrestricted_or_a_nonempty_list() {
         // The header is what a module file opens with, not a member of the
         // module that is read from it.
         let mut headed = without_nulls(written);
-        headed["apiVersion"] = json!("id.registrystack.org/formats/breg/module/v1alpha1");
+        headed["apiVersion"] = json!("id.registrystack.org/formats/breg/module/v1");
         headed["kind"] = json!("BRegModule");
         let read_back = read_module(&headed).expect("the serialized module is read back");
         assert_eq!(read_back, module);
@@ -651,7 +651,7 @@ fn a_module_profile_is_reported_by_the_project_profile_findings() {
     // An unrestricted module profile beside a narrower one.
     let mut open = module_profile();
     open["requiredScopes"] = json!("unrestricted");
-    let module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+    let module = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"extra","version":"1","extendRecordTypes":{"entry": {"accessProfiles":{"mod":module_profile(), "open":open}}}});
     let compiled = compile_with_module(&module).expect("the module compiles");
     assert_eq!(

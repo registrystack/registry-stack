@@ -142,7 +142,7 @@ async fn batch_and_import_allocate_identifiers_and_failed_chunks_roll_back_every
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"generated-identifier-batch-import","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://identifiers.example.test"},
           "datasets":{"records": {}},

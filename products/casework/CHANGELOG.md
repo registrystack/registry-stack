@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- BREAKING: Casework project, runtime, and offline fixture files use
+  `id.registrystack.org/formats/casework/project/v1`,
+  `id.registrystack.org/formats/casework/runtime/v1`, and
+  `id.registrystack.org/formats/casework/fixture/v1`, respectively. On
+  editable copies from v0.52, replace the `apiVersion` line and use the
+  corresponding `.v1.schema.json` editor association. Existing relative
+  modelines can keep their paths after refreshing the local schema files
+  from a project initialized with the installed `caseworkctl`. Keep policy
+  IDs and versions where review semantics are identical.
+- BREAKING: Pair each current-source BReg provider again with the matching
+  BReg and Casework tools to write the
+  `id.registrystack.org/formats/casework/breg-context-export/v1` wrapper.
+  Pairing uses the exact compiled BReg context schema, digest, semantic
+  revision, and source, Action and context identities. An already sealed
+  v0.52 Casework package can be loaded after its checksums and configured
+  digest pin verify. Keep that package byte-for-byte for recovery.
+- BREAKING: Update JSON consumers to expect
+  `id.registrystack.org/formats/casework/report/v1` and the
+  `report.v1.schema.json` report schema. Rerun commands with the matching
+  `caseworkctl` to obtain reports in the current format.
+
+  On a restored deployment, first use the edited `runtime.yaml` with its
+  retained `package.root`, `package.expectedDigest`, and `identity.databaseId`.
+  Run `caseworkctl status --runtime-config "$runtime"` and
+  `caseworkctl plan --runtime-config "$runtime"` to check the retained
+  activation before staging a successor. For a current-source project, pair
+  each provider first, then compare each export against its BReg package.
+  For a submitted-only project, start at `caseworkctl check --production`.
+
+  ```bash
+  caseworkctl provider pair "$project" --provider-id "$provider" \
+    --breg-package "$breg_package" --action-id "$action" --bregctl-bin "$bregctl" --apply
+  caseworkctl check "$project" --against-breg-package "$breg_package" \
+    --provider-id "$provider" --bregctl-bin "$bregctl"
+  caseworkctl check "$project" --production
+  caseworkctl test "$project"
+  caseworkctl package "$project" --dry-run
+  caseworkctl --format json package "$project" --output "$successor_package"
+  ```
+
+  Use absolute paths for the packages and runtime file. In the runtime
+  copy for the successor, set `package.root` to `$successor_package` and
+  `package.expectedDigest` to the reported `packageDigest`. Rehearse the
+  activation against the restored deployment before applying it elsewhere.
+
+  ```bash
+  caseworkctl plan --runtime-config "$successor_runtime"
+  caseworkctl apply --runtime-config "$successor_runtime"
+  caseworkctl status --runtime-config "$successor_runtime"
+  ```
+
+- The Casework OpenAPI document uses the Stack package version in
+  `info.version` so clients can identify the release that describes the API.
+
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
@@ -10,9 +64,12 @@
 - BREAKING: a trusted producer that names human initiators now sets
   `trustedInitiatorPrincipalClaim` beside `trustedInitiatorIssuer`. The claim
   must match every human Casework access profile. Review requests carry that
-  claim name in `initiator.principalClaim`; Casework refuses a missing or
-  different binding before it creates initiator-excluding work. Package
-  activation also refuses to change the human principal claim while an
+  claim name in `initiator.principalClaim`. Casework refuses a missing or
+  different binding before it creates initiator-excluding work. Casework can
+  read a sealed v0.52 package with an issuer-only producer after verifying the
+  package pin and checksums. Set both pins in the successor project before that
+  producer submits new requests with an initiator. Package activation also
+  refuses to change the human principal claim while an
   initiator-bearing review is retained. A retained review admitted before the
   claim pin was recorded blocks activation until Casework's configured
   retention removes it. For a pre-1.0 deployment with such retained reviews,

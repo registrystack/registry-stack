@@ -1988,7 +1988,7 @@ fn compile_registry_source(source: &str) -> registry_breg::CompiledRegistry {
 
 fn registry_source() -> String {
     r#"{"datasets":{"test-dataset": {}},
-	          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+	          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
 	          "kind":"BRegProject",
 	          "project":{"id":"read-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"widget": {

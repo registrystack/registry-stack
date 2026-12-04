@@ -14,10 +14,10 @@ use crate::{
 
 pub const PROJECT_SCHEMA_FILE: &str = "project.schema.json";
 pub const PROJECT_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/casework/project/project.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/casework/project/project.v1.schema.json";
 pub const FIXTURE_SCHEMA_FILE: &str = "fixture/fixture.schema.json";
 pub const FIXTURE_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/casework/fixture/fixture.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/casework/fixture/fixture.v1.schema.json";
 pub const HOLIDAY_SET_SCHEMA_FILE: &str = "holiday-set/holiday-set.schema.json";
 pub const HOLIDAY_SET_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/casework/holiday-set/holiday-set.v1alpha1.schema.json";
@@ -261,8 +261,12 @@ mod tests {
         let documents = project_documents().unwrap();
         let document: Value = serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap();
         assert_eq!(
+            document["$id"],
+            "https://id.registrystack.org/schemas/casework/project/project.v1.schema.json"
+        );
+        assert_eq!(
             document["properties"]["apiVersion"]["const"],
-            CASEWORK_API_VERSION
+            "id.registrystack.org/formats/casework/project/v1"
         );
         for property in [
             "reviewPolicies",

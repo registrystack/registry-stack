@@ -199,11 +199,7 @@ pub(super) fn compare(
                 .ok_or_else(|| PairingFailure::ProviderNotPaired {
                     path: format!("/contextProviders/{}/description", provider.id),
                 })?;
-        let export: BregContextExport =
-            serde_json::from_slice(&crate::project::read_package_input(
-                &crate::project::project_input_path(project, description)?,
-            )?)?;
-        export.check()?;
+        let export = crate::project::read_context_export(project, description)?;
         let native = native_export(
             package,
             &export.action_id,
@@ -424,6 +420,10 @@ mod tests {
         let description = project.join("context-providers/facility-proposal-context.json");
         let export: BregContextExport =
             serde_json::from_slice(&fs::read(&description).unwrap()).unwrap();
+        assert_eq!(
+            export.api_version,
+            "id.registrystack.org/formats/casework/breg-context-export/v1"
+        );
         assert_eq!(export.schema_bytes.as_bytes(), schema_bytes);
         let mut expected = original_value;
         expected["contextProviders"]["facility-proposal-context"]["description"] =

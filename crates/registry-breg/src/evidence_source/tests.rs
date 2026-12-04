@@ -7,7 +7,7 @@ use crate::{
 };
 
 fn project() -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"example","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "datasets":{"test-dataset": {}},"recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","fields":[
             {"id":"code","type":"string","minimumLength":1,"maximumLength":32,"required":true,"classification":"internal"},
@@ -15,7 +15,7 @@ fn project() -> Value {
             {"id":"status","type":"string","maximumLength":16,"classification":"internal"},
             {"id":"tenant","type":"string","maximumLength":16,"classification":"internal"}],
             "lookups":[{"id":"by-code","fields":["code"]},{"id":"by-registration-number","fields":["registration-number"]}],
-            "derived":[{"id":"status-read","sql":"status.sql","key":"id","execution":"live","fields":[{"id":"active","type":"boolean","classification":"internal"}]}]}},
+            "derived":[{"id":"status-read","sql":"status.sql","key":"id","fields":[{"id":"active","type":"boolean","classification":"internal"}]}]}},
         "accessProfiles":{"evidence-source": {"principalClaim":"principal","requiredScopes":["registry.read"],"permissions":{"records":[{
             "recordType":"record","operations":["lookup"],"readableFields":["code","registration-number","status","active"],
             "lookups":[{"selector":"by-code","valueOrigin":"request"},{"selector":"by-registration-number","valueOrigin":"request"}],

@@ -369,7 +369,7 @@ async fn worker_reconstruction_recovers_notice_after_one_real_breg_action() {
     )
     .unwrap();
     std::fs::write(root.path().join("workflow.yaml"),r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: native-action-notice-proof, version: "1"}
 contracts:

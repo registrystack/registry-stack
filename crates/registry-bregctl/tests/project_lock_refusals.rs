@@ -56,7 +56,7 @@ fn bregctl(arguments: &[&str]) -> Output {
 }
 
 fn stale_project() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: lock-refusal-fixture
@@ -73,7 +73,7 @@ modules:
 }
 
 fn module_source() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+    br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: "1"

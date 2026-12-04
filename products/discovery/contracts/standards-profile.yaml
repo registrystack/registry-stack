@@ -6,8 +6,9 @@
     "reason": "Registry Discovery implements a closed selected-term application profile, not the complete mandatory class and constraint sets of either application profile."
   },
   "implementationSubset": {
+    "currentProfile": "registry-discovery-v1",
     "currentServiceKinds": ["evidence"],
-    "publishedProfileHistory": "The unchanged v1alpha1 context, schema, and SHACL resources also describe Relay for historical validation. Current Rust publication, index, query, and client contracts refuse Relay."
+    "publishedProfileHistory": "The immutable v1alpha1 context, schema, and SHACL resources cover Evidence and Relay for offline historical validation."
   },
   "standards": [
     {"name": "DCAT", "version": "3", "status": "W3C Recommendation 2024-08-22", "url": "https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/"},
@@ -18,7 +19,7 @@
   "selectedTerms": {
     "dcat": ["dcat:Catalog", "dcat:DataService", "dcat:endpointURL", "dcat:service"],
     "dct": ["dct:title", "dct:description", "dct:conformsTo", "dct:spatial"],
-    "registryExtensionNamespace": "https://registrystack.org/discovery/vocab/v1alpha1#",
-    "registryExtensionTerms": ["profile", "serviceId", "serviceKind", "publisherId", "operatorId", "registryAuthorityId", "legalIssuerId", "technicalProviderId", "evidenceTypeId", "semanticClassId", "operationFamilyId"]
+    "registryExtensionNamespace": "https://registrystack.org/discovery/vocab/v1#",
+    "registryExtensionTerms": ["profile", "serviceId", "serviceKind", "publisherId", "operatorId", "registryAuthorityId", "legalIssuerId", "technicalProviderId", "evidenceTypeId"]
   }
 }

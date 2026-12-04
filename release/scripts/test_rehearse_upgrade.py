@@ -670,7 +670,7 @@ class SideTest(unittest.TestCase):
             bin_dir = Path(temp) / "bin"
             side = MODULE.Side("from", bin_dir, Path(temp) / "ca.pem")
             ambient = {"EVIDENCE_BIN": "/elsewhere/evidence", "PATH": "/usr/bin"}
-            with unittest.mock.patch.dict(MODULE.os.environ, ambient):
+            with unittest.mock.patch.dict(MODULE.os.environ, ambient, clear=True):
                 env = side.env()
             self.assertEqual(env["EVIDENCE_BIN"], str(bin_dir / "evidence"))
             self.assertEqual(env["PATH"].split(MODULE.os.pathsep)[0], str(bin_dir))
@@ -680,7 +680,7 @@ class SideTest(unittest.TestCase):
             side = MODULE.Side("to", Path(temp), Path(temp) / "ca.pem")
             ambient = {prefix + "SETTING": "ambient" for prefix in (
                 "BREG_", "CASEWORK_", "MESSAGING_", "REGISTRY_", "DYLD_")}
-            with unittest.mock.patch.dict(MODULE.os.environ, ambient):
+            with unittest.mock.patch.dict(MODULE.os.environ, ambient, clear=True):
                 env = side.env()
             for name in ambient:
                 self.assertNotIn(name, env)
@@ -1090,6 +1090,8 @@ class EvidencePackageTest(unittest.TestCase):
     REVISION = "sha256:" + "a" * 64
     DIGEST = "sha256:" + "b" * 64
     PACKAGE = "sha256:" + "c" * 64
+    RUNTIME_ALPHA = "id.registrystack.org/formats/evidence/runtime/v1alpha1"
+    RUNTIME_STABLE = "id.registrystack.org/formats/evidence/runtime/v1"
     CURRENT_PROJECT = {"kind": "EvidenceProject", "project": {"id": "local-evidence",
                        "version": "1"},
                        "functions": {"derive-record-status": {"source": "functions/derive.rhai"}},
@@ -1109,7 +1111,8 @@ class EvidencePackageTest(unittest.TestCase):
         return evidence
 
     def packaged_side(self, evidence: Any, *, failure: str | None = None,
-                      preseed: str | None = None, sequence: int = 1) -> Any:
+                      preseed: str | None = None, sequence: int = 1,
+                      api_version: str = RUNTIME_STABLE) -> Any:
         side = unittest.mock.Mock()
 
         def run(binary: str, *args: str) -> Any:
@@ -1126,7 +1129,12 @@ class EvidencePackageTest(unittest.TestCase):
                 if preseed == "audit":
                     (evidence.audit / "evidence.jsonl.00000001").touch()
                 dump_json(candidate / "runtime.yaml", {
-                    "package": {"root": str(evidence.installed / "bundle")},
+                    "apiVersion": api_version,
+                    "kind": "EvidenceRuntimeConfig",
+                    "package": {"root": str(evidence.installed / "bundle"),
+                                "expectedDigest": self.PACKAGE},
+                    "sourceExtracts": {"record-status": {
+                        "path": str(evidence.work / "record-status.sqlite")}},
                     "authority": {"root": str(authority)},
                     "audit": {"path": str(evidence.audit / "evidence.jsonl")}})
                 (candidate / "compiled-authority.yaml").write_text("complete authority")
@@ -1375,12 +1383,14 @@ class EvidencePackageTest(unittest.TestCase):
                     deployments["current"] = deployment
                     events.append("activate current")
 
-                def signed_use(side: Any, nonce: str, *, current: bool) -> tuple[str, str]:
+                def signed_use(side: Any, nonce: str, *, runtime: Path,
+                               current: bool) -> tuple[str, str]:
                     self.assertEqual(current, side is new or release is None)
                     label = "current" if side is new else "old"
                     events.append(f"use {label}")
                     deployment = deployments[label]
-                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(deployment.runtime))
+                    self.assertEqual(runtime, deployment.runtime)
+                    _, _, audit = deployment.runtime_paths(MODULE.load_yaml(runtime))
                     write_pair(audit, label, False)
                     return label, "verified-key"
 
@@ -1408,21 +1418,32 @@ class EvidencePackageTest(unittest.TestCase):
                 self.assertEqual(evidence.transit.historical_key_version_requests.call_count,
                                  int(release is not None))
 
-    def test_v0_49_0_serves_the_retained_deployment_and_appends_a_disclosure(self) -> None:
-        for replace_audit in (False, True):
-            with self.subTest(replace_audit=replace_audit):
+    def test_the_successor_uses_a_stable_config_for_the_retained_deployment(self) -> None:
+        invalid_version = "registry.registrystack.org/evidence-runtime/v1alpha1"
+        for release, api_version, replace_audit, expected_error in (
+            ((0, 49, 0), self.RUNTIME_ALPHA, False, None),
+            ((0, 52, 0), self.RUNTIME_ALPHA, False, None),
+            ((0, 52, 0), self.RUNTIME_ALPHA, True, "retained Evidence state or audit changed"),
+            ((0, 52, 0), invalid_version, False, "unexpected apiVersion"),
+            ((0, 53, 0), self.RUNTIME_STABLE, False, None),
+        ):
+            with self.subTest(release=release, api_version=api_version, replace_audit=replace_audit):
                 evidence = self.deployment()
                 evidence.transit = unittest.mock.Mock()
                 evidence.stage_upgrade = unittest.mock.Mock()
                 evidence.stop = unittest.mock.Mock()
-                old = self.packaged_side(evidence)
-                old.release = (0, 49, 0)
+                old = self.packaged_side(evidence, api_version=api_version)
+                old.release = release
                 new = self.packaged_side(evidence)
                 report = {}
+                predecessor_runtime = b""
+                successor_runtime = None
 
                 def author(side: Any) -> None:
+                    nonlocal predecessor_runtime
                     self.assertIs(side, old)
                     evidence.package(side, evidence.candidate)
+                    predecessor_runtime = evidence.runtime.read_bytes()
                     authority, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
                     authority.mkdir(parents=True)
                     (authority / "authority-state.json").write_bytes(b"retained")
@@ -1432,10 +1453,24 @@ class EvidencePackageTest(unittest.TestCase):
 
                 nonces = []
 
-                def signed_use(side: Any, nonce: str, *, current: bool) -> tuple[str, str]:
+                def signed_use(side: Any, nonce: str, *, runtime: Path,
+                               current: bool) -> tuple[str, str]:
+                    nonlocal successor_runtime
                     self.assertTrue(current)
                     nonces.append(nonce)
-                    _, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
+                    document = MODULE.load_yaml(runtime)
+                    self.assertEqual(document["apiVersion"],
+                                     api_version if side is old else self.RUNTIME_STABLE)
+                    if side is old:
+                        self.assertEqual(runtime, evidence.runtime)
+                    else:
+                        successor_runtime = runtime
+                        self.assertNotEqual(runtime, evidence.runtime)
+                        self.assertEqual(runtime.parent, evidence.runtime.parent)
+                        self.assertEqual(runtime.stat().st_mode & 0o222, 0)
+                        self.assertEqual(document, {**MODULE.load_yaml(evidence.runtime),
+                                                    "apiVersion": self.RUNTIME_STABLE})
+                    _, _, audit = evidence.runtime_paths(document)
                     label = "old" if side is old else "current"
                     pair = EvidenceUseTest.audit_entries(label)[2:]
                     if side is new:
@@ -1451,17 +1486,23 @@ class EvidencePackageTest(unittest.TestCase):
                 evidence.author = author
                 evidence.signed_use = signed_use
                 with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence):
-                    if replace_audit:
-                        with self.assertRaisesRegex(Error, "retained Evidence state or audit changed"):
+                    if expected_error:
+                        with self.assertRaisesRegex(Error, expected_error):
                             MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
                     else:
                         MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
-                self.assertEqual(len(set(nonces)), 2)
+                self.assertEqual(len(set(nonces)), 1 if api_version == invalid_version else 2)
+                self.assertEqual(evidence.runtime.read_bytes(), predecessor_runtime)
+                old.run.assert_called_with("evidence", "authority", "history",
+                                           "--runtime-config", str(evidence.runtime))
                 evidence.stage_upgrade.assert_not_called()
                 evidence.transit.historical_key_version_requests.assert_not_called()
-                if not replace_audit:
+                if expected_error:
+                    new.run.assert_not_called()
+                    self.assertNotIn("evidence", report)
+                else:
                     new.run.assert_called_once_with("evidence", "authority", "history",
-                                                    "--runtime-config", str(evidence.runtime))
+                                                    "--runtime-config", str(successor_runtime))
                     self.assertEqual(report["evidence"]["scope"], "in-place")
                     self.assertTrue(report["evidence"]["continuedCurrent"]["signedAssertionVerified"])
 
@@ -1603,17 +1644,18 @@ class EvidenceUseTest(unittest.TestCase):
         evidence = MODULE.Evidence.__new__(MODULE.Evidence)
         evidence.work = Path("/test")
         evidence.runtime = evidence.work / "runtime.yaml"
+        successor_runtime = evidence.work / "runtime-successor.yaml"
         evidence.port = 1234
         evidence.request = unittest.mock.Mock(return_value=(403, {}, {"private": "ignored"}))
         order = unittest.mock.Mock()
         with unittest.mock.patch.object(MODULE, "Service", order.service):
             with self.assertRaisesRegex(Error, "HTTP 403"):
-                evidence.signed_use(order.side, "fresh", current=True)
+                evidence.signed_use(order.side, "fresh", runtime=successor_runtime, current=True)
         self.assertEqual(order.mock_calls, [
-            unittest.mock.call.side.run("evidence", "check", "--runtime-config", "/test/runtime.yaml",
+            unittest.mock.call.side.run("evidence", "check", "--runtime-config", str(successor_runtime),
                                         "--require-runtime-dependencies"),
             unittest.mock.call.service(order.side, "evidence", ["serve", "--runtime-config",
-                                      "/test/runtime.yaml"], Path("/test/evidence.log"),
+                                      str(successor_runtime)], Path("/test/evidence.log"),
                                       "http://127.0.0.1:1234/ready"),
             unittest.mock.call.service().stop(),
         ])

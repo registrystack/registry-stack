@@ -18,18 +18,24 @@ use registry_platform_yaml::{
 use serde::{Deserialize, Serialize};
 
 /// The document's `apiVersion`.
-pub(crate) const API_VERSION: &str = "id.registrystack.org/formats/breg/model-selection/v1alpha1";
+pub(crate) const API_VERSION: &str = "id.registrystack.org/formats/breg/model-selection/v1";
 /// The document's `kind`.
 pub(crate) const KIND: &str = "BRegModelSelection";
-/// The selection format and the header it retired.
+/// The selection format and its retired headers.
 pub(crate) const SELECTION_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(API_VERSION)],
-        retired_api_versions: &[RetiredApiVersion {
-            api_version: "registry.registrystack.org/breg-model-selection/v1alpha1",
-            replacement: "Write `apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1` and `kind: BRegModelSelection`; use `recordTypes` for the selected concepts.",
-        }],
+        retired_api_versions: &[
+            RetiredApiVersion {
+                api_version: "id.registrystack.org/formats/breg/model-selection/v1alpha1",
+                replacement: "Write `apiVersion: id.registrystack.org/formats/breg/model-selection/v1` and keep `kind: BRegModelSelection`.",
+            },
+            RetiredApiVersion {
+                api_version: "registry.registrystack.org/breg-model-selection/v1alpha1",
+                replacement: "Write `apiVersion: id.registrystack.org/formats/breg/model-selection/v1` and `kind: BRegModelSelection`; use `recordTypes` for the selected concepts.",
+            },
+        ],
     },
     removed_keys: &[RemovedKey {
         pointer: "/entities",
@@ -234,7 +240,7 @@ mod tests {
     use super::*;
 
     const MINIMAL: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -329,17 +335,24 @@ recordTypes:
 
     #[test]
     fn the_header_an_earlier_bregctl_wrote_is_refused_naming_the_current_one() {
-        let document = MINIMAL.replace(API_VERSION, RETIRED_API_VERSION);
-        let report = Selection::parse("test", document.as_bytes()).expect_err("refused");
-        assert_eq!(codes(&report), ["config.retired-api-version"]);
-        let diagnostic = &report.diagnostics()[0];
-        assert!(
-            diagnostic.suggested_action.contains(API_VERSION)
-                && diagnostic.suggested_action.contains(KIND),
-            "{}",
-            diagnostic.suggested_action
-        );
-        let document = document.replace("kind: BRegModelSelection", "kind: ModelSelection");
+        for version in [
+            RETIRED_API_VERSION.to_owned(),
+            format!("{API_VERSION}alpha1"),
+        ] {
+            let document = MINIMAL.replace(API_VERSION, &version);
+            let report = Selection::parse("test", document.as_bytes()).expect_err("refused");
+            assert_eq!(codes(&report), ["config.retired-api-version"]);
+            let diagnostic = &report.diagnostics()[0];
+            assert!(
+                diagnostic.suggested_action.contains(API_VERSION)
+                    && diagnostic.suggested_action.contains(KIND),
+                "{}",
+                diagnostic.suggested_action
+            );
+        }
+        let document = MINIMAL
+            .replace(API_VERSION, RETIRED_API_VERSION)
+            .replace("kind: BRegModelSelection", "kind: ModelSelection");
         let report = Selection::parse("test", document.as_bytes()).expect_err("refused");
         assert_eq!(
             codes(&report),

@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
 listener:
   bind: 127.0.0.1:38080

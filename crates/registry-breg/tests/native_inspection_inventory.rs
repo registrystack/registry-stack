@@ -444,7 +444,7 @@ fn function_inspection_retains_relative_asset_and_module_identity() {
     let mut source = source();
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1", "kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1", "kind":"BRegModule",
             "id":"address-functions", "version":"1", "actionPlans":source["actionPlans"]
         }))
         .unwrap(),
@@ -650,7 +650,7 @@ fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
 fn derived_field_inspection_keeps_schema_and_asset_identity_without_sql_bytes() {
     let mut source = source();
     record_mut(&mut source, "directory-entry")["derived"] = json!([{
-        "id":"contact-summary", "sql":"sql/contact-summary.sql", "key":"id", "execution":"live",
+        "id":"contact-summary", "sql":"sql/contact-summary.sql", "key":"id",
         "fields":[{"id":"has-contact", "type":"boolean", "classification":"internal"}]
     }]);
     let registry = compile_project_with_assets(

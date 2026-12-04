@@ -266,7 +266,7 @@ async fn real_postgres_temporal_correction_batches_validate_only_completed_inter
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"temporal-corrections","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"membership": {"primaryDataset":"test-dataset","route":"memberships","mutationMode":"mutable","classification":"internal",
@@ -932,7 +932,7 @@ async fn real_postgres_last_day_interval_is_in_force_through_its_last_day() {
 fn last_day_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"temporal-last-day","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test","timezone":"UTC"},
           "recordTypes":{"licence": {"primaryDataset":"test-dataset","route":"licences","mutationMode":"mutable","classification":"internal",

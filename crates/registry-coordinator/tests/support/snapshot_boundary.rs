@@ -13,7 +13,7 @@ pub fn project_at_snapshot_size(path: &Path, size: usize) {
         "second": {"description": "\"".repeat(16_000)}
     }});
     let mut workflow = json!({
-        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
         "kind": "CoordinatorProject", "project": {"id": "snapshot-boundary", "version": "1"},
         "transforms":{"branch":{"runtime":"rhai","source":"functions.rhai","entrypoint":"branch","inputs":{"input":{"type":"null"}},"output":{"enum":["one","two","three"]}}},
         "workflow":{

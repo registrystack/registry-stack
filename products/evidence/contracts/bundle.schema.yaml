@@ -2204,6 +2204,11 @@ startup_checks:
     Scripts compile and use only the Version 1 ABI and primitive allowlist.
   - Schemas and codelists are closed, versioned, bounded, and referenced.
   - >-
+    Authored codelists use the schema
+    https://id.registrystack.org/schemas/evidence/codelist/codelist.v1.schema.json.
+    The bundle loader also reads last-alpha codelists from the exact bytes
+    of a verified package and applies the same closure and semantic checks.
+  - >-
     Each reviewed structured-value schema URI resolves to exactly one schema artifact by its
     `$id`; missing, duplicate, unreferenced, or open schemas fail startup.
   - >-

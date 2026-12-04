@@ -278,7 +278,7 @@ fn write_project(root: &Path) {
         })
     };
     let workflow = json!({
-        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1",
         "kind":"CoordinatorProject",
         "project":{"id":"scheduling-lifecycle","version":"1"},
         "types":{"lifecycle-input":{"type":"object","additionalProperties":false,

@@ -2411,7 +2411,9 @@ fn validate_publication_identifier(value: &str) -> Result<(), ConfigError> {
 }
 
 /// The `apiVersion` every Evidence runtime file declares.
-pub const EVIDENCE_RUNTIME_API_VERSION: &str =
+pub const EVIDENCE_RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/evidence/runtime/v1";
+/// The `apiVersion` used by the last alpha release of the operator format.
+const ALPHA_EVIDENCE_RUNTIME_API_VERSION: &str =
     "id.registrystack.org/formats/evidence/runtime/v1alpha1";
 /// The `kind` every Evidence runtime file declares.
 pub const EVIDENCE_RUNTIME_KIND: &str = "EvidenceRuntimeConfig";
@@ -2423,11 +2425,16 @@ pub const RETIRED_EVIDENCE_RUNTIME_API_VERSION: &str =
 
 /// The apiVersions an earlier Evidence runtime file carried, each refused
 /// with the one that replaced it.
-pub const EVIDENCE_RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] =
-    &[RetiredApiVersion {
+pub const EVIDENCE_RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: ALPHA_EVIDENCE_RUNTIME_API_VERSION,
+        replacement: "Write apiVersion: id.registrystack.org/formats/evidence/runtime/v1.",
+    },
+    RetiredApiVersion {
         api_version: RETIRED_EVIDENCE_RUNTIME_API_VERSION,
-        replacement: "Write apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1.",
-    }];
+        replacement: "Write apiVersion: id.registrystack.org/formats/evidence/runtime/v1.",
+    },
+];
 
 /// The envelope every Evidence runtime file carries.
 pub const EVIDENCE_RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
@@ -2453,7 +2460,7 @@ fn unreadable_document(file: &str, bytes: &[u8]) -> ConfigError {
 pub const EVIDENCE_RUNTIME_REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "version",
-        replacement: "Declare apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1 \
+        replacement: "Declare apiVersion: id.registrystack.org/formats/evidence/runtime/v1 \
              and kind: EvidenceRuntimeConfig.",
     },
     RemovedKey {
@@ -10137,7 +10144,7 @@ mod tests {
     #[test]
     fn runtime_document_is_closed_and_contains_no_governed_override_surface() {
         let valid = br#"
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -10433,7 +10440,7 @@ outboundTls:
     #[test]
     fn the_optional_metrics_listener_is_absent_by_default_and_stays_operator_private() {
         let base = r#"
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -10580,7 +10587,7 @@ outboundTls:
     #[test]
     fn the_metrics_wildcard_needs_container_private_exposure() {
         let base = r#"
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -10755,7 +10762,7 @@ outboundTls:
     #[test]
     fn a_listener_port_of_zero_is_refused_on_both_listeners() {
         let base = r#"
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -10890,7 +10897,7 @@ outboundTls:
 
     /// A runtime document every refusal test below edits one member of.
     const LOADER_RUNTIME_DOCUMENT: &str =
-        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle
@@ -10976,25 +10983,24 @@ outboundTls:
 
     #[test]
     fn a_runtime_file_with_the_retired_api_version_is_refused_with_the_replacement_named() {
-        let retired = LOADER_RUNTIME_DOCUMENT.replace(
-            EVIDENCE_RUNTIME_API_VERSION,
-            RETIRED_EVIDENCE_RUNTIME_API_VERSION,
-        );
-        assert_ne!(
-            retired, LOADER_RUNTIME_DOCUMENT,
-            "the retired value is written"
-        );
-        let report = runtime_report(&retired);
-        let diagnostic = deciding(&report);
-        assert_eq!(diagnostic.code, "config.retired-api-version");
-        assert_eq!(diagnostic.path, "/apiVersion");
-        assert!(
-            diagnostic
-                .suggested_action
-                .contains(EVIDENCE_RUNTIME_API_VERSION),
-            "the fix names the apiVersion that replaced it: {diagnostic:?}"
-        );
-        assert_eq!(position(diagnostic).0, 1, "the refusal names the line");
+        const STABLE: &str = "id.registrystack.org/formats/evidence/runtime/v1";
+        for predecessor in [
+            "id.registrystack.org/formats/evidence/runtime/v1alpha1",
+            "registry.registrystack.org/evidence-runtime/v1alpha1",
+        ] {
+            let retired = LOADER_RUNTIME_DOCUMENT.replacen(
+                &format!("{STABLE}\n"),
+                &format!("{predecessor}\n"),
+                1,
+            );
+            assert_ne!(retired, LOADER_RUNTIME_DOCUMENT);
+            let report = runtime_report(&retired);
+            let diagnostic = deciding(&report);
+            assert_eq!(diagnostic.code, "config.retired-api-version");
+            assert_eq!(diagnostic.path, "/apiVersion");
+            assert!(diagnostic.suggested_action.contains(&format!("{STABLE}.")));
+            assert_eq!(position(diagnostic), (1, 13));
+        }
     }
 
     #[test]
@@ -11004,7 +11010,7 @@ outboundTls:
 
         let unenveloped = LOADER_RUNTIME_DOCUMENT
             .replace(
-                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1\n",
+                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1\n",
                 "",
             )
             .replace("kind: EvidenceRuntimeConfig\n", "");

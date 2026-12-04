@@ -10,10 +10,10 @@ trust or caller authority. The relying application accepts the endpoint under
 its own trust configuration and invokes the native Evidence client.
 Discovery carries no credentials and proxies no native operation.
 
-`registry-discovery-profile` owns only the closed provider publication model
-used by Evidence. The unchanged published v1alpha1 profile also validates
-historical Relay fixtures, but current Rust publication and runtime surfaces
-reject Relay. Origins, mappings, index records, revisions,
+`registry-discovery-profile` owns the closed v1 provider publication model
+used by Evidence. The immutable published v1alpha1 resources validate
+historical Evidence and Relay fixtures offline. Live publication and index
+readers require v1. Origins, mappings, index records, revisions,
 queries, and client handoff belong outside that crate. The profile's pinned
 JSON-LD context is a local contract resource; parsing does not fetch contexts,
 expand RDF, resolve remote references, or merge graphs.

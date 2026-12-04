@@ -8,7 +8,7 @@
 # writable audit state under /var/lib/registry-evidence. The explicit
 # container-private mode permits the wildcard bind inside the isolated Compose
 # network; it does not authorize public or direct-TLS exposure.
-apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 
 package:

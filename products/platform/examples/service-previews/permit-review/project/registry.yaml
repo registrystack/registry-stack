@@ -1,7 +1,7 @@
 # The permit register owns the authoritative application Record, the
 # applicant's submission Action and the decision Action. Only the
 # Coordinator's service profile may record a decision.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: permit-register

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 fn project_value() -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "webhook-contract", "version": "1", "defaultLanguage": "en",
                      "canonicalBaseIri": "https://webhook-contract.example.test"},
@@ -808,7 +808,7 @@ fn outbox_only_event_is_authoring_only_and_production_requires_delivery() {
 fn webhook_module(id: &str, event_id: &str, destination_id: &str) -> RegistryModule {
     parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id": id,
             "version": "1",
             "extendRecordTypes": {"case": {

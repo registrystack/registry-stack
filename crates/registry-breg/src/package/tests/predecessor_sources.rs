@@ -188,7 +188,7 @@ fn historical_member_grant(source: &mut Value) {
 #[test]
 fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
     let mut source = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": crate::compiler::AUTHORING_API_VERSION,
         "kind": "BRegProject",
         "project": {"id":"hook-rehearsal","version":"1","defaultLanguage":"en",
                     "canonicalBaseIri":"https://hook-rehearsal.example.test"},
@@ -296,7 +296,12 @@ fn predecessor_sources_rehearse_a_v052_notification_with_an_undeclared_hook_prof
         posture: registry_platform_config::Posture::Production,
     };
     let archived_source = fs::read(root.join("source/registry.yaml")).unwrap();
-    let project = parse_project_yaml(&archived_source).expect("archived source parses");
+    let (project, translated) =
+        parse_sealed_project_yaml(&archived_source).expect("archived source parses");
+    assert!(
+        !translated,
+        "the archived envelope preserves compiler input"
+    );
     for profile in [CompileProfile::Authoring, CompileProfile::Production] {
         let failure = crate::compiler::compile_project(&project, &[], profile)
             .expect_err("current compilation requires a declared hook profile");

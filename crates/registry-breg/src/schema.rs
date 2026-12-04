@@ -14,15 +14,15 @@ const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 pub const REGISTRY_PROJECT_SCHEMA_FILE: &str = "registry-project.schema.json";
 pub const REGISTRY_PROJECT_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/breg/project/project.v1.schema.json";
 pub const REGISTRY_MODULE_SCHEMA_FILE: &str = "registry-module.schema.json";
 pub const REGISTRY_MODULE_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/breg/module/module.v1.schema.json";
 #[cfg(feature = "runtime")]
 pub const RUNTIME_CONFIG_SCHEMA_FILE: &str = "runtime.schema.json";
 #[cfg(feature = "runtime")]
 pub const RUNTIME_CONFIG_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json";
 
 /// Every authoring schema under its committed artifact filename.
 pub fn documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
@@ -267,8 +267,9 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        documents, MODULE_API_VERSION, MODULE_KIND, REGISTRY_MODULE_SCHEMA_FILE,
-        REGISTRY_MODULE_SCHEMA_ID, REGISTRY_PROJECT_SCHEMA_FILE, REGISTRY_PROJECT_SCHEMA_ID,
+        documents, AUTHORING_API_VERSION, AUTHORING_KIND, MODULE_API_VERSION, MODULE_KIND,
+        REGISTRY_MODULE_SCHEMA_FILE, REGISTRY_MODULE_SCHEMA_ID, REGISTRY_PROJECT_SCHEMA_FILE,
+        REGISTRY_PROJECT_SCHEMA_ID,
     };
     #[cfg(feature = "runtime")]
     use super::{runtime_documents, RUNTIME_CONFIG_SCHEMA_FILE, RUNTIME_CONFIG_SCHEMA_ID};
@@ -609,6 +610,44 @@ mod tests {
             documents.keys().copied().collect::<Vec<_>>(),
             vec![REGISTRY_MODULE_SCHEMA_FILE, REGISTRY_PROJECT_SCHEMA_FILE],
         );
+    }
+
+    #[test]
+    fn authoring_schemas_require_v1_and_refuse_derived_execution() {
+        let derived = serde_json::json!({"id":"summary","sql":"summary.sql","key":"id"});
+        let record_types = serde_json::json!({"record":{
+            "primaryDataset":"registry", "route":"records", "mutationMode":"mutable", "derived":[derived]
+        }});
+        let documents = documents().expect("authoring schemas generate");
+        for (file, mut source) in [
+            (
+                REGISTRY_PROJECT_SCHEMA_FILE,
+                serde_json::json!({
+                    "apiVersion": AUTHORING_API_VERSION, "kind": AUTHORING_KIND,
+                    "project": {"id":"registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
+                    "recordTypes": record_types,
+                }),
+            ),
+            (
+                REGISTRY_MODULE_SCHEMA_FILE,
+                serde_json::json!({
+                    "apiVersion": MODULE_API_VERSION, "kind": MODULE_KIND, "id":"records", "version":"1",
+                    "recordTypes": record_types,
+                }),
+            ),
+        ] {
+            let schema = compile(&documents[file]);
+            assert!(
+                schema.is_valid(&source),
+                "{file}: valid derived declaration"
+            );
+            let mut previous = source.clone();
+            previous["apiVersion"] =
+                serde_json::json!(format!("{}alpha1", source["apiVersion"].as_str().unwrap()));
+            assert!(!schema.is_valid(&previous), "{file}: v1alpha1 is retired");
+            source["recordTypes"]["record"]["derived"][0]["execution"] = serde_json::json!("live");
+            assert!(!schema.is_valid(&source), "{file}: execution is retired");
+        }
     }
 
     #[test]

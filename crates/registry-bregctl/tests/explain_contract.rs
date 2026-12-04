@@ -27,39 +27,39 @@ const ACCESS_SCENARIOS: &[(&str, &str)] = &[
 fn envelope(contract: &str) -> (&'static str, &'static str) {
     match contract {
         "ModelExplanation" => (
-            "id.registrystack.org/formats/breg/model-explanation/v1alpha8",
+            "id.registrystack.org/formats/breg/model-explanation/v1",
             "BRegModelExplanation",
         ),
         "AccessExplanation" => (
-            "id.registrystack.org/formats/breg/access-explanation/v1alpha9",
+            "id.registrystack.org/formats/breg/access-explanation/v1",
             "BRegAccessExplanation",
         ),
         "AccessPreview" => (
-            "id.registrystack.org/formats/breg/access-preview/v1alpha4",
+            "id.registrystack.org/formats/breg/access-preview/v1",
             "BRegAccessPreview",
         ),
         "RoutesExplanation" => (
-            "id.registrystack.org/formats/breg/routes-explanation/v1alpha6",
+            "id.registrystack.org/formats/breg/routes-explanation/v1",
             "BRegRoutesExplanation",
         ),
         "QueriesExplanation" => (
-            "id.registrystack.org/formats/breg/queries-explanation/v1alpha5",
+            "id.registrystack.org/formats/breg/queries-explanation/v1",
             "BRegQueriesExplanation",
         ),
         "ActionsExplanation" => (
-            "id.registrystack.org/formats/breg/actions-explanation/v1alpha7",
+            "id.registrystack.org/formats/breg/actions-explanation/v1",
             "BRegActionsExplanation",
         ),
         "ProposalsExplanation" => (
-            "id.registrystack.org/formats/breg/proposals-explanation/v1alpha3",
+            "id.registrystack.org/formats/breg/proposals-explanation/v1",
             "BRegProposalsExplanation",
         ),
         "EventsExplanation" => (
-            "id.registrystack.org/formats/breg/events-explanation/v1alpha6",
+            "id.registrystack.org/formats/breg/events-explanation/v1",
             "BRegEventsExplanation",
         ),
         "LifecycleExplanation" => (
-            "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10",
+            "id.registrystack.org/formats/breg/lifecycle-explanation/v1",
             "BRegLifecycleExplanation",
         ),
         _ => panic!("unknown contract {contract}"),
@@ -167,6 +167,30 @@ fn assert_matches_contract(label: &str, kind: &str, explanation: &Value) {
         }
         panic!("{report}");
     }
+
+    let previous_suffix = match kind {
+        "ModelExplanation" => "alpha8",
+        "AccessExplanation" => "alpha9",
+        "AccessPreview" => "alpha4",
+        "RoutesExplanation" | "EventsExplanation" => "alpha6",
+        "QueriesExplanation" => "alpha5",
+        "ActionsExplanation" => "alpha7",
+        "ProposalsExplanation" => "alpha3",
+        "LifecycleExplanation" => "alpha10",
+        _ => panic!("unknown contract {kind}"),
+    };
+    let mut previous = explanation.clone();
+    previous["apiVersion"] = json!(format!("{api_version}{previous_suffix}"));
+    let errors = schema
+        .validate(&previous)
+        .expect_err("the prior discriminator is refused");
+    assert_eq!(
+        errors
+            .map(|error| error.instance_path.to_string())
+            .collect::<Vec<_>>(),
+        ["/apiVersion"],
+        "{label}: the prior payload differs only in its discriminator"
+    );
 }
 
 fn fixture_path(relative: &str) -> PathBuf {
@@ -674,7 +698,7 @@ fn explain_lifecycle_matches_contract() {
     let report = explain_lifecycle_report();
     assert_eq!(
         report["explanation"]["apiVersion"],
-        "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10"
+        "id.registrystack.org/formats/breg/lifecycle-explanation/v1"
     );
     let submitted = &report["explanation"]["lifecycles"][0]["states"][1];
     assert_eq!(submitted["statuses"].as_array().unwrap().len(), 4);

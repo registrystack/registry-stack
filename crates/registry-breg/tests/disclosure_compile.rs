@@ -18,7 +18,7 @@ mod membership_fixture;
 
 fn source() -> Value {
     json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"disclosure","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://disclosure.example.test"},
         "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","classification":"internal",
           "fields":[{"id":"family-name","type":"string","maximumLength":64,"classification":"internal"},
@@ -586,7 +586,7 @@ fn a_withheld_field_in_a_temporal_non_overlap_key_is_a_finding() {
 
 fn statistics_source() -> Value {
     json!({"datasets":{"statistics-test": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id":"statistics-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://statistics.example.test","timezone":"UTC"},
         "recordTypes": {"record": {
@@ -725,7 +725,7 @@ fn a_reason_profile_cannot_export_data() {
 fn with_module_profile(profile: Value) -> Result<CompiledRegistry, registry_breg::CompileFailure> {
     let module = registry_breg::contract::parse_module_yaml(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id":"extra","version":"1",
             "extendRecordTypes":{"person": {"accessProfiles":{"module-reader": profile}}}}))
         .unwrap(),
@@ -1811,7 +1811,7 @@ fn visit_module_grant(purposes: &[&str]) -> RegistryModule {
     }
     registry_breg::contract::parse_module_yaml(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
             "id":"extra","version":"1",
             "extendRecordTypes":{"visit": {"accessProfiles":{REGISTRAR: grant}}}}))
         .unwrap(),
@@ -2371,7 +2371,7 @@ fn a_record_condition_on_a_derived_source_that_binds_the_reader_is_a_finding() {
 }
 
 const LINKED: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: linked-example, version: "1", defaultLanguage: en, canonicalBaseIri: "https://registry.example.test"}
 datasets: {local-records: {}}
@@ -2628,7 +2628,7 @@ fn evidence_options() -> registry_breg::evidence_source::EvidenceSourceOptions {
 }
 
 fn evidence_project(exempt: &str) -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"example","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "datasets":{"test-dataset": {}},
         "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","fields":[

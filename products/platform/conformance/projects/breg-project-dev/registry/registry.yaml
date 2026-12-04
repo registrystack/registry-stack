@@ -1,6 +1,6 @@
 # This deliberately small product is compiled by `rstack dev check`; it has no
 # journeys fixture because the conformance plan has no explicit assignments.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: conformance-registry

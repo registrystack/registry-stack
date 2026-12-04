@@ -680,7 +680,7 @@ pub(crate) mod tests {
     fn empty_registry() -> CompiledRegistry {
         let project = crate::parse_project_json(
             br#"{
-                "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                 "kind":"BRegProject",
                 "project":{
                     "id":"external-refresh-config",

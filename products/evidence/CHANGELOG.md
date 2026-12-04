@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BREAKING: Evidence runtime YAML and authored codelists use
+  `id.registrystack.org/formats/evidence/runtime/v1` and
+  `id.registrystack.org/formats/evidence/codelist/v1`. Migrate the runtime header
+  before startup. For a fresh package, migrate authored codelist headers, keep
+  their semantic versions, and rebuild and activate the candidate with the
+  matching release. Retained sealed codelists are read in place after package
+  verification. See the [operator upgrade steps](OPERATOR-CONTRACT.md#upgrade-runtime-and-codelist-headers-from-v0520).
 - Evidence, the OID4VCI delivery service and the OID4VP verifier refuse
   `secretProviders.file.mountPolicy`, keeping the Version 1 rule that a key
   file is never readable by other users. `evidencectl doctor` reports the same

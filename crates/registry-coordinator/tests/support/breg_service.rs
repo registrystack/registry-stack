@@ -169,7 +169,7 @@ impl Breg {
 "#,
         );
         let mut registry = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
             "project":{"id":"coordinator-action-proof", "canonicalBaseIri":"https://synthetic.example.test/action-proof", "version":"1", "defaultLanguage":"en"},
             "package":{"sourceRevision":"coordinator-native-action-proof"},
             "recordTypes":{"item":{"primaryDataset":"synthetic-items", "route":"items", "mutationMode":"mutable", "classification":"internal",
@@ -281,7 +281,7 @@ impl Breg {
         let address = listener.local_addr().unwrap();
         let runtime = |database: usize, package: &Path| {
             let mut config = json!({
-                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1alpha1", "kind":"BRegRuntimeConfig",
+                "apiVersion":"id.registrystack.org/formats/breg/runtime/v1", "kind":"BRegRuntimeConfig",
             "listener":{"bind":address.to_string()},
                 "identity":{"environment":"test", "instanceId":"coordinator-action-proof", "databaseId":"coordinator-action-proof"},
                 "secretProviders":{"file":{"root":service.root}},

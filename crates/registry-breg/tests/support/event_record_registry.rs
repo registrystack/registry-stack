@@ -12,7 +12,7 @@
 pub const PACKAGE_ID: &str = "event-record-examples-registry";
 
 pub const PROJECT: &str = r#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: event-record-examples-registry, version: "1", defaultLanguage: en, canonicalBaseIri: https://event-record-examples.example.test}
 datasets: {test-dataset: {}}

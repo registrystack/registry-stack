@@ -6177,7 +6177,7 @@ mod turn_tests {
 mod input_write_tests {
     use super::*;
     fn action() -> CompiledAction {
-        let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
             "project":{"id":"input-write-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
             "datasets":{"directory": {}},
             "recordTypes":{"target": {"primaryDataset":"directory","route":"targets","mutationMode":"mutable",
@@ -6245,7 +6245,7 @@ mod commit_guard_date_tests {
 
     #[test]
     fn a_proposal_current_date_guard_compares_against_the_registry_local_date() {
-        let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
             "project":{"id":"guard-date-test","version":"1","defaultLanguage":"en",
                 "canonicalBaseIri":"https://proposal.example.test","timezone":"Asia/Colombo"},
             "datasets":{"directory": {}},

@@ -14,30 +14,23 @@ use std::{
 };
 
 const MAXIMUM_ENTRIES: usize = 1024;
+// Match root companions by envelope. Their readers report body diagnostics.
 const FORMATS: &[FormatSpec<'static>] = &[
     FormatSpec {
-        kind: authoring::KIND,
-        envelope: EnvelopeRule::ApiVersionKind {
-            api_versions: &[ApiVersion::current(authoring::API_VERSION)],
-            retired_api_versions: &[],
-        },
         removed_keys: &[],
+        ..authoring::FORMAT
     },
     FormatSpec {
         kind: runtime::KIND,
         envelope: EnvelopeRule::ApiVersionKind {
             api_versions: &[ApiVersion::current(runtime::API_VERSION)],
-            retired_api_versions: &[],
+            retired_api_versions: runtime::RETIRED_API_VERSIONS,
         },
         removed_keys: &[],
     },
     FormatSpec {
-        kind: scenarios::KIND,
-        envelope: EnvelopeRule::ApiVersionKind {
-            api_versions: &[ApiVersion::current(scenarios::API_VERSION)],
-            retired_api_versions: &[],
-        },
         removed_keys: &[],
+        ..scenarios::FORMAT
     },
 ];
 

@@ -1811,7 +1811,7 @@ mod tests {
             (Operation::Import, json!(["import"]), false),
         ] {
             let source = json!({
-                "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                 "kind":"BRegProject",
                 "project":{"id":"ingestion-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                 "datasets":{"entries":{}},

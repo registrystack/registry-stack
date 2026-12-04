@@ -143,7 +143,7 @@ fn hook_project_json(
 ) -> String {
     format!(
         r#"{{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"hook-proposal-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "package":{{"sourceRevision":"hook-proposal-fixture"}},
@@ -3082,7 +3082,7 @@ impl DestinationFixture {
             .display()
             .to_string();
         format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080

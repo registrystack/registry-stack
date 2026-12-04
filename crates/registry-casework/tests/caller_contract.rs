@@ -141,7 +141,7 @@ impl Deployment {
     fn config(&self, entries: Value) -> LoadedRuntimeConfig<RuntimeConfig> {
         let root = self.path();
         let document = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
             "kind": "CaseworkRuntimeConfig",
             "identity": {"databaseId": "caller-contract"},
             "package": {"root": root.join("package")},

@@ -1,7 +1,7 @@
 # Protected-read captured conformance snapshot
 
-This captured conformance snapshot preserves the closed `bundle/`, including
-`SHA256SUMS`, and the companion `runtime.yaml`. Keep them unchanged.
+This captured conformance snapshot pairs the closed `bundle/` and its
+`SHA256SUMS` with the companion `runtime.yaml`. Use them from the same release.
 For a new residence-region assertion, start with the [standalone Evidence example](../../../../examples/standalone/README.md).
 
 This complete target bundle reads a protected, scoped, read-only registry API

@@ -523,6 +523,118 @@ migration steps. See [API stability and versioning](../../../reference/api-stabi
     products/discovery/fixtures/compatibility/pre-retirement-evidence-selection.json;
     docs/site/src/content/docs/reference/api-stability.mdx, "Versioning". */}
 
+## Move to stable format identifiers
+
+Rehearse the transition from the preceding alpha formats on a restored deployment. Keep the
+previous binaries, runtime files, exact sealed packages, checksums, pins, database identities,
+and audit records for [rollback](#roll-back). Edit copies of authored files. Complete applicable
+[Review drains](#upgrade-workflows-that-submit-reviews) and check each product's
+[retained-state requirements](../../../reference/api-stability/#upgrades-and-state) before activation.
+
+For an authored file listed below, keep its `kind` and replace the old suffix in
+`id.registrystack.org/formats/<product>/<format>/<version>` with `v1`. Where the format publishes
+an editor schema, use its `.v1.schema.json` association and refresh any local schema copy.
+Regenerate exports, reports, and indexes with the matching tools. Keep historical artifacts and
+their validators at the version that produced them.
+
+| Product | Formats moving to `v1` | Previous suffix |
+| --- | --- | --- |
+| BReg | `project`, `module`, `runtime`, `model-selection`, `event-record-view` | `v1alpha1` |
+| BReg | `model-explanation` | `v1alpha8` |
+| BReg | `access-explanation` | `v1alpha9` |
+| BReg | `access-preview` | `v1alpha4` |
+| BReg | `actions-explanation` | `v1alpha7` |
+| BReg | `proposals-explanation` | `v1alpha3` |
+| BReg | `routes-explanation`, `events-explanation` | `v1alpha6` |
+| BReg | `queries-explanation` | `v1alpha5` |
+| BReg | `lifecycle-explanation` | `v1alpha10` |
+| Casework | `project`, `runtime`, `fixture`, `breg-context-export` | `v1alpha1` |
+| Casework | `report` | `v1alpha2` |
+| Coordinator | `project`, `runtime`, `fixture` | `v1alpha1` |
+| Evidence | `runtime`, `codelist` | `v1alpha1` |
+| Discovery | `origins`, `evidence-mapping`, `runtime`, `index` | `v1alpha1` |
+
+Registry Manifest continues to use the [`registry-manifest/v1` metadata envelope](../../../products/registry-manifest/reference/).
+
+### Base Registry Engine
+
+Remove `execution: live` from `recordTypes.<id>.derived[]` and `extendRecordTypes.<id>.derived[]`.
+Derived SQL stays live, and this edit preserves the compiled representation and existing module
+lock digests for otherwise identical modules and assets. Run `bregctl check` on the project, using
+`--runtime-config` or `--file` to check the corresponding standalone files. Run
+`bregctl verify --runtime-config FILE` with the edited runtime file and the original sealed package
+and pin. Test and package a successor with the original package as `--baseline-package`, rehearse
+activation, and repeat the same derived reads. Follow [Plan and apply registry changes](../../breg-changes/).
+
+If the project declares `statisticalDatasets`, rename `unit` to `recordType` and convert each
+`measures` list to a map keyed by measure ID. Keep the population text. A sealed legacy package
+keeps its measure order. Compiling a successor orders the measures by ID, which can change the
+definition digest and hide a retained release series after activation. Review the affected series
+and both digests in database-aware `bregctl plan` before applying. Result documents and discovery
+still use `unit`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
+
+If the successor introduces attested filing, a v0.52 binary cannot read submissions made under a
+guard. Keep the pre-upgrade backup and account for guarded submissions when deciding whether to
+roll back. See [Require a filing channel to attest identity](../../../configure/breg-proposals/#require-a-filing-channel-to-attest-identity).
+
+Rerun `bregctl --format json explain` for the explanation documents you consume. Update their
+readers and validators to `v1`. The outer `BRegCtlReport` keeps its own identifier. Update the SDK
+and event view consumers to expect `id.registrystack.org/formats/breg/event-record-view/v1` in
+`contract`. The view's fields keep their meanings and `descriptorVersion` stays `1`. Use the
+preceding schema for retained v1alpha1 views. See [BReg explanations](../../../reference/bregctl-explain/)
+and the [event record view](../../../configure/breg-event-records/#project-the-client-event-record-view).
+
+### Casework and Coordinator
+
+Keep the original Casework package root, digest pin, and database identity in the edited runtime
+file. Run `caseworkctl status --runtime-config FILE` and `caseworkctl plan --runtime-config FILE`
+to check the retained activation. For each current-source BReg provider, run
+`caseworkctl provider pair --apply` against its exact BReg package, then run
+`caseworkctl check --against-breg-package`. Keep policy IDs and versions where review semantics
+are unchanged. Check, test, and package the successor, then plan and apply with its new pin and
+confirm status. If the plan reports `casework.activation.stranded-work` for an earlier initiator
+claim, keep the previous compatible deployment and follow
+[the retained review procedure](../../casework/#refuse-a-package-that-strands-pinned-work).
+Rerun Casework JSON report producers with the matching tools and update their consumers,
+including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
+
+Keep the Coordinator's sealed packages, operation IDs, and retained run snapshots. After the
+applicable Review drain, run `coordinatorctl check --project DIR` and `coordinatorctl test --project DIR`
+on the edited sources. Build a successor with `coordinatorctl package --project DIR --output NEW_DIR`,
+update the runtime pin, then plan and apply. See [Deploy Registry Coordinator](../../coordinator/).
+
+### Evidence and Discovery
+
+For a retained Evidence bundle without a catalog, update the runtime header and use the exact
+sealed bundle, existing pin, authority binding, and audit path. Evidence verifies the package
+before it reads the retained alpha codelist. Run `evidence check --runtime-config FILE` and
+`evidencectl doctor --runtime-config FILE`. For a successor, update authored codelist headers,
+keep their semantic versions and binding references, and check, package, and verify before
+activating with its new pin. Recheck the relying-party pins for requirement revisions that cover
+changed codelist bytes. Follow [Upgrade runtime and codelist headers](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md#upgrade-runtime-and-codelist-headers-from-v0520).
+
+For an Evidence publisher, package a successor before switching runtimes. The v1 runtime checks
+the sealed `catalog.jsonld` against its v1 projection, so an alpha catalog requires republishing.
+Update catalog consumers to `application/ld+json;profile="https://registrystack.org/discovery/profile/v1"`
+and the JSON-LD context `https://registrystack.org/discovery/context/v1`. The published v1alpha1
+profile resources remain available for offline validation of historical Evidence and Relay descriptions.
+
+Point Discovery's updated origins at current Evidence publications, set
+`profile: registry-discovery-v1`, and remove any Relay origins. Run `discoveryctl check`, build a
+fresh index with `discoveryctl package`, then set the runtime's `package.root` and any
+`package.expectedDigest` pin to the new package. Revalidate saved selections against the new index
+and apply local acceptance before use. Follow [Configure Registry Discovery](../../../configure/discovery/).
+
+{/* Evidence: products/platform/config-formats.yaml;
+    products/breg/CHANGELOG.md, Unreleased; products/breg/contracts/event-record-view/EventRecordView.schema.json;
+    crates/registry-breg/tests/postgres_statistics_http.rs;
+    products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/pinned_work.rs;
+    products/coordinator/CHANGELOG.md, Unreleased;
+    products/evidence/OPERATOR-CONTRACT.md, Upgrade runtime and codelist headers from v0.52.0;
+    crates/registry-evidence/src/bundle.rs; products/discovery/README.md;
+    crates/registry-discovery-profile/src/lib.rs;
+    products/manifest/README.md. */}
+
 ## Upgrade the Evidence definitions response
 
 When crossing the earlier configuration conventions release, upgrade the definitions readers

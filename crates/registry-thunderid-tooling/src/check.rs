@@ -179,7 +179,7 @@ mod tests {
     fn another_format_is_refused_by_its_envelope() {
         let checked = checked(
             "other.yaml",
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\n",
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\n",
         );
         assert!(!checked.unreadable);
         assert_eq!(checked.report.error_count(), 1, "{}", checked.report);

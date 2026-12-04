@@ -465,7 +465,7 @@ async fn create_plot(
 
 fn compiled_polygon_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(br#"{
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
       "project":{"id":"spatial-read-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "datasets":{"test-dataset": {}},
       "recordTypes":{"plot": {"primaryDataset":"test-dataset","route":"plots","mutationMode":"mutable","classification":"internal",
@@ -2590,7 +2590,7 @@ fn compile_registry_source(source: &str) -> registry_breg::CompiledRegistry {
 fn spatial_registry_project_source(module_digest: &str) -> String {
     format!(
         r#"{{
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{{"id":"spatial-read-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
       "datasets":{{"test-dataset": {{}}}},
@@ -2600,7 +2600,7 @@ fn spatial_registry_project_source(module_digest: &str) -> String {
 }
 
 fn spatial_registry_module_source() -> &'static str {
-    r#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core",
+    r#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core",
       "version":"1",
       "recordTypes":{"service-site": {
         "primaryDataset":"test-dataset",
@@ -2766,7 +2766,7 @@ fn spatial_region_label_sql() -> &'static str {
 
 fn plain_geojson_registry_source() -> &'static str {
     r#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"plain-geojson-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"plain-site": {

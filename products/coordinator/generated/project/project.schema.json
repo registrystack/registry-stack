@@ -1108,13 +1108,13 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "A project contains one finite Workflow and its reusable typed assets.",
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/coordinator/project/v1alpha1",
+      "const": "id.registrystack.org/formats/coordinator/project/v1",
       "description": "The format and version this document is written in.",
       "type": "string"
     },

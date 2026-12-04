@@ -327,13 +327,13 @@ fn read_context(registry: &registry_breg::CompiledRegistry) -> ClaimContext {
 
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(br#"{"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"derived-values","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
             "fields":[{"id":"scenario","type":"string","required":true,"minimumLength":1,"maximumLength":64,"classification":"internal"}],
             "derived":[{
-                "id":"contract","sql":"contract.sql","key":"id","execution":"live",
+                "id":"contract","sql":"contract.sql","key":"id",
                 "fields":[
                     {"id":"short-code","type":"string","minimumLength":2,"maximumLength":4,"classification":"internal"},
                     {"id":"description","type":"text","maximumLength":5,"classification":"internal"},

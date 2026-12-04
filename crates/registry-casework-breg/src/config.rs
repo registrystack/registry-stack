@@ -2,14 +2,55 @@
 //! Operator transport binding and inert producer export. Never a source action bridge.
 use registry_breg_client::{BaseRegistryClientConfig, PeerPolicy};
 use registry_casework_core::{ReviewContextContract, ReviewContextError};
-use registry_platform_config::{sha256_uri, Posture};
+use registry_platform_config::{sha256_uri, Posture, VerifiedPackage};
+use registry_platform_yaml::{ApiVersion, EnvelopeRule, FormatSpec, RetiredApiVersion};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
 pub const DESCRIPTION_API_VERSION: &str =
-    "id.registrystack.org/formats/casework/breg-context-export/v1alpha1";
+    "id.registrystack.org/formats/casework/breg-context-export/v1";
 pub const DESCRIPTION_KIND: &str = "CaseworkBregContextExport";
+const SEALED_V052_EXPORT_API_VERSION: &str =
+    "id.registrystack.org/formats/casework/breg-context-export/v1alpha1";
+pub const CONTEXT_EXPORT_REPLACEMENT: &str = concat!(
+    "Run `caseworkctl provider pair --apply` against a checked package from the matching BReg release ",
+    "to produce an id.registrystack.org/formats/casework/breg-context-export/v1 export."
+);
+
+const RETIRED_CONTEXT_EXPORT_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: SEALED_V052_EXPORT_API_VERSION,
+        replacement: CONTEXT_EXPORT_REPLACEMENT,
+    },
+    RetiredApiVersion {
+        api_version: "id.registrystack.org/formats/casework/breg-source-description/v1alpha1",
+        replacement: CONTEXT_EXPORT_REPLACEMENT,
+    },
+    RetiredApiVersion {
+        api_version: "registry.registrystack.org/casework-source-description/v1alpha1",
+        replacement: CONTEXT_EXPORT_REPLACEMENT,
+    },
+    RetiredApiVersion {
+        api_version: "registry.registrystack.org/casework-source-description/v1alpha2",
+        replacement: CONTEXT_EXPORT_REPLACEMENT,
+    },
+];
+
+pub const CONTEXT_EXPORT_FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: DESCRIPTION_KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(DESCRIPTION_API_VERSION)],
+        retired_api_versions: RETIRED_CONTEXT_EXPORT_VERSIONS,
+    },
+    removed_keys: &[],
+};
+
+pub enum PackageContextExportError {
+    FileChanged,
+    RetiredVersion,
+    Invalid,
+}
 
 /// The schema bytes are exported by BReg before the consumer policy is compiled.
 /// Its contract revision covers the exact source, projection meaning and field semantics.
@@ -28,6 +69,39 @@ pub struct BregContextExport {
     pub schema_bytes: String,
 }
 impl BregContextExport {
+    /// Decode the exact export captured from a verified package. The v0.52
+    /// envelope is understood only with the verified v0.52 project format.
+    pub fn read_verified(
+        description: &[u8],
+        verified: &VerifiedPackage,
+        path: &str,
+        predecessor: bool,
+    ) -> Result<Self, PackageContextExportError> {
+        if verified.file_digest(path).as_deref() != Some(sha256_uri(description).as_str()) {
+            return Err(PackageContextExportError::FileChanged);
+        }
+        let value = registry_breg_client::decode_exact_json(description)
+            .map_err(|_| PackageContextExportError::Invalid)?;
+        let version = value.get("apiVersion").and_then(Value::as_str);
+        let retained = predecessor && version == Some(SEALED_V052_EXPORT_API_VERSION);
+        if !retained
+            && RETIRED_CONTEXT_EXPORT_VERSIONS
+                .iter()
+                .any(|retired| version == Some(retired.api_version))
+        {
+            return Err(PackageContextExportError::RetiredVersion);
+        }
+        let mut export: Self =
+            serde_json::from_value(value).map_err(|_| PackageContextExportError::Invalid)?;
+        if retained {
+            export.api_version = DESCRIPTION_API_VERSION.to_owned();
+        }
+        export
+            .check()
+            .map_err(|_| PackageContextExportError::Invalid)?;
+        Ok(export)
+    }
+
     pub fn check(&self) -> Result<(), ReviewContextError> {
         let bytes = self.schema_bytes.as_bytes();
         let mut revision_schema = self.schema.clone();
@@ -341,24 +415,16 @@ impl DelegatedDisplayExchangeBinding {
 pub fn build_provider(
     binding: &BregBinding,
     policy: &registry_casework_core::ReviewContextProviderPolicy,
-    description: &[u8],
+    export: &BregContextExport,
     secrets: &registry_platform_config::SecretResolver,
     posture: Posture,
 ) -> Result<crate::BregContextProvider, ReviewContextError> {
     use registry_breg_client::{BaseRegistryClient, PrivateKeyJwt, PrivateKeyJwtConfig};
     use registry_platform_crypto::PrivateJwk;
     use std::sync::Arc;
-    if description.is_empty() || description.len() > 1024 * 1024 {
-        return Err(ReviewContextError::Invalid);
-    }
     binding
         .check_offline()
         .map_err(|_| ReviewContextError::Invalid)?;
-    let export: BregContextExport = serde_json::from_value(
-        registry_breg_client::decode_exact_json(description)
-            .map_err(|_| ReviewContextError::Invalid)?,
-    )
-    .map_err(|_| ReviewContextError::Invalid)?;
     export.check()?;
     let task_capability = policy
         .capabilities
@@ -414,7 +480,7 @@ pub fn build_provider(
     let client = BaseRegistryClient::new(config).map_err(|_| ReviewContextError::Invalid)?;
     let mut provider = crate::BregContextProvider::new(
         policy.id.clone(),
-        export,
+        export.clone(),
         client,
         binding.status_profile.clone(),
     )?;

@@ -73,7 +73,7 @@ fn compile_json_with_assets(
 }
 
 const MULTI_DATASET_PROJECT: &[u8] = br#"{"datasets":{"people": {}, "residences": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"multi-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test/multi"},
           "manifestProjection":{
@@ -120,7 +120,7 @@ fn authored_display_project() -> registry_breg::contract::RegistryProject {
 
 fn presentation_extension_module() -> RegistryModule {
     parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"presentation","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"presentation","version":"1",
           "extendRecordTypes":{"entry":{"accessProfiles":{"module-reader": {"principalClaim":"registry_principal","requiredScopes":["directory:read"],
                "operations":["get"],"readableFields":["code"],"rowBoundaries":"unrestricted"
              }},
@@ -237,7 +237,6 @@ fn directly_constructed_display_text_is_validated_across_source_shapes() {
         id: "summary".to_owned(),
         sql: "sql/summary.sql".to_owned(),
         key: "id".to_owned(),
-        execution: Default::default(),
         fields: vec![DerivedFieldSource {
             id: "score".to_owned(),
             api_name: None,
@@ -1025,7 +1024,7 @@ fn yaml_projection_refuses_a_repeated_authority_id_with_a_located_diagnostic() {
 fn cross_dataset_reference_project() -> Value {
     json!({
       "datasets":{"sources": {}, "targets": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{
         "id":"cross-dataset-reference",
@@ -1285,7 +1284,7 @@ fn manifest_projection_warns_across_narrower_datasets_in_one_publication_context
 fn manifest_projection_excludes_every_protected_resource_from_public_bytes() {
     let mut project = parse_project_json(
         br#"{"datasets":{"protected-records": {}, "public-records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"classified-catalog","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://catalog.example.test"},
           "manifestProjection":{
@@ -1628,7 +1627,7 @@ fn deployment_refuses_a_reserved_canonical_base_iri_that_compilation_accepts() {
 fn missing_resource_identity_members_have_actionable_authoring_diagnostics() {
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"missing-identity","version":"1","defaultLanguage":"en"},
           "recordTypes":{"record": {"route":"records","mutationMode":"create-only"}}
@@ -1652,12 +1651,12 @@ fn missing_resource_identity_members_have_actionable_authoring_diagnostics() {
     )));
 
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"missing-membership","version":"1","recordTypes":{"record": {"route":"records","mutationMode":"create-only"}}}"#,
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"missing-membership","version":"1","recordTypes":{"record": {"route":"records","mutationMode":"create-only"}}}"#,
     )
     .expect("module omission reaches the compiler diagnostic domain");
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"module-host","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://module-host.example.test"},
           "modules":{"missing-membership": {"version":"1"}}
@@ -1725,7 +1724,7 @@ fn constraint_unions_refuse_at_the_member_inside_the_form() {
     ] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"constraint-unions","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
@@ -1749,7 +1748,7 @@ fn constraint_unions_refuse_at_the_member_inside_the_form() {
 }
 
 const DERIVED_HOUSEHOLD_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"household-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable",
@@ -1759,7 +1758,7 @@ const DERIVED_HOUSEHOLD_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
           {"id":"local-household-number","type":"string","maximumLength":32,"required":true,"classification":"internal"}
         ],
         "derived":[{
-          "id":"demographics","sql":"sql/household-demographics.sql","key":"id","execution":"live",
+          "id":"demographics","sql":"sql/household-demographics.sql","key":"id",
           "fields":[
             {"id":"child-count","type":"int64","classification":"restricted","display":{"label":"Child count","description":"Number of linked children."}},
             {"id":"single-headed","type":"boolean","classification":"restricted"},
@@ -1818,7 +1817,7 @@ fn a_module_ceiling_round_trips_and_selects_only_eligible_stored_fields() {
     derived[0]["fields"][0]["classification"] = json!("internal");
     let ceiling = json!({"upToClassification": "internal"});
     let mut module_source = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
         "kind": "BRegModule",
         "id": "disclosure-extension",
         "version": "1",
@@ -2075,7 +2074,7 @@ fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories
 fn read_path_processing_diagnostic_names_the_profile_path_and_field() {
     let failure = compile_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"read-path-disclosure","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://read-paths.example.test"},
           "recordTypes":{
@@ -2117,7 +2116,7 @@ fn read_path_processing_diagnostic_names_the_profile_path_and_field() {
 fn canonical_id_row_boundary_targets_the_physical_record_id_column() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"canonical-id-boundary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable",
@@ -2161,7 +2160,7 @@ fn canonical_id_row_boundary_targets_the_physical_record_id_column() {
 #[test]
 fn derived_sql_is_asset_backed_value_free_and_validates_output_aliases() {
     let project = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"derived-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable",
@@ -2224,7 +2223,7 @@ fn derived_sql_is_asset_backed_value_free_and_validates_output_aliases() {
 #[test]
 fn module_digest_can_bind_explicit_sql_assets() {
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}]}}}"#,
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}]}}}"#,
     )
     .expect("module parses");
     let yaml_only = module_digest(&module);
@@ -2319,7 +2318,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
     let source = |batch: &str, operations: &str| {
         format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"batch-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable"{batch},
@@ -2782,7 +2781,7 @@ fn deployment_identity_keys_in_the_project_are_refused_as_unknown_fields() {
         ("sequence", json!(424242)),
     ] {
         let mut project = json!({
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "package":{"sourceRevision":"source"},
@@ -2837,7 +2836,7 @@ fn singular_manifest_projection_keys_are_refused_as_unknown_fields() {
         ),
     ] {
         let mut project = json!({"datasets":{"neutral": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "package":{"sourceRevision":"source"},
@@ -2890,7 +2889,7 @@ fn production_allows_missing_manifest_projection_and_emits_no_manifest_artifacts
     let compiled = compile_project(
         &parse_project_json(
             br#"{"datasets":{"test-dataset": {}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "package":{"sourceRevision":"source"},
@@ -2935,7 +2934,7 @@ fn production_allows_missing_manifest_projection_and_emits_no_manifest_artifacts
 fn project_access_profiles_use_the_entity_access_vocabulary() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"profile-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"mutable",
@@ -2996,7 +2995,7 @@ fn project_access_profiles_use_the_entity_access_vocabulary() {
 fn root_project_entity_access_profiles_are_compile_time_errors() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"profile-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"mutable",
@@ -3029,7 +3028,7 @@ fn root_project_entity_access_profiles_are_compile_time_errors() {
 fn module_entity_access_profiles_remain_supported_for_module_composition() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"module-profile","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"mutable",
@@ -3040,7 +3039,7 @@ fn module_entity_access_profiles_remain_supported_for_module_composition() {
     )
     .expect("project parses");
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core",
           "version":"1",
           "recordTypes":{"module-record": {"primaryDataset":"test-dataset","route":"module-records","mutationMode":"mutable",
             "fields":[{"id":"case-code","type":"string","maximumLength":32,"classification":"internal"}],
@@ -3079,7 +3078,7 @@ fn module_entity_access_profiles_remain_supported_for_module_composition() {
 fn hook_projection_diagnostics_name_the_record_hook_field_and_module_extension() {
     let project = parse_project_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"hook-paths","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://hook-paths.example.test"},
           "modules":{"events": {"version":"1"}},
@@ -3094,7 +3093,7 @@ fn hook_projection_diagnostics_name_the_record_hook_field_and_module_extension()
     )
     .expect("project parses");
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"events","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"events","version":"1",
           "extendRecordTypes":{"entry": {
             "hooks":[
               {"id":"module-first","phase":"after","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"events"}},
@@ -3126,7 +3125,7 @@ fn hook_projection_diagnostics_name_the_record_hook_field_and_module_extension()
 fn module_extension_hook_diagnostics_keep_the_second_hook_and_member_paths() {
     let project = parse_project_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"hook-member-paths","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://hook-member-paths.example.test"},
           "modules":{"events": {"version":"1"}},
@@ -3140,7 +3139,7 @@ fn module_extension_hook_diagnostics_keep_the_second_hook_and_member_paths() {
     )
     .expect("project parses");
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"events","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"events","version":"1",
           "extendRecordTypes":{"entry": {
             "hooks":[
               {"id":"module-first","phase":"after","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"events"}},
@@ -3202,7 +3201,7 @@ fn module_extension_hook_diagnostics_keep_the_second_hook_and_member_paths() {
 fn duplicate_hook_ids_do_not_claim_an_ambiguous_hook_selector() {
     let project = parse_project_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"duplicate-hook-paths","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://duplicate-hook-paths.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"records","route":"entries","mutationMode":"mutable",
@@ -3241,7 +3240,7 @@ fn duplicate_hook_ids_do_not_claim_an_ambiguous_hook_selector() {
 fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
     let project = parse_project_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"extension-display","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "modules":{"core": {"version":"1"}},
@@ -3252,7 +3251,7 @@ fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
     )
     .expect("project parses");
     let mut module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1",
           "recordTypes":{"module-entry": {"primaryDataset":"records","route":"module-entries","mutationMode":"mutable",
             "fields":[{"id":"module-code","type":"string","maximumLength":32,"classification":"internal"}]
           }},
@@ -3302,7 +3301,7 @@ fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
 fn project_access_profiles_reject_the_legacy_purpose_vocabulary() {
     let failure = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"profile-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"mutable",
@@ -3328,7 +3327,7 @@ fn project_access_profiles_reject_the_legacy_purpose_vocabulary() {
 fn permission_refusals(permissions: &str) -> Vec<(String, String)> {
     let source = format!(
         r#"{{"datasets":{{"test-dataset": {{}}}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"profile-vocabulary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "recordTypes":{{"case-file":{{"primaryDataset":"test-dataset","route":"case-files","mutationMode":"mutable",
@@ -3422,7 +3421,7 @@ fn project_access_grants_reject_mixed_entity_and_action_targets() {
 fn manifest_projection_unknown_nested_keys_are_rejected_without_values() {
     let failure = parse_project_json(
         br#"{"datasets":{"neutral": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
           "manifestProjection":{
@@ -3669,7 +3668,7 @@ fn all_acceptance_fixtures_compile_manifest_projection_under_production() {
 fn manifest_projection_filters_by_selected_profile_and_classification_ceiling() {
     let project = parse_project_json(
         br#"{"datasets":{"public-slice": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"public-slice","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://public-slice.example.test"},
           "manifestProjection":{
@@ -3745,7 +3744,7 @@ fn manifest_projection_filters_by_selected_profile_and_classification_ceiling() 
 fn manifest_projection_metadata_cannot_describe_hidden_entities_or_fields() {
     let project = parse_project_json(
         br#"{"datasets":{"public-slice": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"public-slice","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://public-slice.example.test"},
           "manifestProjection":{
@@ -3857,7 +3856,7 @@ fn manifest_projection_diagnostics_name_the_profile_and_identifier_rule() {
 fn an_early_compile_error_says_which_later_checks_did_not_run() {
     let project = parse_project_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"staged-check","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://staged-check.example.test"},
           "manifestProjection":{
@@ -3912,7 +3911,7 @@ fn an_early_compile_error_says_which_later_checks_did_not_run() {
 /// projection's classification ceiling.
 fn narrowed_vocabulary_project(concepts: Value) -> registry_breg::contract::RegistryProject {
     let project = json!({"datasets":{"narrowed-codes": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"narrowed-codes","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://narrowed-codes.example.test"},
       "manifestProjection":{
@@ -4025,7 +4024,7 @@ fn manifest_projection_refuses_a_label_for_a_declared_code_no_visible_field_uses
 #[test]
 fn manifest_projection_codelists_carry_only_codes_the_publication_admits() {
     let project = json!({"datasets":{"protected-cases": {}, "public-cases": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"shared-codes","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://shared-codes.example.test"},
       "manifestProjection":{
@@ -4130,7 +4129,7 @@ fn manifest_projection_omits_physical_runtime_and_security_terms() {
 fn independent_additive_modules_are_order_independent() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "modules":{
@@ -4151,7 +4150,7 @@ fn independent_additive_modules_are_order_independent() {
     )
     .expect("project parses");
     let alpha = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"alpha","version":"1","dependencies":["core"],
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"alpha","version":"1","dependencies":["core"],
           "extendRecordTypes":{"object": {"fields":[
             {"id":"alpha-field","type":"boolean","classification":"internal"}
           ]}}
@@ -4159,7 +4158,7 @@ fn independent_additive_modules_are_order_independent() {
     )
     .expect("alpha module parses");
     let beta = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"beta","version":"1","dependencies":["core"],
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"beta","version":"1","dependencies":["core"],
           "extendRecordTypes":{"object": {"fields":[
             {"id":"beta-field","type":"int64","classification":"internal"}
           ]}}
@@ -4183,7 +4182,7 @@ fn independent_additive_modules_are_order_independent() {
 fn project_access_profile_required_scopes_compile_into_each_grant() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"scope-bound-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
@@ -4216,7 +4215,7 @@ fn project_access_profile_required_scopes_compile_into_each_grant() {
 fn strict_parse_refuses_unknown_and_duplicate_members_without_echoing_values() {
     let unknown = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test","secretField":"do-not-echo"}
         }"#,
@@ -4230,7 +4229,7 @@ fn strict_parse_refuses_unknown_and_duplicate_members_without_echoing_values() {
 
     let duplicate = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "kind":"Other",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}
@@ -4272,7 +4271,7 @@ fn deferred_query_features_are_strictly_unknown_key_rejected() {
     ] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"closed-query-grammar","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
@@ -4296,7 +4295,7 @@ fn deferred_query_features_are_strictly_unknown_key_rejected() {
 fn strict_yaml_parse_refuses_duplicate_members() {
     let failure = parse_project_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 kind: AnotherKind
 project:
@@ -4316,7 +4315,7 @@ project:
 fn an_authored_project_carrying_an_environment_expression_is_refused() {
     let failure = parse_project_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: neutral
@@ -4343,7 +4342,7 @@ recordTypes:
 
     let module = parse_module_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 recordTypes:
   case:
@@ -4680,7 +4679,7 @@ fn module_with_profile_member(member: &str, value: Value) -> Vec<u8> {
     });
     profile[member] = value;
     serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id": "memo-core", "version": "1",
         "recordTypes": {"memo": { "primaryDataset": "test-dataset", "route": "memos",
             "mutationMode": "mutable", "classification": "internal",
@@ -4834,7 +4833,7 @@ fn a_repeated_entity_id_is_refused_at_the_repeating_key_when_the_file_is_read() 
     };
 
     let project = format!(
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: neutral
@@ -4860,7 +4859,7 @@ recordTypes:
     );
 
     let module = format!(
-        "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: core
 version: '1'
@@ -4907,7 +4906,7 @@ fn an_entity_two_files_contribute_is_refused_by_the_compiler() {
 fn source_parse_diagnostics_name_the_member_the_alternatives_and_the_location() {
     let unknown_yaml_member = parse_project_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: neutral
@@ -4931,7 +4930,7 @@ project:
 
     let missing_yaml_member = parse_project_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: neutral
@@ -4950,7 +4949,7 @@ project:
 
     let wrong_yaml_type = parse_project_yaml(
         br#"
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: neutral
@@ -4969,7 +4968,7 @@ recordTypes: do-not-echo
 
     let unknown_enum_value = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"append_only"}}
@@ -4994,7 +4993,7 @@ recordTypes: do-not-echo
 fn generic_decimal_crs84_point_and_structured_fields_compile_to_deterministic_ddl_and_schema() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"generic-scalars","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"reading": {"primaryDataset":"test-dataset","route":"readings","mutationMode":"mutable",
@@ -5091,7 +5090,7 @@ fn assert_field_option_diagnostics(failure: &CompileFailure, expected: &[(&str, 
 fn project_field_option_diagnostics_agree_for_json_and_yaml_without_values() {
     let json = format!(
         r#"{{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"field-options","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "recordTypes":{{"reading":{{"primaryDataset":"test-dataset","route":"readings","mutationMode":"mutable",
@@ -5106,7 +5105,7 @@ fn project_field_option_diagnostics_agree_for_json_and_yaml_without_values() {
         }}"#
     );
     let yaml = format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: field-options
@@ -5167,7 +5166,7 @@ valueTypes:
 fn module_extension_field_option_diagnostics_agree_for_json_and_yaml_without_values() {
     let json = format!(
         r#"{{
-          "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/module/v1",
           "kind":"BRegModule",
           "id":"extension-options",
           "version":"1",
@@ -5177,7 +5176,7 @@ fn module_extension_field_option_diagnostics_agree_for_json_and_yaml_without_val
         }}"#
     );
     let yaml = format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extension-options
 version: "1"
@@ -5208,7 +5207,7 @@ extendRecordTypes:
 fn scalar_grammar_is_exactly_the_typed_allowlist_and_rejects_json_or_reference_lists() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"scalar-allowlist","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
@@ -5291,7 +5290,7 @@ fn scalar_grammar_is_exactly_the_typed_allowlist_and_rejects_json_or_reference_l
     for (field, canary) in refused {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"scalar-allowlist","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
@@ -5357,7 +5356,7 @@ fn generic_scalar_option_and_schema_negatives_fail_before_ddl_generation() {
     for (field, code) in cases {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"generic-scalars","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"reading":{{"primaryDataset":"test-dataset","route":"readings","mutationMode":"mutable",
@@ -5507,7 +5506,7 @@ fn action_decimal_bound_diagnostic_names_capacity_and_preserves_valid_bounds() {
         }
         json!({
             "datasets": {"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {
                 "id": "decimal-action",
@@ -5591,7 +5590,7 @@ fn crs84_point_and_structured_fields_cannot_be_row_boundaries_until_equality_is_
         };
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"generic-scalars","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"reading":{{"primaryDataset":"test-dataset","route":"readings","mutationMode":"mutable",
@@ -5618,7 +5617,7 @@ fn crs84_point_and_structured_fields_cannot_be_row_boundaries_until_equality_is_
 fn geojson_and_bbox_compile_only_for_direct_current_lists() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"spatial-authoring","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",
@@ -5693,7 +5692,7 @@ fn geojson_and_bbox_compile_only_for_direct_current_lists() {
 
     let ordinary = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"ordinary","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -5779,7 +5778,7 @@ fn bbox_authoring_requires_declared_readable_primary_point_and_bounded_spans() {
     for (geojson, grant, code, path) in cases {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"spatial-negative","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"site":{{"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",
@@ -5811,7 +5810,7 @@ fn bbox_authoring_requires_declared_readable_primary_point_and_bounded_spans() {
 fn bbox_authoring_is_strict_and_does_not_make_points_scalar_query_fields() {
     let strict_failure = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"spatial-strict","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable",
@@ -5843,7 +5842,7 @@ fn bbox_authoring_is_strict_and_does_not_make_points_scalar_query_fields() {
     ] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"point-scalar-negative","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"site":{{"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable",
@@ -5871,7 +5870,7 @@ fn bbox_authoring_is_strict_and_does_not_make_points_scalar_query_fields() {
 fn modules_can_add_geojson_once_but_conflicting_geometry_is_refused() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"module-spatial","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "modules":{"maps": {"version":"1"}},
@@ -5892,7 +5891,7 @@ fn modules_can_add_geojson_once_but_conflicting_geometry_is_refused() {
     )
     .expect("project parses");
     let module = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"maps","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"maps","version":"1",
           "extendRecordTypes":{"site": {"geojson":{"geometryField":"location"}}}
         }"#,
     )
@@ -5913,7 +5912,7 @@ fn modules_can_add_geojson_once_but_conflicting_geometry_is_refused() {
         geometry_field: "location".to_owned(),
     });
     let conflicting = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"maps","version":"1",
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"maps","version":"1",
           "extendRecordTypes":{"site": {"geojson":{"geometryField":"alternate"}}}
         }"#,
     )
@@ -5939,7 +5938,7 @@ fn modules_can_add_geojson_once_but_conflicting_geometry_is_refused() {
 fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape_hatches() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"constraint-matrix","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
@@ -6142,7 +6141,7 @@ fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape
     ] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"constraint-matrix","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
@@ -6173,7 +6172,7 @@ fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape
 
     let cascade = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"constraint-matrix","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
@@ -6194,7 +6193,7 @@ fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape
 fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
     let unknown_member = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6218,7 +6217,7 @@ fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
 
     let arbitrary_lifecycle = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6240,7 +6239,7 @@ fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
 #[test]
 fn partial_unique_typed_literals_are_canonical_for_each_supported_field_type() {
     let source = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6312,7 +6311,7 @@ fn partial_unique_rejects_invalid_literals_and_json_predicate_fields() {
     for (field, predicate, code) in cases {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6361,7 +6360,7 @@ fn partial_unique_rejects_empty_unknown_duplicate_and_contradictory_when_predica
     for (when, code) in cases {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6385,7 +6384,7 @@ fn partial_unique_rejects_empty_unknown_duplicate_and_contradictory_when_predica
 #[test]
 fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
     let left = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6405,7 +6404,7 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
       }}
     }"#;
     let right = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -6462,7 +6461,7 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
 fn equivalent_partial_unique_extension_constraints_merge_deterministically() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "modules":{"a": {"version":"1"},"b": {"version":"1"}},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","fields":[
@@ -6473,13 +6472,13 @@ fn equivalent_partial_unique_extension_constraints_merge_deterministically() {
     )
     .expect("project parses");
     let a = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"a","version":"1","extendRecordTypes":{"entry": {"constraints":[{
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"a","version":"1","extendRecordTypes":{"entry": {"constraints":[{
           "type":"unique","fields":["code"],"when":[{"type":"active-lifecycle"},{"type":"field-is-null","field":"ended-on"}]
         }]}}}"#,
     )
     .expect("module parses");
     let b = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"b","version":"1","extendRecordTypes":{"entry": {"constraints":[{
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"b","version":"1","extendRecordTypes":{"entry": {"constraints":[{
           "type":"unique","fields":["code"],"when":[{"type":"field-is-null","field":"ended-on"},{"type":"active-lifecycle"}]
         }]}}}"#,
     )
@@ -6498,7 +6497,7 @@ fn equivalent_partial_unique_extension_constraints_merge_deterministically() {
 #[test]
 fn authenticated_profiles_may_process_governed_non_public_constraint_fields() {
     let source = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"constraint-processing","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","classification":"public",
@@ -6560,7 +6559,7 @@ fn authenticated_profiles_may_process_governed_non_public_constraint_fields() {
 #[test]
 fn compiled_partial_unique_constraint_keeps_closed_predicates_in_the_model() {
     let source = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"partial-unique","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"public",
@@ -6977,7 +6976,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
 fn generated_openapi_separates_security_and_mutation_input_from_read_schema() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"business-contract","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"business-record": {"primaryDataset":"test-dataset","route":"business-records","mutationMode":"mutable","classification":"public",
@@ -7071,7 +7070,7 @@ fn generated_openapi_separates_security_and_mutation_input_from_read_schema() {
 fn entity_schema_uses_compiled_api_names_and_preserves_field_contracts() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"logical-schema","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable",
@@ -7211,7 +7210,7 @@ fn compiled_metadata_inventory_is_bijective_canonical_schema_bound_and_determini
 fn compiler_produces_both_revision_routes_when_explicitly_configured() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"revision-surface","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"create-only","classification":"internal",
@@ -7301,7 +7300,7 @@ fn compiler_omits_revision_routes_when_not_configured_or_revision_access_is_fals
     for (operations, revision_access) in [(r#"["get"]"#, "true"), (r#"["revisions"]"#, "false")] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"revision-surface","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"create-only","classification":"public",
@@ -7363,7 +7362,7 @@ fn unresolved_reference_is_value_free_and_fails_before_ddl() {
 fn additive_module_conflicts_fail_instead_of_using_input_precedence() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "modules":{"core": {"version":"1"},"a": {"version":"1"},"b": {"version":"1"}},
           "recordTypes":{"object": {"primaryDataset":"test-dataset","route":"objects","mutationMode":"mutable","fields":[
@@ -7374,11 +7373,11 @@ fn additive_module_conflicts_fail_instead_of_using_input_precedence() {
     )
     .expect("project parses");
     let a = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"a","version":"1","dependencies":["core"],"extendRecordTypes":{"object": {"fields":[{"id":"collision","type":"boolean","classification":"internal"}]}}}"#,
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"a","version":"1","dependencies":["core"],"extendRecordTypes":{"object": {"fields":[{"id":"collision","type":"boolean","classification":"internal"}]}}}"#,
     )
     .expect("module parses");
     let b = parse_module_json(
-        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"b","version":"1","dependencies":["core"],"extendRecordTypes":{"object": {"fields":[{"id":"collision","type":"int64","classification":"internal"}]}}}"#,
+        br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"b","version":"1","dependencies":["core"],"extendRecordTypes":{"object": {"fields":[{"id":"collision","type":"int64","classification":"internal"}]}}}"#,
     )
     .expect("module parses");
     for modules in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
@@ -7395,7 +7394,7 @@ fn additive_module_conflicts_fail_instead_of_using_input_precedence() {
 fn operation_ids_preserve_distinct_valid_entity_ids_without_collisions() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
             "case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"create-only","fields":[
@@ -7433,7 +7432,7 @@ fn operation_ids_preserve_distinct_valid_entity_ids_without_collisions() {
 fn separator_equivalent_entity_ids_are_refused_while_reading() {
     let failure = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
             "case-file": {"primaryDataset":"test-dataset","route":"case-files","mutationMode":"create-only","fields":[
@@ -7850,7 +7849,7 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
 fn temporal_validity_compiles_without_non_overlap_constraint() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"temporal-open","version":"1","defaultLanguage":"en","timezone":"UTC","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"membership": {"primaryDataset":"test-dataset","route":"memberships","mutationMode":"mutable","classification":"internal",
@@ -7890,7 +7889,7 @@ fn temporal_validity_compiles_without_non_overlap_constraint() {
 fn temporal_scope_fields_predecessor_spelling_is_refused() {
     let failure = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"temporal-bridge","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"membership": {"primaryDataset":"test-dataset","route":"memberships","mutationMode":"mutable","classification":"internal",
@@ -7923,7 +7922,7 @@ fn temporal_scope_fields_predecessor_spelling_is_refused() {
 #[test]
 fn snapshot_operation_is_authenticated_stored_field_history_contract() {
     let project = br#"{"datasets":{"test-dataset": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"snapshot-demo","version":"1","defaultLanguage":"en","timezone":"UTC","canonicalBaseIri":"https://authoring.example.test"},
       "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable","classification":"internal",
@@ -7935,7 +7934,7 @@ fn snapshot_operation_is_authenticated_stored_field_history_contract() {
         ],
         "temporal":{"startField":"valid-from","endField":"valid-to"},
         "derived":[{
-          "id":"rollup","sql":"sql/household-rollup.sql","key":"id","execution":"live",
+          "id":"rollup","sql":"sql/household-rollup.sql","key":"id",
           "fields":[{"id":"member-count","type":"int64","classification":"restricted"}]
         }]
       }},
@@ -8160,7 +8159,7 @@ fn revision_schemas_declare_the_proposal_link_only_for_a_registry_with_proposal_
     let targets = json!([{"recordType":"target","rowBoundaries":"unrestricted"}]);
     let source = |execution: Value, operation: &str, proposals: Value| {
         json!({"datasets":{"directory": {}},
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1",
             "kind":"BRegProject",
             "project":{"id":"revision-proposal-link","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
             "recordTypes":{"target": {"primaryDataset":"directory","route":"targets","mutationMode":"mutable","classification":"internal",
@@ -8244,7 +8243,7 @@ fn revision_schemas_declare_the_proposal_link_only_for_a_registry_with_proposal_
 fn snapshot_operation_rejects_unauthorized_provenance() {
     let provenance = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"snapshot-provenance","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","classification":"internal",
@@ -8269,7 +8268,7 @@ fn snapshot_operation_rejects_unauthorized_provenance() {
 fn snapshot_valid_at_openapi_schema_matches_temporal_value_type() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"snapshot-timestamp","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","classification":"internal",
@@ -8350,7 +8349,7 @@ fn query_inventory_rejects_unsupported_filter_and_sort_field_types() {
     ] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{{"id":"query-shape","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
               "recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -8430,7 +8429,7 @@ fn temporal_start_required_diagnostic_names_the_record_and_field() {
 fn duplicate_record_api_name_diagnostic_names_the_conflicting_record() {
     let failure = compile_json(
         br#"{"datasets":{"records": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"api-names","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://api-names.example.test"},
           "recordTypes":{
@@ -8452,7 +8451,7 @@ fn duplicate_record_api_name_diagnostic_names_the_conflicting_record() {
 fn reordered_stored_field_authoring_changes_revision_but_not_query_inventory() {
     let left = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"query-shape","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
             "fields":[
@@ -8471,7 +8470,7 @@ fn reordered_stored_field_authoring_changes_revision_but_not_query_inventory() {
     .expect("left source parses");
     let right = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"query-shape","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
             "fields":[
@@ -8505,7 +8504,7 @@ fn reordered_stored_field_authoring_changes_revision_but_not_query_inventory() {
 fn duplicate_routes_fail_before_artifact_generation() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
             "first-record": {"primaryDataset":"test-dataset","route":"hidden-route-value","mutationMode":"create-only","fields":[
@@ -8554,7 +8553,7 @@ fn duplicate_routes_fail_before_artifact_generation() {
 fn production_refuses_a_digest_present_lock_without_module_source() {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
           "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "package":{"sourceRevision":"revision-1"},
           "modules":{"missing-module": {"version":"1","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},
@@ -8583,13 +8582,13 @@ fn production_refuses_a_digest_present_lock_without_module_source() {
 #[test]
 fn verified_module_digest_changes_compiled_closure_artifact_and_revision() {
     let project_source = br#"{"datasets":{"neutral": {}},
-      "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+      "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
       "project":{"id":"neutral","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://neutral.example.test"},
       "package":{"sourceRevision":"revision-1"},
       "manifestProjection":{"accessProfile":"reader","classificationCeiling":"internal","catalog":{"baseUrl":"https://neutral.example.test","title":"Neutral Catalog","publisher":{"id":"neutral-authority","name":"Neutral Publisher"}},"authorities":[{"id":"neutral-authority","name":"Neutral Publisher"}],"publicServices":[{"id":"neutral-service","title":"Neutral service","competentAuthority":"neutral-authority"}],"datasets":[{"id":"neutral","title":"Neutral Dataset"}],"dataServices":[{"id":"neutral-api","title":"Neutral API","endpointUrl":"https://neutral.example.test","servesDatasets":["neutral"]}]},
       "modules":{"core": {"version":"1","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
     }"#;
-    let module_source = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{
+    let module_source = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{
         "alpha-record": {"primaryDataset":"neutral","route":"alpha-records","mutationMode":"create-only","fields":[
           {"id":"code","type":"string","maximumLength":8,"classification":"internal"}
         ],"accessProfiles":{"reader": {"principalClaim":"principal","operations":["get"],"readableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}},
@@ -8638,7 +8637,7 @@ fn verified_module_digest_changes_compiled_closure_artifact_and_revision() {
 fn selector_project(fields: &str) -> Vec<u8> {
     format!(
         r#"{{"datasets":{{"test-dataset": {{}}}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{{"id":"selector-grammar","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"}},
           "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
@@ -8829,7 +8828,7 @@ fn selector_profile_field_refusals_separate_unknown_names_from_cardinality() {
 fn entity_classification_defaults_while_field_classification_stays_explicit() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"classification-defaults","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
@@ -8854,7 +8853,7 @@ fn entity_classification_defaults_while_field_classification_stays_explicit() {
 
     let failure = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"classification-defaults","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
@@ -8897,7 +8896,7 @@ fn structured_root_arrays_preserve_schema_and_closed_nested_object_validation() 
         (json!({"type":"array","items":true}), false),
     ] {
         let source = json!({"datasets":{"test-dataset": {}},
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
             "project":{"id":"array-schema","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
             "recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"create-only",
                 "fields":[{"id":"codes","type":"structured","required":true,"classification":"internal","maximumBytes":512,"schema":schema}]}}
@@ -8944,7 +8943,7 @@ fn read_refusals(bytes: &[u8]) -> Vec<(String, String, String)> {
 #[test]
 fn a_project_opens_with_the_breg_project_header_and_a_project_block() {
     let project = parse_project_yaml(&headed_project(
-        "id.registrystack.org/formats/breg/project/v1alpha1",
+        "id.registrystack.org/formats/breg/project/v1",
         "BRegProject",
         "project",
     ))
@@ -8968,7 +8967,7 @@ fn the_retired_project_api_version_is_refused_with_its_replacement_named() {
     assert_eq!(code, "config.retired-api-version");
     assert_eq!(path, "project.apiVersion");
     assert!(
-        message.contains("id.registrystack.org/formats/breg/project/v1alpha1"),
+        message.contains("id.registrystack.org/formats/breg/project/v1"),
         "the refusal names the replacement: {message}"
     );
 }
@@ -9011,7 +9010,7 @@ fn module_read_refusals(bytes: &[u8]) -> Vec<(String, String, String)> {
 #[test]
 fn a_module_opens_with_the_breg_module_header() {
     let module = parse_module_yaml(
-        b"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n\
+        b"apiVersion: id.registrystack.org/formats/breg/module/v1\n\
           kind: BRegModule\nid: header-check\nversion: 0.1.0\n",
     )
     .expect("the module header is read");
@@ -9032,7 +9031,7 @@ fn a_module_without_its_header_is_refused() {
 #[test]
 fn a_module_under_another_kind_or_api_version_is_refused_with_the_expected_one_named() {
     let refused = module_read_refusals(
-        b"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n\
+        b"apiVersion: id.registrystack.org/formats/breg/module/v1\n\
           kind: BRegProject\nid: header-check\nversion: 0.1.0\n",
     );
     let [(code, path, message)] = refused.as_slice() else {
@@ -9046,7 +9045,7 @@ fn a_module_under_another_kind_or_api_version_is_refused_with_the_expected_one_n
     );
 
     let refused = module_read_refusals(
-        b"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\n\
+        b"apiVersion: id.registrystack.org/formats/breg/project/v1\n\
           kind: BRegModule\nid: header-check\nversion: 0.1.0\n",
     );
     let [(code, path, message)] = refused.as_slice() else {
@@ -9055,7 +9054,7 @@ fn a_module_under_another_kind_or_api_version_is_refused_with_the_expected_one_n
     assert_eq!(code, "config.unsupported-api-version");
     assert_eq!(path, "module.apiVersion");
     assert!(
-        message.contains("id.registrystack.org/formats/breg/module/v1alpha1"),
+        message.contains("id.registrystack.org/formats/breg/module/v1"),
         "the refusal names the module apiVersion: {message}"
     );
 }
@@ -9090,7 +9089,7 @@ fn a_module_read_as_json_opens_with_the_same_header() {
     assert_eq!(
         refusals(
             headed(
-                Some("id.registrystack.org/formats/breg/project/v1alpha1"),
+                Some("id.registrystack.org/formats/breg/project/v1"),
                 Some(MODULE_KIND)
             )
             .expect_err("another apiVersion is refused")
@@ -9112,7 +9111,7 @@ fn a_module_read_as_json_opens_with_the_same_header() {
 #[test]
 fn the_registry_block_is_refused_with_the_project_block_named() {
     let refused = read_refusals(&headed_project(
-        "id.registrystack.org/formats/breg/project/v1alpha1",
+        "id.registrystack.org/formats/breg/project/v1",
         "BRegProject",
         "registry",
     ));
@@ -9168,7 +9167,7 @@ fn bounded_field_project(
 ) -> Vec<u8> {
     let (fields, derived, inputs) = bounded_fields(minimum_length, maximum_length, maximum_bytes);
     serde_json::to_vec(&json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"field-bounds","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://registry.example.test/field-bounds"},
@@ -9190,7 +9189,7 @@ fn bounded_field_module(
 ) -> Vec<u8> {
     let (fields, derived, inputs) = bounded_fields(minimum_length, maximum_length, maximum_bytes);
     serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"field-bounds","version":"1",
         "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files",
@@ -9385,7 +9384,7 @@ fn tagged_handlers(tag: &str) -> Value {
 fn tagged_handler_project(tag: &str) -> Vec<u8> {
     let hooks = tagged_handlers(tag);
     serde_json::to_vec(&json!({"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"handler-tags","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://registry.example.test/handler-tags"},
@@ -9402,7 +9401,7 @@ fn tagged_handler_project(tag: &str) -> Vec<u8> {
 fn tagged_handler_module(tag: &str) -> Vec<u8> {
     let hooks = tagged_handlers(tag);
     serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"handler-tags","version":"1",
         "recordTypes":{"case-file": {"primaryDataset":"test-dataset","route":"case-files",
@@ -9495,7 +9494,7 @@ fn consent_record_entity(member: &str, value: Value) -> Value {
 
 fn consent_record_project(member: &str, value: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"consent-duration","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://registry.example.test/consent-duration"},
@@ -9506,7 +9505,7 @@ fn consent_record_project(member: &str, value: Value) -> Vec<u8> {
 
 fn consent_record_module(member: &str, value: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"consent-duration","version":"1",
         "recordTypes":{"consent-decision": consent_record_entity(member, value)}
@@ -10019,7 +10018,7 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
 fn entity_schema_marks_the_validity_interval_and_the_non_overlap_scopes() {
     let compiled = compile_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"temporal-schema","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{

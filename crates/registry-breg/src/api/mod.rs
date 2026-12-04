@@ -6679,7 +6679,7 @@ mod held_body_encryption_tests {
             secret["encrypted"] = json!(true);
         }
         let source = json!({
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
             "project":{"id":"held-encryption","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://held.example.test"},
             "datasets":{"test-dataset": {}},"recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"mutable",
                 "fields":[
@@ -7054,7 +7054,7 @@ mod temporal_instant_tests {
 
     fn registry(boundary_type: &str) -> crate::CompiledRegistry {
         let source = json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "licences", "version": "1", "defaultLanguage": "en",
                 "canonicalBaseIri": "https://licences.example.test", "timezone": "Asia/Colombo"},

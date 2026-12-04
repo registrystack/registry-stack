@@ -567,7 +567,7 @@ impl ProjectFixture {
 }
 
 fn selection_source() -> &'static str {
-    r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+    r#"apiVersion: id.registrystack.org/formats/breg/model-selection/v1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -601,7 +601,7 @@ fn runtime_source(
 ) -> String {
     let audit_path = secrets.with_file_name("audit").join("audit.jsonl");
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener: {{bind: 127.0.0.1:0}}
 identity:

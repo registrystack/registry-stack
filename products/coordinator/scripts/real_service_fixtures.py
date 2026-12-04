@@ -191,7 +191,7 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
             if review_policy is not None else {"targets": targets})}]
     profiles[-1]["taskGrant"] = {"sourceIssuer": AUTHORITY}
     _write(root / "registry.yaml", {
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": SOURCE, "version": "1", "defaultLanguage": "en",
                      "canonicalBaseIri": "https://synthetic.example.invalid/coordinator"},
@@ -345,7 +345,7 @@ def write_casework(root, urls, resource, agent_subject, context_schema):
         }]},
     }
     _write(root / "casework.yaml", {
-        "apiVersion": "id.registrystack.org/formats/casework/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/project/v1",
         "kind": "CaseworkProject", "project": {"id": "coordinator-casework", "version": "1"},
         "accessProfiles": {
             "staff": {"principalClaim": "casework_principal", "requiredScopes": ["casework:staff"], "actsAs":"staff"},
@@ -493,7 +493,7 @@ def write_review_casework(root, urls):
     """
     root = Path(root)
     _write(root / "casework.yaml", {
-        "apiVersion": "id.registrystack.org/formats/casework/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/casework/project/v1",
         "kind": "CaseworkProject", "project": {"id": "coordinator-review", "version": "1"},
         "accessProfiles": {
             "staff": {"principalClaim": "casework_principal", "requiredScopes": ["casework:staff"], "actsAs":"staff"},

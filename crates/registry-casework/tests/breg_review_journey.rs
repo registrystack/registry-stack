@@ -155,7 +155,7 @@ fn project(root: &std::path::Path, idp: &MockIdp, context: &BregContextExport) -
     )
     .unwrap();
     let policy = json!({
-        "apiVersion":"id.registrystack.org/formats/casework/project/v1alpha1","kind":"CaseworkProject",
+        "apiVersion":"id.registrystack.org/formats/casework/project/v1","kind":"CaseworkProject",
         "project":{"id":"facility-review-journey","version":"1"},
         "accessProfiles":{
             "staff":{"principalClaim":"registry_principal","requiredScopes":["casework:staff"],"actsAs":"staff"},
@@ -281,7 +281,7 @@ fn approval_pattern_project(
         .cloned()
         .collect::<Vec<_>>();
     let policy = json!({
-        "apiVersion":"id.registrystack.org/formats/casework/project/v1alpha1","kind":"CaseworkProject",
+        "apiVersion":"id.registrystack.org/formats/casework/project/v1","kind":"CaseworkProject",
         "project":{"id":pattern.id(),"version":"1"},
         "accessProfiles":access_profiles,
         "queues":queues,

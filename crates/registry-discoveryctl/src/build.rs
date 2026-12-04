@@ -53,9 +53,9 @@ pub enum BuildError {
     #[error("an approved Discovery origin returned an invalid public description")]
     Description,
     #[error(
-        "an approved Discovery origin publishes a retired Relay service; remove Relay origins and package again"
+        "an approved Discovery origin returned the retired catalog media type; republish with registry-discovery-v1, then run `discoveryctl package`"
     )]
-    RetiredServiceKind,
+    RetiredMediaType,
     #[error("the Discovery index could not be compiled")]
     Compile,
     #[error("{0}")]
@@ -233,7 +233,6 @@ async fn fetch_origins(
             },
         )?;
         if response.status() != reqwest::StatusCode::OK
-            || !exact_profile_media_type(response.headers())
             || response
                 .headers()
                 .get(CONTENT_ENCODING)
@@ -241,6 +240,7 @@ async fn fetch_origins(
         {
             return Err(BuildError::Fetch);
         }
+        validate_profile_media_type(response.headers())?;
         let bytes = read_bounded(
             response,
             u64::try_from(registry_discovery_profile::MAX_DESCRIPTION_BYTES)
@@ -253,13 +253,8 @@ async fn fetch_origins(
         let fetched_at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .map_err(|_| BuildError::Compile)?;
-        let description =
-            registry_discovery_profile::parse_description(&bytes).map_err(|error| match error {
-                registry_discovery_profile::ProfileError::RetiredServiceKind => {
-                    BuildError::RetiredServiceKind
-                }
-                _ => BuildError::Description,
-            })?;
+        let description = registry_discovery_profile::parse_description(&bytes)
+            .map_err(|_| BuildError::Description)?;
         let content_digest = sha256_digest(&bytes);
         origins.push(OriginSummary {
             origin_id: approved.id.to_string(),
@@ -301,13 +296,15 @@ async fn fetch_origins(
     Ok((origins, services))
 }
 
-fn exact_profile_media_type(headers: &reqwest::header::HeaderMap) -> bool {
+fn validate_profile_media_type(headers: &reqwest::header::HeaderMap) -> Result<(), BuildError> {
+    const RETIRED_MEDIA_TYPE: &[u8] =
+        b"application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1alpha1\"";
     let mut values = headers.get_all(CONTENT_TYPE).iter();
-    matches!(
-        (values.next(), values.next()),
-        (Some(value), None)
-            if value.as_bytes() == registry_discovery_profile::MEDIA_TYPE.as_bytes()
-    )
+    match (values.next().map(HeaderValue::as_bytes), values.next()) {
+        (Some(value), None) if value == registry_discovery_profile::MEDIA_TYPE.as_bytes() => Ok(()),
+        (Some(value), None) if value == RETIRED_MEDIA_TYPE => Err(BuildError::RetiredMediaType),
+        _ => Err(BuildError::Fetch),
+    }
 }
 
 fn compile_mappings(mappings: Vec<AuthoredEvidenceMapping>) -> Vec<CompiledEvidenceMapping> {
@@ -482,7 +479,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let project = TempDir::new().unwrap();
         fs::write(project.path().join("origins.yaml"), format!(
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n  evidence:\n    catalogUrl: http://{address}/catalog.jsonld\n    profile: registry-discovery-v1alpha1\n"
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n  evidence:\n    catalogUrl: http://{address}/catalog.jsonld\n    profile: registry-discovery-v1\n"
         )).unwrap();
         fs::create_dir(project.path().join("mappings")).unwrap();
         let development = DeclaredPosture {
@@ -577,7 +574,7 @@ mod tests {
         fs::write(
             project.path().join("origins.yaml"),
             format!(
-                "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n  evidence:\n    catalogUrl: http://{address}/catalog.jsonld\n    profile: registry-discovery-v1alpha1\n"
+                "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n  evidence:\n    catalogUrl: http://{address}/catalog.jsonld\n    profile: registry-discovery-v1\n"
             ),
         )
         .expect("origins");

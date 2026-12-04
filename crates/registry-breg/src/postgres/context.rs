@@ -3302,7 +3302,7 @@ mod tests {
     fn compiled_typed_registry() -> CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"typed-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "datasets":{"test-dataset": {}},
@@ -3386,7 +3386,7 @@ mod tests {
     fn compiled_action_context_registry() -> CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"action-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "datasets":{"test-dataset": {}},
@@ -3433,7 +3433,7 @@ mod tests {
     fn compiled_timer_context_registry() -> CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"timer-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://timers.example.test"},
               "datasets":{"services": {}},
@@ -3461,7 +3461,7 @@ mod tests {
     fn compiled_timer_create_context_registry() -> CompiledRegistry {
         let project = parse_project_json(
             br#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"timer-create-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://timers.example.test"},
               "datasets":{"services": {}, "logs": {}},

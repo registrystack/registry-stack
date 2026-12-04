@@ -17,15 +17,23 @@ use crate::model::{
     MINIMUM_HTTP_RESPONSE_BYTES,
 };
 
-pub const RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/discovery/runtime/v1alpha1";
+pub const RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/discovery/runtime/v1";
 pub const RUNTIME_KIND: &str = "DiscoveryRuntimeConfig";
 
 /// The apiVersions an earlier Discovery runtime file carried, each refused
 /// with the one that replaced it.
-const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
-    api_version: "registry.registrystack.org/discovery-runtime/v1alpha1",
-    replacement: "Write apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1.",
-}];
+const RUNTIME_API_VERSION_REPLACEMENT: &str =
+    "Write apiVersion: id.registrystack.org/formats/discovery/runtime/v1.";
+const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: "id.registrystack.org/formats/discovery/runtime/v1alpha1",
+        replacement: RUNTIME_API_VERSION_REPLACEMENT,
+    },
+    RetiredApiVersion {
+        api_version: "registry.registrystack.org/discovery-runtime/v1alpha1",
+        replacement: RUNTIME_API_VERSION_REPLACEMENT,
+    },
+];
 
 const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     api_version: RUNTIME_API_VERSION,
@@ -35,7 +43,7 @@ const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
 const REMOVED_RUNTIME_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "schemaVersion",
-        replacement: "declare apiVersion id.registrystack.org/formats/discovery/runtime/v1alpha1 \
+        replacement: "declare apiVersion id.registrystack.org/formats/discovery/runtime/v1 \
                       and kind DiscoveryRuntimeConfig instead",
     },
     RemovedKey {
@@ -371,7 +379,7 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     const RUNTIME: &str = "\
-apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
 listener: { bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }
 package:
@@ -476,26 +484,25 @@ logLevel: info
     fn cfg_env_2_the_runtime_file_names_its_format_identifier() {
         assert_eq!(
             RUNTIME_API_VERSION,
-            "id.registrystack.org/formats/discovery/runtime/v1alpha1"
+            "id.registrystack.org/formats/discovery/runtime/v1"
         );
         assert!(RUNTIME.contains(RUNTIME_API_VERSION));
     }
 
     #[test]
     fn cfg_change_2_the_retired_api_version_names_its_replacement() {
-        let check = check(
-            &RUNTIME.replace(
-                RUNTIME_API_VERSION,
-                "registry.registrystack.org/discovery-runtime/v1alpha1",
-            ),
-            false,
-        );
-        assert_eq!(
-            codes(&check),
-            [("config.retired-api-version", "/apiVersion")]
-        );
-        let action = check.diagnostics[0].suggested_action.as_str();
-        assert!(action.contains(RUNTIME_API_VERSION), "{action}");
+        for retired in [
+            "id.registrystack.org/formats/discovery/runtime/v1alpha1",
+            "registry.registrystack.org/discovery-runtime/v1alpha1",
+        ] {
+            let check = check(&RUNTIME.replace(RUNTIME_API_VERSION, retired), false);
+            assert_eq!(
+                codes(&check),
+                [("config.retired-api-version", "/apiVersion")]
+            );
+            let action = check.diagnostics[0].suggested_action.as_str();
+            assert!(action.contains(RUNTIME_API_VERSION), "{action}");
+        }
     }
 
     #[test]

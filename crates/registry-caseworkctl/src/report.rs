@@ -217,7 +217,7 @@ mod tests {
     }
 }
 
-pub(crate) const REPORT_API_VERSION: &str = "id.registrystack.org/formats/casework/report/v1alpha2";
+pub(crate) const REPORT_API_VERSION: &str = "id.registrystack.org/formats/casework/report/v1";
 pub(crate) const REPORT_KIND: &str = "CaseworkReport";
 
 use registry_casework_core::*;
@@ -718,7 +718,10 @@ mod typed_report_tests {
                         .join(",")
                 );
             }
-            assert_eq!(value["apiVersion"], REPORT_API_VERSION);
+            assert_eq!(
+                value["apiVersion"],
+                "id.registrystack.org/formats/casework/report/v1"
+            );
             assert_eq!(value["kind"], REPORT_KIND);
         }
     }

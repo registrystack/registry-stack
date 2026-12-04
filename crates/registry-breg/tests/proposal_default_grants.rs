@@ -32,7 +32,7 @@ fn project(first: Value, second: Value) -> Value {
     // Only `first` holds Record grants, so the Record default rule stays out of play.
     second["permissions"]["records"] = json!([]);
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"default-grants","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://default-grants.example.test"},
         "datasets":{"test-dataset": {}},
         "recordTypes":{

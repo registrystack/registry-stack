@@ -306,7 +306,7 @@ fn prepare_evidence(
     fs::write(
         &runtime_path,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: {bundle}
@@ -904,7 +904,7 @@ fn configured_private_thunderid_is_discovered_on_an_owned_docker_network() {
     fs::write(
         &runtime_path,
         serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/runtime/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/runtime/v1",
             "kind":"BRegRuntimeConfig",
             "listener":{"bind":"127.0.0.1:0"},
             "identity":{"environment":"test","instanceId":"private-issuer-proof","databaseId":"private-issuer-proof"},

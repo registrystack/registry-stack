@@ -6,6 +6,12 @@ formats:
   breg/module:
     project: products/platform/conformance/projects/breg
     prepare: ["bregctl project lock {project}"]
+    retiredApiVersions:
+      - id.registrystack.org/formats/breg/module/v1alpha1
+  breg/model-selection:
+    retiredApiVersions:
+      - id.registrystack.org/formats/breg/model-selection/v1alpha1
+      - registry.registrystack.org/breg-model-selection/v1alpha1
   # Journeys are checked against the project whose routes they call, and a
   # reviewed migration file at its place in the project tree.
   breg/journeys:
@@ -23,10 +29,16 @@ formats:
   casework/fixture:
     project: products/casework/examples/standalone-decision
     init: {command: "caseworkctl init --template standalone-decision {directory}", file: fixtures/standalone-decision.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/casework/fixture/v1alpha1
+      - registry.registrystack.org/casework-fixture/v1alpha1
   casework/holiday-set:
     project: products/casework/examples/multi-stage-routing-clocks
   casework/runtime:
     init: {command: "caseworkctl init --template standalone-decision {directory}", file: runtime.example.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/casework/runtime/v1alpha1
+      - registry.registrystack.org/casework-runtime/v1alpha1
 
   scheduling/project:
     init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: scheduling.yaml}
@@ -51,8 +63,17 @@ formats:
     project: products/messaging/examples/starter
     init: {command: "messagingctl init {directory}", file: runtime.example.yaml}
 
+  discovery/origins:
+    retiredApiVersions:
+      - id.registrystack.org/formats/discovery/origins/v1alpha1
   discovery/evidence-mapping:
     project: products/discovery/fixtures/project
+    retiredApiVersions:
+      - id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+  discovery/runtime:
+    retiredApiVersions:
+      - id.registrystack.org/formats/discovery/runtime/v1alpha1
+      - registry.registrystack.org/discovery-runtime/v1alpha1
 
   manifest/profile:
     project: products/manifest/profiles
@@ -113,16 +134,28 @@ formats:
   evidence/runtime:
     set:
       /package/root: "{project}/bundle"
+    retiredApiVersions:
+      - id.registrystack.org/formats/evidence/runtime/v1alpha1
+      - registry.registrystack.org/evidence-runtime/v1alpha1
 
   # The command each product documents for starting a project, and the file
   # of the format it writes there (CFG-SCHEMA-7: its first line is the schema
   # modeline). Formats with an entry above carry their `init` there.
   breg/project:
     init: {command: "bregctl init {directory}", file: registry.yaml, association: native-kind}
+    retiredApiVersions:
+      - id.registrystack.org/formats/breg/project/v1alpha1
+      - registry.registrystack.org/v1alpha1
   breg/runtime:
     init: {command: "bregctl init {directory}", file: runtime.example.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/breg/runtime/v1alpha1
+      - registry.registrystack.org/breg-runtime/v1alpha1
   casework/project:
     init: {command: "caseworkctl init --template standalone-decision {directory}", file: casework.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/casework/project/v1alpha1
+      - registry.registrystack.org/casework/v1alpha1
   scheduling/records:
     init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: records.yaml}
   documents/project:
@@ -143,11 +176,17 @@ formats:
             if record.data.domainData.noticeAllowed { "send" } else { "skip" }
         }
     init: {command: "coordinatorctl init --directory {directory}", file: workflow.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/coordinator/project/v1alpha1
   coordinator/runtime:
     init: {command: "coordinatorctl init --directory {directory}", file: runtime.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/coordinator/runtime/v1alpha1
   coordinator/fixture:
     project: products/coordinator/examples/delayed-follow-up
     init: {command: "coordinatorctl init --directory {directory}", file: fixtures/notice-accepted-after-virtual-wait.yaml}
+    retiredApiVersions:
+      - id.registrystack.org/formats/coordinator/fixture/v1alpha1
   # The adapter's check reads a whole authored workspace: the example stages
   # the project directory, and copies land the pinned profile, pack, and
   # fixtures beside it where the check's flags name them. A profile or pack

@@ -206,7 +206,7 @@ mod tests {
     }
 
     const RUNTIME: &str = "\
-apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
 listener: { bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }
 package:
@@ -301,13 +301,13 @@ logLevel: info
         // A file that replaced the envelope with schemaVersion is told which
         // envelope to write, and that schemaVersion is no longer read.
         let message = refusal(&RUNTIME.replace(
-            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1\nkind: DiscoveryRuntimeConfig",
+            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1\nkind: DiscoveryRuntimeConfig",
             "schemaVersion: registry-discovery/runtime/v1alpha1",
         ));
         assert!(
             message.contains(
                 "next: Start the file with `apiVersion: \
-                 id.registrystack.org/formats/discovery/runtime/v1alpha1` and `kind: \
+                 id.registrystack.org/formats/discovery/runtime/v1` and `kind: \
                  DiscoveryRuntimeConfig`."
             ),
             "{message}"
@@ -510,42 +510,49 @@ logLevel: info
         .unwrap();
         let runtime_path = write_runtime(temporary.path(), &runtime_for(&package_root, None));
 
-        let message = prepare_error(&runtime_path).to_string();
-        assert!(message.contains("retired Relay service"), "{message}");
-        assert!(message.contains("remove Relay origins"), "{message}");
+        let error = prepare_error(&runtime_path);
+        assert_eq!(error, StartupError::PackageIndexRetiredHeader);
+        let message = error.to_string();
+        assert!(message.contains("index/v1"), "{message}");
         assert!(message.contains("discoveryctl package"), "{message}");
     }
 
     #[test]
     fn startup_refuses_an_index_with_the_retired_header_with_rebuild_guidance() {
-        let temporary = canonical_tempdir();
-        let package_root = temporary.path().join("package");
-        let mut value = serde_json::to_value(example_index()).unwrap();
-        let members = value.as_object_mut().unwrap();
-        members.remove("apiVersion");
-        members.remove("kind");
-        members.insert(
-            "schemaVersion".into(),
-            "registry-discovery/index/v1alpha1".into(),
-        );
-        let index = registry_platform_canonical_json::canonicalize_json(&value).unwrap();
-        write_package(
-            &package_root,
-            &BTreeMap::from([(INDEX_FILE.to_owned(), index)]),
-            None,
-            &package_limits(),
-            PACKAGE_COMMAND,
-        )
-        .unwrap();
-        let runtime_path = write_runtime(temporary.path(), &runtime_for(&package_root, None));
+        for header in ["schemaVersion", "apiVersion"] {
+            let temporary = canonical_tempdir();
+            let package_root = temporary.path().join("package");
+            let mut value = serde_json::to_value(example_index()).unwrap();
+            let members = value.as_object_mut().unwrap();
+            if header == "schemaVersion" {
+                members.remove("apiVersion");
+                members.remove("kind");
+                members.insert(header.into(), "registry-discovery/index/v1alpha1".into());
+            } else {
+                members.insert(
+                    header.into(),
+                    "id.registrystack.org/formats/discovery/index/v1alpha1".into(),
+                );
+            }
+            let index = registry_platform_canonical_json::canonicalize_json(&value).unwrap();
+            write_package(
+                &package_root,
+                &BTreeMap::from([(INDEX_FILE.to_owned(), index)]),
+                None,
+                &package_limits(),
+                PACKAGE_COMMAND,
+            )
+            .unwrap();
+            let runtime_path = write_runtime(temporary.path(), &runtime_for(&package_root, None));
 
-        assert_eq!(
-            prepare_error(&runtime_path),
-            StartupError::PackageIndexRetiredHeader
-        );
-        let message = prepare_error(&runtime_path).to_string();
-        assert!(message.contains("discoveryctl package"), "{message}");
-        assert!(message.contains("package.expectedDigest"), "{message}");
+            assert_eq!(
+                prepare_error(&runtime_path),
+                StartupError::PackageIndexRetiredHeader
+            );
+            let message = prepare_error(&runtime_path).to_string();
+            assert!(message.contains("discoveryctl package"), "{message}");
+            assert!(message.contains("package.expectedDigest"), "{message}");
+        }
     }
 
     #[test]

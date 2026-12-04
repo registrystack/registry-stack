@@ -118,7 +118,7 @@ impl Casework {
         json_document(
             &runtime,
             &json!({
-                "apiVersion":"id.registrystack.org/formats/casework/runtime/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/casework/runtime/v1",
                 "kind":"CaseworkRuntimeConfig",
                 "identity":{"databaseId":"native-staff-proof"},
                 "package":{"root":package},

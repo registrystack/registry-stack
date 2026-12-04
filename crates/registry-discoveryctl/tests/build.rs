@@ -235,14 +235,14 @@ fn authoring_project(catalog_url: &str) -> TempDir {
     fs::write(
         project.path().join("origins.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n  evidence-one:\n    catalogUrl: {catalog_url}\n    profile: registry-discovery-v1alpha1\n"
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n  evidence-one:\n    catalogUrl: {catalog_url}\n    profile: registry-discovery-v1\n"
         ),
     )
     .expect("origins");
     fs::create_dir(project.path().join("mappings")).expect("mappings");
     fs::write(
         project.path().join("mappings/adult-status.yaml"),
-        "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\nkind: DiscoveryEvidenceMapping\nmappingId: urn:example:mapping:adult-status\nmappingAuthorityId: urn:example:authority\nrequirementId: urn:example:requirement:adult-status\njurisdiction: urn:example:jurisdiction\nalternatives:\n  - evidenceTypeListId: urn:example:list:adult-status\n    evidenceTypeIds:\n      - urn:example:evidence-type:adult-status\n",
+        "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1\nkind: DiscoveryEvidenceMapping\nmappingId: urn:example:mapping:adult-status\nmappingAuthorityId: urn:example:authority\nrequirementId: urn:example:requirement:adult-status\njurisdiction: urn:example:jurisdiction\nalternatives:\n  - evidenceTypeListId: urn:example:list:adult-status\n    evidenceTypeIds:\n      - urn:example:evidence-type:adult-status\n",
     )
     .expect("mapping");
     project
@@ -262,6 +262,10 @@ async fn package_fetches_each_origin_once_and_preserves_semantic_revisions() {
     )
     .await
     .expect("first build");
+    assert_eq!(
+        first.api_version,
+        "id.registrystack.org/formats/discovery/index/v1"
+    );
     assert_eq!(counter.load(Ordering::SeqCst), 1);
     assert_ne!(
         first.origins[0].fetched_at, first.built_at,
@@ -441,7 +445,7 @@ async fn identical_claimed_service_ids_from_distinct_origins_remain_separate() {
     fs::write(
         project.path().join("origins.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n  evidence-one:\n    catalogUrl: {first_url}\n    profile: registry-discovery-v1alpha1\n  evidence-two:\n    catalogUrl: {second_url}\n    profile: registry-discovery-v1alpha1\n"
+            "apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n  evidence-one:\n    catalogUrl: {first_url}\n    profile: registry-discovery-v1\n  evidence-two:\n    catalogUrl: {second_url}\n    profile: registry-discovery-v1\n"
         ),
     )
     .expect("origins");
@@ -493,7 +497,7 @@ async fn unsupported_remote_context_leaves_the_previous_output_untouched() {
 }
 
 #[tokio::test]
-async fn retired_service_kind_is_named_in_the_refusal_and_leaves_the_previous_output_untouched() {
+async fn relay_in_a_stable_description_is_invalid_and_leaves_the_previous_output_untouched() {
     let mut value: serde_json::Value =
         serde_json::from_slice(&description()).expect("description JSON");
     value["services"][0]["serviceKind"] = serde_json::json!("relay");
@@ -512,10 +516,7 @@ async fn retired_service_kind_is_named_in_the_refusal_and_leaves_the_previous_ou
         .await
         .expect_err("a retired service kind is refused");
 
-    assert!(matches!(error, BuildError::RetiredServiceKind));
-    let message = error.to_string();
-    assert!(message.contains("retired Relay service"), "{message}");
-    assert!(message.contains("remove Relay origins"), "{message}");
+    assert!(matches!(error, BuildError::Description));
     assert_eq!(counter.load(Ordering::SeqCst), 1);
     assert_eq!(
         fs::read(&output).expect("previous output"),
@@ -594,6 +595,29 @@ async fn wrong_profile_media_type_is_refused_without_replacing_the_output() {
 }
 
 #[tokio::test]
+async fn retired_profile_media_type_requires_republishing_before_rebuilding() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let (catalog_url, task) = provider_with_media_type(
+        description(),
+        "application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1alpha1\"",
+        Arc::clone(&counter),
+    )
+    .await;
+    let project = authoring_project(&catalog_url);
+    let output = project.path().join("index.json");
+    fs::write(&output, b"previous-index-canary").expect("previous index");
+
+    let error = build_project_at(project.path(), &output, true, OffsetDateTime::UNIX_EPOCH)
+        .await
+        .expect_err("the alpha media type is refused");
+    assert!(matches!(error, BuildError::RetiredMediaType));
+    assert!(error.to_string().contains("registry-discovery-v1"));
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(&output).unwrap(), b"previous-index-canary");
+    task.abort();
+}
+
+#[tokio::test]
 async fn duplicate_profile_media_type_is_refused_without_replacing_the_output() {
     let counter = Arc::new(AtomicUsize::new(0));
     let (catalog_url, task) =
@@ -649,7 +673,7 @@ async fn invalid_mapping_is_refused_before_origin_io_and_preserves_previous_outp
     let project = authoring_project(&catalog_url);
     fs::write(
         project.path().join("mappings/adult-status.yaml"),
-        "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\nkind: DiscoveryEvidenceMapping\nunexpected: true\n",
+        "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1\nkind: DiscoveryEvidenceMapping\nunexpected: true\n",
     )
     .expect("invalid mapping");
     let output = project.path().join("index.json");
@@ -684,10 +708,10 @@ async fn compiled_service_bound_leaves_the_previous_output_untouched() {
     let (base_url, task) = any_path_provider(body, Arc::clone(&counter)).await;
     let project = TempDir::new().expect("project");
     let mut origins =
-        String::from("apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\nkind: DiscoveryOrigins\norigins:\n");
+        String::from("apiVersion: id.registrystack.org/formats/discovery/origins/v1\nkind: DiscoveryOrigins\norigins:\n");
     for index in 0..origins_needed {
         origins.push_str(&format!(
-            "  evidence-{index:03}:\n    catalogUrl: {base_url}/catalog-{index:03}.jsonld\n    profile: registry-discovery-v1alpha1\n"
+            "  evidence-{index:03}:\n    catalogUrl: {base_url}/catalog-{index:03}.jsonld\n    profile: registry-discovery-v1\n"
         ));
     }
     fs::write(project.path().join("origins.yaml"), origins).expect("origins");

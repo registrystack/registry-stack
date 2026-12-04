@@ -70,19 +70,19 @@ As the operator, you approve each provider by the URL of its public description,
 `discovery-project/origins.yaml`:
 
 ```yaml test-excerpt="discovery-project/origins.yaml"
-apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
 kind: DiscoveryOrigins
 origins:
   tutorial-evidence:
     catalogUrl: http://127.0.0.1:38090/evidence.jsonld
-    profile: registry-discovery-v1alpha1
+    profile: registry-discovery-v1
 ```
 
 You also say which Evidence types meet a requirement an application may have.
 `discovery-project/mappings/adult-status.yaml` maps the adult-status requirement to one type:
 
 ```yaml test-excerpt="discovery-project/mappings/adult-status.yaml"
-apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1
 kind: DiscoveryEvidenceMapping
 mappingId: urn:example:mapping:adult-status
 mappingAuthorityId: urn:example:mapping-authority
@@ -121,7 +121,7 @@ approved URL.
 
 ```sh test-background="http://127.0.0.1:38090/evidence.jsonld"
 python3 products/discovery/tutorial/publication_server.py \
-  --descriptions products/discovery/fixtures/descriptions
+  --descriptions products/discovery/fixtures/descriptions/v1
 ```
 
 Back in the first shell, package the index:

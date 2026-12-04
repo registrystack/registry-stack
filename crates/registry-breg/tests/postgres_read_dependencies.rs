@@ -397,7 +397,7 @@ fn compiled_registry(
     combined_dependencies: bool,
 ) -> registry_breg::CompiledRegistry {
     let mut project = parse_project_json(br#"{"datasets":{"test-dataset": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":"read-dependencies","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
@@ -408,8 +408,8 @@ fn compiled_registry(
             ],
             "lookups":[{"id":"by-code","fields":["code"]}],
             "derived":[
-                {"id":"status","sql":"status.sql","key":"id","execution":"live","fields":[{"id":"active","type":"boolean","classification":"internal"}]},
-                {"id":"population","sql":"population.sql","key":"id","execution":"live","fields":[{"id":"population","type":"int64","classification":"internal"}]}
+                {"id":"status","sql":"status.sql","key":"id","fields":[{"id":"active","type":"boolean","classification":"internal"}]},
+                {"id":"population","sql":"population.sql","key":"id","fields":[{"id":"population","type":"int64","classification":"internal"}]}
             ]
         }},
         "accessProfiles":{"reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
@@ -446,7 +446,7 @@ fn compiled_registry(
     if combined_dependencies {
         project.entities[0].derived.push(
             serde_json::from_value(json!({
-                "id": "priority", "sql": "priority.sql", "key": "id", "execution": "live",
+                "id": "priority", "sql": "priority.sql", "key": "id",
                 "fields": [{"id": "priority", "type": "int64", "classification": "internal"}]
             }))
             .expect("third independent derived relation"),

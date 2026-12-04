@@ -50,7 +50,7 @@ impl ReadinessProbe for Ready {
 
 fn compiled() -> CompiledRegistry {
     let source = json!({"datasets":{"records": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{"item": {"primaryDataset":"records","route":"items","mutationMode":"mutable","classification":"internal",
             "fields":[{"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"}]}},

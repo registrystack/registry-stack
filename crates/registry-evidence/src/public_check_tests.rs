@@ -214,7 +214,7 @@ async fn public_check_runtime_with_posture(
     fs::write(
         &runtime_path,
         format!(
-            r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: {}

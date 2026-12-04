@@ -196,7 +196,7 @@ impl Shape {
             json!(self.clients).to_string()
         };
         format!(
-            "apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1
+            "apiVersion: id.registrystack.org/formats/casework/runtime/v1
 kind: CaseworkRuntimeConfig
 identity: {{databaseId: casework-token-test}}
 package: {{root: {root}/package}}

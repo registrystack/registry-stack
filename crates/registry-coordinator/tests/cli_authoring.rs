@@ -256,6 +256,80 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
 }
 
 #[test]
+fn authoring_accepts_v1_and_names_the_replacement_for_v1alpha1() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("follow-up");
+    let directory = project.to_str().unwrap();
+    let initialized = cli(&["--format", "json", "init", "--directory", directory]);
+    assert!(initialized.status.success(), "{initialized:?}");
+    let check = ["check", "--project", directory];
+    let check_output = cli(&check);
+    assert!(check_output.status.success(), "{check_output:?}");
+    let test = ["test", "--project", directory];
+    let test_output = cli(&test);
+    assert!(test_output.status.success(), "{test_output:?}");
+
+    for (format, file, schema_uri) in [
+        (
+            "project",
+            "workflow.yaml",
+            "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json",
+        ),
+        (
+            "runtime",
+            "runtime.yaml",
+            "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json",
+        ),
+        (
+            "fixture",
+            "fixtures/notice-accepted-after-virtual-wait.yaml",
+            "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json",
+        ),
+    ] {
+        let path = project.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        let current = format!("id.registrystack.org/formats/coordinator/{format}/v1");
+        let retired = format!("{current}alpha1");
+        let header = format!("apiVersion: {current}");
+        assert_eq!(text.lines().nth(1), Some(header.as_str()), "{file}");
+        let schema_header = format!("# yaml-language-server: $schema={schema_uri}");
+        assert_eq!(text.lines().next(), Some(schema_header.as_str()), "{file}");
+        fs::write(
+            &path,
+            text.replacen(&header, &format!("apiVersion: {retired}"), 1),
+        )
+        .unwrap();
+
+        let assert_refusal = |args: &[&str]| {
+            let output = cli(&[["--format", "json"].as_slice(), args].concat());
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{report}");
+            let finding = report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["code"] == "config.retired-api-version")
+                .unwrap_or_else(|| panic!("expected a retired apiVersion finding: {report}"));
+            assert_eq!(finding["path"], "/apiVersion", "{report}");
+            assert_eq!(finding["source"]["file"], path.to_str().unwrap());
+            assert_eq!(finding["source"]["line"], 2);
+            assert_eq!(finding["source"]["column"], 13);
+            let message = finding["message"].as_str().unwrap();
+            assert!(message.contains(&format!("`{retired}`")), "{report}");
+            assert!(message.contains(&format!("`{current}`")), "{report}");
+        };
+        assert_refusal(&check);
+        if format == "runtime" {
+            assert_refusal(&["--runtime-config", path.to_str().unwrap(), "check"]);
+        }
+        if format == "fixture" {
+            assert_refusal(&test);
+        }
+        fs::write(&path, text).unwrap();
+    }
+}
+
+#[test]
 fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_order() {
     let root = tempfile::tempdir().unwrap();
     // A parent whose path needs YAML quoting proves the secrets root works anywhere.
@@ -900,8 +974,8 @@ fn coordinator_scenarios_kind_and_file_are_refused_and_fixtures_dir_is_checked()
     .unwrap();
     let fixtures_dir = project.join("fixtures");
     fs::create_dir(&fixtures_dir).unwrap();
-    let valid_fixture = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+    let valid_fixture = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
 kind: CoordinatorFixture
 id: permission-withdrawn
 admittedAt: '2026-10-09T09:00:00Z'

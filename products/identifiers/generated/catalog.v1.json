@@ -5775,38 +5775,38 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1alpha9.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha9",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "AccessExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "1f6853a1f2295586bb3dd1aa241089b3b5ffb037a165c50a2adc1f1b5837503f"
+        "sha256": "2558fd68e3c0e8b21eb27c6bd8eed31618e5706673b1a78473bca1f441acb646"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "1f6853a1f2295586bb3dd1aa241089b3b5ffb037a165c50a2adc1f1b5837503f",
+        "sha256": "2558fd68e3c0e8b21eb27c6bd8eed31618e5706673b1a78473bca1f441acb646",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/access-preview/access-preview.v1alpha4.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/access-preview/access-preview.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha4",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "AccessPreview",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/AccessPreview.schema.json",
-        "sha256": "d0586bc69cdae86ca28f0a84851e098e089286533c3a8878331b1efc359cd524"
+        "sha256": "b8b65120704a62ca9b68132e4e4ab045289a39193158151151f396760d358944"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/AccessPreview.schema.json",
-        "sha256": "d0586bc69cdae86ca28f0a84851e098e089286533c3a8878331b1efc359cd524",
+        "sha256": "b8b65120704a62ca9b68132e4e4ab045289a39193158151151f396760d358944",
         "mediaType": "application/schema+json"
       }
     },
@@ -5820,7 +5820,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d5e741240e362aded79a3395049240d0143700e7235a00bf8c47734d4ae6bab5"
+        "sha256": "e0c93c47b3a92341ac4dd19a84e4ddedc3a2cf71f853554935dd31db38ade935"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -5829,20 +5829,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1alpha7.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha7",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "ActionsExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "32f926563b4c55846fada9168951e2227507ab01d725637d293dae1f881815ca"
+        "sha256": "b38b2a1f508e567d2025610e930a8afb8dcc0321832f1a6c267cb0f328c73065"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "32f926563b4c55846fada9168951e2227507ab01d725637d293dae1f881815ca",
+        "sha256": "b38b2a1f508e567d2025610e930a8afb8dcc0321832f1a6c267cb0f328c73065",
         "mediaType": "application/schema+json"
       }
     },
@@ -5883,38 +5883,38 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/event-record-view/event-record-view.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/event-record-view/event-record-view.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "EventRecordView",
       "description": "Base Registry Engine event record view JSON Schema, written by hand and held to the BReg client's projection output by its contract test.",
       "source": {
         "path": "products/breg/contracts/event-record-view/EventRecordView.schema.json",
-        "sha256": "52b076a8325b63e0bcaffb71d348e0239cea4d48be094100a018ef8a819fdab5"
+        "sha256": "94fa3b33d14e0b61a16ebefe54b16c4df055eac5bdb67120cce1061e4f0f205b"
       },
       "artifact": {
         "path": "products/breg/contracts/event-record-view/EventRecordView.schema.json",
-        "sha256": "52b076a8325b63e0bcaffb71d348e0239cea4d48be094100a018ef8a819fdab5",
+        "sha256": "94fa3b33d14e0b61a16ebefe54b16c4df055eac5bdb67120cce1061e4f0f205b",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/events-explanation/events-explanation.v1alpha6.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/events-explanation/events-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha6",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "EventsExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "83b910ac925a1e223e1796e0f09c21df828d54fe95ca1221cbf85f8d57f57517"
+        "sha256": "e7bb87af12249ab009d55d32f995c41ca6d3ac3aec152a8e8fffe520dbbca0e8"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "83b910ac925a1e223e1796e0f09c21df828d54fe95ca1221cbf85f8d57f57517",
+        "sha256": "e7bb87af12249ab009d55d32f995c41ca6d3ac3aec152a8e8fffe520dbbca0e8",
         "mediaType": "application/schema+json"
       }
     },
@@ -5955,20 +5955,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1alpha10.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha10",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "LifecycleExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "5c1cb662a76e7ef6ff4c0087a589a4ebaa1324772f7ef904a2ef901f96abacce"
+        "sha256": "5a462c0d71a2ad2341ad27aff5fda01e39f2539376a797a8668e4108d120cfb3"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "5c1cb662a76e7ef6ff4c0087a589a4ebaa1324772f7ef904a2ef901f96abacce",
+        "sha256": "5a462c0d71a2ad2341ad27aff5fda01e39f2539376a797a8668e4108d120cfb3",
         "mediaType": "application/schema+json"
       }
     },
@@ -6009,110 +6009,110 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1alpha8.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha8",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "ModelExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "a8f4a74292aeaec2dc2f43f29b5f7cd128eaa7d76125e9a54612925d9042e936"
+        "sha256": "ed6f93c223567aaa02f713c7a547704923525409bfb4a8bc5aac28b1c8bbaebb"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "a8f4a74292aeaec2dc2f43f29b5f7cd128eaa7d76125e9a54612925d9042e936",
+        "sha256": "ed6f93c223567aaa02f713c7a547704923525409bfb4a8bc5aac28b1c8bbaebb",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "Base Registry Engine model selection",
-      "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
+      "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
         "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
-        "path": "products/breg/generated/tools/model-selection.v1alpha1.schema.json",
-        "sha256": "d01c4852709b392ba92df20525e79d8917e77a7f75ccc02d9a3b8879fb508988",
+        "path": "products/breg/generated/tools/model-selection.v1.schema.json",
+        "sha256": "cb8340be99aeaaf8579e4ca424a16793eb49c248b5a0f843ac4d8b5a2a7f0fca",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/module/module.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "Base Registry Engine authored module",
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "63ddf6b2a70688d5de86641522b11bdf091a36be6f7ed0829f07125bd1ca6f5c"
+        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "0570b3cecbe42e56fedf66889daa426140e7e1cb48f1cf3d1df06ed8db905fa7",
+        "sha256": "261d7f418080add0f757140782fa8191907b4d01167160e3f6231a35af6d78ce",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/project/project.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "Base Registry Engine authored project",
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "63ddf6b2a70688d5de86641522b11bdf091a36be6f7ed0829f07125bd1ca6f5c"
+        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "6010afca6e32a88ab8e8eee55ac06391a5b7eb60c564c385f49ee218b0e0389a",
+        "sha256": "9049ac5e860c8faa1f47638ffb739f33abe828e216f419a4cd073caaf37c3f16",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1alpha3.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha3",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "ProposalsExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "536e5f5250a05f43f9a7662ae0aea9ecc8b74ef652a81cab81ca23ff526d4d27"
+        "sha256": "fd17c21bc7c04d687c9b1d34d89704abdeeee0dc3d4e060fcf0269632f9b5027"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "536e5f5250a05f43f9a7662ae0aea9ecc8b74ef652a81cab81ca23ff526d4d27",
+        "sha256": "fd17c21bc7c04d687c9b1d34d89704abdeeee0dc3d4e060fcf0269632f9b5027",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/queries-explanation/queries-explanation.v1alpha5.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/queries-explanation/queries-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha5",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "QueriesExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/QueriesExplanation.schema.json",
-        "sha256": "6352d107687d7dabdb85faad440c2fda3d272e1816174bb951a3188057483d89"
+        "sha256": "03fbba1436ced7bc396b62ed41701debb9b2f2be70b201e94baa8ae506fc903f"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/QueriesExplanation.schema.json",
-        "sha256": "6352d107687d7dabdb85faad440c2fda3d272e1816174bb951a3188057483d89",
+        "sha256": "03fbba1436ced7bc396b62ed41701debb9b2f2be70b201e94baa8ae506fc903f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6135,38 +6135,38 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/routes-explanation/routes-explanation.v1alpha6.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/routes-explanation/routes-explanation.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha6",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "RoutesExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/RoutesExplanation.schema.json",
-        "sha256": "1d26b2aee434f0e83ef227e9a502912e72f4ce60510852db5b9d6be1554a6f83"
+        "sha256": "29b8e682b53561112a333086ae8f8015cfa261ac5d1feba893a25acdc2672a3a"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/RoutesExplanation.schema.json",
-        "sha256": "1d26b2aee434f0e83ef227e9a502912e72f4ce60510852db5b9d6be1554a6f83",
+        "sha256": "29b8e682b53561112a333086ae8f8015cfa261ac5d1feba893a25acdc2672a3a",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "breg",
       "title": "Base Registry Engine runtime configuration",
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "63ddf6b2a70688d5de86641522b11bdf091a36be6f7ed0829f07125bd1ca6f5c"
+        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "feb29c3b0909b5334f40cf633cf22792e27e8b85c5c70e51015c0968685fd40c",
+        "sha256": "90007227c20e14ebca23d4a0e4436a2e6c75270128007a04c11a7ac7defda129",
         "mediaType": "application/schema+json"
       }
     },
@@ -6189,20 +6189,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/casework/fixture/fixture.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/casework/fixture/fixture.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "casework",
       "title": "Registry Casework synthetic review fixture",
       "description": "Registry Casework fixture JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
+        "sha256": "39c79fc10c8264f427a8a961d8e96345fd5f3f9c6fa47a8c30451d12d3d2f893"
       },
       "artifact": {
         "path": "products/casework/generated/fixture/fixture.schema.json",
-        "sha256": "b9158ab194325cbd1a807922d07d35f4616eff823d9b1c76892e73f330443cdd",
+        "sha256": "56bf2b6b2126b58a4055f51f2b555a18c40aa1e5052b9ed0e281980850dd16bd",
         "mediaType": "application/schema+json"
       }
     },
@@ -6216,7 +6216,7 @@
       "description": "Registry Casework holiday set JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
+        "sha256": "39c79fc10c8264f427a8a961d8e96345fd5f3f9c6fa47a8c30451d12d3d2f893"
       },
       "artifact": {
         "path": "products/casework/generated/holiday-set/holiday-set.schema.json",
@@ -6225,28 +6225,28 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/casework/project/project.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/casework/project/project.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "casework",
       "title": "Registry Casework project",
       "description": "Registry Casework project JSON Schema.",
       "source": {
         "path": "crates/registry-casework-core/src/schema.rs",
-        "sha256": "0867e4c2b5de302309c06bc0bf5048ce220913decdfb4cb84b90e49c3b26046a"
+        "sha256": "39c79fc10c8264f427a8a961d8e96345fd5f3f9c6fa47a8c30451d12d3d2f893"
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "aab7b69e1dafb5eb660177e7e6c2a6aa2401e50754355c4c934e2dbbde1eb007",
+        "sha256": "5aa0040303818b372be8e441d23c7c189df172433ed4f9318377861ca245f4e2",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/casework/report/report.v1alpha2.schema.json",
+      "uri": "https://id.registrystack.org/schemas/casework/report/report.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha2",
+      "compatibilityLine": "v1",
       "owner": "casework",
       "title": "Casework command report",
       "description": "Registry Casework caseworkctl JSON report schemas, generated and held to caseworkctl's output by its contract test.",
@@ -6256,151 +6256,151 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "b7584fcd639262718e7236d3d5d2969969ba7d726df89501eeb93fff7aeac890",
+        "sha256": "824745f45da3962953d25199879033ea588af0cbf3abf912ad70d811f4339379",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/casework/runtime/runtime.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "casework",
       "title": "Registry Casework runtime configuration",
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "c536e109feffb4ba0bd4cf3fe4fde8a3fc413b25fbcc09932cd43df2d31b0810"
+        "sha256": "dd635d4630052a242f79677135a6d79978d74c6a233d14018f74e967abc70bb5"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "d7119a087c77192b099034d1304922118b9be1a9efa2e04adcab533629fa0f1f",
+        "sha256": "28a6db32ceddd3bd9a6f71d7bbba99da2fed472a9946cd59c3572a1b8c4de04c",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "coordinator",
       "title": "CoordinatorFixture",
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "fb76ce54849cf3beff2614c77dc222d541de45c0d1137339eeacc214ab1729b7"
+        "sha256": "d5c14cf1e31c4de08702f9f1629b64c31ffbcd566be7ca0f8de1bc9b6340617a"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
-        "sha256": "7817d78eff4d92363247ecae6d7b672a4c25f51e46ec3b6507f403e55416830d",
+        "sha256": "d446bec49ce7756a64fa66c1543750d2fb5656ddb8cb2a1078a6f735d0645322",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "coordinator",
       "title": "CoordinatorProject",
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "7861faa7e6967c1780fea4fc224578c9410f58d5ba9038ee38d8fc2e9dc51355"
+        "sha256": "5c82c742fbf3c19713b47f87bd79be97e63120f4390f3cb72fe2d84b596a72b6"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "de2670ab3661e52afdb9bfb9be0c491ebb60cf9cc2725c15428f225cd10d9b70",
+        "sha256": "47b6973068b0150a85b64fff69b68b300045c2b2660b2216cf21f98966b410d8",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "coordinator",
       "title": "RuntimeConfig",
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "e85019cebb84aa8c6b70fece94654bc98871f9efaf21805b41e26962f6a20d21"
+        "sha256": "ed75c3f4c669b6149964af160b3b79f933fe59c46cca830ee1af549b4c69bd22"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "874e8f61db468dc1bcbed3d5ca363f8f4c2cac8eef31a2038a4cb7248610e0d3",
+        "sha256": "f750a01949e0c74e1d4be23df23d8c78be2e561f1017ae6cbf9b5b8b15ec5128",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "discovery",
       "title": "Registry Discovery requirement-to-evidence-type mapping",
-      "description": "Registry Discovery authoring, runtime configuration, and index JSON Schema.",
+      "description": "Registry Discovery Evidence mapping JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/evidence-mapping.schema.json",
-        "sha256": "47cbeecaaa07a52b0af259faff736b4e32e6a0c1ed674634b4cc6815cb369fd4"
+        "sha256": "7b9c48064e0df043960bd33b1395d1b70fc53b1d56a1106706acf48cc0ad9531"
       },
       "artifact": {
         "path": "products/discovery/schemas/evidence-mapping.schema.json",
-        "sha256": "47cbeecaaa07a52b0af259faff736b4e32e6a0c1ed674634b4cc6815cb369fd4",
+        "sha256": "7b9c48064e0df043960bd33b1395d1b70fc53b1d56a1106706acf48cc0ad9531",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/discovery/index/index.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/discovery/index/index.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "discovery",
       "title": "Registry Discovery immutable index",
-      "description": "Registry Discovery authoring, runtime configuration, and index JSON Schema.",
+      "description": "Registry Discovery index JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/index.schema.json",
-        "sha256": "97014247dcc83bc148d355a5e56ffaf8ab0a522cd0f462c93a97fda19bcb6ffc"
+        "sha256": "42733df39cbeadd022f5f8d2c8dfc61135aa914bcf5be2ae1d6896acab510996"
       },
       "artifact": {
         "path": "products/discovery/schemas/index.schema.json",
-        "sha256": "97014247dcc83bc148d355a5e56ffaf8ab0a522cd0f462c93a97fda19bcb6ffc",
+        "sha256": "42733df39cbeadd022f5f8d2c8dfc61135aa914bcf5be2ae1d6896acab510996",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/discovery/origins/origins.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/discovery/origins/origins.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "discovery",
       "title": "Registry Discovery approved origins",
-      "description": "Registry Discovery authoring, runtime configuration, and index JSON Schema.",
+      "description": "Registry Discovery origins JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/origins.schema.json",
-        "sha256": "bb79849482c9d7b1e49e96682233ed47119ffa2d422e3f275809ca88971051c1"
+        "sha256": "583f56de6adced11b979fc1daa36ff4cba935358b9dbb50f0701d527d02f448e"
       },
       "artifact": {
         "path": "products/discovery/schemas/origins.schema.json",
-        "sha256": "bb79849482c9d7b1e49e96682233ed47119ffa2d422e3f275809ca88971051c1",
+        "sha256": "583f56de6adced11b979fc1daa36ff4cba935358b9dbb50f0701d527d02f448e",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/discovery/runtime/runtime.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "discovery",
       "title": "Registry Discovery runtime configuration",
-      "description": "Registry Discovery authoring, runtime configuration, and index JSON Schema.",
+      "description": "Registry Discovery runtime configuration JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/runtime.schema.json",
-        "sha256": "d4c5894f466ce1683e7d0b3db2b86413fa71cb7cea81843d12dc1ccbafd5cff8"
+        "sha256": "6d3c686984b80ec5f3d58d8087822d26897271671d8610472ce3588c30151594"
       },
       "artifact": {
         "path": "products/discovery/schemas/runtime.schema.json",
-        "sha256": "d4c5894f466ce1683e7d0b3db2b86413fa71cb7cea81843d12dc1ccbafd5cff8",
+        "sha256": "6d3c686984b80ec5f3d58d8087822d26897271671d8610472ce3588c30151594",
         "mediaType": "application/schema+json"
       }
     },
@@ -6522,11 +6522,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "07ae79b3c5ec88a3c320e4d1f39aedfe83c868897da58ff9b53960cb6e0915cb"
+        "sha256": "f744e642ffc013fd740a0cf29758fb55cdbc7a32e643171a5e27ebdc8d1ea87b"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "07ae79b3c5ec88a3c320e4d1f39aedfe83c868897da58ff9b53960cb6e0915cb",
+        "sha256": "f744e642ffc013fd740a0cf29758fb55cdbc7a32e643171a5e27ebdc8d1ea87b",
         "mediaType": "application/yaml"
       }
     },
@@ -6567,20 +6567,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/evidence/codelist/codelist.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/evidence/codelist/codelist.v1.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "owner": "evidence",
       "title": "Evidence code list",
       "description": "Evidence code list JSON Schema.",
       "source": {
         "path": "crates/registry-evidence/src/schema.rs",
-        "sha256": "0bee443cca46038f06a5c0298500b6d8ba8d06b35a40fce742d1a5666521413e"
+        "sha256": "3c98abcc207f41562114e02f35443ffd4cbd7d4c1227b9f3e1b9dc507ecd1f52"
       },
       "artifact": {
         "path": "products/evidence/generated/codelist/codelist.schema.json",
-        "sha256": "b131ade304b8fa1e4afbf5ab8be445d72f8117d75cf996a00d9d20d774575ea1",
+        "sha256": "40bcd324e95b83dac134192ef7c807f14917fdac40e4ab15431db1dce65c0507",
         "mediaType": "application/schema+json"
       }
     },
@@ -6594,7 +6594,7 @@
       "description": "Evidence fixture JSON Schema.",
       "source": {
         "path": "crates/registry-evidence/src/schema.rs",
-        "sha256": "0bee443cca46038f06a5c0298500b6d8ba8d06b35a40fce742d1a5666521413e"
+        "sha256": "3c98abcc207f41562114e02f35443ffd4cbd7d4c1227b9f3e1b9dc507ecd1f52"
       },
       "artifact": {
         "path": "products/evidence/generated/fixture/fixture.schema.json",
@@ -6693,7 +6693,7 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/evidence/runtime/runtime.v1alpha1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/evidence/runtime/runtime.v1.schema.json",
       "kind": "schema",
       "status": "active",
       "compatibilityLine": "v1",
@@ -6702,11 +6702,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "61ba2ec6e53806cbccf92a28222800e8a62ce685203f88b028c22d8502438a6a"
+        "sha256": "8e2da600ecffd806323c4a59e83091e626afb392e9c9470dcd7f4a09c9cd2e6b"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "61ba2ec6e53806cbccf92a28222800e8a62ce685203f88b028c22d8502438a6a",
+        "sha256": "8e2da600ecffd806323c4a59e83091e626afb392e9c9470dcd7f4a09c9cd2e6b",
         "mediaType": "application/yaml"
       }
     },

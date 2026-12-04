@@ -47,14 +47,9 @@ pub enum StartupError {
     )]
     PackageIndexInvalid,
     #[error(
-        "the Discovery package contains a retired Relay service; remove Relay origins and rebuild \
-         it with `discoveryctl package`"
-    )]
-    PackageIndexRetiredService,
-    #[error(
-        "the Discovery package file discovery-index.json was built before the index carried \
-         apiVersion and kind; rebuild the package with `discoveryctl package`, then update \
-         package.expectedDigest if you pin it"
+        "the Discovery package file discovery-index.json carries a retired format header; \
+         rebuild it for id.registrystack.org/formats/discovery/index/v1 with `discoveryctl package`, \
+         then update package.expectedDigest if you pin it"
     )]
     PackageIndexRetiredHeader,
     #[error("the Discovery index could not be loaded")]
@@ -131,7 +126,6 @@ pub fn load_verified_index(
         });
     }
     parse_index(&bytes).map_err(|error| match error {
-        IndexError::RetiredServiceKind => StartupError::PackageIndexRetiredService,
         IndexError::RetiredHeader => StartupError::PackageIndexRetiredHeader,
         _ => StartupError::PackageIndexInvalid,
     })

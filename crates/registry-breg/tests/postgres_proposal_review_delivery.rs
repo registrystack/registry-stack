@@ -491,7 +491,7 @@ fn registry_with_policy(selection: Value) -> registry_breg::CompiledRegistry {
     compile_project(&project, &[], CompileProfile::Authoring).unwrap()
 }
 fn registry_source(selection: Value) -> Value {
-    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
         "datasets":{"directory": {}},
         "reviewAuthorities":{(AUTHORITY): {"protocol":"id.registrystack.org/protocols/review/v1"}},

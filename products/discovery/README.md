@@ -5,8 +5,8 @@ descriptions. It helps an application find advertisements. It does not
 establish provider trust, authorize a caller, proxy a native request, issue a
 credential, or carry credentials.
 
-The first provider representation is the closed
-`registry-discovery-v1alpha1` JSON-LD profile. The public profile resources
+The provider representation is the closed `registry-discovery-v1`
+JSON-LD profile. The public profile resources
 are in `profile/`; standards alignment, security traceability, and the
 Definition of Done contract are in `contracts/`.
 
@@ -29,11 +29,13 @@ before local trust accepts them and their advertised base URL is handed to the
 native Evidence client. A selection remains inert public metadata, not a trust
 decision or native request.
 
-The published `registry-discovery-v1alpha1` profile resources remain unchanged
-and still validate historical Relay descriptions. Current Rust publication,
-index, query, and client contracts support Evidence only. Operators must remove
-Relay origins and rebuild a mixed pre-retirement index before starting a current
-runtime.
+The published `registry-discovery-v1alpha1` resources validate historical
+Evidence and Relay descriptions offline. The live v1 profile covers Evidence.
+When upgrading an alpha deployment, republish Evidence catalogs, update the
+origins and mapping files, remove any Relay origins, and build a fresh package.
+Point the v1 runtime configuration at that package and update any
+`package.expectedDigest` pin before starting the runtime.
+
 Use the SDK version selected by the recommended Stack distribution. For v0.49.0
 and later, install the Node.js package as `@registrystack/client-node@<version>`.
 The unified Python package is `registry-stack-client==<version>` from v0.26.1.

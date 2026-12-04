@@ -3265,7 +3265,7 @@ fn runtime_document(
     source_origin: &str,
 ) -> String {
     format!(
-        r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: {bundle}

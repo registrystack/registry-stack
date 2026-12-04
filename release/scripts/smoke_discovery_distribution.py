@@ -28,11 +28,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import client_registry  # noqa: E402
+import release_roster  # noqa: E402
 
 
-MEDIA_TYPE = (
-    'application/ld+json;profile="https://registrystack.org/discovery/profile/v1alpha1"'
-)
+# The carried-forward pair can predate the stable provider profile.
+DISCOVERY_V1_FIRST_RELEASE = (0, 53, 0)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?")
 MAX_ARCHIVE_MEMBERS = 4096
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
@@ -47,7 +47,7 @@ EXPECTED_RECORD_ID = (
     ).hexdigest()
 )
 
-CATALOG = b'{"@context":"https://registrystack.org/discovery/context/v1alpha1","@type":"dcat:Catalog","profile":"registry-discovery-v1alpha1","services":[{"@type":"dcat:DataService","bindingId":"urn:registrystack:discovery:binding:sha256:2f9ccc4629c7ea2409d986a9c0ee6e3afe6e63326ca7b1be7d9eb8c69082d96c","serviceId":"urn:example:service:evidence","serviceKind":"evidence","title":"Example Evidence","description":"Public signed evidence assertions","endpointURL":"https://evidence.example.org","publisherId":"urn:example:publisher","jurisdictions":["https://publications.europa.eu/resource/authority/territory/DEU"],"conformsTo":["https://registrystack.org/evidence/profile/v1"],"evidenceTypeIds":["urn:example:evidence-type:adult-status"]}]}'
+ALPHA_CATALOG = b'{"@context":"https://registrystack.org/discovery/context/v1alpha1","@type":"dcat:Catalog","profile":"registry-discovery-v1alpha1","services":[{"@type":"dcat:DataService","bindingId":"urn:registrystack:discovery:binding:sha256:2f9ccc4629c7ea2409d986a9c0ee6e3afe6e63326ca7b1be7d9eb8c69082d96c","serviceId":"urn:example:service:evidence","serviceKind":"evidence","title":"Example Evidence","description":"Public signed evidence assertions","endpointURL":"https://evidence.example.org","publisherId":"urn:example:publisher","jurisdictions":["https://publications.europa.eu/resource/authority/territory/DEU"],"conformsTo":["https://registrystack.org/evidence/profile/v1"],"evidenceTypeIds":["urn:example:evidence-type:adult-status"]}]}'
 
 NODE_JOURNEY = r"""
 'use strict';
@@ -438,7 +438,22 @@ def install_client_tarballs(packages: ClientTarballs, scratch: Path) -> ClientDi
     return installed
 
 
+def _catalog_format_version(product_version: str) -> str:
+    release_version = release_roster.parse_version(product_version.partition("-")[0])
+    return "v1" if release_version >= DISCOVERY_V1_FIRST_RELEASE else "v1alpha1"
+
+
+def _catalog_response(format_version: str) -> tuple[str, bytes]:
+    media_type = f'application/ld+json;profile="https://registrystack.org/discovery/profile/{format_version}"'
+    version = format_version.encode("ascii")
+    catalog = ALPHA_CATALOG.replace(b"/context/v1alpha1", b"/context/" + version)
+    catalog = catalog.replace(b"registry-discovery-v1alpha1", b"registry-discovery-" + version)
+    return media_type, catalog
+
+
 class _CatalogHandler(BaseHTTPRequestHandler):
+    media_type: str
+    catalog: bytes
     requests_seen = 0
     authorization_seen = False
 
@@ -450,10 +465,10 @@ class _CatalogHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", MEDIA_TYPE)
-        self.send_header("Content-Length", str(len(CATALOG)))
+        self.send_header("Content-Type", self.media_type)
+        self.send_header("Content-Length", str(len(self.catalog)))
         self.end_headers()
-        self.wfile.write(CATALOG)
+        self.wfile.write(self.catalog)
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -474,19 +489,19 @@ def _run_checked(command: list[str], *, environment: dict[str, str]) -> str:
     return result.stdout
 
 
-def _write_project(project: Path, catalog_url: str) -> None:
+def _write_project(project: Path, catalog_url: str, format_version: str) -> None:
     (project / "mappings").mkdir(parents=True)
     (project / "origins.yaml").write_text(
-        "apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1\n"
+        f"apiVersion: id.registrystack.org/formats/discovery/origins/{format_version}\n"
         "kind: DiscoveryOrigins\n"
         "origins:\n"
         "  evidence-one:\n"
         f"    catalogUrl: {catalog_url}\n"
-        "    profile: registry-discovery-v1alpha1\n",
+        f"    profile: registry-discovery-{format_version}\n",
         encoding="utf-8",
     )
     (project / "mappings/adult-status.yaml").write_text(
-        "apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1\n"
+        f"apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/{format_version}\n"
         "kind: DiscoveryEvidenceMapping\n"
         "mappingId: urn:example:mapping:adult-status\n"
         "mappingAuthorityId: urn:example:mapping-authority\n"
@@ -501,15 +516,15 @@ def _write_project(project: Path, catalog_url: str) -> None:
 
 
 def _available_port() -> int:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _CatalogHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
     port = server.server_address[1]
     server.server_close()
     return int(port)
 
 
-def _write_runtime_config(path: Path, package: Path, port: int) -> None:
+def _write_runtime_config(path: Path, package: Path, port: int, format_version: str) -> None:
     path.write_text(
-        "apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1\n"
+        f"apiVersion: id.registrystack.org/formats/discovery/runtime/{format_version}\n"
         "kind: DiscoveryRuntimeConfig\n"
         "listener:\n"
         f"  bind: 127.0.0.1:{port}\n"
@@ -565,6 +580,11 @@ def _stop_process(process: subprocess.Popen[bytes]) -> None:
 
 def run_smoke(args: argparse.Namespace) -> dict[str, object]:
     discovery, discoveryctl, product_version = validate_binary_pair(args.bin_dir)
+    format_version = _catalog_format_version(product_version)
+
+    class CatalogHandler(_CatalogHandler):
+        media_type, catalog = _catalog_response(format_version)
+
     tarballs = (
         validate_client_tarballs(args.client_tarball) if args.client_tarball else None
     )
@@ -586,9 +606,7 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
             raise SmokeError("no unified client was selected")
         environment = os.environ.copy()
         environment["REGISTRY_STACK_POSTURE"] = "development"
-        _CatalogHandler.requests_seen = 0
-        _CatalogHandler.authorization_seen = False
-        provider = ThreadingHTTPServer(("127.0.0.1", 0), _CatalogHandler)
+        provider = ThreadingHTTPServer(("127.0.0.1", 0), CatalogHandler)
         provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
         provider_thread.start()
         try:
@@ -596,7 +614,7 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
             catalog_url = (
                 f"http://127.0.0.1:{provider.server_address[1]}/catalog.jsonld"
             )
-            _write_project(project, catalog_url)
+            _write_project(project, catalog_url, format_version)
             package = scratch / "package"
             project_report = _run_checked(
                 [
@@ -631,11 +649,11 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
             provider.shutdown()
             provider.server_close()
             provider_thread.join(timeout=5)
-        if _CatalogHandler.requests_seen != 1:
+        if CatalogHandler.requests_seen != 1:
             raise SmokeError(
                 "discoveryctl did not fetch the synthetic catalog exactly once"
             )
-        if _CatalogHandler.authorization_seen:
+        if CatalogHandler.authorization_seen:
             raise SmokeError(
                 "discoveryctl sent credentials to the unauthenticated catalog"
             )
@@ -653,7 +671,7 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
         )
         port = _available_port()
         runtime_config = scratch / "runtime.yaml"
-        _write_runtime_config(runtime_config, package, port)
+        _write_runtime_config(runtime_config, package, port, format_version)
         _run_checked(
             [
                 str(discoveryctl),

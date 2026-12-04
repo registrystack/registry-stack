@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// A licence whose validity runs from `valid-from` through `valid-through`.
 fn project(start_type: &str, last_day_type: &str) -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "licences", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://licences.example.test", "timezone": "UTC"},

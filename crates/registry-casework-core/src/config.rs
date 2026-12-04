@@ -17,7 +17,10 @@ use crate::ReviewPolicy;
 use crate::MAXIMUM_RECEIPT_RETENTION_DAYS;
 use crate::{clock_policy_findings, routing_policy_findings, CalendarPolicy, ClockPolicy};
 
-pub const CASEWORK_API_VERSION: &str = "id.registrystack.org/formats/casework/project/v1alpha1";
+pub const CASEWORK_API_VERSION: &str = "id.registrystack.org/formats/casework/project/v1";
+/// The project header in already sealed v0.52 packages.
+pub const SEALED_V052_PROJECT_API_VERSION: &str =
+    "id.registrystack.org/formats/casework/project/v1alpha1";
 pub const CASEWORK_KIND: &str = "CaseworkProject";
 // Matches the maximum RFC 6749 scope-token size Casework accepts.
 const MAXIMUM_REQUIRED_SCOPE_BYTES: usize = 256;
@@ -277,16 +280,25 @@ impl Identified for ClockPolicy {
     }
 }
 
+const PROJECT_VERSION_REPLACEMENT: &str =
+    "Write apiVersion: id.registrystack.org/formats/casework/project/v1.";
+const EARLIER_PROJECT_VERSION: RetiredApiVersion<'static> = RetiredApiVersion {
+    api_version: "registry.registrystack.org/casework/v1alpha1",
+    replacement: PROJECT_VERSION_REPLACEMENT,
+};
+
 /// The format a `casework.yaml` file declares (CFG-ENV-1).
 pub const CASEWORK_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: CASEWORK_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(CASEWORK_API_VERSION)],
-        retired_api_versions: &[RetiredApiVersion {
-            api_version: "registry.registrystack.org/casework/v1alpha1",
-            replacement:
-                "Write apiVersion: id.registrystack.org/formats/casework/project/v1alpha1.",
-        }],
+        retired_api_versions: &[
+            RetiredApiVersion {
+                api_version: SEALED_V052_PROJECT_API_VERSION,
+                replacement: PROJECT_VERSION_REPLACEMENT,
+            },
+            EARLIER_PROJECT_VERSION,
+        ],
     },
     removed_keys: &[
         RemovedKey {
@@ -379,6 +391,17 @@ pub const CASEWORK_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
             replacement: "Remove activity; routing applies whenever a task is created, and a rule that names a stage matches only that stage's tasks. See row F9 of the format table in the Casework CHANGELOG.",
         },
     ],
+};
+
+const SEALED_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[
+            ApiVersion::current(CASEWORK_API_VERSION),
+            ApiVersion::current(SEALED_V052_PROJECT_API_VERSION),
+        ],
+        retired_api_versions: &[EARLIER_PROJECT_VERSION],
+    },
+    ..CASEWORK_PROJECT_FORMAT
 };
 
 /// The name a project read from bytes carries in its diagnostics.
@@ -486,17 +509,30 @@ impl CaseworkProject {
     /// `file` is the name diagnostics carry. A refusal is the report a check
     /// command prints unchanged: every structural problem, or every finding
     /// of the semantic checks, each at its position.
-    fn decode(file: &str, bytes: &[u8]) -> Result<Decoded<Self>, Report> {
+    fn decode(file: &str, bytes: &[u8], format: &FormatSpec<'_>) -> Result<Decoded<Self>, Report> {
         let mut hook = AuthoredSubstitution;
         Reader::new(file)
             .with_hook(&mut hook)
-            .decode::<Self>(bytes, &Expect::one(&CASEWORK_PROJECT_FORMAT))
+            .decode::<Self>(bytes, &Expect::one(format))
     }
 
     /// Discover exact local schema inputs without reading the filesystem.
     /// The same positioned, structural reader is used by compilation.
     pub fn schema_references(file: &str, bytes: &[u8]) -> Result<Vec<String>, Report> {
-        let decoded = Self::decode(file, bytes)?;
+        Self::schema_references_with_format(file, bytes, &CASEWORK_PROJECT_FORMAT)
+    }
+
+    /// Discover schemas in project bytes captured against a verified package seal.
+    pub fn sealed_schema_references(file: &str, bytes: &[u8]) -> Result<Vec<String>, Report> {
+        Self::schema_references_with_format(file, bytes, &SEALED_PROJECT_FORMAT)
+    }
+
+    fn schema_references_with_format(
+        file: &str,
+        bytes: &[u8],
+        format: &FormatSpec<'_>,
+    ) -> Result<Vec<String>, Report> {
+        let decoded = Self::decode(file, bytes, format)?;
         Ok(decoded
             .value
             .review_policies
@@ -513,13 +549,33 @@ impl CaseworkProject {
             .collect())
     }
 
-    /// Compile captured project and schema bytes. There is no ambient-file fallback.
+    /// Compile captured current project and schema bytes without ambient files.
     pub fn read_with_schemas(
         file: &str,
         bytes: &[u8],
         schemas: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Decoded<Self>, Report> {
-        Self::read_with_resolver(file, bytes, |reference| {
+        Self::read_with_schema_map(file, bytes, schemas, &CASEWORK_PROJECT_FORMAT)
+    }
+
+    /// Compile project and schema bytes captured against a verified package seal.
+    /// Keep a v0.52 header for later policy validation. Only that sealed
+    /// format can retain a trusted initiator issuer without a claim pin.
+    pub fn read_sealed_with_schemas(
+        file: &str,
+        bytes: &[u8],
+        schemas: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Decoded<Self>, Report> {
+        Self::read_with_schema_map(file, bytes, schemas, &SEALED_PROJECT_FORMAT)
+    }
+
+    fn read_with_schema_map(
+        file: &str,
+        bytes: &[u8],
+        schemas: &BTreeMap<String, Vec<u8>>,
+        format: &FormatSpec<'_>,
+    ) -> Result<Decoded<Self>, Report> {
+        Self::read_with_resolver(file, bytes, format, |reference| {
             schemas.get(reference).cloned().ok_or(())
         })
     }
@@ -529,7 +585,7 @@ impl CaseworkProject {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        Self::read_with_resolver(file, bytes, |reference| {
+        Self::read_with_resolver(file, bytes, &CASEWORK_PROJECT_FORMAT, |reference| {
             let root = directory.canonicalize().map_err(|_| ())?;
             let path = root.join(reference).canonicalize().map_err(|_| ())?;
             if !path.starts_with(&root) {
@@ -546,9 +602,10 @@ impl CaseworkProject {
     fn read_with_resolver(
         file: &str,
         bytes: &[u8],
+        format: &FormatSpec<'_>,
         resolver: impl Fn(&str) -> Result<Vec<u8>, ()>,
     ) -> Result<Decoded<Self>, Report> {
-        let mut decoded = Self::decode(file, bytes)?;
+        let mut decoded = Self::decode(file, bytes, format)?;
         let integrity = project_integrity_diagnostics(&mut decoded);
         let schema_findings = decoded.value.resolve_display_schemas(resolver);
         if !schema_findings.is_empty() {
@@ -610,12 +667,17 @@ impl CaseworkProject {
     #[allow(clippy::too_many_lines)]
     fn semantic_findings(&self) -> Vec<ConfigFinding> {
         let mut findings = Findings::default();
-        if self.api_version != CASEWORK_API_VERSION {
+        // The authored reader refuses the v0.52 header. Policy compilation
+        // also rechecks projects already captured by the sealed reader.
+        if !matches!(
+            self.api_version.as_str(),
+            CASEWORK_API_VERSION | SEALED_V052_PROJECT_API_VERSION
+        ) {
             findings.push(
                 "casework.project.wrong-api-version",
                 "/apiVersion",
                 "this is not the Casework project apiVersion",
-                format!("Write apiVersion: {CASEWORK_API_VERSION}."),
+                PROJECT_VERSION_REPLACEMENT,
             );
         }
         if self.kind != CASEWORK_KIND {
@@ -1438,7 +1500,7 @@ impl CaseworkProject {
                 producer.trusted_initiator_issuer.as_ref(),
                 producer.trusted_initiator_principal_claim.as_ref(),
             ) {
-                (Some(_), None) => findings.push(
+                (Some(_), None) if self.api_version != SEALED_V052_PROJECT_API_VERSION => findings.push(
                     "casework.review-producer.missing-trusted-initiator-principal-claim",
                     format!("{at}/trustedInitiatorPrincipalClaim"),
                     "trustedInitiatorIssuer needs the principal claim that names the same person to BReg and Casework",

@@ -5,6 +5,82 @@ use registry_breg::contract::{
 use registry_breg::{compile_project, compile_project_with_assets, CompileProfile};
 use serde_json::{json, Value};
 
+#[test]
+fn authoring_readers_refuse_alpha_headers_with_positioned_upgrade_instructions() {
+    let project = b"apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: example, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://example.test'}\n";
+    let module = b"apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: core\nversion: '1'\n";
+    read_project_yaml("registry.yaml", project).unwrap();
+    read_module_yaml("module.yaml", module).unwrap();
+    for (name, report, replacement) in [
+        (
+            "registry.yaml",
+            read_project_yaml(
+                "registry.yaml",
+                &std::str::from_utf8(project)
+                    .unwrap()
+                    .replace("/v1", "/v1alpha1")
+                    .into_bytes(),
+            )
+            .unwrap_err(),
+            "breg/project/v1",
+        ),
+        (
+            "module.yaml",
+            read_module_yaml(
+                "module.yaml",
+                &std::str::from_utf8(module)
+                    .unwrap()
+                    .replace("/v1", "/v1alpha1")
+                    .into_bytes(),
+            )
+            .unwrap_err(),
+            "breg/module/v1",
+        ),
+    ] {
+        let diagnostic = &report.diagnostics()[0];
+        assert_eq!(diagnostic.code, "config.retired-api-version");
+        assert_eq!(diagnostic.path, "/apiVersion");
+        assert!(diagnostic.suggested_action.contains(replacement));
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(
+            (source.file.as_str(), source.line, source.column),
+            (name, Some(1), Some(13))
+        );
+    }
+}
+
+#[test]
+fn authoring_readers_tell_authors_to_remove_derived_execution() {
+    let record_types = "recordTypes:\n  example:\n    route: examples\n    mutationMode: mutable\n    derived:\n      - id: summary\n        sql: summary.sql\n        key: id\n        execution: live\n";
+    let project = format!("apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {{id: example, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://example.test'}}\n{record_types}");
+    let module = format!("apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: core\nversion: '1'\n{record_types}");
+    let extension = module.replace("recordTypes:", "extendRecordTypes:");
+    for (report, pointer, line) in [
+        (
+            read_project_yaml("registry.yaml", project.as_bytes()).unwrap_err(),
+            "/recordTypes/example/derived/0/execution",
+            12,
+        ),
+        (
+            read_module_yaml("module.yaml", module.as_bytes()).unwrap_err(),
+            "/recordTypes/example/derived/0/execution",
+            13,
+        ),
+        (
+            read_module_yaml("module.yaml", extension.as_bytes()).unwrap_err(),
+            "/extendRecordTypes/example/derived/0/execution",
+            13,
+        ),
+    ] {
+        let diagnostic = &report.diagnostics()[0];
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert_eq!(diagnostic.path, pointer);
+        assert!(diagnostic.suggested_action.contains("Remove `execution`"));
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!((source.line, source.column), (Some(line), Some(9)));
+    }
+}
+
 fn facility() -> Value {
     registry_platform_yaml::Reader::new("registry.yaml")
         .scan(include_bytes!(
@@ -143,7 +219,7 @@ fn profile_and_hook_labels_follow_module_extension_namespaces() {
         })
     };
     let mut module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule","id":"extension","version":"0.1.0",
         "extendRecordTypes":{"entry":{"accessProfiles":{},"hooks":[hook("module-notice"),hook("other-notice")]}}
     });
@@ -195,7 +271,7 @@ fn profile_and_hook_labels_follow_module_extension_namespaces() {
 fn implicit_unique_constraint_id() -> String {
     let project = parse_project_json(
         serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1",
             "kind":"BRegProject",
             "project":{
                 "id":"constraint-collisions",
@@ -375,7 +451,7 @@ fn lookalike_local_ids_name_and_locate_both_definitions() {
 fn implicit_constraint_ids_collide_at_the_constraint_list_item() {
     let explicit = implicit_unique_constraint_id().replace('-', "_");
     let source = format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: constraint-collisions
@@ -428,7 +504,7 @@ recordTypes:
 
 #[test]
 fn fixed_action_effect_collisions_include_implicit_ids_at_the_list_item() {
-    const HEAD: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    const HEAD: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: effect-collisions
@@ -507,7 +583,7 @@ fn hook_ids_share_one_namespace_within_each_authored_file() {
     assert!(diagnostic.related[0].line.is_some());
 
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -565,7 +641,7 @@ fn timer_ids_share_positioned_record_type_namespaces_within_each_authored_file()
     assert!(diagnostic.related[0].line.is_some());
 
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -674,7 +750,7 @@ fn module_action_duplicate_labels_point_at_the_keyed_actions() {
     let mut second = first.clone();
     second["display"]["label"] = json!("correct the address");
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -717,7 +793,7 @@ fn reader_refusals_keep_duplicate_label_warnings_for_projects_and_modules() {
     }
 
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -779,7 +855,7 @@ fn reader_refusals_sort_and_bound_warnings_with_integrity_errors_once() {
     let mut project = facility();
     project["recordTypes"] = Value::Object(repeated_records("entry_100"));
     let module = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -949,7 +1025,7 @@ fn duplicate_presentation_text_warns_in_each_breg_namespace() {
 #[test]
 fn module_extensions_share_their_target_record_type_namespaces() {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -990,7 +1066,7 @@ fn compiler_refuses_lookalike_ids_across_project_and_module_files() {
         .unwrap()
         .value;
     let module_source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -1049,7 +1125,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
         .unwrap()
         .value;
     let module_source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -1142,7 +1218,7 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
     action["plan"]["actionPlan"] = json!("module-address-plan");
     action["display"]["label"] = json!("Module address correction");
     let module_source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
         "id":"local-module",
         "version":"0.1.0",
@@ -1379,7 +1455,7 @@ fn named_types_keep_record_attributes_and_reject_them_on_action_inputs() {
 #[cfg(feature = "schema")]
 #[test]
 fn module_schema_includes_the_readers_named_type_alternative() {
-    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"local-module","version":"0.1.0","valueTypes":{"short-label":{"type":"string","maximumLength":40}},
         "recordTypes":{"entry": {"route":"entries","primaryDataset":"directory","mutationMode":"mutable",
             "fields":[{"id":"label","typeRef":"short-label","classification":"internal"}]}}});
@@ -1399,7 +1475,7 @@ fn module_schema_includes_the_readers_named_type_alternative() {
 /// still resolves to the authored value.
 #[test]
 fn an_undeclared_value_type_reference_is_reported_at_the_escaped_pointer() {
-    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
         "id":"local-module","version":"0.1.0","valueTypes":{"short-label":{"type":"string","maximumLength":40}},
         "recordTypes":{"a/b": {"route":"entries","primaryDataset":"directory","mutationMode":"mutable",
             "fields":[{"id":"label","typeRef":"missing","classification":"internal"}]}}});
@@ -1428,7 +1504,7 @@ fn module_with_profiles(owner: &str, second_id: &str) -> String {
         )
     };
     format!(
-        "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+        "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extension
 version: 0.1.0

@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/discovery/index/index.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/discovery/index/index.v1.schema.json",
   "title": "Registry Discovery immutable index",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "catalogRevision", "mappingRevision", "builtAt", "origins", "services", "mappings"],
   "properties": {
-    "apiVersion": {"const": "id.registrystack.org/formats/discovery/index/v1alpha1"},
+    "apiVersion": {"const": "id.registrystack.org/formats/discovery/index/v1"},
     "kind": {"const": "DiscoveryIndex"},
     "catalogRevision": {"$ref": "#/$defs/Digest"},
     "mappingRevision": {"$ref": "#/$defs/Digest"},

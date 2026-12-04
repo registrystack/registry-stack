@@ -11,7 +11,7 @@ use crate::{RuntimeConfig, RUNTIME_CONFIG_API_VERSION, RUNTIME_CONFIG_KIND};
 
 pub const RUNTIME_CONFIG_SCHEMA_FILE: &str = "runtime.schema.json";
 pub const RUNTIME_CONFIG_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/casework/runtime/runtime.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json";
 
 pub fn runtime_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
     let mut derived = serde_json::to_value(schemars::schema_for!(RuntimeConfig))?;
@@ -477,10 +477,13 @@ mod tests {
         let second = runtime_documents().unwrap();
         assert_eq!(first, second);
         let document: Value = serde_json::from_str(&first[RUNTIME_CONFIG_SCHEMA_FILE]).unwrap();
-        assert_eq!(document["$id"], RUNTIME_CONFIG_SCHEMA_ID);
+        assert_eq!(
+            document["$id"],
+            "https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json"
+        );
         assert_eq!(
             document["properties"]["apiVersion"]["const"],
-            RUNTIME_CONFIG_API_VERSION
+            "id.registrystack.org/formats/casework/runtime/v1"
         );
         assert_eq!(document["properties"]["kind"]["const"], RUNTIME_CONFIG_KIND);
         assert_eq!(

@@ -19,7 +19,7 @@ fn deadline() -> Instant {
 
 fn action(script: &str) -> CompiledAction {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"script-baseline","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"baseline": {}},
         "actionPlans":{"baseline": {"runtime":"rhai","source":"handlers/baseline.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},

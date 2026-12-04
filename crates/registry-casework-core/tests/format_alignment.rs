@@ -15,6 +15,25 @@ fn read(text: &str) -> Result<CaseworkProject, Vec<registry_platform_yaml::Diagn
         .map_err(|report| report.diagnostics().to_vec())
 }
 
+#[test]
+fn v1_project_reads_and_retired_authoring_versions_name_v1() {
+    let stable = "id.registrystack.org/formats/casework/project/v1";
+    let project = read(EXAMPLE).expect("the stable example reads");
+    assert_eq!(project.api_version, stable);
+    for retired in [
+        "id.registrystack.org/formats/casework/project/v1alpha1",
+        "registry.registrystack.org/casework/v1alpha1",
+    ] {
+        let report = read(&EXAMPLE.replacen(stable, retired, 1)).unwrap_err();
+        let diagnostic = report
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.retired-api-version")
+            .unwrap_or_else(|| panic!("{retired}: {report:?}"));
+        assert_eq!(diagnostic.path, "/apiVersion");
+        assert!(diagnostic.suggested_action.contains(stable));
+    }
+}
+
 fn replaced(from: &str, to: &str) -> String {
     assert!(EXAMPLE.contains(from), "the example holds {from:?}");
     EXAMPLE.replacen(from, to, 1)

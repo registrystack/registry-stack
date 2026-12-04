@@ -58,7 +58,7 @@ fn registry_source(dimension: &str) -> Value {
         "evaluated-category"
     ]);
     json!({"datasets":{"statistics-exact": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{"id":PACKAGE_ID,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://statistics.example.test","timezone":"UTC"},
         "recordTypes":{"record": {"primaryDataset":"statistics-exact","route":"records","mutationMode":"mutable",

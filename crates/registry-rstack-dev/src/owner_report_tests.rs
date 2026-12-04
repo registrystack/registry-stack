@@ -56,7 +56,7 @@ fn casework_checks_resolved_branch_and_exact_numeric_tokens() {
 fn casework_native_u32_counts_use_the_selected_command_branch() {
     let mut report = json!({
         "ok": true, "command": "generate-identity-facts", "status": "complete",
-        "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+        "apiVersion": "id.registrystack.org/formats/casework/report/v1",
         "kind": "CaseworkReport", "version": "synthetic", "diagnostics": [],
         "output": "synthetic.json", "product": "casework",
         "claims": u32::MAX, "accessProfiles": 0, "assertionIssuers": 0,
@@ -222,6 +222,24 @@ fn saved_report_retains_positions_and_numeric_bounds_without_echoing_input() {
 }
 
 #[test]
+fn saved_casework_report_names_the_replacement_for_the_alpha_envelope() {
+    let source = CASEWORK.replace(
+        "id.registrystack.org/formats/casework/report/v1\"",
+        "id.registrystack.org/formats/casework/report/v1alpha2\"",
+    );
+    assert_ne!(source, CASEWORK);
+    let (report, exit) = check_bytes("synthetic.json", source.as_bytes(), Format::CaseworkReport);
+    assert_eq!(exit, 1);
+    assert_eq!(report.error_count(), 1);
+    let diagnostic = &report.diagnostics()[0];
+    assert_eq!(diagnostic.code, "config.retired-api-version");
+    assert_eq!(diagnostic.path, "/apiVersion");
+    assert!(diagnostic
+        .suggested_action
+        .contains("id.registrystack.org/formats/casework/report/v1."));
+}
+
+#[test]
 fn saved_report_retains_unknown_key_locations_and_all_envelope_refusals() {
     let version = CASEWORK
         .lines()
@@ -244,7 +262,7 @@ fn saved_report_retains_unknown_key_locations_and_all_envelope_refusals() {
     assert!(!report.render_human().contains("private-canary"));
 
     let source = CASEWORK.replace("CaseworkReport", "private-kind").replace(
-        "\"id.registrystack.org/formats/casework/report/v1alpha2\"",
+        "\"id.registrystack.org/formats/casework/report/v1\"",
         "[\"private-version\"]",
     );
     let (report, exit) = check_bytes("synthetic.json", source.as_bytes(), Format::CaseworkReport);

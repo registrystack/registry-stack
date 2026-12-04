@@ -128,7 +128,7 @@ const INSTANCE_ID_SCHEMA_PATTERN: &str = "^[a-z][a-z0-9_-]{0,63}$";
 const EVENT_DESTINATION_PATH_SCHEMA_PATTERN: &str =
     "^/[\\x20-\\x22\\x24\\x26-\\x3E\\x40-\\x5B\\x5D-\\x7E]*$";
 
-pub const RUNTIME_CONFIG_API_VERSION: &str = "id.registrystack.org/formats/breg/runtime/v1alpha1";
+pub const RUNTIME_CONFIG_API_VERSION: &str = "id.registrystack.org/formats/breg/runtime/v1";
 pub const RUNTIME_CONFIG_KIND: &str = "BRegRuntimeConfig";
 
 /// The operational log level selected by the runtime file when `BREG_LOG`
@@ -155,12 +155,17 @@ impl LogLevel {
     }
 }
 
-/// The apiVersion a runtime file carried before it took the shared identifier
-/// form, refused with the value that replaces it.
-const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
-    api_version: "registry.registrystack.org/breg-runtime/v1alpha1",
-    replacement: "Write apiVersion id.registrystack.org/formats/breg/runtime/v1alpha1.",
-}];
+/// Previously published runtime headers, with the value that replaces them.
+const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[
+    RetiredApiVersion {
+        api_version: "id.registrystack.org/formats/breg/runtime/v1alpha1",
+        replacement: "Write apiVersion id.registrystack.org/formats/breg/runtime/v1.",
+    },
+    RetiredApiVersion {
+        api_version: "registry.registrystack.org/breg-runtime/v1alpha1",
+        replacement: "Write apiVersion id.registrystack.org/formats/breg/runtime/v1.",
+    },
+];
 
 /// Keys the runtime file no longer accepts, each refused with the edit that
 /// replaces it.

@@ -733,7 +733,7 @@ fn runtime_config_with_roles(
 ) -> RuntimeConfig {
     parse_runtime_config(
         &format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
@@ -835,7 +835,7 @@ fn compiled_registry(source_revision: &str) -> CompiledRegistry {
 fn project_bytes(source_revision: &str) -> Vec<u8> {
     let project = format!(
         r#"{{"datasets":{{"test-dataset": {{}}}},
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/breg/project/v1",
   "kind": "BRegProject",
   "project": {{"id": "rehearsal-registry", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"}},
   "package": {{

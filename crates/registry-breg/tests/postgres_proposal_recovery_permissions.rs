@@ -48,7 +48,7 @@ fn map(value: Value) -> Map<String, Value> {
 
 fn registry_source() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"proposal-recovery-permissions",

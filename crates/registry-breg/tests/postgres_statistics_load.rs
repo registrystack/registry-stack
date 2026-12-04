@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 #[ignore = "explicit one-million-unit measurement; run with --ignored --nocapture"]
 async fn million_unit_three_dimension_statistics_measurement() {
     let source = json!({"datasets":{"load": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"statistics-load","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://load.example.test","timezone":"UTC"},
         "recordTypes":{"unit": {"route":"units","primaryDataset":"load","mutationMode":"mutable",

@@ -98,7 +98,7 @@ fn profile(default: bool, filterable_contacts: bool) -> Value {
 pub fn project_source() -> Value {
     assert_eq!(READ_FIELDS.len(), 3);
     json!({"datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "disclosure", "version": "1", "defaultLanguage": "en",
                     "canonicalBaseIri": "https://disclosure.example.test"},

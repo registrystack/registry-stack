@@ -15,6 +15,37 @@ generate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(generate)
 
 
+class DiscoverySchemaSourcesTest(unittest.TestCase):
+    def test_live_schema_sources_exclude_the_frozen_archive(self) -> None:
+        root = generate.REPO_ROOT
+        schema_dir = root / "products/discovery/schemas"
+        paths = tuple(
+            path for path in generate.repository_files(root) if schema_dir in path.parents
+        )
+        config = generate.load_source_config(generate.SOURCE_CONFIG)
+        groups = [
+            group for group in config["schemaSources"] if group["owner"] == "discovery"
+        ]
+        exclusions = config["referenceExclusions"]
+        expected = {
+            schema_dir / name
+            for name in (
+                "evidence-mapping.schema.json",
+                "index.schema.json",
+                "origins.schema.json",
+                "runtime.schema.json",
+            )
+        }
+
+        entries = generate.schema_entries(root, groups, paths, exclusions)
+        self.assertCountEqual(
+            [root / entry["artifact"]["path"] for entry in entries], expected
+        )
+        self.assertEqual(
+            set(generate.public_schema_files(root, paths, exclusions).values()), expected
+        )
+
+
 class CatalogGeneratorTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()

@@ -3221,7 +3221,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"retained-plaintext-shape","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"asset": {"primaryDataset":"test-dataset","route":"assets","mutationMode":"mutable",
@@ -3305,7 +3305,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"geojson-guard","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"public",
@@ -3351,7 +3351,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"spatial-span-guard","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"public",
@@ -3433,7 +3433,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"task-read","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"mutable","classification":"public",
@@ -3506,7 +3506,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 r#"{
-              "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
               "kind":"BRegProject",
               "project":{"id":"issuer-context","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
               "datasets":{"test-dataset": {}},"recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"public",
@@ -3554,7 +3554,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"plan-guard","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"case": {"primaryDataset":"test-dataset","route":"cases","mutationMode":"mutable","classification":"public",
@@ -3816,7 +3816,7 @@ mod tests {
         let registry = compile_project(
             &parse_project_json(
                 br#"{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{"id":"spatial-relation-guard","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
                   "datasets":{"test-dataset": {}},"recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"public",
@@ -4101,7 +4101,7 @@ mod evaluation_date_tests {
     fn registry(timezone_member: &str) -> crate::CompiledRegistry {
         let source = format!(
             r#"{{
-                  "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
                   "kind":"BRegProject",
                   "project":{{"id":"colombo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"{timezone_member}}},
                   "datasets":{{"test-dataset": {{}}}},

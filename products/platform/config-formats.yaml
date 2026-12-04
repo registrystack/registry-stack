@@ -318,17 +318,17 @@ formats:
     stability: promised
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/project/v1
       kind: BRegProject
       checkedBy:
         file: crates/registry-breg/src/compiler.rs
         symbol: AUTHORING_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/project/v1
       kind: BRegProject
     schema:
       path: products/breg/generated/authoring/registry-project.schema.json
-      id: https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
       origin: generated
       generator: cargo run -p registry-breg --features schema --example authoring-schema -- --output products/breg/generated/authoring
       driftCheck: products/breg/scripts/check-generated.sh
@@ -370,17 +370,17 @@ formats:
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/module/v1
       kind: BRegModule
       checkedBy:
         file: crates/registry-breg/src/contract.rs
         symbol: MODULE_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/module/v1
       kind: BRegModule
     schema:
       path: products/breg/generated/authoring/registry-module.schema.json
-      id: https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/breg/module/module.v1.schema.json
       origin: generated
       generator: cargo run -p registry-breg --features schema --example authoring-schema -- --output products/breg/generated/authoring
       driftCheck: products/breg/scripts/check-generated.sh
@@ -408,17 +408,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/runtime/v1
       kind: BRegRuntimeConfig
       checkedBy:
         file: crates/registry-breg/src/runtime_config.rs
         symbol: RUNTIME_CONFIG_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/runtime/v1
       kind: BRegRuntimeConfig
     schema:
       path: products/breg/generated/runtime/runtime.schema.json
-      id: https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json
       origin: generated
       generator: cargo run -p registry-breg --features runtime,schema --example runtime-schema -- --output products/breg/generated/runtime
       driftCheck: products/breg/scripts/check-generated.sh
@@ -790,17 +790,17 @@ formats:
     audience: authored
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/model-selection/v1
       kind: BRegModelSelection
       checkedBy:
         file: crates/registry-bregctl/src/init_from_model/selection.rs
         symbol: KIND
     target:
-      apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+      apiVersion: id.registrystack.org/formats/breg/model-selection/v1
       kind: BRegModelSelection
     schema:
-      path: products/breg/generated/tools/model-selection.v1alpha1.schema.json
-      id: https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1alpha1.schema.json
+      path: products/breg/generated/tools/model-selection.v1.schema.json
+      id: https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1.schema.json
       origin: generated
       generator: cargo run -p registry-bregctl --features schema --example tool-schema -- --output products/breg/generated/tools
       driftCheck: products/breg/scripts/check-tool-schemas.sh
@@ -1200,17 +1200,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1alpha9
+      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1
       kind: BRegAccessExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ACCESS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1alpha9
+      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1
       kind: BRegAccessExplanation
     schema:
       path: products/breg/contracts/explain/AccessExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1alpha9.schema.json
+      id: https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1230,17 +1230,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/access-preview/v1alpha4
+      apiVersion: id.registrystack.org/formats/breg/access-preview/v1
       kind: BRegAccessPreview
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ACCESS_PREVIEW
     target:
-      apiVersion: id.registrystack.org/formats/breg/access-preview/v1alpha4
+      apiVersion: id.registrystack.org/formats/breg/access-preview/v1
       kind: BRegAccessPreview
     schema:
       path: products/breg/contracts/explain/AccessPreview.schema.json
-      id: https://id.registrystack.org/schemas/breg/access-preview/access-preview.v1alpha4.schema.json
+      id: https://id.registrystack.org/schemas/breg/access-preview/access-preview.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1260,17 +1260,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1alpha7
+      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1
       kind: BRegActionsExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ACTIONS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1alpha7
+      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1
       kind: BRegActionsExplanation
     schema:
       path: products/breg/contracts/explain/ActionsExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1alpha7.schema.json
+      id: https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1290,17 +1290,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1alpha3
+      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1
       kind: BRegProposalsExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: PROPOSALS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1alpha3
+      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1
       kind: BRegProposalsExplanation
     schema:
       path: products/breg/contracts/explain/ProposalsExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1alpha3.schema.json
+      id: https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1320,17 +1320,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/events-explanation/v1alpha6
+      apiVersion: id.registrystack.org/formats/breg/events-explanation/v1
       kind: BRegEventsExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: EVENTS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/events-explanation/v1alpha6
+      apiVersion: id.registrystack.org/formats/breg/events-explanation/v1
       kind: BRegEventsExplanation
     schema:
       path: products/breg/contracts/explain/EventsExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/events-explanation/events-explanation.v1alpha6.schema.json
+      id: https://id.registrystack.org/schemas/breg/events-explanation/events-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1350,17 +1350,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10
+      apiVersion: id.registrystack.org/formats/breg/lifecycle-explanation/v1
       kind: BRegLifecycleExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: LIFECYCLE_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10
+      apiVersion: id.registrystack.org/formats/breg/lifecycle-explanation/v1
       kind: BRegLifecycleExplanation
     schema:
       path: products/breg/contracts/explain/LifecycleExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1alpha10.schema.json
+      id: https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1380,17 +1380,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1alpha8
+      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1
       kind: BRegModelExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: MODEL_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1alpha8
+      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1
       kind: BRegModelExplanation
     schema:
       path: products/breg/contracts/explain/ModelExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1alpha8.schema.json
+      id: https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1410,17 +1410,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/queries-explanation/v1alpha5
+      apiVersion: id.registrystack.org/formats/breg/queries-explanation/v1
       kind: BRegQueriesExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: QUERIES_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/queries-explanation/v1alpha5
+      apiVersion: id.registrystack.org/formats/breg/queries-explanation/v1
       kind: BRegQueriesExplanation
     schema:
       path: products/breg/contracts/explain/QueriesExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/queries-explanation/queries-explanation.v1alpha5.schema.json
+      id: https://id.registrystack.org/schemas/breg/queries-explanation/queries-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1440,17 +1440,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/routes-explanation/v1alpha6
+      apiVersion: id.registrystack.org/formats/breg/routes-explanation/v1
       kind: BRegRoutesExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ROUTES_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/routes-explanation/v1alpha6
+      apiVersion: id.registrystack.org/formats/breg/routes-explanation/v1
       kind: BRegRoutesExplanation
     schema:
       path: products/breg/contracts/explain/RoutesExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/routes-explanation/routes-explanation.v1alpha6.schema.json
+      id: https://id.registrystack.org/schemas/breg/routes-explanation/routes-explanation.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1609,17 +1609,17 @@ formats:
     stability: promised
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/project/v1
       kind: CaseworkProject
       checkedBy:
         file: crates/registry-casework-core/src/config.rs
         symbol: CASEWORK_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/project/v1
       kind: CaseworkProject
     schema:
       path: products/casework/generated/project/project.schema.json
-      id: https://id.registrystack.org/schemas/casework/project/project.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/casework/project/project.v1.schema.json
       origin: generated
       generator: cargo run -p registry-casework-core --features schema --example project-schema -- --output products/casework/generated/project
       driftCheck: crates/registry-casework-core/src/schema.rs
@@ -1650,17 +1650,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/runtime/v1
       kind: CaseworkRuntimeConfig
       checkedBy:
         file: crates/registry-casework/src/config.rs
         symbol: RUNTIME_CONFIG_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/casework/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/runtime/v1
       kind: CaseworkRuntimeConfig
     schema:
       path: products/casework/generated/runtime/runtime.schema.json
-      id: https://id.registrystack.org/schemas/casework/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json
       origin: generated
       generator: cargo run -p registry-casework --features schema --example runtime-schema -- --output products/casework/generated/runtime
       driftCheck: crates/registry-casework/src/schema.rs
@@ -1712,17 +1712,17 @@ formats:
     audience: authored
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/casework/fixture/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/fixture/v1
       kind: CaseworkFixture
       checkedBy:
         file: crates/registry-casework-core/src/fixture.rs
         symbol: CASEWORK_FIXTURE_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/casework/fixture/v1alpha1
+      apiVersion: id.registrystack.org/formats/casework/fixture/v1
       kind: CaseworkFixture
     schema:
       path: products/casework/generated/fixture/fixture.schema.json
-      id: https://id.registrystack.org/schemas/casework/fixture/fixture.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/casework/fixture/fixture.v1.schema.json
       origin: generated
       generator: cargo run -p registry-casework-core --features schema --example offline-schemas -- --output products/casework/generated
       driftCheck: crates/registry-casework-core/src/schema.rs
@@ -1786,17 +1786,17 @@ formats:
     passiveReport: true
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/casework/report/v1alpha2
+      apiVersion: id.registrystack.org/formats/casework/report/v1
       kind: CaseworkReport
       checkedBy:
         file: crates/registry-caseworkctl/src/report.rs
         symbol: REPORT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/casework/report/v1alpha2
+      apiVersion: id.registrystack.org/formats/casework/report/v1
       kind: CaseworkReport
     schema:
       path: products/casework/contracts/cli/report.schema.json
-      id: https://id.registrystack.org/schemas/casework/report/report.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/casework/report/report.v1.schema.json
       origin: generated
       generator: cargo run -p registry-caseworkctl --features schema --example report-schemas -- --output products/casework/contracts/cli
       driftCheck: crates/registry-caseworkctl/src/schema.rs
@@ -2277,17 +2277,17 @@ formats:
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/origins/v1
       kind: DiscoveryOrigins
       checkedBy:
         file: crates/registry-discoveryctl/src/project.rs
         symbol: ORIGINS_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/origins/v1
       kind: DiscoveryOrigins
     schema:
       path: products/discovery/schemas/origins.schema.json
-      id: https://id.registrystack.org/schemas/discovery/origins/origins.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/discovery/origins/origins.v1.schema.json
       origin: generated
       generator: cargo run -p registry-discoveryctl --features schema --example discovery-schema -- --output products/discovery/schemas
       driftCheck: crates/registry-discoveryctl/src/schema.rs
@@ -2314,17 +2314,17 @@ formats:
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1
       kind: DiscoveryEvidenceMapping
       checkedBy:
         file: crates/registry-discoveryctl/src/project.rs
         symbol: MAPPING_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1
       kind: DiscoveryEvidenceMapping
     schema:
       path: products/discovery/schemas/evidence-mapping.schema.json
-      id: https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/discovery/evidence-mapping/evidence-mapping.v1.schema.json
       origin: generated
       generator: cargo run -p registry-discoveryctl --features schema --example discovery-schema -- --output products/discovery/schemas
       driftCheck: crates/registry-discoveryctl/src/schema.rs
@@ -2352,17 +2352,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/runtime/v1
       kind: DiscoveryRuntimeConfig
       checkedBy:
         file: crates/registry-discovery/src/runtime_config.rs
         symbol: RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/discovery/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/runtime/v1
       kind: DiscoveryRuntimeConfig
     schema:
       path: products/discovery/schemas/runtime.schema.json
-      id: https://id.registrystack.org/schemas/discovery/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/discovery/runtime/runtime.v1.schema.json
       origin: generated
       generator: cargo run -p registry-discoveryctl --features schema --example discovery-schema -- --output products/discovery/schemas
       driftCheck: crates/registry-discoveryctl/src/schema.rs
@@ -2394,17 +2394,17 @@ formats:
     stability: unpromised
     buildArtifact: true
     current:
-      apiVersion: id.registrystack.org/formats/discovery/index/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/index/v1
       kind: DiscoveryIndex
       checkedBy:
         file: crates/registry-discovery/src/model.rs
         symbol: INDEX_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/discovery/index/v1alpha1
+      apiVersion: id.registrystack.org/formats/discovery/index/v1
       kind: DiscoveryIndex
     schema:
       path: products/discovery/schemas/index.schema.json
-      id: https://id.registrystack.org/schemas/discovery/index/index.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/discovery/index/index.v1.schema.json
       origin: hand-written
       differentialTest: crates/registry-discoveryctl/tests/schema_contract.rs
     reader:
@@ -2713,17 +2713,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/evidence/runtime/v1
       kind: EvidenceRuntimeConfig
       checkedBy:
         file: crates/registry-evidence/src/config.rs
         symbol: EVIDENCE_RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/evidence/runtime/v1
       kind: EvidenceRuntimeConfig
     schema:
       path: products/evidence/contracts/runtime.schema.yaml
-      id: https://id.registrystack.org/schemas/evidence/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/evidence/runtime/runtime.v1.schema.json
       origin: frozen-contract
       differentialTest: crates/registry-evidence/src/config.rs
     reader:
@@ -2798,17 +2798,17 @@ formats:
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1
+      apiVersion: id.registrystack.org/formats/evidence/codelist/v1
       kind: EvidenceCodelist
       checkedBy:
         file: crates/registry-evidence/src/codelist.rs
         symbol: EVIDENCE_CODELIST_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/evidence/codelist/v1alpha1
+      apiVersion: id.registrystack.org/formats/evidence/codelist/v1
       kind: EvidenceCodelist
     schema:
       path: products/evidence/generated/codelist/codelist.schema.json
-      id: https://id.registrystack.org/schemas/evidence/codelist/codelist.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/evidence/codelist/codelist.v1.schema.json
       origin: generated
       generator: cargo run -p registry-evidence --features schema --example codelist-schema -- --output products/evidence/generated/codelist
       driftCheck: products/evidence/scripts/check-contracts.sh
@@ -4027,17 +4027,17 @@ formats:
     stability: promised
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/project/v1
       kind: CoordinatorProject
       checkedBy:
         file: crates/registry-coordinator/src/authoring.rs
         symbol: API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/project/v1
       kind: CoordinatorProject
     schema:
       path: products/coordinator/generated/project/project.schema.json
-      id: https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
       origin: generated
       generator: cargo run --locked -p registry-coordinator --features schema --example project-schema -- --output products/coordinator/generated/project
       driftCheck: products/coordinator/scripts/check-schemas.sh
@@ -4065,17 +4065,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
       kind: CoordinatorRuntimeConfig
       checkedBy:
         file: crates/registry-coordinator/src/runtime.rs
         symbol: API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
       kind: CoordinatorRuntimeConfig
     schema:
       path: products/coordinator/generated/runtime/runtime.schema.json
-      id: https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
       origin: generated
       generator: cargo run --locked -p registry-coordinator --features schema --example runtime-schema -- --output products/coordinator/generated/runtime
       driftCheck: products/coordinator/scripts/check-schemas.sh
@@ -4136,17 +4136,17 @@ formats:
     audience: authored
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
       kind: CoordinatorFixture
       checkedBy:
         file: crates/registry-coordinator/src/scenarios.rs
         symbol: API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+      apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
       kind: CoordinatorFixture
     schema:
       path: products/coordinator/generated/fixture/fixture.schema.json
-      id: https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
       origin: generated
       generator: cargo run --locked -p registry-coordinator --features schema --example fixture-schema -- --output products/coordinator/generated/fixture
       driftCheck: products/coordinator/scripts/check-schemas.sh

@@ -805,7 +805,7 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/casework/project/project.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/casework/project/project.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -853,7 +853,7 @@
       "type": "object"
     },
     "apiVersion": {
-      "const": "id.registrystack.org/formats/casework/project/v1alpha1",
+      "const": "id.registrystack.org/formats/casework/project/v1",
       "type": "string"
     },
     "calendars": {

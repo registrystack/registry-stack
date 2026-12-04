@@ -154,7 +154,7 @@ fn facility_plans_proposal_grants_and_guards_navigate_and_complete_in_scope() {
 fn generated_identifier_scopes_navigate_and_complete_within_the_record_type() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: generated-identifiers}\nrecordTypes:\n  application:\n    fields:\n      - {id: <|field|>jurisdiction, type: string}\n      - id: number\n        type: string\n        generate: {type: sequence, minimumDigits: 4, scope: [<|scope|>jurisdiction]}\n  unrelated:\n    fields: [{id: other-scope, type: string}]\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: generated-identifiers}\nrecordTypes:\n  application:\n    fields:\n      - {id: <|field|>jurisdiction, type: string}\n      - id: number\n        type: string\n        generate: {type: sequence, minimumDigits: 4, scope: [<|scope|>jurisdiction]}\n  unrelated:\n    fields: [{id: other-scope, type: string}]\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
@@ -176,7 +176,7 @@ fn generated_identifier_scopes_navigate_and_complete_within_the_record_type() {
 fn manifest_competent_authority_navigates_and_completes_to_declared_authorities() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n    - {id: <|authority|>service-agency, name: Service Agency}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|competent|>service-agency}\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n    - {id: <|authority|>service-agency, name: Service Agency}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|competent|>service-agency}\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
@@ -203,7 +203,7 @@ fn module_extension_generated_identifier_scopes_use_the_extended_record_type() {
     let project = Project::new(&[
         file(
             "registry.yaml",
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: generated-identifiers}\nmodules: {core: {}, identifiers: {}}\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: generated-identifiers}\nmodules: {core: {}, identifiers: {}}\n",
         ),
         file(
             "modules/core/module.yaml",
@@ -242,7 +242,7 @@ fn lookup_fields_and_permission_selectors_resolve_within_their_record_type() {
     let project = Project::new(&[
         file(
             registry,
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+            "apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: lookup-index}
 modules: {extra: {}}
@@ -267,7 +267,7 @@ accessProfiles:
         ),
         file(
             module,
-            "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+            "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: extra
 extendRecordTypes:
@@ -312,7 +312,7 @@ extendRecordTypes:
 fn manifest_competent_authority_reports_an_unresolved_reference() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|missing|>service-agency}\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: authorities}\nmanifestProjection:\n  authorities:\n    - {id: registry-authority, name: Registry Authority}\n  publicServices:\n    - {id: registry-service, title: Registry service, competentAuthority: <|missing|>service-agency}\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     let path = project.path("registry.yaml");
@@ -331,7 +331,7 @@ fn manifest_competent_authority_reports_an_unresolved_reference() {
 fn public_services_report_duplicate_ids_at_both_declarations() {
     let project = Project::new(&[file(
         "registry.yaml",
-        "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: services}\nmanifestProjection:\n  publicServices:\n    - {id: <|first|>registry-service, title: First service}\n    - {id: <|second|>registry-service, title: Second service}\n",
+        "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: services}\nmanifestProjection:\n  publicServices:\n    - {id: <|first|>registry-service, title: First service}\n    - {id: <|second|>registry-service, title: Second service}\n",
     )]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
     let path = project.path("registry.yaml");
@@ -453,11 +453,11 @@ fn access_profile_ids_are_declared_by_their_map_keys() {
     let project = Project::new(&[
         file(
             "registry.yaml",
-            "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\nkind: BRegProject\nproject: {id: example}\nmodules: {core: {}}\nmanifestProjection:\n  accessProfile: <|use|>staff\naccessProfiles:\n  <|definition|>staff:\n    permissions:\n      records:\n        - {recordType: person, readableFields: [name]}\n",
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: example}\nmodules: {core: {}}\nmanifestProjection:\n  accessProfile: <|use|>staff\naccessProfiles:\n  <|definition|>staff:\n    permissions:\n      records:\n        - {recordType: person, readableFields: [name]}\n",
         ),
         file(
             "modules/core/module.yaml",
-            "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\nkind: BRegModule\nid: core\nrecordTypes:\n  person:\n    fields: [{id: name, type: string}]\n    accessProfiles:\n      <|nested|>reader: {operations: [get]}\n",
+            "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: core\nrecordTypes:\n  person:\n    fields: [{id: name, type: string}]\n    accessProfiles:\n      <|nested|>reader: {operations: [get]}\n",
         ),
     ]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
@@ -495,7 +495,7 @@ fn lookup_declarations_extensions_and_permissions_resolve_within_record_type_sco
         file(
             "registry.yaml",
             concat!(
-                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\n",
+                "apiVersion: id.registrystack.org/formats/breg/project/v1\n",
                 "kind: BRegProject\n",
                 "project: {id: lookups-scope}\n",
                 "modules: {extra: {}}\n",
@@ -532,7 +532,7 @@ fn lookup_declarations_extensions_and_permissions_resolve_within_record_type_sco
         file(
             "modules/extra/module.yaml",
             concat!(
-                "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n",
+                "apiVersion: id.registrystack.org/formats/breg/module/v1\n",
                 "kind: BRegModule\n",
                 "id: extra\n",
                 "extendRecordTypes:\n",
@@ -683,7 +683,7 @@ fn lookup_permission_and_extension_field_references_report_cross_scope_and_unkno
         file(
             "registry.yaml",
             concat!(
-                "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1\n",
+                "apiVersion: id.registrystack.org/formats/breg/project/v1\n",
                 "kind: BRegProject\n",
                 "project: {id: lookups-errors}\n",
                 "modules: {extra: {}}\n",
@@ -708,7 +708,7 @@ fn lookup_permission_and_extension_field_references_report_cross_scope_and_unkno
         file(
             "modules/extra/module.yaml",
             concat!(
-                "apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\n",
+                "apiVersion: id.registrystack.org/formats/breg/module/v1\n",
                 "kind: BRegModule\n",
                 "id: extra\n",
                 "extendRecordTypes:\n",

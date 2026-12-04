@@ -727,7 +727,7 @@ mod tests {
     /// A project whose one action declares a WASM handler over the module
     /// written beside it.
     #[cfg(feature = "wasm")]
-    const WASM_HANDLER_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+    const WASM_HANDLER_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: wasm-action-test-fixture

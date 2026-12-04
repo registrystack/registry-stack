@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
 #
 # The BReg side of the direct KoboToolbox example job
 # (../kobotoolbox-job/job.yaml). It holds the `household` record type, the
@@ -10,7 +10,7 @@
 #
 # Check with:
 #   bregctl check products/adapter/examples/kobotoolbox-breg
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: kobo-households

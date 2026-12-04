@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn the_retired_relay_fixture_names_its_removal() {
+    fn the_historical_mixed_index_names_its_retired_header() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../products/discovery/fixtures/compatibility/pre-retirement-mixed-index.json"
@@ -253,7 +253,7 @@ mod tests {
         fs::write(&copy, bytes.strip_suffix(b"\n").unwrap_or(&bytes)).unwrap();
         assert_eq!(
             codes(&inspect_index_file(&copy)),
-            ["discovery.index.retired-service-kind"]
+            ["discovery.index.retired-header"]
         );
     }
 }

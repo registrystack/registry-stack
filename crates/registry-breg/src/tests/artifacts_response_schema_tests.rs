@@ -913,7 +913,7 @@ fn compiled_facility_registry() -> CompiledRegistry {
 fn compiled_action_registry() -> CompiledRegistry {
     let project = parse_project_json(
         br#"{
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/breg/project/v1",
   "kind": "BRegProject",
   "project": {
     "id": "action-openapi",
@@ -1156,7 +1156,7 @@ fn compiled_action_registry() -> CompiledRegistry {
 fn compiled_asset_result_action_registry() -> CompiledRegistry {
     let project = parse_project_json(
         br#"{
-  "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/breg/project/v1",
   "kind": "BRegProject",
   "project": {
     "id": "asset-action-openapi",
@@ -1362,7 +1362,7 @@ fn compiled_bound_writer_registry() -> CompiledRegistry {
                     "readableInputs": ["person", "phone"], "targets": targets}]}})
     };
     let source = json!({"datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1", "kind": "BRegProject",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
         "project": {"id": "bound-writer", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://bound-writer.example.test"},
         "recordTypes": {"person": {"primaryDataset": "test-dataset", "route": "people",
@@ -1541,7 +1541,7 @@ fn compiled_record_condition_writer_registry(
                     "targets": targets}]}})
     };
     let mut source = json!({"datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1", "kind": "BRegProject",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
         "project": {"id": "record-condition-writer", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://record-condition-writer.example.test"},
         "recordTypes": {"person": {"primaryDataset": "test-dataset", "route": "people",
@@ -1630,7 +1630,7 @@ fn compiled_required_filter_registry(required: bool) -> CompiledRegistry {
         registrar["requiredFilters"] = json!([{"fields": ["national-id"]}]);
     }
     let source = json!({"datasets": {"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1", "kind": "BRegProject",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
         "project": {"id": "required-filter", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://required-filter.example.test"},
         "recordTypes": {"person": {"primaryDataset": "test-dataset", "route": "people",
@@ -1656,7 +1656,7 @@ fn compiled_required_filter_registry(required: bool) -> CompiledRegistry {
 fn an_action_create_into_a_bounded_target_documents_the_boundary_refusal() {
     let compile = |row_boundaries: Value| {
         let source = json!({"datasets": {"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "bounded-create", "version": "1", "defaultLanguage": "en",
                 "canonicalBaseIri": "https://bounded-create.example.test"},
@@ -1744,7 +1744,7 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
         };
         let boundary_field = if scalar_write { "jurisdiction" } else { "id" };
         let mut source = json!({"datasets": {"test-dataset": {}},
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id": "scripted-create", "version": "1", "defaultLanguage": "en",
                 "canonicalBaseIri": "https://scripted-create.example.test"},

@@ -1,5 +1,5 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
 kind: CoordinatorFixture
 id: stale-rescheduled-appointment-suppresses
 admittedAt: '2026-10-23T09:00:00Z'

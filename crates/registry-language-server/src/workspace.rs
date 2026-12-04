@@ -949,11 +949,11 @@ mod tests {
             .any(|d| d.code.as_deref() == Some("evidence.project.document-ceiling"))
     }
     #[test]
-    fn a_retired_relay_marker_does_not_declare_a_supported_root() {
+    fn an_unknown_project_marker_does_not_declare_a_supported_root() {
         let temp = tempdir().unwrap();
         fs::write(
             temp.path().join("registry.yaml"),
-            "apiVersion: relay.registrystack.org/v2alpha1\nkind: RegistryContract\n",
+            "apiVersion: example.org/formats/unsupported/project/v1\nkind: UnsupportedProject\n",
         )
         .unwrap();
         assert!(ProjectFamily::ALL

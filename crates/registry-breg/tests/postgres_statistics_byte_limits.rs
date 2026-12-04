@@ -51,7 +51,7 @@ async fn authored_multi_period_response_obeys_the_shared_document_byte_limit() {
     let mut accessible = dimension_ids.clone();
     accessible.push("event-date".to_owned());
     let source = json!({"datasets":{"load": {}},
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"statistics-load","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://load.example.test","timezone":"UTC"},
         "recordTypes":{"unit": {"route":"units","primaryDataset":"load","mutationMode":"mutable","fields":fields}},
         "vocabularies":vocabularies,

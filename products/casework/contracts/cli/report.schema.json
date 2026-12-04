@@ -2499,7 +2499,7 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/casework/report/report.v1alpha2.schema.json",
+  "$id": "https://id.registrystack.org/schemas/casework/report/report.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "allOf": [
     {
@@ -2579,7 +2579,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -2720,7 +2720,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "bregPackage": {
@@ -2913,7 +2913,7 @@
           "type": "array"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "authority": {
@@ -3069,7 +3069,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -3186,7 +3186,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -3318,7 +3318,7 @@
           "type": "integer"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "assertionIssuers": {
@@ -3535,7 +3535,7 @@
           "type": "string"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "authorityId": {
@@ -3749,7 +3749,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "applied": {
@@ -3873,7 +3873,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -3974,7 +3974,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4124,7 +4124,7 @@
           "$ref": "#/$defs/ActivationPlan"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "checks": {
@@ -4232,7 +4232,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4358,7 +4358,7 @@
           "$ref": "#/$defs/Activation"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4487,7 +4487,7 @@
           "$ref": "#/$defs/ActivationStatus"
         },
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4596,7 +4596,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4673,7 +4673,7 @@
       ],
       "properties": {
         "apiVersion": {
-          "const": "id.registrystack.org/formats/casework/report/v1alpha2",
+          "const": "id.registrystack.org/formats/casework/report/v1",
           "type": "string"
         },
         "command": {
@@ -4714,7 +4714,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/casework/report/v1alpha2"
+      "const": "id.registrystack.org/formats/casework/report/v1"
     },
     "kind": {
       "const": "CaseworkReport"

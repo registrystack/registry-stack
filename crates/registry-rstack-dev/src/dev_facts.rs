@@ -388,7 +388,7 @@ fn validate_offline_report(
     let (kind, format) = match product {
         Product::Adapter => ("AdapterCtlReport", "adapter/ctl-report/v1alpha1"),
         Product::Breg => ("BRegCtlReport", "breg/ctl-report/v1alpha1"),
-        Product::Casework => ("CaseworkReport", "casework/report/v1alpha2"),
+        Product::Casework => ("CaseworkReport", "casework/report/v1"),
         Product::Coordinator => ("CoordinatorCtlReport", "coordinator/ctl-report/v1alpha1"),
         Product::Documents => ("DocumentsCtlReport", "documents/ctl-report/v1alpha1"),
         Product::Evidence => ("EvidenceCtlReport", "evidence/ctl-report/v1alpha1"),
@@ -591,10 +591,7 @@ fn runtime_for_facts(
     completion_destination: Option<&str>,
 ) -> Result<Value> {
     let product = plan.product;
-    let version = format!(
-        "id.registrystack.org/formats/{}/runtime/v1alpha1",
-        product.name()
-    );
+    let version = product.runtime_api_version();
     let secret_providers = json!({"file": {"root": scratch}});
     let database = json!({"runtimeUrlRef": "secret:file/runtime-url", "migrationUrlRef": "secret:file/migration-url"});
     let listener = json!({"bind": "127.0.0.1:1", "tlsTermination": "loopback-plaintext"});
@@ -986,7 +983,7 @@ mod tests {
     #[test]
     fn offline_owner_report_refuses_an_incomplete_or_outdated_report() {
         let complete = json!({
-            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "command": "generate-identity-facts",
             "status": "complete", "ok": true, "product": "casework",
             "output": "/fixture/facts.yaml", "accessProfiles": 2, "claims": 3,
@@ -999,7 +996,7 @@ mod tests {
         for (field, wrong) in [
             (
                 "apiVersion",
-                json!("id.registrystack.org/formats/casework/report/v1alpha1"),
+                json!("id.registrystack.org/formats/casework/report/v1alpha2"),
             ),
             ("kind", json!("OtherReport")),
             ("command", json!("explain")),
@@ -1236,6 +1233,10 @@ mod tests {
                 destination,
             )
             .unwrap();
+            assert_eq!(
+                config["apiVersion"],
+                "id.registrystack.org/formats/casework/runtime/v1"
+            );
             let hooks = &config["destinations"]["hooks"];
             match destination {
                 None => assert!(config.get("destinations").is_none(), "{config}"),

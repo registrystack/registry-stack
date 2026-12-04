@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json
 # A runtime configuration for the minimal example project. Check it offline,
 # beside the project, with:
 #
@@ -6,7 +6,7 @@
 #
 # The check reads no package, database, network endpoint, or secret, so the
 # absolute paths below need not exist where it runs.
-apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 logLevel: info
 listener:

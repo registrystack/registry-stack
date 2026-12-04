@@ -9,7 +9,7 @@ use jsonschema::{
 };
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec,
-    Reader, Report, Severity, Source, MAXIMUM_DOCUMENT_BYTES,
+    Reader, Report, RetiredApiVersion, Severity, Source, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde_json::{json, Value};
 use std::{
@@ -25,13 +25,18 @@ use std::{
 const CASEWORK: &str = include_str!("../../../products/casework/contracts/cli/report.schema.json");
 const BREG_IDENTITY_FACTS: &str =
     include_str!("../../../products/breg/generated/tools/ctl-report.v1alpha1.schema.json");
+pub(super) const CASEWORK_REPORT_API_VERSION: &str =
+    "id.registrystack.org/formats/casework/report/v1";
+const CASEWORK_REPORT_REMEDY: &str =
+    "Capture a fresh caseworkctl JSON report with apiVersion id.registrystack.org/formats/casework/report/v1.";
 const CASEWORK_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: "CaseworkReport",
     envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(
-            "id.registrystack.org/formats/casework/report/v1alpha2",
-        )],
-        retired_api_versions: &[],
+        api_versions: &[ApiVersion::current(CASEWORK_REPORT_API_VERSION)],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/casework/report/v1alpha2",
+            replacement: CASEWORK_REPORT_REMEDY,
+        }],
     },
     removed_keys: &[],
 };
@@ -171,7 +176,7 @@ const FORMAT_REMEDY: &str =
 
 fn redact_structure(report: &mut Report, format: Format) {
     let message = match format {
-        Format::CaseworkReport => "Expected a valid CaseworkReport v1alpha2 envelope and document",
+        Format::CaseworkReport => "Expected a valid CaseworkReport v1 envelope and document",
         Format::BregIdentityFactsReport => {
             "Expected a valid BRegCtlReport v1alpha1 envelope and document"
         }
@@ -184,7 +189,13 @@ fn redact_structure(report: &mut Report, format: Format) {
             diagnostic.path.clear();
         }
         diagnostic.message = message.to_owned();
-        diagnostic.suggested_action = FORMAT_REMEDY.to_owned();
+        diagnostic.suggested_action = if format == Format::CaseworkReport
+            && diagnostic.code == "config.retired-api-version"
+        {
+            CASEWORK_REPORT_REMEDY.to_owned()
+        } else {
+            FORMAT_REMEDY.to_owned()
+        };
         diagnostic.related.clear();
     }
 }

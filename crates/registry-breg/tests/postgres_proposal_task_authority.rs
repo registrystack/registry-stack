@@ -51,7 +51,7 @@ fn registry(automatic: bool, reviewed: bool) -> registry_breg::CompiledRegistry 
         json!({"type":"none"})
     };
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":"proposal-task-authority",

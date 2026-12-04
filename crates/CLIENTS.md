@@ -67,7 +67,7 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   permissions in a binding. Validate a mutation before token acquisition or
   I/O; never generate its idempotency key, and resend it only through the
   bounded same-key retry. Record ETags and lifecycle-action ETags are distinct.
-- The BReg event record view (`id.registrystack.org/formats/breg/event-record-view/v1alpha1`)
+- The BReg event record view (`id.registrystack.org/formats/breg/event-record-view/v1`)
   is a pure, read-only projection of one record revision, built from the
   caller-filtered event record descriptor in Registry Metadata, the record, and
   evidence the caller supplies. It reads no clock and performs no exchange.

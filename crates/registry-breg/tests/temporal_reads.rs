@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 fn openapi(boundary_type: &str) -> Value {
     let source = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {"id": "licences", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://licences.example.test", "timezone": "Asia/Colombo"},

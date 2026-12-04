@@ -1865,7 +1865,7 @@ async fn serve_refuses_an_unapplied_database_before_listening_or_writing() {
     std::fs::write(
         &runtime,
         serde_json::to_string_pretty(&json!({
-            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
             "kind": "CaseworkRuntimeConfig",
             "identity": {"databaseId": DATABASE_ID},
             "package": {"root": package},

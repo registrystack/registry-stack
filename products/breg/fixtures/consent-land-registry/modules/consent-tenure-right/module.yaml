@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: consent-tenure-right
 version: 0.1.0

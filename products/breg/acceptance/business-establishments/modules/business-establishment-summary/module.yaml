@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
 id: business-establishment-summary
 version: 0.1.0
@@ -22,7 +22,6 @@ extendRecordTypes:
       - id: establishment-summary
         sql: sql/establishment-summary.sql
         key: id
-        execution: live
         fields:
           - id: head-office-count
             type: int64

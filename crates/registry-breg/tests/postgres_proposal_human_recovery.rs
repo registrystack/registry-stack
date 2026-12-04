@@ -22,7 +22,7 @@ fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
     let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
     let targets = json!([{"recordType":"contact","rowBoundaries":boundary}]);
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"human-recovery","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://recovery.example.test"},
         "datasets":{"directory": {}},
         "recordTypes":{"contact": {"primaryDataset":"directory","route":"contacts","mutationMode":"mutable",

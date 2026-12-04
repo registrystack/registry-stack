@@ -1,4 +1,4 @@
-apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/evidence-mapping/v1
 kind: DiscoveryEvidenceMapping
 mappingId: urn:example:mapping:adult-status
 mappingAuthorityId: urn:example:mapping-authority

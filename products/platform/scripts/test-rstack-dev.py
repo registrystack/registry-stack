@@ -2098,8 +2098,8 @@ def verify_production_refusal(root, bin_dir, product):
             payload = keys.read_bytes()
         else:
             path = "/evidence.jsonld"
-            content_type = 'application/ld+json;profile="https://registrystack.org/discovery/profile/v1alpha1"'
-            payload = (STACK / "products/discovery/fixtures/descriptions/evidence.jsonld").read_bytes()
+            content_type = 'application/ld+json;profile="https://registrystack.org/discovery/profile/v1"'
+            payload = (STACK / "products/discovery/fixtures/descriptions/v1/evidence.jsonld").read_bytes()
 
         class SourceHandler(BaseHTTPRequestHandler):
             def do_GET(self):

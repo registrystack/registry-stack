@@ -1,9 +1,11 @@
 # Closed Evidence bundle references
 
-The DHIS2 Tracker, OpenCRVS family, and protected-read bundles are **legacy
-conformance snapshots**. Each preserves the closed bundle, checksum inventory,
-and companion runtime configuration for conformance tests. Keep these artifacts
-together and unchanged.
+The DHIS2 Tracker, OpenCRVS family, and protected-read bundles are closed
+conformance snapshots. Each pairs a sealed bundle and its checksum inventory
+with the current runtime configuration format. Keep each snapshot and its
+checksum inventory in sync when updating the reference formats. The
+[v0.52.0 upgrade fixture](../../../fixtures/upgrades/v0.52.0/protected-read-evidence/)
+retains the original protected-read manifest and codelist.
 
 ## Start an editable project
 
@@ -18,7 +20,7 @@ target authority, and fixtures in the editable project. Follow the
 [production build workflow](CONFIG.md#authoring-and-production-build-workflow)
 to check, test, and package your project.
 
-## Legacy conformance snapshots
+## Conformance snapshots
 
 - [`dhis2-tracker-evidence/`](dhis2-tracker-evidence/) resolves one tracked
   entity by an exact reference and supports adult status from the configured

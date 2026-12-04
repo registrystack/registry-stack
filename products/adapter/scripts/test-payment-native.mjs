@@ -265,7 +265,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   const packagePath = join(root, 'coordinator-package');
   const packaged = ctl(['package', '--project', join(repository, 'products/coordinator/examples/payment-collections'), '--output', packagePath]);
   const coordinatorRuntime = join(root, 'coordinator-runtime.yaml');
-  await privateFile(coordinatorRuntime, { apiVersion: 'id.registrystack.org/formats/coordinator/runtime/v1alpha1', kind: 'CoordinatorRuntimeConfig',
+  await privateFile(coordinatorRuntime, { apiVersion: 'id.registrystack.org/formats/coordinator/runtime/v1', kind: 'CoordinatorRuntimeConfig',
     secretProviders: { file: { root: secrets } }, database: { runtimeUrlRef: 'secret:file/coordinator-runtime', migrationUrlRef: 'secret:file/coordinator-migration', caBundleRef: 'secret:file/postgres-ca' },
     namespace: 'coordinator_payment_native', connections: { 'licence-fees': { type: 'payments', baseUrl: coordinatorProxy.url, paymentConnection: 'licence-fees', resultCheckSeconds: 60,
       authorization: { tokenEndpoint: `${issuer.origin}/token`, clientAssertionAudience: issuer.issuer, clientId: 'coordinator-payments', signingKeyRef: 'secret:file/coordinator-payments-jwk', resource: 'urn:registry:payment-adapter', scopes: ['payments:collect'] } } },

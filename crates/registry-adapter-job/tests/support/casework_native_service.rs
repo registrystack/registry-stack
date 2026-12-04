@@ -168,7 +168,7 @@ impl Casework {
         document(
             &project.join("casework.yaml"),
             &json!({
-                "apiVersion": "id.registrystack.org/formats/casework/project/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/casework/project/v1",
                 "kind": "CaseworkProject",
                 "project": {"id": "adapter-ingestion-review", "version": "1"},
                 "accessProfiles": {
@@ -278,7 +278,7 @@ impl Casework {
         document(
             &runtime,
             &json!({
-                "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
                 "kind": "CaseworkRuntimeConfig",
                 "identity": {"databaseId": format!("adapter-ingestion-review-{schema}")},
                 "package": {"root": package},

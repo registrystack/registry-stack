@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-const SOURCE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+const SOURCE: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: subprocess}
 recordTypes:

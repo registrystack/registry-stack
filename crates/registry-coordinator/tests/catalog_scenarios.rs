@@ -26,7 +26,7 @@ fn check_example_runtime(root: &Path) -> registry_platform_config::RuntimeFileCh
     RuntimeConfig::check_file(&config, false)
 }
 
-const FIXTURE_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json";
+const FIXTURE_MODELINE: &str = "# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json";
 
 #[test]
 fn every_example_has_editor_checked_scenarios_covering_its_outcomes_and_a_stopped_run() {

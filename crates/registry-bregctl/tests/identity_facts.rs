@@ -130,7 +130,7 @@ fn project_with_internal_hook(root: &Path) -> PathBuf {
     std::fs::create_dir(&project).unwrap();
     std::fs::write(
         project.join("registry.yaml"),
-        r#"apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: identity-facts-hook

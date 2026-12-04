@@ -108,7 +108,7 @@ async fn immediate_action_create_reserves_generated_identifier() {
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"generated-identifier-actions","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://identifiers.example.test"},
           "datasets":{"applications": {}},

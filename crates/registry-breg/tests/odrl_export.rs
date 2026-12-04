@@ -544,7 +544,7 @@ fn exact_selection_of_known_action_only_profile_is_empty_and_valid() {
 fn exact_selection_accepts_profiles_from_modules_and_extensions() {
     let project = parse_project_json(
         &serde_json::to_vec(&json!({
-            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
             "kind": "BRegProject",
             "project": {"id":"module-profile", "version":"1", "defaultLanguage":"en",
                         "canonicalBaseIri":"https://authoring.example.test"},
@@ -570,7 +570,7 @@ fn exact_selection_accepts_profiles_from_modules_and_extensions() {
     };
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1",
             "kind":"BRegModule", "id":"core", "version":"1",
             "recordTypes":{"module-record": { "primaryDataset":"records", "route":"module-records",
                 "mutationMode":"mutable",

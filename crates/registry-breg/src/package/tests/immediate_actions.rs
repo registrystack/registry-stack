@@ -8,7 +8,7 @@ use serde_json::json;
 
 fn source() -> Value {
     json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"action-package", "version":"1", "defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
         "datasets":{"test-dataset": {}},"recordTypes":{"item": { "primaryDataset":"test-dataset", "route":"items", "mutationMode":"mutable",
             "fields":[{"id":"label", "type":"string", "maximumLength":40, "required":true, "classification":"internal"}]}},
@@ -144,7 +144,7 @@ fn record_attachment_successors_allow_additions_and_refuse_existing_slot_changes
 
 fn ordinary_policy_source(auditor_operations: Option<&[&str]>) -> Value {
     let mut source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":"policy-package", "version":"1", "defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
         "datasets":{"test-dataset": {}},"recordTypes":{"person": { "primaryDataset":"test-dataset", "route":"people", "mutationMode":"mutable",
             "fields":[
@@ -1024,7 +1024,7 @@ fn proposal_handler_evidence_source() -> Value {
 fn sealed_package_sources_decode_historical_action_plan_spelling() {
     let project = proposal_handler_evidence_source();
     let module = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
         "kind": "BRegModule",
         "id": "test-module",
         "version": "1",
@@ -1111,7 +1111,7 @@ fn sealed_package_sources_require_one_action_plan_spelling_per_file() {
     plan.insert("function".into(), reference);
     plan.insert("type".into(), json!("function"));
     let module = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
         "kind": "BRegModule",
         "id": "test-module",
         "version": "1",

@@ -213,12 +213,9 @@ pub fn valid_code(code: &str) -> bool {
 }
 /// Project supplied codelist metadata through the shared YAML reader, preserving owned bytes.
 pub fn codelist_value(path: &str, bytes: &[u8]) -> Option<Value> {
-    let root = crate::formats::scan_authored(path, bytes)
-        .ok()??
-        .to_json_value();
-    if root["apiVersion"] != "id.registrystack.org/formats/evidence/codelist/v1alpha1"
-        || root["kind"] != "EvidenceCodelist"
-        || !uri(&root["uri"].as_str().map(str::to_owned))
+    let document = crate::formats::read_authored(path, bytes, &crate::formats::CODELIST).ok()?;
+    let root = document.root().to_json_value();
+    if !uri(&root["uri"].as_str().map(str::to_owned))
         || !version(&root["version"].as_str().map(str::to_owned))
     {
         return None;

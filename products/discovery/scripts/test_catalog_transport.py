@@ -19,9 +19,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 PRODUCT = Path(__file__).resolve().parents[1]
-PROFILE = "registry-discovery-v1alpha1"
-MEDIA_TYPE = 'application/ld+json;profile="https://registrystack.org/discovery/profile/v1alpha1"'
-CATALOG = PRODUCT / "fixtures/descriptions/evidence.jsonld"
+PROFILE = "registry-discovery-v1"
+MEDIA_TYPE = 'application/ld+json;profile="https://registrystack.org/discovery/profile/v1"'
+CATALOG = PRODUCT / "fixtures/descriptions/v1/evidence.jsonld"
 
 
 @contextmanager
@@ -70,7 +70,7 @@ def project_for(directory, url):
     project = directory / "project"
     project.mkdir(parents=True)
     (project / "origins.yaml").write_text(f"""\
-apiVersion: id.registrystack.org/formats/discovery/origins/v1alpha1
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
 kind: DiscoveryOrigins
 origins:
   fixture:

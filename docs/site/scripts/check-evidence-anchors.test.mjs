@@ -938,7 +938,7 @@ test('reads a citation into a top-level directory beside the crates and products
 test('reads a citation that starts at a shared root nearest first', (t) => {
   const root = repository(t);
   write(root, 'crates/demo/schemas/authoring/registry.schema.json', '{ "title": "authoring_form" }\n');
-  write(root, 'schemas/registry-notary.config.schema.json', '{ "title": "notary_config" }\n');
+  write(root, 'schemas/registry-demo.config.schema.json', '{ "title": "demo_config" }\n');
   const nearer = check(
     root,
     '{/* Evidence: crates/demo/src/lib.rs, then schemas/authoring/registry.schema.json, authoring_form. */}',
@@ -948,7 +948,7 @@ test('reads a citation that starts at a shared root nearest first', (t) => {
 
   const atTheRoot = check(
     root,
-    '{/* Evidence: schemas/registry-notary.config.schema.json, notary_config. */}',
+    '{/* Evidence: schemas/registry-demo.config.schema.json, demo_config. */}',
   );
   assert.deepEqual(atTheRoot.errors, []);
   assert.equal(atTheRoot.paths, 1);

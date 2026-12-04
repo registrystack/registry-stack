@@ -669,7 +669,7 @@ async fn setup_lock_order_action_registry() -> (
 
 fn compiled_lock_order_action_registry() -> registry_breg::CompiledRegistry {
     let project = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": PACKAGE_ID,
@@ -1066,7 +1066,7 @@ fn compiled_wide_action_registry() -> registry_breg::CompiledRegistry {
         .map(wide_effect_id)
         .collect::<Vec<_>>();
     let project = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": PACKAGE_ID,

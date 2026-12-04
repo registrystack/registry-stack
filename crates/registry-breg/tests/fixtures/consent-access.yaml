@@ -2,7 +2,7 @@
 # Consent enforcement test fixture: a person gated on its own identity, an
 # enrolment gated through its person reference, a recipient feed over the
 # consent rows, and a steward action that records decisions.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: consent-access

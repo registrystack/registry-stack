@@ -60,7 +60,7 @@ fn map(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
 fn registry_source(automatic: bool) -> Value {
-    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
         "datasets":{"directory": {}},
         "recordTypes":{"target": {"primaryDataset":"directory","route":"targets","mutationMode":"mutable",
@@ -96,7 +96,7 @@ fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
 
 fn immediate_action_registry() -> registry_breg::CompiledRegistry {
     compile(json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-test","version":"1","defaultLanguage":"en",
             "canonicalBaseIri":"https://proposal.example.test"},
         "datasets":{"directory": {}},

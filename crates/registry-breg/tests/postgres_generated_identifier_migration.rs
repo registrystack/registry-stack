@@ -269,7 +269,7 @@ fn source(generated: bool) -> Source {
         });
     }
     let module = serde_json::to_vec(&json!({
-        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
         "kind": "BRegModule",
         "id": "core",
         "version": "1",
@@ -300,7 +300,7 @@ fn source(generated: bool) -> Source {
     .expect("module serializes");
     let parsed_module = parse_module_yaml(&module).expect("module parses for its digest");
     let project = serde_json::to_vec(&json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "generated-identifier-migration",

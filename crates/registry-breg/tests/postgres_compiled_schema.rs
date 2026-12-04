@@ -2197,7 +2197,7 @@ fn additive_catalog_registry(variant: AdditiveCatalogVariant) -> registry_breg::
     }
     let writable_fields = vec!["alpha", "omega"];
     let project = serde_json::json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "additive-catalog",
@@ -2234,7 +2234,7 @@ fn additive_catalog_registry(variant: AdditiveCatalogVariant) -> registry_breg::
 /// One required `text` field with a pattern, bounded by `max_length`.
 fn length_catalog_registry(max_length: u32) -> registry_breg::CompiledRegistry {
     let project = serde_json::json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "length-catalog",
@@ -2271,7 +2271,7 @@ fn length_catalog_registry(max_length: u32) -> registry_breg::CompiledRegistry {
 
 fn string_length_catalog_registry(min_length: u32) -> registry_breg::CompiledRegistry {
     let project = serde_json::json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "length-catalog",
@@ -2316,7 +2316,7 @@ fn vocabulary_catalog_registry_with_constraints(
     constraints: serde_json::Value,
 ) -> registry_breg::CompiledRegistry {
     let project = serde_json::json!({"datasets":{"test-dataset": {}},
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "vocabulary-catalog",
@@ -2358,7 +2358,7 @@ fn vocabulary_catalog_registry_with_constraints(
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"compiled-postgres","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
           "recordTypes":{
@@ -2419,7 +2419,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
 
 fn compiled_action_registry() -> registry_breg::CompiledRegistry {
     let project = serde_json::json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
             "id": "compiled-action-postgres",
@@ -2491,7 +2491,7 @@ fn compiled_action_registry() -> registry_breg::CompiledRegistry {
 fn derived_registry() -> registry_breg::CompiledRegistry {
     let project = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
           "project":{"id":"derived-postgres","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test","timezone":"UTC"},
           "recordTypes":{"household": {"primaryDataset":"test-dataset","route":"households","mutationMode":"mutable",
@@ -2500,7 +2500,7 @@ fn derived_registry() -> registry_breg::CompiledRegistry {
               {"id":"size","type":"int64","required":true,"classification":"internal"}
             ],
             "derived":[{
-              "id":"facts","sql":"sql/facts.sql","key":"id","execution":"live",
+              "id":"facts","sql":"sql/facts.sql","key":"id",
               "fields":[
                 {"id":"child-count","type":"int64","classification":"internal"},
                 {"id":"observed-on","type":"date","classification":"internal"}

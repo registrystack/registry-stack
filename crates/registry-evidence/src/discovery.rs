@@ -332,6 +332,13 @@ mod tests {
                 .expect("acceptance description renders")
                 .expect("acceptance publication is configured");
             assert_eq!(rendered, packaged);
+            let publication: serde_json::Value =
+                serde_json::from_slice(packaged).expect("packaged description is JSON");
+            assert_eq!(publication["profile"], "registry-discovery-v1");
+            assert_eq!(
+                publication["@context"],
+                "https://registrystack.org/discovery/context/v1"
+            );
             registry_discovery_profile::parse_description(packaged)
                 .expect("packaged acceptance description satisfies the shared profile");
         }

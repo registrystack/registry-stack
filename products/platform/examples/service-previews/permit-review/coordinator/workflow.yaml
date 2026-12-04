@@ -1,10 +1,10 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
 # One permit application. The starter names only the application; the
 # Coordinator reads it under its own BReg profile, and everything it asks
 # Casework to review, assesses and decides comes from that read. Casework
 # decides, the assess-permit function advises, and BReg records the decision
 # only while the stored application still holds the content that was read.
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project:
   id: permit-flow

@@ -416,7 +416,7 @@ class GeneratedGateTests(unittest.TestCase):
             "BREG_TEST_TLS_CA_PEM_PATH",
             'export SSL_CERT_FILE="$adopter_tls_ca_pem_path"',
             "umask 077",
-            "apiVersion: id.registrystack.org/formats/breg/runtime/v1alpha1",
+            "apiVersion: id.registrystack.org/formats/breg/runtime/v1",
             "kind: BRegRuntimeConfig",
             "maximumTokenLifetimeSeconds: 3600",
             '"exp": now + 3600',

@@ -421,9 +421,26 @@
       "reason": "Manifest profile identifiers in fixtures are not Registry Stack resolver contracts."
     },
     {
+      "path": "products/breg/CHANGELOG.md",
+      "uri": "https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json",
+      "classification": "historical-documentation",
+      "reason": "The changelog records the module schema published for v0.40.0."
+    },
+    {
+      "path": "products/breg/CHANGELOG.md",
+      "uri": "https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json",
+      "classification": "historical-documentation",
+      "reason": "The changelog records the project schema published for v0.40.0."
+    },
+    {
       "glob": "products/casework/CHANGELOG.md",
       "classification": "historical-documentation",
       "reason": "Casework changelog entries retain previously published CLI schema identifiers after those reports leave the active catalog."
+    },
+    {
+      "glob": "products/discovery/schemas/v1alpha1/*.schema.json",
+      "classification": "fixture",
+      "reason": "Frozen Discovery v0.52.0 schemas used by the historical compatibility checks. Their published identifiers retain their last reviewed metadata."
     },
     {
       "glob": "products/platform/config-conventions-exceptions.yaml",
@@ -505,7 +522,7 @@
       "sourcePath": "crates/registry-coordinator/src/authoring.rs",
       "owner": "coordinator",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Coordinator portable project authoring JSON Schema."
     },
     {
@@ -513,7 +530,7 @@
       "sourcePath": "crates/registry-coordinator/src/runtime.rs",
       "owner": "coordinator",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Coordinator runtime configuration JSON Schema."
     },
     {
@@ -521,7 +538,7 @@
       "sourcePath": "crates/registry-coordinator/src/scenarios.rs",
       "owner": "coordinator",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema."
     },
     {
@@ -543,7 +560,7 @@
       "sourcePath": "crates/registry-breg/src/schema.rs",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine project authoring JSON Schema."
     },
     {
@@ -551,7 +568,7 @@
       "sourcePath": "crates/registry-breg/src/schema.rs",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine runtime configuration JSON Schema."
     },
     {
@@ -590,70 +607,70 @@
       "glob": "products/breg/contracts/event-record-view/EventRecordView.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine event record view JSON Schema, written by hand and held to the BReg client's projection output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/AccessExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha9",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/AccessPreview.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha4",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/ActionsExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha7",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/EventsExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha6",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha10",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/ModelExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha8",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha3",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/QueriesExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha5",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/RoutesExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1alpha6",
+      "compatibilityLine": "v1",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
@@ -677,7 +694,7 @@
       "sourcePath": "crates/registry-casework/src/schema.rs",
       "owner": "casework",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Casework runtime configuration JSON Schema."
     },
     {
@@ -685,7 +702,7 @@
       "sourcePath": "crates/registry-casework-core/src/schema.rs",
       "owner": "casework",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Casework project JSON Schema."
     },
     {
@@ -693,7 +710,7 @@
       "sourcePath": "crates/registry-casework-core/src/schema.rs",
       "owner": "casework",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Registry Casework fixture JSON Schema."
     },
     {
@@ -709,7 +726,7 @@
       "sourcePath": "products/casework/scripts/generate_cli_schemas.py",
       "owner": "casework",
       "status": "active",
-      "compatibilityLine": "v1alpha2",
+      "compatibilityLine": "v1",
       "description": "Registry Casework caseworkctl JSON report schemas, generated and held to caseworkctl's output by its contract test."
     },
     {
@@ -785,11 +802,32 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family."
     },
     {
-      "glob": "products/discovery/schemas/*.schema.json",
+      "glob": "products/discovery/schemas/evidence-mapping.schema.json",
       "owner": "discovery",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "description": "Registry Discovery authoring, runtime configuration, and index JSON Schema."
+      "compatibilityLine": "v1",
+      "description": "Registry Discovery Evidence mapping JSON Schema."
+    },
+    {
+      "glob": "products/discovery/schemas/index.schema.json",
+      "owner": "discovery",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Discovery index JSON Schema."
+    },
+    {
+      "glob": "products/discovery/schemas/origins.schema.json",
+      "owner": "discovery",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Discovery origins JSON Schema."
+    },
+    {
+      "glob": "products/discovery/schemas/runtime.schema.json",
+      "owner": "discovery",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Discovery runtime configuration JSON Schema."
     },
     {
       "glob": "products/adapter/schemas/*.schema.json",
@@ -900,7 +938,7 @@
       "sourcePath": "crates/registry-evidence/src/schema.rs",
       "owner": "evidence",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1",
       "description": "Evidence code list JSON Schema."
     },
     {

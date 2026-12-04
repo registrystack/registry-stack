@@ -343,7 +343,7 @@ async fn exited_decision_workers_hold_unknown_results_and_reuse_completed_result
         std::fs::write(
             project.join("workflow.yaml"),
             r#"
-apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
 project: {id: process-decision, version: '1'}
 transforms:

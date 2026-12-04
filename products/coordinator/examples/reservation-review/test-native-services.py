@@ -586,7 +586,7 @@ class ReservationJourney(native.Journey):
         native.private(
             runtime,
             {
-                "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+                "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
                 "kind": "CaseworkRuntimeConfig",
                 "identity": {"databaseId": "reservation-review-casework"},
                 "package": {"root": str(package)},

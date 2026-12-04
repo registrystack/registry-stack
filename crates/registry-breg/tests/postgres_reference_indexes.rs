@@ -520,7 +520,7 @@ fn compile_registry() -> CompiledRegistry {
         .expect("test Registry compiles")
 }
 
-const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{
+const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{
   "site": {"primaryDataset":"reference-index-registry","route":"sites","mutationMode":"mutable","classification":"internal",
    "fields":[{"id":"name","type":"string","maximumLength":40,"required":true,"classification":"internal"}]},
   "asset": {"primaryDataset":"reference-index-registry","route":"assets","mutationMode":"mutable","classification":"internal",
@@ -533,7 +533,7 @@ const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/modul
 
 fn project_bytes(digest: &str) -> Vec<u8> {
     format!(
-        r#"{{"datasets":{{"reference-index-registry": {{}}}},"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject","project":{{"id":"reference-index-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://reference-index.example.test"}},"package":{{"sourceRevision":"{SOURCE_REVISION}"}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"internal","catalog":{{"baseUrl":"https://reference-index.example.test","title":"Reference Index Registry","publisher":{{"id":"reference-index-registry-authority","name":"Reference Index Publisher"}}}},"authorities":[{{"id":"reference-index-registry-authority","name":"Reference Index Publisher"}}],"publicServices":[{{"id":"reference-index-registry-service","title":"Reference Index Registry","competentAuthority":"reference-index-registry-authority"}}],"datasets":[{{"id":"reference-index-registry","title":"Reference Index Dataset","owner":"Reference Index Publisher","status":"active"}}],"dataServices":[{{"id":"reference-index-registry-data-service","title":"Reference Index Registry","endpointUrl":"https://reference-index.example.test","servesDatasets":["reference-index-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{digest}"}}}}}}"#
+        r#"{{"datasets":{{"reference-index-registry": {{}}}},"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject","project":{{"id":"reference-index-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://reference-index.example.test"}},"package":{{"sourceRevision":"{SOURCE_REVISION}"}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"internal","catalog":{{"baseUrl":"https://reference-index.example.test","title":"Reference Index Registry","publisher":{{"id":"reference-index-registry-authority","name":"Reference Index Publisher"}}}},"authorities":[{{"id":"reference-index-registry-authority","name":"Reference Index Publisher"}}],"publicServices":[{{"id":"reference-index-registry-service","title":"Reference Index Registry","competentAuthority":"reference-index-registry-authority"}}],"datasets":[{{"id":"reference-index-registry","title":"Reference Index Dataset","owner":"Reference Index Publisher","status":"active"}}],"dataServices":[{{"id":"reference-index-registry-data-service","title":"Reference Index Registry","endpointUrl":"https://reference-index.example.test","servesDatasets":["reference-index-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{digest}"}}}}}}"#
     )
     .into_bytes()
 }

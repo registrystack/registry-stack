@@ -879,7 +879,7 @@ fn rfc3339(value: DateTime<Utc>) -> String {
 
 fn compiled_registry() -> registry_breg::CompiledRegistry {
     let source = json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
         "kind":"BRegProject",
         "project":{
             "id":PACKAGE_ID,

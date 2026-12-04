@@ -53,6 +53,35 @@ class DiscoveryDistributionSmokeTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
+    def test_smoke_inputs_follow_the_installed_discovery_pair(self) -> None:
+        for version, line in (("0.52.0", "v1alpha1"), ("0.53.0-dev", "v1"), ("0.53.0", "v1")):
+            with self.subTest(version=version):
+                format_version = self.smoke._catalog_format_version(version)
+                self.assertEqual(format_version, line)
+                media_type, catalog_bytes = self.smoke._catalog_response(format_version)
+                self.assertEqual(
+                    media_type,
+                    f'application/ld+json;profile="https://registrystack.org/discovery/profile/{line}"',
+                )
+                catalog = json.loads(catalog_bytes)
+                self.assertEqual(catalog["@context"], f"https://registrystack.org/discovery/context/{line}")
+                self.assertEqual(catalog["profile"], f"registry-discovery-{line}")
+
+                project = self.root / version
+                self.smoke._write_project(project, "https://provider.example/catalog.jsonld", format_version)
+                self.smoke._write_runtime_config(project / "runtime.yaml", self.root, 12345, format_version)
+                for path, format_name in (
+                    ("origins.yaml", "origins"),
+                    ("mappings/adult-status.yaml", "evidence-mapping"),
+                    ("runtime.yaml", "runtime"),
+                ):
+                    source = (project / path).read_text(encoding="utf-8")
+                    self.assertEqual(
+                        source.splitlines()[0],
+                        f"apiVersion: id.registrystack.org/formats/discovery/{format_name}/{line}",
+                    )
+                self.assertIn(f"profile: {catalog['profile']}\n", (project / "origins.yaml").read_text(encoding="utf-8"))
+
     def test_cli_requires_exactly_one_client_source(self) -> None:
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):

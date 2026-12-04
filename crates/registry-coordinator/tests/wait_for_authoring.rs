@@ -540,7 +540,7 @@ fn case(id: &str, wait: &str, replies: &str, expect: &str) -> (String, String) {
     (
         id.to_owned(),
         format!(
-            "apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1\nkind: CoordinatorFixture\nid: {id}\nadmittedAt: '2026-10-12T09:00:00Z'\ninput: {{applicationId: 00000000-0000-4000-8000-000000000001, applicationVersion: '3', applicationDigest: '{}', email: person@example.invalid}}\nreplies:\n  submit-review:\n  - {{type: success, value: {}}}\n{replies}waits:\n  await-review: {wait}\nexpect:\n{expect}",
+            "apiVersion: id.registrystack.org/formats/coordinator/fixture/v1\nkind: CoordinatorFixture\nid: {id}\nadmittedAt: '2026-10-12T09:00:00Z'\ninput: {{applicationId: 00000000-0000-4000-8000-000000000001, applicationVersion: '3', applicationDigest: '{}', email: person@example.invalid}}\nreplies:\n  submit-review:\n  - {{type: success, value: {}}}\n{replies}waits:\n  await-review: {wait}\nexpect:\n{expect}",
             digest('a'),
             accepted()
         ),

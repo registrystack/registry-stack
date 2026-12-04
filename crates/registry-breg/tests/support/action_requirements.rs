@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 pub fn project() -> Value {
     json!({
-        "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1", "kind": "BRegProject",
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
         "project": {"id": "action-requirements", "version": "1", "defaultLanguage": "en", "canonicalBaseIri": "https://authoring.example.test"},
         "datasets": {"test-dataset": {}},
         "vocabularies": {"status": {"values":["active","inactive"]}},

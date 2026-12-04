@@ -97,7 +97,7 @@ fn authoring_accepts_explicit_project_and_output_parent_aliases() {
     fs::create_dir_all(real.join("project/modules/extension")).unwrap();
     fs::write(
         real.join("project/modules/extension/module.yaml"),
-        b"apiVersion: id.registrystack.org/formats/breg/module/v1alpha1\nkind: BRegModule\nid: extension\nversion: '1'\n",
+        b"apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: extension\nversion: '1'\n",
     )
     .unwrap();
     let locked = ctl(&["project", "lock", path(&project_alias)]);

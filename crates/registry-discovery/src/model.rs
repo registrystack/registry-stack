@@ -13,7 +13,8 @@ use url::Url;
 pub use registry_discovery_profile::ServiceKind;
 
 /// The `apiVersion` every index carries.
-pub const INDEX_API_VERSION: &str = "id.registrystack.org/formats/discovery/index/v1alpha1";
+pub const INDEX_API_VERSION: &str = "id.registrystack.org/formats/discovery/index/v1";
+const RETIRED_INDEX_API_VERSION: &str = "id.registrystack.org/formats/discovery/index/v1alpha1";
 /// The `kind` every index carries.
 pub const INDEX_KIND: &str = "DiscoveryIndex";
 /// The member an index built before it carried `apiVersion` and `kind`
@@ -180,11 +181,7 @@ pub enum IndexError {
     #[error("the Discovery index is not canonical")]
     NotCanonical,
     #[error(
-        "the Discovery index contains a retired service kind; remove Relay origins and rebuild it with `discoveryctl package`"
-    )]
-    RetiredServiceKind,
-    #[error(
-        "the Discovery index carries the retired `schemaVersion` header; rebuild it with `discoveryctl package`"
+        "the Discovery index carries a retired format header; rebuild it with `discoveryctl package`"
     )]
     RetiredHeader,
 }
@@ -197,7 +194,6 @@ impl IndexError {
             Self::Invalid => "discovery.index.invalid",
             Self::BoundExceeded => "discovery.index.bound-exceeded",
             Self::NotCanonical => "discovery.index.not-canonical",
-            Self::RetiredServiceKind => "discovery.index.retired-service-kind",
             Self::RetiredHeader => "discovery.index.retired-header",
         }
     }
@@ -208,11 +204,10 @@ impl IndexError {
         match self {
             Self::Invalid => "the file is not a valid Discovery index",
             Self::BoundExceeded => "the index is empty or exceeds a compiled bound",
-            Self::NotCanonical => "the index is not in the canonical form `discoveryctl package` writes",
-            Self::RetiredServiceKind => "the index contains a retired Relay service",
-            Self::RetiredHeader => {
-                "the index carries the retired `schemaVersion` header instead of `apiVersion` and `kind`"
+            Self::NotCanonical => {
+                "the index is not in the canonical form `discoveryctl package` writes"
             }
+            Self::RetiredHeader => "the index carries a retired format header",
         }
     }
 
@@ -226,11 +221,8 @@ impl IndexError {
             Self::BoundExceeded => {
                 "Approve fewer origins or write fewer mappings so the index fits its bounds, then rebuild it with `discoveryctl package`."
             }
-            Self::RetiredServiceKind => {
-                "Remove the Relay origins from origins.yaml and rebuild the index with `discoveryctl package`."
-            }
             Self::RetiredHeader => {
-                "Rebuild the package with `discoveryctl package`, then update package.expectedDigest in runtime.yaml if you pin it."
+                "Rebuild the package with `discoveryctl package` for id.registrystack.org/formats/discovery/index/v1, then update package.expectedDigest in runtime.yaml if you pin it."
             }
         }
     }
@@ -242,10 +234,10 @@ pub fn parse_index(bytes: &[u8]) -> Result<DiscoveryIndex, IndexError> {
         return Err(IndexError::BoundExceeded);
     }
     let value = parse_json_strict(bytes).map_err(|_| IndexError::Invalid)?;
-    if contains_retired_service_kind(&value) {
-        return Err(IndexError::RetiredServiceKind);
-    }
-    if value.get(RETIRED_INDEX_HEADER).is_some() && value.get("apiVersion").is_none() {
+    let api_version = value.get("apiVersion");
+    if api_version.and_then(serde_json::Value::as_str) == Some(RETIRED_INDEX_API_VERSION)
+        || (api_version.is_none() && value.get(RETIRED_INDEX_HEADER).is_some())
+    {
         return Err(IndexError::RetiredHeader);
     }
     let index: DiscoveryIndex = serde_json::from_value(value).map_err(|_| IndexError::Invalid)?;
@@ -296,20 +288,6 @@ pub fn record_index_posture(
         record(&service.endpoint_url, format!("/services/{i}/endpointUrl"));
         record(&service.origin_url, format!("/services/{i}/originUrl"));
     }
-}
-
-fn contains_retired_service_kind(value: &serde_json::Value) -> bool {
-    value
-        .get("services")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|services| {
-            services.iter().any(|service| {
-                service
-                    .get("serviceKind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("relay")
-            })
-        })
 }
 
 pub fn canonical_index_bytes(index: &DiscoveryIndex) -> Result<Vec<u8>, IndexError> {
@@ -719,7 +697,7 @@ pub(crate) mod tests {
         index.kind = "DiscoveryOrigins".into();
         assert_eq!(validate_index(&index), Err(IndexError::Invalid));
         let mut index = example_index();
-        index.api_version = "id.registrystack.org/formats/discovery/index/v1".into();
+        index.api_version = "id.registrystack.org/formats/discovery/index/v2".into();
         assert_eq!(validate_index(&index), Err(IndexError::Invalid));
     }
 
@@ -729,7 +707,6 @@ pub(crate) mod tests {
             IndexError::Invalid,
             IndexError::BoundExceeded,
             IndexError::NotCanonical,
-            IndexError::RetiredServiceKind,
             IndexError::RetiredHeader,
         ] {
             assert!(refusal.code().starts_with("discovery.index."));
@@ -825,7 +802,30 @@ pub(crate) mod tests {
             "../../../products/discovery/fixtures/compatibility/pre-retirement-mixed-index.json"
         );
         let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-        assert_eq!(parse_index(bytes), Err(IndexError::RetiredServiceKind));
+        assert_eq!(parse_index(bytes), Err(IndexError::RetiredHeader));
+    }
+
+    #[test]
+    fn alpha_index_api_version_requires_rebuilding_with_the_stable_format() {
+        let mut value = serde_json::to_value(example_index()).unwrap();
+        value["apiVersion"] =
+            serde_json::json!("id.registrystack.org/formats/discovery/index/v1alpha1");
+        let refusal = parse_index(&canonicalize_json(&value).unwrap()).unwrap_err();
+        assert_eq!(refusal, IndexError::RetiredHeader);
+        assert!(refusal.suggested_action().contains("discoveryctl package"));
+        assert!(refusal
+            .suggested_action()
+            .contains("package.expectedDigest"));
+    }
+
+    #[test]
+    fn relay_is_an_invalid_service_kind_in_a_stable_index() {
+        let mut value = serde_json::to_value(example_index()).unwrap();
+        value["services"][0]["serviceKind"] = serde_json::json!("relay");
+        assert_eq!(
+            parse_index(&canonicalize_json(&value).unwrap()),
+            Err(IndexError::Invalid)
+        );
     }
 
     #[test]

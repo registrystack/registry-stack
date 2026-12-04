@@ -398,7 +398,14 @@ pub fn compile_with_pack_routes(
                 insert_json_artifact(
                     &mut artifacts,
                     &path,
-                    &json!({"apiVersion":"id.registrystack.org/formats/evidence/codelist/v1alpha1","kind":"EvidenceCodelist","uri":format!("{}:values",output.concept),"version":"1","type":"code-list","codes":output.values}),
+                    &json!({
+                        "apiVersion": crate::formats::CODELIST_API_VERSION,
+                        "kind": crate::formats::CODELIST_KIND,
+                        "uri": format!("{}:values", output.concept),
+                        "version": "1",
+                        "type": "code-list",
+                        "codes": output.values,
+                    }),
                     FieldPath::root()
                         .key("assertionDefinitions")
                         .map_key(id.to_string())

@@ -11,7 +11,7 @@ scalar values and credentials.
   "ok": true,
   "command": "check",
   "status": "complete",
-  "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+  "apiVersion": "id.registrystack.org/formats/casework/report/v1",
   "kind": "CaseworkReport",
   "version": "0.44.0-dev",
   "project": "./review-project",

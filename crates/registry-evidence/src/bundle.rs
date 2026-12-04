@@ -3364,7 +3364,7 @@ fn load_codelist(
     let bytes = files
         .get(path)
         .ok_or(invalid_artifact("missing codelist"))?;
-    crate::codelist::read_codelist(&root.join(path).display().to_string(), bytes)
+    crate::codelist::read_packaged_codelist(&root.join(path).display().to_string(), bytes)
         .map_err(|report| BundleError::Refused(Box::new(report)))
 }
 
@@ -6168,6 +6168,65 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn retained_v052_bundle_loads_with_its_original_codelist_and_package_pin() {
+        const CODELIST: &str = "codelists/residence-regions.yaml";
+        const ORIGINAL_CODELIST: &[u8] = include_bytes!(
+            "../../../products/evidence/fixtures/upgrades/v0.52.0/protected-read-evidence/codelists/residence-regions.yaml"
+        );
+        const ORIGINAL_SUMS: &[u8] = include_bytes!(
+            "../../../products/evidence/fixtures/upgrades/v0.52.0/protected-read-evidence/SHA256SUMS"
+        );
+        let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../products/evidence/reference/request-adapter/deployment-projects/protected-read-evidence/bundle",
+        );
+        let directory = tempfile::tempdir().expect("temporary bundle");
+        copy_tree(&reference, directory.path());
+        fs::write(directory.path().join(CODELIST), ORIGINAL_CODELIST).unwrap();
+        fs::write(directory.path().join(SUM_FILE), ORIGINAL_SUMS).unwrap();
+        set_tree_mode(directory.path(), 0o555, 0o444);
+
+        let mut package = registry_platform_config::PackageConfig {
+            root: directory.path().to_path_buf(),
+            expected_digest: Some(
+                "sha256:9bf68ba7fb3035cf12cbe4fca77d8ef8f9d02ecd05630426e3b7c08bdcbabbc6"
+                    .to_owned(),
+            ),
+        };
+        let retained = Bundle::load_pinned(&package).expect("the original v0.52.0 bundle loads");
+        assert_eq!(
+            Some(retained.package_digest()),
+            package.expected_digest.as_deref()
+        );
+        assert_eq!(retained.artifact(CODELIST), Some(ORIGINAL_CODELIST));
+        let requirement = &retained.config.requirements[0].id;
+        let retained_revision = retained.configuration_revision(requirement).unwrap();
+
+        set_tree_mode(directory.path(), 0o755, 0o644);
+        let stable_codelist = fs::read(reference.join(CODELIST)).unwrap();
+        assert!(stable_codelist
+            .starts_with(b"apiVersion: id.registrystack.org/formats/evidence/codelist/v1\n"));
+        fs::write(directory.path().join(CODELIST), &stable_codelist).unwrap();
+        refresh_package_envelope(directory.path());
+        set_tree_mode(directory.path(), 0o555, 0o444);
+
+        assert!(matches!(
+            Bundle::load_pinned(&package),
+            Err(BundleError::Package(_))
+        ));
+        package.expected_digest = None;
+        let rebuilt = Bundle::load_pinned(&package).expect("the resealed v1 bundle loads");
+        assert_eq!(retained.codelists[CODELIST], rebuilt.codelists[CODELIST]);
+        assert_eq!(rebuilt.codelists[CODELIST].version(), "2026-01");
+        assert_ne!(retained.package_digest(), rebuilt.package_digest());
+        assert_ne!(
+            Some(retained_revision),
+            rebuilt.configuration_revision(requirement)
+        );
+        set_tree_mode(directory.path(), 0o755, 0o644);
+    }
+
     #[test]
     fn source_fact_schemas_use_the_shared_closed_schema_checker() {
         let empty = serde_json::json!({
@@ -6587,7 +6646,7 @@ pub(crate) mod tests {
         fs::write(
             &runtime_path,
             format!(
-                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1\nkind: EvidenceRuntimeConfig\npackage:\n  root: /etc/registry-evidence/bundle\nlistener:\n  bind: 127.0.0.1:8080\n  tlsTermination: operator-controlled-upstream\n  trustProxyIdentityHeaders: false\n  maximumRequestBytes: 65536\n  maximumConcurrentRequests: 64\n  requestTimeoutMilliseconds: 10000\n  shutdownGraceMilliseconds: 30000\nsecretProviders:\n  file: {{root: {}}}\nsigner:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 7\n  attemptTimeoutMilliseconds: 2000\naudit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n{global}{source}",
+                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1\nkind: EvidenceRuntimeConfig\npackage:\n  root: /etc/registry-evidence/bundle\nlistener:\n  bind: 127.0.0.1:8080\n  tlsTermination: operator-controlled-upstream\n  trustProxyIdentityHeaders: false\n  maximumRequestBytes: 65536\n  maximumConcurrentRequests: 64\n  requestTimeoutMilliseconds: 10000\n  shutdownGraceMilliseconds: 30000\nsecretProviders:\n  file: {{root: {}}}\nsigner:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 7\n  attemptTimeoutMilliseconds: 2000\naudit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n{global}{source}",
                 secret_root.display()
             ),
         )
@@ -6744,7 +6803,7 @@ pub(crate) mod tests {
         fs::write(
             &runtime_path,
             format!(
-                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1\nkind: EvidenceRuntimeConfig\npackage:\n  root: /etc/registry-evidence/bundle\nlistener:\n  bind: 127.0.0.1:8080\n  tlsTermination: operator-controlled-upstream\n  trustProxyIdentityHeaders: false\n  maximumRequestBytes: 65536\n  maximumConcurrentRequests: 64\n  requestTimeoutMilliseconds: 10000\n  shutdownGraceMilliseconds: 30000\nsecretProviders:\n  file: {{root: {}}}\nsigner:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 7\n  attemptTimeoutMilliseconds: 2000\naudit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\noutboundTls:\n  systemRoots: true\n  trustProfiles:\n    internal-pki: {{caBundleFile: {}}}\n",
+                "apiVersion: id.registrystack.org/formats/evidence/runtime/v1\nkind: EvidenceRuntimeConfig\npackage:\n  root: /etc/registry-evidence/bundle\nlistener:\n  bind: 127.0.0.1:8080\n  tlsTermination: operator-controlled-upstream\n  trustProxyIdentityHeaders: false\n  maximumRequestBytes: 65536\n  maximumConcurrentRequests: 64\n  requestTimeoutMilliseconds: 10000\n  shutdownGraceMilliseconds: 30000\nsecretProviders:\n  file: {{root: {}}}\nsigner:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 7\n  attemptTimeoutMilliseconds: 2000\naudit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\noutboundTls:\n  systemRoots: true\n  trustProfiles:\n    internal-pki: {{caBundleFile: {}}}\n",
                 secret_root.display(),
                 ca_path.display()
             ),
@@ -6833,7 +6892,7 @@ pub(crate) mod tests {
     /// predates the acquisition gate is written: it says nothing about
     /// acquisition capabilities, because there was nothing to say.
     const OPERATOR_RUNTIME_DOCUMENT: &str =
-        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1alpha1
+        "apiVersion: id.registrystack.org/formats/evidence/runtime/v1
 kind: EvidenceRuntimeConfig
 package:
   root: /etc/registry-evidence/bundle

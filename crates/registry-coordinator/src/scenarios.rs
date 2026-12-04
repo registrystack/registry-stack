@@ -12,7 +12,8 @@ use chrono::{DateTime, Utc};
 use registry_platform_config::AuthoredExpressions;
 use registry_platform_yaml::{
     lookalike_local_id_pairs, ApiVersion, BoundedU32, Diagnostic, Document, EnvelopeRule, Expect,
-    ForeignValue, FormatSpec, Invalid, LocalId, Reader, Severity, Source, UniqueList,
+    ForeignValue, FormatSpec, Invalid, LocalId, Reader, RetiredApiVersion, Severity, Source,
+    UniqueList,
 };
 use registry_review_protocol::{ReviewRequestAccepted, ReviewResult};
 use serde::{Deserialize, Serialize};
@@ -23,10 +24,10 @@ use std::{
     path::Path,
 };
 
-pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/fixture/v1alpha1";
+pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/fixture/v1";
 pub const KIND: &str = "CoordinatorFixture";
 pub const SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json";
 /// The project directory holding authored offline fixture files.
 pub const FIXTURES_DIR: &str = "fixtures";
 /// The sentinel file name a case refusal carries before it is placed in its fixture document.
@@ -38,11 +39,14 @@ pub(crate) const MAX_FIXTURES_DIR_ENTRIES: usize = 1024;
 /// The most synthetic replies one call step may declare. The `replies` field
 /// documentation states the same number.
 const MAX_REPLIES_PER_STEP: usize = 8;
-const FORMAT: FormatSpec<'static> = FormatSpec {
+pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: "id.registrystack.org/formats/coordinator/fixture/v1alpha1",
+            replacement: "Set apiVersion to id.registrystack.org/formats/coordinator/fixture/v1.",
+        }],
     },
     removed_keys: &[],
 };

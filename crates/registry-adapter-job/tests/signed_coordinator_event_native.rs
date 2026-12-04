@@ -378,7 +378,7 @@ impl NativeCoordinator {
         }
         let origin = format!("http://{address}");
         let runtime = json!({
-            "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
+            "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1",
             "kind": "CoordinatorRuntimeConfig",
             "secretProviders": {"file": {"root": root.path()}},
             "database": {"runtimeUrlRef": "secret:file/runtime-database",

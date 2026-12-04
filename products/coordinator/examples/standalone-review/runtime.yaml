@@ -1,6 +1,6 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
 # Synthetic deployment references; configure current authority and actual package digest before activation.
-apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
 kind: CoordinatorRuntimeConfig
 secretProviders:
   file:
