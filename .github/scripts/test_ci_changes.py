@@ -4343,6 +4343,7 @@ on:
             "products/platform/examples/service-previews/business-registration/dev.yaml",
             "products/coordinator/examples/reviewed-notice/workflow.yaml",
             "products/coordinator/examples/reviewed-notice-service/service.yaml",
+            "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
             "crates/registry-coordinator/src/lib.rs",
             "crates/registry-messaging/src/lib.rs",
         ):
@@ -4351,7 +4352,7 @@ on:
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4374,7 +4375,7 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
-        self.assertEqual("matrix.profile != 'workflow'", browser["if"])
+        self.assertEqual("matrix.profile == 'breg' || matrix.profile == 'casework'", browser["if"])
         run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
@@ -4419,6 +4420,28 @@ on:
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-notice.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+        source = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the reviewed-source journey"
+        )
+        self.assertEqual("matrix.profile == 'source'", source["if"])
+        commands = [
+            words for line in source["run"].replace("\\\n", "").splitlines()
+            if (words := shlex.split(line, comments=True))
+        ]
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
+            [
+                "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
+                "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
+            ],
+            [
+                "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
         ])

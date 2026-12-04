@@ -2032,6 +2032,7 @@ def classify(
             "deploy/examples/business-registration/**",
             "products/coordinator/examples/reviewed-notice/**",
             "products/coordinator/examples/reviewed-notice-service/**",
+            "products/breg/acceptance/reviewed-evidence-journey/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
             "products/casework/examples/standalone-decision/**",
