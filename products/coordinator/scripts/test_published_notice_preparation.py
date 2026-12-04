@@ -222,21 +222,32 @@ exit "$status"
         self.assertIn("mkdir:", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_manifest_checksum_mismatch_leaves_no_paths_and_can_retry(self):
+    def test_manifest_checksum_failure_leaves_no_paths_and_can_retry(self):
         wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
         valid_manifest = self.manifest.read_text()
         checksums = self.assets / "SHA256SUMS"
-        inventory = checksums.read_bytes()
-        self.manifest.write_text(valid_manifest + "\n")
+        inventory = checksums.read_text()
+        without_manifest = "".join(
+            line for line in inventory.splitlines(keepends=True)
+            if line.split(maxsplit=1)[1].strip() != self.manifest.name
+        )
+        for case, manifest, supplied_inventory in (
+            ("missing entry", valid_manifest, without_manifest),
+            ("changed bytes", valid_manifest + "\n", inventory),
+        ):
+            with self.subTest(case=case):
+                self.manifest.write_text(manifest)
+                checksums.write_text(supplied_inventory)
+                previous_attempts = set(self.work.iterdir())
+                result = self.prepare("Darwin", "arm64", previous=True)
+                self.assertEqual(result.stderr, "Release manifest checksum is missing or does not match SHA256SUMS.\n")
+                self.assert_preparation_failed(result)
+                self.assertEqual(set(self.work.iterdir()), previous_attempts)
+                self.assertEqual(checksums.read_text(), supplied_inventory)
 
-        result = self.prepare("Darwin", "arm64", previous=True)
-        self.assertEqual(result.stderr, "Release manifest checksum is missing or does not match SHA256SUMS.\n")
-        self.assert_preparation_failed(result)
-        self.assertEqual(list(self.work.iterdir()), [])
-        self.assertEqual(checksums.read_bytes(), inventory)
-
-        self.manifest.write_text(valid_manifest)
-        self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
+                self.manifest.write_text(valid_manifest)
+                checksums.write_text(inventory)
+                self.assert_prepared(self.prepare("Darwin", "arm64"), wheel, macos=True)
 
     def test_invalid_manifest_metadata_leaves_no_paths_and_can_retry(self):
         wheel = self.write_assets("macos-arm64", "macosx_11_0_arm64")
