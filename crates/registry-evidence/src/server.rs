@@ -54,7 +54,7 @@ use crate::{
         EVIDENCE_REQUEST_BATCH_MAX_ITEMS,
     },
     observability::{self, operation_id, Metrics, OperationId},
-    problem::ProblemCode,
+    problem::{FailureProblem, PlainCode, ProblemCode, RefusalCode},
     public_check::{parse_request as parse_public_check_request, PUBLIC_CHECK_ROUTE},
     runtime::{EvidenceRuntime, RuntimeFailure},
     EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
@@ -488,7 +488,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
         Ok(token) => token.to_owned(),
         Err(check) => {
             return refusal_response(
-                ProblemCode::AuthenticationFailed,
+                RefusalCode::AuthenticationFailed,
                 "authentication",
                 check,
                 &operation,
@@ -506,13 +506,13 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
     if !has_exact_content_type(request.headers(), JSON_MEDIA_TYPE)
         || content_length_exceeds(request.headers(), state.maximum_request_bytes)
     {
-        return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation);
+        return problem_response(PlainCode::MalformedRequest, "request-shape", &operation);
     }
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let request_slot = match tokio::time::timeout(
@@ -523,14 +523,14 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
     {
         Ok(Ok(permit)) => permit,
         Ok(Err(_)) | Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "admission", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "admission", &operation)
         }
     };
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let body = match tokio::time::timeout(
@@ -541,10 +541,10 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
     {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => {
-            return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation)
+            return problem_response(PlainCode::MalformedRequest, "request-shape", &operation)
         }
         Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let evidence_request = match parse_evidence_request(&body) {
@@ -588,7 +588,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
         Ok(result) => result,
         Err(_) => {
             return problem_response(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "evaluation-task",
                 &operation,
             )
@@ -628,7 +628,7 @@ async fn create_evidence_batch_negotiated(
         Ok(token) => token.to_owned(),
         Err(check) => {
             return refusal_response(
-                ProblemCode::AuthenticationFailed,
+                RefusalCode::AuthenticationFailed,
                 "authentication",
                 check,
                 &operation,
@@ -637,7 +637,7 @@ async fn create_evidence_batch_negotiated(
     };
     if !has_exact_accept(request.headers(), EVIDENCE_REQUEST_BATCH_MEDIA_TYPE) {
         return problem_response(
-            ProblemCode::ResponseFormatNotAcceptable,
+            PlainCode::ResponseFormatNotAcceptable,
             "response-format",
             &operation,
         );
@@ -645,13 +645,13 @@ async fn create_evidence_batch_negotiated(
     if !has_exact_content_type(request.headers(), JSON_MEDIA_TYPE)
         || content_length_exceeds(request.headers(), state.maximum_request_bytes)
     {
-        return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation);
+        return problem_response(PlainCode::MalformedRequest, "request-shape", &operation);
     }
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let request_slot = match tokio::time::timeout(
@@ -662,14 +662,14 @@ async fn create_evidence_batch_negotiated(
     {
         Ok(Ok(permit)) => permit,
         Ok(Err(_)) | Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "admission", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "admission", &operation)
         }
     };
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let body = match tokio::time::timeout(
@@ -680,10 +680,10 @@ async fn create_evidence_batch_negotiated(
     {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => {
-            return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation)
+            return problem_response(PlainCode::MalformedRequest, "request-shape", &operation)
         }
         Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let batch = match parse_evidence_request_batch(&body) {
@@ -719,7 +719,7 @@ async fn create_evidence_batch_negotiated(
         Ok(result) => result,
         Err(_) => {
             return problem_response(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "evaluation-task",
                 &operation,
             )
@@ -751,13 +751,13 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
     let started = Instant::now();
 
     if !has_exact_content_type(request.headers(), JSON_MEDIA_TYPE) {
-        return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation);
+        return problem_response(PlainCode::MalformedRequest, "request-shape", &operation);
     }
 
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let request_slot = match tokio::time::timeout(
@@ -768,14 +768,14 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
     {
         Ok(Ok(permit)) => permit,
         Ok(Err(_)) | Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "admission", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "admission", &operation)
         }
     };
 
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let body = match tokio::time::timeout(
@@ -786,15 +786,17 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
     {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => {
-            return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation)
+            return problem_response(PlainCode::MalformedRequest, "request-shape", &operation)
         }
         Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let check = match parse_public_check_request(&body) {
         Ok(check) => check,
-        Err(code) => return problem_response(code, "request-shape", &operation),
+        Err(_) => {
+            return problem_response(PlainCode::MalformedRequest, "request-shape", &operation)
+        }
     };
 
     // As on the relying routes, the tracker-owned task holds the admitted
@@ -820,7 +822,7 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
         Ok(result) => result,
         Err(_) => {
             return problem_response(
-                ProblemCode::ServiceUnavailable,
+                PlainCode::ServiceUnavailable,
                 "evaluation-task",
                 &operation,
             )
@@ -856,13 +858,13 @@ fn public_check_cors() -> CorsLayer {
 /// selects that serialization, and only the exact batch vendor media type
 /// selects the batch container. Duplicate, combined, parameterized, weighted,
 /// or unknown negotiation is not acceptable.
-fn resolve_response_format(headers: &HeaderMap) -> Result<ResponseFormat, ProblemCode> {
+fn resolve_response_format(headers: &HeaderMap) -> Result<ResponseFormat, PlainCode> {
     let mut values = headers.get_all(ACCEPT).iter();
     let Some(value) = values.next() else {
         return Ok(ResponseFormat::SignedJws);
     };
     if values.next().is_some() {
-        return Err(ProblemCode::ResponseFormatNotAcceptable);
+        return Err(PlainCode::ResponseFormatNotAcceptable);
     }
     match value.as_bytes() {
         b"*/*" => Ok(ResponseFormat::SignedJws),
@@ -874,7 +876,7 @@ fn resolve_response_format(headers: &HeaderMap) -> Result<ResponseFormat, Proble
         value if value == EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE.as_bytes() => {
             Ok(ResponseFormat::SdJwtVcBatch)
         }
-        _ => Err(ProblemCode::ResponseFormatNotAcceptable),
+        _ => Err(PlainCode::ResponseFormatNotAcceptable),
     }
 }
 
@@ -896,7 +898,7 @@ async fn discover_evidence(
         Ok(token) => token.to_owned(),
         Err(check) => {
             return refusal_response(
-                ProblemCode::AuthenticationFailed,
+                RefusalCode::AuthenticationFailed,
                 "authentication",
                 check,
                 &operation,
@@ -904,12 +906,12 @@ async fn discover_evidence(
         }
     };
     if request.uri().query().is_some() || content_length_exceeds(request.headers(), 0) {
-        return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation);
+        return problem_response(PlainCode::MalformedRequest, "request-shape", &operation);
     }
     let admission_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     let _request_slot = match tokio::time::timeout(
@@ -920,28 +922,28 @@ async fn discover_evidence(
     {
         Ok(Ok(permit)) => permit,
         Ok(Err(_)) | Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "admission", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "admission", &operation)
         }
     };
     let body_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     match tokio::time::timeout(body_budget, to_bytes(request.into_body(), 0)).await {
         Ok(Ok(body)) if body.is_empty() => {}
         Ok(Ok(_)) | Ok(Err(_)) => {
-            return problem_response(ProblemCode::MalformedRequest, "request-shape", &operation)
+            return problem_response(PlainCode::MalformedRequest, "request-shape", &operation)
         }
         Err(_) => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     }
     let discovery_budget = match remaining(state.request_timeout, started) {
         Some(remaining) => remaining,
         None => {
-            return problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation)
+            return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation)
         }
     };
     match tokio::time::timeout(discovery_budget, state.runtime.discover(&access_token)).await {
@@ -949,14 +951,14 @@ async fn discover_evidence(
             match serialize_response(StatusCode::OK, JSON_MEDIA_TYPE, &definitions) {
                 Some(response) => response,
                 None => problem_response(
-                    ProblemCode::ServiceUnavailable,
+                    PlainCode::ServiceUnavailable,
                     "release-serialization",
                     &operation,
                 ),
             }
         }
         Ok(Err(failure)) => runtime_failure_response(failure, &operation),
-        Err(_) => problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation),
+        Err(_) => problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     }
 }
 
@@ -988,7 +990,7 @@ async fn openapi(request: Request<Body>) -> Response {
             document.as_bytes().to_vec(),
         ),
         None => problem_response(
-            ProblemCode::ServiceUnavailable,
+            PlainCode::ServiceUnavailable,
             "openapi-document",
             &operation_id(request.extensions()),
         ),
@@ -1004,7 +1006,7 @@ async fn ready(State(state): State<Arc<ServerState>>, request: Request<Body>) ->
             axum::Json(body).into_response()
         }
         Ok(false) | Err(_) => {
-            problem_response(ProblemCode::ServiceUnavailable, "not-ready", &operation)
+            problem_response(PlainCode::ServiceUnavailable, "not-ready", &operation)
         }
     }
 }
@@ -1014,7 +1016,7 @@ async fn jwks(State(state): State<Arc<ServerState>>, request: Request<Body>) -> 
     match cacheable_serialized_response(JWKS_MEDIA_TYPE, state.runtime.jwks(), request.headers()) {
         Some(response) => response,
         None => problem_response(
-            ProblemCode::ServiceUnavailable,
+            PlainCode::ServiceUnavailable,
             "release-serialization",
             &operation,
         ),
@@ -1052,7 +1054,7 @@ async fn protected_resource_metadata(
     match cacheable_serialized_response(JSON_MEDIA_TYPE, &metadata, request.headers()) {
         Some(response) => response,
         None => problem_response(
-            ProblemCode::ServiceUnavailable,
+            PlainCode::ServiceUnavailable,
             "release-serialization",
             &operation,
         ),
@@ -1087,7 +1089,7 @@ async fn jwt_vc_issuer_metadata(
     match cacheable_serialized_response(JSON_MEDIA_TYPE, &metadata, request.headers()) {
         Some(response) => response,
         None => problem_response(
-            ProblemCode::ServiceUnavailable,
+            PlainCode::ServiceUnavailable,
             "release-serialization",
             &operation,
         ),
@@ -1102,7 +1104,7 @@ struct JwtVcIssuerMetadata<'a> {
 
 async fn unknown_route(request: Request<Body>) -> Response {
     problem_response(
-        ProblemCode::ResourceNotFound,
+        PlainCode::ResourceNotFound,
         "unknown-route",
         &operation_id(request.extensions()),
     )
@@ -1130,53 +1132,53 @@ fn request_nonce_member_is_canonical(object: &Value) -> bool {
         .is_some_and(request_nonce_is_canonical)
 }
 
-fn parse_evidence_request(bytes: &[u8]) -> Result<EvidenceRequest, ProblemCode> {
-    let value = parse_json_strict(bytes).map_err(|_| ProblemCode::MalformedRequest)?;
+fn parse_evidence_request(bytes: &[u8]) -> Result<EvidenceRequest, PlainCode> {
+    let value = parse_json_strict(bytes).map_err(|_| PlainCode::MalformedRequest)?;
     if value.is_object() && !request_nonce_member_is_canonical(&value) {
-        return Err(ProblemCode::InvalidRequestNonce);
+        return Err(PlainCode::InvalidRequestNonce);
     }
     match request_contract_accepts(&value) {
         Ok(true) => {}
-        Ok(false) => return Err(ProblemCode::MalformedRequest),
-        Err(_) => return Err(ProblemCode::ServiceUnavailable),
+        Ok(false) => return Err(PlainCode::MalformedRequest),
+        Err(_) => return Err(PlainCode::ServiceUnavailable),
     }
     let request: EvidenceRequest =
-        serde_json::from_value(value).map_err(|_| ProblemCode::MalformedRequest)?;
+        serde_json::from_value(value).map_err(|_| PlainCode::MalformedRequest)?;
     // The transport schema pins length and alphabet; canonicality of the
     // final base64url symbol is checked here, before authentication.
     if !request_nonce_is_canonical(&request.request_nonce) {
-        return Err(ProblemCode::InvalidRequestNonce);
+        return Err(PlainCode::InvalidRequestNonce);
     }
     Ok(request)
 }
 
-fn parse_evidence_request_batch(bytes: &[u8]) -> Result<EvidenceRequestBatch, ProblemCode> {
-    let value = parse_json_strict(bytes).map_err(|_| ProblemCode::MalformedRequest)?;
+fn parse_evidence_request_batch(bytes: &[u8]) -> Result<EvidenceRequestBatch, PlainCode> {
+    let value = parse_json_strict(bytes).map_err(|_| PlainCode::MalformedRequest)?;
     if let Some(items) = value.get("items").and_then(Value::as_array) {
         let mut nonces = BTreeSet::new();
         if items.iter().filter(|item| item.is_object()).any(|item| {
             !request_nonce_member_is_canonical(item)
                 || !nonces.insert(item["requestNonce"].as_str().unwrap_or_default())
         }) {
-            return Err(ProblemCode::InvalidRequestNonce);
+            return Err(PlainCode::InvalidRequestNonce);
         }
     }
     match request_batch_contract_accepts(&value) {
         Ok(true) => {}
-        Ok(false) => return Err(ProblemCode::MalformedRequest),
-        Err(_) => return Err(ProblemCode::ServiceUnavailable),
+        Ok(false) => return Err(PlainCode::MalformedRequest),
+        Err(_) => return Err(PlainCode::ServiceUnavailable),
     }
     let request: EvidenceRequestBatch =
-        serde_json::from_value(value).map_err(|_| ProblemCode::MalformedRequest)?;
+        serde_json::from_value(value).map_err(|_| PlainCode::MalformedRequest)?;
     if !(1..=EVIDENCE_REQUEST_BATCH_MAX_ITEMS).contains(&request.items.len()) {
-        return Err(ProblemCode::MalformedRequest);
+        return Err(PlainCode::MalformedRequest);
     }
     let mut nonces = BTreeSet::new();
     if request.items.iter().any(|item| {
         !request_nonce_is_canonical(&item.request_nonce)
             || !nonces.insert(item.request_nonce.as_str())
     }) {
-        return Err(ProblemCode::InvalidRequestNonce);
+        return Err(PlainCode::InvalidRequestNonce);
     }
     Ok(request)
 }
@@ -1239,15 +1241,7 @@ fn remaining(limit: Duration, started: Instant) -> Option<Duration> {
 }
 
 fn runtime_failure_response(failure: RuntimeFailure, operation: &OperationId) -> Response {
-    let Some(check) = failure.check() else {
-        return problem_response(failure.problem(), failure.category(), operation);
-    };
-    let mut response = refusal_response(failure.problem(), failure.category(), check, operation);
-    if let Some(remedy) = failure.remedy {
-        response
-            .extensions_mut()
-            .insert(RefusalNote::new(check).with_remedy(remedy));
-    }
+    let mut response = answer(failure.kind, failure.category(), operation);
     if let Some(scope) = failure.declared_scope {
         response.extensions_mut().insert(scope);
     }
@@ -1290,43 +1284,36 @@ pub(crate) fn corpus_response_layers(
 /// several unrelated internal steps share `service.unavailable` and the
 /// category is the only field that separates them.
 fn problem_response(
-    code: ProblemCode,
+    code: PlainCode,
     category: &'static str,
     operation: &OperationId,
 ) -> Response {
-    debug_assert!(
-        !observability::is_refusal_code(code),
-        "a refusal is answered with `refusal_response`, which names its check"
-    );
-    answer(code, category, None, operation)
+    answer(FailureProblem::Plain(code), category, operation)
 }
 
 /// Build the answer to an authentication, authorization or rate-limit refusal.
 ///
 /// The check rides in the response extensions with the code and category. The
-/// observation layer counts and logs it. It is not serialized, so the caller's
-/// bytes are the ones `problem_response` would have produced.
+/// observation layer counts and logs it. Only the development layer can add it
+/// to the public problem body.
 fn refusal_response(
-    code: ProblemCode,
+    code: RefusalCode,
     category: &'static str,
     check: FailedCheck,
     operation: &OperationId,
 ) -> Response {
-    debug_assert!(
-        observability::is_refusal_code(code)
-            || (code == ProblemCode::ServiceUnavailable
-                && check == FailedCheck::KeySourceUnavailable),
-        "`refusal_response` answers only the refusal codes"
-    );
-    answer(code, category, Some(check), operation)
+    answer(
+        FailureProblem::Refused {
+            code,
+            note: RefusalNote::new(check),
+        },
+        category,
+        operation,
+    )
 }
 
-fn answer(
-    code: ProblemCode,
-    category: &'static str,
-    check: Option<FailedCheck>,
-    operation: &OperationId,
-) -> Response {
+fn answer(problem: FailureProblem, category: &'static str, operation: &OperationId) -> Response {
+    let code = problem.code();
     let body = code.body(operation.trace_id());
     let mut response = serialize_response(code.status(), PROBLEM_MEDIA_TYPE, &body)
         .unwrap_or_else(|| empty_response(StatusCode::INTERNAL_SERVER_ERROR));
@@ -1338,8 +1325,8 @@ fn answer(
     response
         .extensions_mut()
         .insert(observability::FailureCategory(category));
-    if let Some(check) = check {
-        response.extensions_mut().insert(RefusalNote::new(check));
+    if let Some(note) = problem.note() {
+        response.extensions_mut().insert(note);
     }
     if code.status() == StatusCode::UNAUTHORIZED {
         response.headers_mut().insert(
@@ -1536,13 +1523,13 @@ mod tests {
             parse_evidence_request(
                 br#"{"requestNonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","requirement":"a","requirement":"b","purpose":"p","subjects":[]}"#
             ),
-            Err(ProblemCode::MalformedRequest)
+            Err(PlainCode::MalformedRequest)
         );
         assert_eq!(
             parse_evidence_request(
                 br#"{"requestNonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","requirement":"a","purpose":"p","subjects":[],"query":"hidden"}"#
             ),
-            Err(ProblemCode::MalformedRequest)
+            Err(PlainCode::MalformedRequest)
         );
 
         let base = r#"{"requestNonce":"NONCE","requirement":"urn:example:requirement:v1","purpose":"p","subjects":[{"role":"subject","selector":{"profile":"opaque-v1","values":{"opaque":"value"}}}]}"#;
@@ -1559,7 +1546,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse_evidence_request(invalid.as_bytes()),
-                Err(ProblemCode::InvalidRequestNonce),
+                Err(PlainCode::InvalidRequestNonce),
                 "{invalid}"
             );
         }
@@ -1571,7 +1558,7 @@ mod tests {
                 )
                 .as_bytes()
             ),
-            Err(ProblemCode::MalformedRequest)
+            Err(PlainCode::MalformedRequest)
         );
 
         for invalid in [
@@ -1584,7 +1571,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse_evidence_request(invalid),
-                Err(ProblemCode::MalformedRequest)
+                Err(PlainCode::MalformedRequest)
             );
         }
     }
@@ -1625,7 +1612,7 @@ mod tests {
             );
             assert_eq!(
                 resolve_response_format(&headers),
-                Err(ProblemCode::ResponseFormatNotAcceptable),
+                Err(PlainCode::ResponseFormatNotAcceptable),
                 "{invalid}"
             );
         }
@@ -1635,7 +1622,7 @@ mod tests {
         headers.append(ACCEPT, HeaderValue::from_static("application/jose+json"));
         assert_eq!(
             resolve_response_format(&headers),
-            Err(ProblemCode::ResponseFormatNotAcceptable)
+            Err(PlainCode::ResponseFormatNotAcceptable)
         );
     }
 
@@ -1643,7 +1630,7 @@ mod tests {
     async fn problem_responses_have_closed_media_and_challenge_headers() {
         let operation = operation_id(&axum::http::Extensions::new());
         let authentication = refusal_response(
-            ProblemCode::AuthenticationFailed,
+            RefusalCode::AuthenticationFailed,
             "authentication",
             FailedCheck::CredentialMissing,
             &operation,
@@ -1663,7 +1650,7 @@ mod tests {
         );
 
         let rate = refusal_response(
-            ProblemCode::RateLimited,
+            RefusalCode::RateLimited,
             "rate-limit",
             FailedCheck::RateLimit,
             &operation,
@@ -1685,7 +1672,7 @@ mod tests {
     #[tokio::test]
     async fn every_refusal_carries_an_internal_category() {
         let operation = operation_id(&axum::http::Extensions::new());
-        let boundary = problem_response(ProblemCode::ServiceUnavailable, "time-budget", &operation);
+        let boundary = problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation);
         assert_eq!(
             boundary
                 .extensions()
@@ -1708,7 +1695,7 @@ mod tests {
                     "/probe",
                     axum::routing::get(|request: Request<Body>| async move {
                         refusal_response(
-                            ProblemCode::AuthenticationFailed,
+                            RefusalCode::AuthenticationFailed,
                             "authentication",
                             FailedCheck::CredentialMissing,
                             &operation_id(request.extensions()),
@@ -1805,7 +1792,7 @@ mod tests {
     async fn response_layers_preserve_only_valid_trace_context_and_keep_operation_internal() {
         async fn problem_probe(request: Request<Body>) -> Response {
             let operation = operation_id(request.extensions());
-            problem_response(ProblemCode::MalformedRequest, "trace-probe", &operation)
+            problem_response(PlainCode::MalformedRequest, "trace-probe", &operation)
         }
 
         async fn assert_problem_trace(
