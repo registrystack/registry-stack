@@ -241,6 +241,14 @@ export RSTACK_BREG_BIN="$PWD/target/debug/breg"
 
 Set the tool and runtime paths for the products in your plan.
 
+If you also have a managed installation, point `--install-root` at an empty or unused directory for a source-only run.
+For example, run `rstack --install-root "$PWD/.rstack-source" dev check .`.
+When a managed release is selected, `rstack dev` refuses a conflicting binary path for a tool or runtime the command uses.
+Unset the variables named in the error to use the managed release.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs, dispatch_dev();
+    crates/registry-rstack/tests/dev.rs, managed_project_actions_refuse_conflicting_overrides_before_the_host_runs(), source_start_passes_one_argument_list_and_binary_set(). */}
+
 | Product | Tool override | Runtime override |
 | --- | --- | --- |
 | BReg | `RSTACK_BREGCTL_BIN` | `RSTACK_BREG_BIN` |
