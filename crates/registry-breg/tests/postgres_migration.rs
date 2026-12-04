@@ -32,9 +32,9 @@ use registry_breg::migration_plan::{
     ReviewedMigrationSource, ReviewedMigrationStepDescriptor,
 };
 use registry_breg::migration_reconcile::{
-    reconcile_failed_migration, ReconcileAudit, ReconcileError, ReconcileOutcome, ReconcileReport,
-    ReconcileRequest, ReconcileTimeouts, UNRESOLVABLE_CATALOG_UNMATCHED,
-    UNRESOLVABLE_STEPS_COMMITTED,
+    reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileError,
+    ReconcileOutcome, ReconcileReport, ReconcileRequest, ReconcileTimeouts,
+    UNRESOLVABLE_CATALOG_UNMATCHED, UNRESOLVABLE_LEDGER_DIFFERS, UNRESOLVABLE_STEPS_COMMITTED,
 };
 use registry_breg::package::{
     compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeClass,
@@ -1731,6 +1731,38 @@ async fn reconciliation_assessment_writes_nothing() {
     assert_eq!(assessed.outcome, ReconcileOutcome::Revertible);
     assert!(!assessed.executed);
     assert_eq!(durable_snapshot(&database).await, before);
+
+    // An extra pending step leaves every expected step and its progress intact.
+    let extra_step = database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_migration_steps (
+                 activation_id, migration_ordinal, step_ordinal, step_id,
+                 step_kind, statement_checksum
+             ) SELECT activation_id, 1000, 0, 'extra-step', step_kind, statement_checksum
+                 FROM registry_internal.registry_migration_steps
+                 WHERE activation_id = (SELECT activation_id
+                     FROM registry_internal.registry_migrations WHERE apply_order = 2)
+                 ORDER BY migration_ordinal, step_ordinal LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(extra_step, 1);
+    let inconsistent = durable_snapshot(&database).await;
+    for execute in [false, true] {
+        let refused = reconcile(&database, &package, &active, &base, execute)
+            .await
+            .expect("an inconsistent ledger is reported as unresolvable");
+        assert_eq!(refused.outcome, ReconcileOutcome::Unresolvable);
+        assert_eq!(
+            refused.unresolvable_reason,
+            Some(UNRESOLVABLE_LEDGER_DIFFERS)
+        );
+        assert!(refused.reviewed_plan_closed.is_none());
+        assert!(!refused.executed);
+    }
+    assert_eq!(durable_snapshot(&database).await, inconsistent);
     database.cleanup().await;
 }
 
@@ -7770,7 +7802,7 @@ async fn reconcile_with_catalog(
         config: &database.migration_config,
         target_package: package,
         current,
-        current_catalog: registry_breg::migration_reconcile::ReconcileActiveCatalog::Compiled(current_catalog),
+        current_catalog: ReconcileActiveCatalog::Compiled(current_catalog),
         migration_role: &database.migration_role,
         runtime_role: &database.runtime_role,
         timeouts: ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))

@@ -58,6 +58,8 @@ pub const UNRESOLVABLE_IDENTITY_DIFFERS: &str =
     "the durable Registry identity differs from the presented active package";
 pub const UNRESOLVABLE_TARGET_DIFFERS: &str =
     "the pinned maintenance target differs from the presented package";
+pub const UNRESOLVABLE_LEDGER_DIFFERS: &str =
+    "the open activation ledger differs from the verified migration plan";
 pub const UNRESOLVABLE_STEPS_COMMITTED: &str =
     "a reviewed migration committed steps that only the same target can finish";
 pub const UNRESOLVABLE_CATALOG_UNMATCHED: &str =
@@ -432,6 +434,14 @@ async fn reconcile_under_lock(
     let activation_id = activation.activation_id;
     ledger.activation_id = activation_id;
     let ledger = &ledger;
+    match connection.verify_open_activation(ledger).await {
+        Ok(()) => {}
+        Err(PostgresKernelError::RegistryUnavailable) => {
+            report.unresolvable_reason = Some(UNRESOLVABLE_LEDGER_DIFFERS);
+            return Ok(report);
+        }
+        Err(error) => return Err(error.into()),
+    }
     let target = &target_package_identity(request.target_package, database_id, activation_id);
 
     let target_catalog = ExpectedManagedCatalog::compiled(request.target_package.registry());

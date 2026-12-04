@@ -4,7 +4,7 @@ use super::*;
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, v051_predecessor_catalog_for_test, ReconcileActiveCatalog,
     ReconcileAudit, ReconcileOutcome, ReconcileRequest, ReconcileTimeouts,
-    UNRESOLVABLE_IDENTITY_DIFFERS,
+    UNRESOLVABLE_IDENTITY_DIFFERS, UNRESOLVABLE_LEDGER_DIFFERS,
 };
 use registry_breg::postgres::{
     initialize_registry_state_for_catalog_test, RegistryStateTestIdentity,
@@ -146,6 +146,60 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     );
     assert!(intact.active_catalog_finding.is_none());
     assert!(!intact.executed);
+
+    // The pinned digest and both catalogs stay the same as the ledger identity differs.
+    let update_ledger = |assignment: &str| {
+        let migration = &migration;
+        let sql = format!(
+            "UPDATE registry_internal.registry_migrations SET {assignment}
+             WHERE activation_id = $1"
+        );
+        async move {
+            assert_eq!(migration.execute(&sql, &[&activation_id]).await.unwrap(), 1);
+        }
+    };
+    let wrong_digest = fingerprint(4);
+    let right_predecessor = format!(
+        "predecessor_package_digest = '{}'",
+        predecessor.package_digest()
+    );
+    let wrong_predecessor = format!("predecessor_package_digest = '{wrong_digest}'");
+    let wrong_plan = format!(
+        "migration_kind = 'compiled-additive', statement_checksums = ARRAY['{wrong_digest}']"
+    );
+    let right_role = format!("runtime_role = '{}'", database.runtime_role.as_str());
+    for (change, restore) in [
+        (wrong_predecessor.as_str(), right_predecessor.as_str()),
+        (
+            "plan_kind = 'initial', predecessor_package_digest = NULL",
+            &format!("plan_kind = 'successor', {right_predecessor}"),
+        ),
+        (
+            wrong_plan.as_str(),
+            "migration_kind = 'metadata-only', statement_checksums = ARRAY[]::text[]",
+        ),
+        ("role_mode = 'single'", "role_mode = 'split'"),
+        ("runtime_role = 'different_role'", right_role.as_str()),
+    ] {
+        update_ledger(change).await;
+        let refused = reconcile(&current, assess).await.unwrap();
+        assert_eq!(refused.outcome, ReconcileOutcome::Unresolvable, "{change}");
+        assert_eq!(
+            refused.unresolvable_reason,
+            Some(UNRESOLVABLE_LEDGER_DIFFERS)
+        );
+        assert!(refused.target_catalog_finding.is_none());
+        assert!(refused.active_catalog_finding.is_none());
+        assert!(!refused.executed);
+        assert_eq!(
+            reconcile(&current, ReconcileAudit::Execute(&audit))
+                .await
+                .unwrap(),
+            refused
+        );
+        assert!(database.activation_audit_entries().is_empty());
+        update_ledger(restore).await;
+    }
 
     let mismatched = ExpectedRegistryIdentity {
         schema_fingerprint: fingerprint(3),
