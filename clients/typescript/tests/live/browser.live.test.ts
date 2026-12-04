@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import type { Schema_EvidenceTypeResolveResponse } from '../../generated/discovery.ts'
 import { startLiveEnvironment, type LiveEnvironment } from './harness.ts'
 import { liveManifestEnv, type LiveManifest } from './manifest.ts'
 
@@ -9,6 +10,7 @@ interface BrowserLiveApi {
   checkUnauthenticatedSession(): Promise<{ status: number; reason: string; outcomeUnknown: boolean }>
   checkAuthenticatedMatrix(crossOriginBregUrl: string): Promise<{
     results: Record<string, Record<string, number>>
+    discoveryResolution: { status: number; data: Schema_EvidenceTypeResolveResponse }
     boundaries: {
       serverClientRefused: boolean
       mcpRefused: boolean
@@ -84,6 +86,16 @@ async function runBrowserSuite(manifest: LiveManifest): Promise<void> {
     assert.equal(outcome.results.documents?.status, 200)
     assert.equal(outcome.results.scheduling?.status, 200)
     assert.equal(outcome.results.discovery?.status, 200)
+    const { status, data } = outcome.discoveryResolution
+    assert.equal(status, 200)
+    assert.equal(data.requirementId, 'urn:example:requirement:adult-status')
+    assert.equal(data.jurisdiction, 'urn:example:jurisdiction')
+    assert.deepEqual(data.alternatives, [{
+      mappingId: 'urn:example:mapping:adult-status',
+      mappingAuthorityId: 'urn:example:mapping-authority',
+      evidenceTypeListId: 'urn:example:evidence-type-list:adult-status',
+      evidenceTypeIds: ['urn:example:evidence-type:adult-status'],
+    }])
 
     assert.equal(outcome.boundaries.serverClientRefused, true)
     assert.equal(outcome.boundaries.mcpRefused, true)
@@ -110,6 +122,9 @@ async function runBrowserSuite(manifest: LiveManifest): Promise<void> {
     assert.equal(pageHeadersSeen['/api/scheduling/v1/offerings'], 'page')
     assert.equal(pageHeadersSeen['/api/evidence/v1/evidence-definitions'], 'page')
     assert.equal(pageHeadersSeen['/api/discovery/v1/services'], undefined)
+    const discoveryResolvePath = '/api/discovery/v1/evidence-types/resolve'
+    assert.ok(Object.hasOwn(pageHeadersSeen, discoveryResolvePath), 'Expected a Discovery resolution request')
+    assert.equal(pageHeadersSeen[discoveryResolvePath], undefined)
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join('; ')}`)
 
     await context.close()

@@ -75,6 +75,12 @@
       assert(services.status === 200 && Array.isArray(services.data.items),
         'Discovery public read must return items array')
       results.discovery = { status: services.status, items: services.data.items.length }
+      const resolution = await discovery.call('postV1EvidenceTypesResolve', {
+        body: {
+          requirementId: 'urn:example:requirement:adult-status',
+          jurisdiction: 'urn:example:jurisdiction',
+        },
+      })
 
       // Non-applicable / server-only browser boundaries verified in Chromium.
       let serverClientRefused = false
@@ -125,6 +131,7 @@
 
       return {
         results,
+        discoveryResolution: { status: resolution.status, data: resolution.data },
         boundaries: {
           serverClientRefused,
           mcpRefused,
