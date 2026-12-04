@@ -677,6 +677,56 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
 
+    const FIXTURE_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
+
+    struct GuardFixture {
+        guard: process::Child,
+    }
+
+    impl GuardFixture {
+        fn spawn(command: &mut Command) -> Result<Self> {
+            let launch = serde_json::to_string(&command.test_launch)?;
+            let guard = command.command.env(TEST_GUARD_LAUNCH, launch).spawn()?;
+            Ok(Self { guard })
+        }
+
+        fn shutdown(&mut self, timeout: Duration) -> Result<ExitStatus> {
+            drop(self.guard.stdin.take());
+            self.wait_for_exit(timeout)
+        }
+
+        fn wait_for_exit(&mut self, timeout: Duration) -> Result<ExitStatus> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let status = self
+                    .guard
+                    .try_wait()
+                    .context("cannot reap the process guard")?;
+                if let Some(status) = status {
+                    return Ok(status);
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                ensure!(!remaining.is_zero(), "the process guard did not exit");
+                thread::sleep(POLL.min(remaining));
+            }
+        }
+    }
+
+    impl Drop for GuardFixture {
+        fn drop(&mut self) {
+            // Give the guard time to stop and reap the workload group after EOF.
+            if let Err(error) = self.shutdown(FIXTURE_SHUTDOWN_WAIT) {
+                eprintln!("fixture guard shutdown failed: {error:#}");
+                if let Err(error) = self.guard.kill() {
+                    eprintln!("cannot kill the fixture guard: {error}");
+                }
+                if let Err(error) = self.wait_for_exit(FIXTURE_SHUTDOWN_WAIT) {
+                    eprintln!("cannot reap the fixture guard after forced shutdown: {error:#}");
+                }
+            }
+        }
+    }
+
     fn lock_file(root: &Path) -> PathBuf {
         let path = root.join("guard.lock");
         OpenOptions::new()
@@ -844,9 +894,9 @@ mod tests {
                 "guard-fixture",
             ])
             .arg(&nested_file);
-        let mut child = command.spawn().unwrap();
+        let mut fixture = GuardFixture::spawn(&mut command).unwrap();
 
-        let leader = child.pid;
+        let leader = wait_pid(&command.test_launch.pid_file);
         let nested = wait_pid(&nested_file);
         assert_eq!(rustix::process::getpgid(Some(leader)).unwrap(), leader);
         assert_eq!(rustix::process::getpgid(Some(nested)).unwrap(), leader);
@@ -856,13 +906,8 @@ mod tests {
             rustix::io::Errno::WOULDBLOCK
         );
 
-        drop(child.controller.take());
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while !child.exited().unwrap() {
-            assert!(Instant::now() < deadline, "the process guard did not exit");
-            thread::sleep(POLL);
-        }
-        assert!(child.stop().unwrap().success());
+        assert!(fixture.shutdown(FIXTURE_SHUTDOWN_WAIT).unwrap().success());
+        complete_state(&command.test_launch.state_file).unwrap();
         flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
         assert_eq!(
             rustix::process::getpgid(Some(leader)).unwrap_err(),
@@ -897,6 +942,39 @@ mod tests {
             );
             thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn guard_fixture_reaps_after_a_shutdown_timeout() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut command =
+            Command::new(scratch.path(), "guard-timeout", Path::new("/bin/sleep")).unwrap();
+        command.arg("60");
+        let mut fixture = GuardFixture::spawn(&mut command).unwrap();
+        let guard = direct_child_pid(&fixture.guard).unwrap();
+        let leader = wait_pid(&command.test_launch.pid_file);
+        // Keep the guard running until the shutdown attempt observes its deadline.
+        let controller =
+            rustix::io::fcntl_dupfd_cloexec(fixture.guard.stdin.as_ref().unwrap(), 0).unwrap();
+
+        let error = fixture.shutdown(Duration::ZERO).unwrap_err();
+        drop(controller);
+        drop(fixture);
+
+        assert_eq!(error.to_string(), "the process guard did not exit");
+        assert_eq!(
+            waitid(
+                WaitId::Pid(guard),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .unwrap_err(),
+            rustix::io::Errno::CHILD
+        );
+        complete_state(&command.test_launch.state_file).unwrap();
+        assert_eq!(
+            rustix::process::getpgid(Some(leader)).unwrap_err(),
+            rustix::io::Errno::SRCH
+        );
     }
 
     #[test]
