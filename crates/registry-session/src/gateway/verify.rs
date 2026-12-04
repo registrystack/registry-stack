@@ -237,11 +237,12 @@ impl Expected {
 }
 
 /// An endpoint address as compared with a Session listener's: an IP address
-/// in its canonical form, a name in lower case without a trailing dot.
+/// in its canonical form, with an IPv4-mapped IPv6 address as the IPv4
+/// address it reaches, a name in lower case without a trailing dot.
 fn endpoint_host(address: &str) -> String {
     address.parse::<IpAddr>().map_or_else(
         |_| address.trim_end_matches('.').to_ascii_lowercase(),
-        |ip| ip.to_string(),
+        |ip| ip.to_canonical().to_string(),
     )
 }
 
@@ -271,7 +272,10 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
     .into_iter()
     .flatten()
     {
-        endpoints.push((socket.ip().to_string(), u64::from(socket.port())));
+        endpoints.push((
+            socket.ip().to_canonical().to_string(),
+            u64::from(socket.port()),
+        ));
     }
     endpoints
 }
@@ -3234,6 +3238,9 @@ mod tests {
             (FIXTURE.to_owned(), "registry-session", 8120),
             (FIXTURE.to_owned(), "Registry-Session.", 8121),
             (FIXTURE.to_owned(), "10.0.0.5", 8121),
+            // The same IPv4 listener, written as an IPv4-mapped IPv6 address.
+            (FIXTURE.to_owned(), "::ffff:10.0.0.5", 8120),
+            (FIXTURE.to_owned(), "::FFFF:a00:5", 8120),
             (paired_text(), "registry-session", 8122),
             (paired_text(), "10.0.0.5", 8122),
         ] {
