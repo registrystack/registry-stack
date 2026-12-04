@@ -219,6 +219,12 @@ use `requiredScopes: unrestricted` and omit `requiredPurposes`, `actorKind`, `re
 target's `rowBoundaries` to `unrestricted`. At application, the worker checks the compiled grant
 and refuses caller-dependent grants and targets with claim or membership boundaries.
 
+The handler can write any Record of a type declared by the Action, including a Record other than
+the one that triggered the hook. The Action's declared fields limit each write. For a URL handler,
+the operator configures the receiver and BReg signs each delivery with HMAC. BReg records the
+triggering event in the causation of the resulting write. The integration test creates a separate
+follow-up Record from a case event.
+
 BReg reserves the bound profile for the hook and exempts it from the principal-boundary requirement
 for open writes. When an issuer omits `accessProfiles`, BReg excludes the reserved profile from
 HTTP access. An issuer that lists the profile explicitly is refused with
