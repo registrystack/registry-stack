@@ -2148,6 +2148,23 @@ const SENDER_ANSWER_HEADERS: [&str; 5] = [
     "content-security-policy",
 ];
 
+/// The headers of [`SENDER_ANSWER_HEADERS`] the sender sets on every answer
+/// itself. Envoy applies a member's additions after the route's, to the
+/// sender's answer, so above the sender routes these may only be added where
+/// the answer has none (`ADD_IF_ABSENT`, with no legacy `append`): any other
+/// action replaces or extends the sender's closed policy.
+const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
+
+/// Whether a header addition leaves a header the answer already has alone.
+fn adds_only_if_absent(entry: &Value) -> bool {
+    entry.get("append").is_none()
+        && match entry.get("append_action") {
+            Some(Value::String(action)) => action.eq_ignore_ascii_case("ADD_IF_ABSENT"),
+            Some(Value::Number(action)) => action.as_u64() == Some(1),
+            _ => false,
+        }
+}
+
 /// The rules for the response headers a member above the generated routes
 /// changes, which every generated route inherits. No addition copies a
 /// credential header: the check puts the bearer in the request's
@@ -2179,6 +2196,15 @@ fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<Str
                 "{place} adds the response header {key} to the sender routes' answers: above \
                  them only a literal {} may be added",
                 SENDER_ANSWER_HEADERS.join(", ")
+            ));
+        } else if sender
+            && SENDER_SEALED_HEADERS.contains(&key.as_str())
+            && !adds_only_if_absent(entry)
+        {
+            findings.push(format!(
+                "{place} adds the response header {key} to the sender routes' answers in a way \
+                 that replaces or extends the sender's own: add it with append_action \
+                 ADD_IF_ABSENT and no append"
             ));
         }
     }
@@ -4371,10 +4397,12 @@ mod tests {
             manager(&mut document).pointer_mut(pointer).expect("level")
                 ["response_headers_to_add"] = json!([
                 {"header": {"key": "Strict-Transport-Security", "value": "max-age=63072000"}},
-                {"header": {"key": "x-content-type-options", "value": "nosniff"}},
+                {"header": {"key": "x-content-type-options", "value": "nosniff"},
+                 "append_action": "ADD_IF_ABSENT"},
                 {"header": {"key": "x-frame-options", "value": "DENY"}},
                 {"header": {"key": "referrer-policy", "value": "no-referrer"}},
-                {"header": {"key": "content-security-policy", "value": "default-src 'none'"}},
+                {"header": {"key": "content-security-policy", "value": "default-src 'none'"},
+                 "append_action": "ADD_IF_ABSENT"},
             ]);
             verified_against(&runtime, &document).expect("listed literal headers pass");
         }
@@ -4382,6 +4410,94 @@ mod tests {
         let mut document = assembled();
         virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
             response_header("cache-control", "max-age=600");
+        verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn host_security_headers_leave_the_senders_own_policy_in_place() {
+        let runtime = paired_text();
+        // The host's site-wide security headers, as a virtual host or route
+        // configuration commonly adds them.
+        let site = |csp: Value, nosniff: Value| {
+            let mut headers = vec![
+                json!({"header": {"key": "strict-transport-security", "value": "max-age=63072000"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                json!({"header": {"key": "x-frame-options", "value": "SAMEORIGIN"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                json!({"header": {"key": "referrer-policy", "value": "strict-origin"}}),
+            ];
+            for (key, value, action) in [
+                ("Content-Security-Policy", "default-src 'self'", csp),
+                ("x-content-type-options", "nosniff", nosniff),
+            ] {
+                let mut entry = json!({"header": {"key": key, "value": value}});
+                if let Value::Object(action) = action {
+                    entry.as_object_mut().expect("entry").extend(action);
+                }
+                headers.push(entry);
+            }
+            Value::Array(headers)
+        };
+        let keeps = || json!({"append_action": "ADD_IF_ABSENT"});
+        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+            for (csp, nosniff) in [
+                (keeps(), keeps()),
+                (
+                    json!({"append_action": "add_if_absent"}),
+                    json!({"append_action": 1}),
+                ),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = site(csp, nosniff);
+                verified_against(&runtime, &document).expect(pointer);
+            }
+            for (name, csp, nosniff) in [
+                (
+                    "content-security-policy",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append_action": "OVERWRITE_IF_EXISTS"}),
+                    keeps(),
+                ),
+                (
+                    "content-security-policy",
+                    json!({"append_action": 2}),
+                    keeps(),
+                ),
+                ("content-security-policy", json!({"append": false}), keeps()),
+                ("x-content-type-options", keeps(), Value::Null),
+                (
+                    "x-content-type-options",
+                    keeps(),
+                    json!({"append_action": "APPEND_IF_EXISTS_OR_ADD"}),
+                ),
+                ("x-content-type-options", keeps(), json!({"append": true})),
+                (
+                    "x-content-type-options",
+                    keeps(),
+                    json!({"append_action": "ADD_IF_ABSENT", "append": false}),
+                ),
+            ] {
+                let mut document = assembled_from(&runtime);
+                manager(&mut document).pointer_mut(pointer).expect("level")
+                    ["response_headers_to_add"] = site(csp, nosniff.clone());
+                let found = paired_findings(&document);
+                assert!(
+                    found
+                        .iter()
+                        .any(|finding| finding.contains(name) && finding.contains("ADD_IF_ABSENT")),
+                    "{pointer} {name} {nosniff}: {found:?}"
+                );
+            }
+        }
+        // Without a source pair the host's policy is the host's.
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
+            response_header("content-security-policy", "default-src 'self'");
         verified_against(FIXTURE, &document).expect("no sender route");
     }
 
