@@ -384,6 +384,35 @@ test('every repeat of a recovered draft save or deletion only reads the task aga
   }
 })
 
+test('a decision ends a landed draft attempt, so a later save is sent and Casework answers it', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  const { commands, seen } = server({
+    [`PUT ${taskPath}/draft`]: [json(draft), stale()],
+    [`GET ${taskPath}`]: [lost(), json(moved)],
+    [`POST ${taskPath}/decisions`]: empty(204),
+  })
+  await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
+  await commands.decide(held, { type: 'approve', outcome: 'renewed' })
+  await refusal(commands.saveDraft(held, { note: 'x' }), 'precondition.failed')
+  assert.deepEqual(writes(seen).map(r => r.method), ['PUT', 'POST', 'PUT'])
+})
+
+test('a write whose outcome is unknown ends a landed draft attempt, so retrying it is sent and Casework judges it', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  const { commands, seen } = server({
+    [`PUT ${taskPath}/draft`]: [json(draft), new Response(null, { status: 502 }), stale()],
+    [`GET ${taskPath}`]: [lost(), json(moved)],
+  })
+  await refusal(commands.saveDraft(held, { note: 'x' }), 'client.read-after-write')
+  const unknown = await commands.saveDraft(held, { note: 'xy' }).then(() => assert.fail('expected a failure'), (caught: unknown) => caught)
+  assert.ok(unknown instanceof RegistryError && unknown.outcomeUnknown, String(unknown))
+  // Casework may hold the second text now, so retrying the first is sent, and refused once the second landed.
+  await refusal(commands.saveDraft(held, { note: 'x' }), 'precondition.failed')
+  assert.deepEqual(seen.map(r => [r.method, r.headers.get('if-match')]), [
+    ['PUT', `"${held.revision}"`], ['GET', null], ['GET', null], ['PUT', `"${moved.revision}"`], ['PUT', `"${moved.revision}"`],
+  ])
+})
+
 test('a saved draft keeps its key, revision and result through a queued write that fails', async () => {
   const moved = { ...held, revision: held.revision + 1 }
   for (const reported of [false, true]) {
