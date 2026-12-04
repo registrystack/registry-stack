@@ -174,10 +174,11 @@ async function developmentRoutes(t, scratch, name) {
   const observedTargets = []
   const upstream = createServer((request, response) => {
     observedTargets.push(request.url)
+    // JSON, because a Casework source-pair route passes only a JSON answer.
     response.writeHead(200, {
-      'content-type': 'text/plain; charset=utf-8',
+      'content-type': 'application/json',
       'x-content-type-options': 'nosniff',
-    }).end('ok')
+    }).end('"ok"')
   })
   upstream.listen(0, '127.0.0.1')
   await once(upstream, 'listening')
@@ -230,8 +231,8 @@ async function developmentRoutes(t, scratch, name) {
       const response = await fetch(gateway.origin + expand(entry.path), { method: entry.method, headers })
       const label = actor + ': ' + describeRoute(entry)
       assert.equal(response.status, 200, label)
-      assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8', label)
-      assert.equal(await response.text(), 'ok', label)
+      assert.equal(response.headers.get('content-type'), 'application/json', label)
+      assert.equal(await response.text(), '"ok"', label)
       assert.equal(observedTargets.length, 1, label)
       assert.equal(new URL(observedTargets.pop(), origin).pathname, expand(upstreamPath), label)
       routes.push(entry)
