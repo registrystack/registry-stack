@@ -42,8 +42,9 @@ use super::{
         ensure_migration_statement_capacity, in_flight_activation, migration_phase_state,
         record_applied, record_chunk_progress, record_failed, record_postconditions_complete,
         record_preconditions_complete, record_reverted, record_started, record_step_complete,
-        statement_checksum, step_progress, verify_resumable, ActivationPlanKind,
-        MigrationLedgerEntry, MigrationLedgerStep, MigrationLedgerStepKind, MigrationStepProgress,
+        statement_checksum, step_progress, verify_open_activation, verify_resumable,
+        ActivationPlanKind, MigrationKind, MigrationLedgerEntry, MigrationLedgerStep,
+        MigrationLedgerStepKind, MigrationStepProgress,
     },
     schema::{
         execute_compiled_ddl_statement, is_spatial_candidate_view_drop_sql,
@@ -2480,6 +2481,19 @@ impl DedicatedApplyConnection {
         in_flight_activation(&self.client, package_digest).await
     }
 
+    /// Verifies the pinned activation with the retry binding, while leaving
+    /// the attempt's operator and backup references untouched.
+    pub(crate) async fn verify_open_activation(
+        &mut self,
+        ledger: &MigrationLedgerEntry,
+    ) -> Result<()> {
+        ensure_verified_package_session(self.locked, self.verified_migration_role)?;
+        let transaction = self.client.transaction().await?;
+        let binding = verify_open_activation(&transaction, ledger).await;
+        transaction.rollback().await?;
+        binding
+    }
+
     /// Read the active posture under the exclusive activation lock.
     pub(crate) async fn active_activation_posture(
         &mut self,
@@ -2604,24 +2618,10 @@ impl DedicatedApplyConnection {
         ledger: &MigrationLedgerEntry,
     ) -> Result<ReviewedMigrationProgress> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
-        ledger.validate()?;
         let transaction = self.client.transaction().await?;
-        let phase = migration_phase_state(&transaction, ledger).await?;
-        let mut progress = ReviewedMigrationProgress {
-            closed: phase.preconditions_complete && phase.postconditions_complete,
-            durable_step_progress: false,
-        };
-        for step in &ledger.steps {
-            let state = step_progress(&transaction, ledger, step).await?;
-            if state.complete || state.checkpoint_record_id.is_some() || state.affected_rows > 0 {
-                progress.durable_step_progress = true;
-            }
-            if !state.complete {
-                progress.closed = false;
-            }
-        }
+        let progress = reviewed_migration_progress_in(&transaction, ledger).await;
         transaction.rollback().await?;
-        Ok(progress)
+        progress
     }
 
     /// Abandons a pinned maintenance target, after proving in the same
@@ -2653,6 +2653,14 @@ impl DedicatedApplyConnection {
             ));
         }
         let transaction = self.client.transaction().await?;
+        verify_open_activation(&transaction, ledger).await?;
+        if ledger.migration_kind == MigrationKind::Reviewed
+            && reviewed_migration_progress_in(&transaction, ledger)
+                .await?
+                .durable_step_progress
+        {
+            return Err(PostgresKernelError::RegistryUnavailable);
+        }
         verify_managed_catalog(
             &transaction,
             current,
@@ -2710,6 +2718,27 @@ impl DedicatedApplyConnection {
     }
 }
 
+async fn reviewed_migration_progress_in(
+    transaction: &tokio_postgres::Transaction<'_>,
+    ledger: &MigrationLedgerEntry,
+) -> Result<ReviewedMigrationProgress> {
+    let phase = migration_phase_state(transaction, ledger).await?;
+    let mut progress = ReviewedMigrationProgress {
+        closed: phase.preconditions_complete && phase.postconditions_complete,
+        durable_step_progress: false,
+    };
+    for step in &ledger.steps {
+        let state = step_progress(transaction, ledger, step).await?;
+        if state.complete || state.checkpoint_record_id.is_some() || state.affected_rows > 0 {
+            progress.durable_step_progress = true;
+        }
+        if !state.complete {
+            progress.closed = false;
+        }
+    }
+    Ok(progress)
+}
+
 /// The activation transaction's work: closed catalog verification, the
 /// applied ledger outcome, and the registry state transition. Answers the
 /// supersession record of every import authority the activation retired.
@@ -2763,6 +2792,7 @@ async fn activate_verified_package_in(
         migration_role,
         runtime_role,
     } = transition;
+    verify_open_activation(transaction, ledger).await?;
     verify_managed_catalog(
         transaction,
         target,

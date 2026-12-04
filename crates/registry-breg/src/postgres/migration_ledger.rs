@@ -585,13 +585,10 @@ pub(crate) async fn record_started(
     Ok(())
 }
 
-/// Accepts only the exact interrupted or failed activation, started with the
-/// same roles. An applied or reverted row is immutable through this library
-/// and therefore cannot be resumed or cleared. The resumed attempt's operator
-/// reference and backup references replace the ones the row recorded, so the
-/// ledger names the reference of the attempt that the audit records applying
-/// it and the backup that attempt was verified against.
-pub(crate) async fn verify_resumable(
+/// Locks the exact open activation and verifies the entire ordered step
+/// inventory. The caller holds the exclusive activation lock and owns the
+/// transaction. An applied or reverted row cannot match.
+pub(crate) async fn verify_open_activation(
     client: &impl GenericClient,
     entry: &MigrationLedgerEntry,
 ) -> Result<()> {
@@ -653,6 +650,18 @@ pub(crate) async fn verify_resumable(
     if !exact {
         return Err(PostgresKernelError::RegistryUnavailable);
     }
+    Ok(())
+}
+
+/// The resumed attempt's operator reference and backup references replace
+/// the ones the row recorded, so the ledger names the reference of the
+/// attempt that the audit records applying it and the backup that attempt
+/// was verified against.
+pub(crate) async fn verify_resumable(
+    client: &impl GenericClient,
+    entry: &MigrationLedgerEntry,
+) -> Result<()> {
+    verify_open_activation(client, entry).await?;
     let changed = client
         .execute(
             "UPDATE registry_internal.registry_migrations
