@@ -362,6 +362,28 @@ test('retrying the same draft deletion after its task could not be read again do
   assert.deepEqual(seen.map(r => r.method), ['DELETE', 'GET', 'GET', 'GET'])
 })
 
+test('every repeat of a recovered draft save or deletion only reads the task again', async () => {
+  const moved = { ...held, revision: held.revision + 1 }
+  for (const [command, reported] of [['save', false], ['save', true], ['delete', false], ['delete', true]] as const) {
+    const label = `${command} ${reported}`
+    const { commands, seen } = server({
+      [`PUT ${taskPath}/draft`]: json(draft),
+      [`DELETE ${taskPath}/draft`]: empty(204),
+      [`GET ${taskPath}`]: [lost(), json(moved)],
+    })
+    const run = (opts: { idempotencyKey?: string } = {}) =>
+      command === 'save' ? commands.saveDraft(held, { note: 'x' }, opts) : commands.deleteDraft(held, opts)
+    const error = await refusal(run(), 'client.read-after-write')
+    const keyed = reported ? { idempotencyKey: error.idempotencyKey! } : {}
+    const expected = command === 'save' ? { draft, task: moved } : moved
+    // The page retries the same attempt on the same copy twice; both recover it.
+    assert.deepEqual(await run(keyed), expected, label)
+    assert.deepEqual(await run(keyed), expected, label)
+    assert.deepEqual(writes(seen).map(r => [r.headers.get('if-match'), keyOf(r)]), [[`"${held.revision}"`, error.idempotencyKey]], label)
+    assert.deepEqual(seen.map(r => r.method), [command === 'save' ? 'PUT' : 'DELETE', 'GET', 'GET', 'GET'], label)
+  }
+})
+
 test('a saved draft keeps its key, revision and result through a queued write that fails', async () => {
   const moved = { ...held, revision: held.revision + 1 }
   for (const reported of [false, true]) {
