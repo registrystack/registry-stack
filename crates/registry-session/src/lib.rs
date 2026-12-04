@@ -21,6 +21,7 @@ pub mod revoker;
 pub mod runtime;
 #[cfg(feature = "schema")]
 pub mod schema;
+mod sender;
 mod signin;
 pub mod store;
 pub mod wire;
