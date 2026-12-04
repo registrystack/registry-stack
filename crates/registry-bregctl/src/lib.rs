@@ -8723,13 +8723,9 @@ fn migration_reconcile(
 fn migration_reconcile_report(
     outcome: ReconcileLifecycleOutcome,
 ) -> Result<MigrationReconcileSuccessReport, FailureReport> {
-    // Assessment always returns Ok from `reconcile_lifecycle::run`, even when
-    // the outcome is unresolvable: only `--execute` routes that outcome
-    // through `ReconcileError::NotExecutable`. Reporting it here too keeps an
-    // unresolvable assessment a refusal instead of a scriptable `ok: true`.
-    // The assessed findings are fixed, value-free catalog and plan names, and
-    // they are what an operator weighs before restoring a backup, so the
-    // refusal carries them instead of dropping them with the success report.
+    // Early binding refusals can carry an unresolvable assessment on either
+    // request mode. Report every such outcome as a refusal with its fixed,
+    // value-free catalog and plan diagnostics.
     if outcome.outcome == ReconcileOutcome::Unresolvable.as_str() {
         let mut failure = reconcile_lifecycle_failure(ReconcileLifecycleError::Reconcile(
             ReconcileError::NotExecutable(ReconcileOutcome::Unresolvable),
