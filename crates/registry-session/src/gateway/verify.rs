@@ -2173,6 +2173,12 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                 "the host filter {name} references {SOURCE_AUTHORIZATION_HEADER}, which only the session filters may handle"
             ));
         }
+        if copies_credential(typed) {
+            findings.push(format!(
+                "the host filter {name} copies a credential header, or holds text this check \
+                 cannot read (raw_value, a format file)"
+            ));
+        }
         for cluster in PRIVATE_CLUSTERS {
             if mentions(filter, cluster) {
                 findings.push(format!(
@@ -2203,14 +2209,58 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
 }
 
 /// The rules for a member above the routes, or a route itself: no switch for
-/// the service's filters, no marker addition, no mirroring, and above the
-/// generated routes no credential header addition.
-fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut Vec<String>) {
+/// the service's filters, no marker addition, no mirroring, a host filter's
+/// per-route configuration held to the rules for the filter itself, and above
+/// the generated routes no credential header addition. `kept` lists the host
+/// filters a generated route keeps on.
+fn level_rules(
+    value: &Value,
+    place: &str,
+    above_generated: bool,
+    kept: &[String],
+    findings: &mut Vec<String>,
+) {
     if configures_own_filter(value) {
         findings.push(format!(
             "{place} configures one of the service's filters, which only the generated routes \
              may do"
         ));
+    }
+    for (name, config) in value
+        .get("typed_per_filter_config")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !name.starts_with(OWN_PREFIX))
+    {
+        let mut refuse = |what: &str| {
+            findings.push(format!(
+                "{place} has a per-route configuration of the host filter {name} that {what}"
+            ));
+        };
+        if mentions(config, ANSWER_MARKER_HEADER) {
+            refuse("names the answer marker, which only the service may set");
+        }
+        if mentions(config, SOURCE_AUTHORIZATION_HEADER) {
+            refuse(&format!(
+                "references {SOURCE_AUTHORIZATION_HEADER}, which only the session filters may \
+                 handle"
+            ));
+        }
+        if copies_credential(config) {
+            refuse(
+                "copies a credential header, or holds text this check cannot read (raw_value, \
+                 a format file)",
+            );
+        }
+        if (above_generated || kept.iter().any(|kept| kept == name))
+            && (mentions(config, AUTHORIZATION_HEADER) || mentions(config, SOURCE_PROFILE_HEADER))
+        {
+            refuse(
+                "names authorization or the source profile, where it applies to a generated \
+                 route",
+            );
+        }
     }
     if adds_marker(value) {
         findings.push(format!("{place} adds the answer marker to its answers"));
@@ -2456,6 +2506,7 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         configuration,
         &format!("route configuration {configuration_name}"),
         true,
+        &expected.kept,
         findings,
     );
     answer_rules(
@@ -2522,6 +2573,7 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
             host,
             &format!("virtual host {host_name}"),
             generated,
+            &expected.kept,
             findings,
         );
         if generated {
@@ -2603,7 +2655,7 @@ fn verify_host_route(
             "{place} does not remove the answer marker from its answers"
         ));
     }
-    level_rules(route, place, false, findings);
+    level_rules(route, place, false, &expected.kept, findings);
     let matcher = route.get("match").unwrap_or(&Value::Null);
     if array(matcher, "headers").iter().any(|header| {
         text(header, "name").is_some_and(|name| {
@@ -2633,7 +2685,7 @@ fn verify_host_route(
                          check cannot see whether it reaches a module or page"
                     ));
                 }
-                level_rules(cluster, &place, false, findings);
+                level_rules(cluster, &place, false, &expected.kept, findings);
             }
         }
         for cluster in clusters {
@@ -4414,6 +4466,86 @@ mod tests {
         let mut document = assembled();
         manager(&mut document)["stream_idle_timeout"] = json!("1s");
         verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn a_host_filters_per_route_configuration_is_held_to_the_filters_own_rules() {
+        let per_route = |name: &str, config: Value| {
+            json!({name: {
+                "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
+                "config": config}})
+        };
+        // The levels a per-route configuration can sit at, and whether each
+        // lies above the generated routes.
+        let place = |document: &mut Value, level: &str, value: Value| match level {
+            "route configuration" => {
+                manager(document)["route_config"]["typed_per_filter_config"] = value;
+            }
+            "virtual host" => virtual_hosts_of(document)[0]["typed_per_filter_config"] = value,
+            "route" => route(document, "host-api")["typed_per_filter_config"] = value,
+            _ => {
+                route(document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
+                    {"name": "api", "weight": 1, "typed_per_filter_config": value},
+                ]}});
+            }
+        };
+        let cors = "envoy.filters.http.cors";
+        for level in [
+            "route configuration",
+            "virtual host",
+            "route",
+            "weighted cluster",
+        ] {
+            let above = matches!(level, "route configuration" | "virtual host");
+            for (config, refused) in [
+                (
+                    json!({"set": {"key": "registry-session-answer", "value": "1"}}),
+                    true,
+                ),
+                (json!({"remove": "registry-source-authorization"}), true),
+                (
+                    json!({"set": {"key": "x-copy", "value": "%REQ(cookie)%"}}),
+                    true,
+                ),
+                (json!({"set": {"key": "x-copy", "raw_value": "eA=="}}), true),
+                (json!({"allow": "authorization"}), above),
+                (json!({"allow": "registry-source-profile"}), above),
+                (json!({"allow": "x-request-id"}), false),
+            ] {
+                let mut document = assembled();
+                place(&mut document, level, per_route(cors, config.clone()));
+                let result = verified_against(FIXTURE, &document);
+                if refused {
+                    let Err(GatewayError::Assembled(found)) = result else {
+                        panic!("{level} {config} passed");
+                    };
+                    assert!(
+                        found.iter().any(|finding| finding.contains(cors)
+                            && finding.contains("per-route configuration")),
+                        "{level} {config}: {found:?}"
+                    );
+                } else {
+                    result.unwrap_or_else(|error| panic!("{level} {config}: {error:?}"));
+                }
+            }
+        }
+        // A filter a generated route keeps may not name authorization at any
+        // level.
+        let mut document = assembled();
+        place(
+            &mut document,
+            "route",
+            per_route("envoy.filters.http.rbac", json!({"allow": "authorization"})),
+        );
+        refuses(&document, "envoy.filters.http.rbac");
+        // A host filter's own configuration may not copy a credential either.
+        let mut document = assembled();
+        chain(&mut document)[4]["typed_config"] = json!({
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+            "mutations": {"request_mutations": [{"append": {"header": {
+                "key": "x-copy", "value": "%REQ(authorization)%"}}}]},
+        });
+        refuses(&document, "copies a credential");
     }
 
     #[test]
