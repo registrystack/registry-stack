@@ -8243,14 +8243,40 @@ mod tests {
     fn sealed_statistics_preserve_historical_measure_order_and_identity() {
         use crate::compiler::{compile_project, CompileProfile};
 
-        let base = include_str!("../../../products/breg/fixtures/authoring-display/registry.yaml")
-            .replacen("      - {id: active, type: boolean, required: true, classification: internal}",
-                "      - {id: active, type: boolean, required: true, classification: internal}\n      - {id: amount, type: int64, classification: internal}", 1)
-            .replace("readableFields: [code, active, recorded-on]", "readableFields: [code, active, recorded-on, amount]")
-            .replace("operations: [publish, read-releases]", "operations: [read-live]");
-        let old_order = base.replace("    recordType: entry\n    population:", "    unit: entry\n    measures:\n      - {id: z-count, type: count}\n      - {id: a-mean, type: mean, field: amount, scale: 2}\n    population:");
-        let old_sorted = base.replace("    recordType: entry\n    population:", "    unit: entry\n    measures:\n      - {id: a-mean, type: mean, field: amount, scale: 2}\n      - {id: z-count, type: count}\n    population:");
-        let current = base.replace("    recordType: entry\n    population:", "    recordType: entry\n    measures:\n      z-count: {type: count}\n      a-mean: {type: mean, field: amount, scale: 2}\n    population:");
+        let mut base: Value = serde_norway::from_slice(include_bytes!(
+            "../../../products/breg/fixtures/authoring-display/registry.yaml"
+        ))
+        .unwrap();
+        base["recordTypes"]["entry"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "amount", "type": "int64", "classification": "internal"}));
+        let permissions = &mut base["accessProfiles"]["directory-editor"]["permissions"];
+        permissions["records"][0]["readableFields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("amount"));
+        permissions["datasets"][0]["operations"] = json!(["read-live"]);
+
+        let historical = |measures: Value| {
+            let mut source = base.clone();
+            let dataset = source["statisticalDatasets"]["entry-counts"]
+                .as_object_mut()
+                .unwrap();
+            let unit = dataset.remove("recordType").unwrap();
+            dataset.insert("unit".to_owned(), unit);
+            dataset.insert("measures".to_owned(), measures);
+            serde_norway::to_string(&source).unwrap()
+        };
+        let count = json!({"id": "z-count", "type": "count"});
+        let mean = json!({"id": "a-mean", "type": "mean", "field": "amount", "scale": 2});
+        let old_order = historical(json!([count, mean]));
+        let old_sorted = historical(json!([mean, count]));
+        base["statisticalDatasets"]["entry-counts"]["measures"] = json!({
+            "z-count": {"type": "count"},
+            "a-mean": {"type": "mean", "field": "amount", "scale": 2}
+        });
+        let current = serde_norway::to_string(&base).unwrap();
 
         assert!(parse_project_yaml(old_order.as_bytes()).is_err());
         let compile = |bytes: &str| {
