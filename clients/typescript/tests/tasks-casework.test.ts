@@ -301,8 +301,8 @@ test('the page can pass its own key to retry an attempt', async () => {
     [`POST ${taskPath}/decisions`]: empty(204),
   })
   await commands.saveDraft(held, { note: 'x' }, { idempotencyKey: 'draft-attempt-1' })
-  await commands.decide(held, { type: 'approve', outcome: 'renewed' }, { idempotencyKey: 'decision-attempt-1' })
-  assert.deepEqual(writes(seen).map(keyOf), ['draft-attempt-1', 'decision-attempt-1'])
+  await commands.decide(held, { type: 'approve', outcome: 'renewed' }, { idempotencyKey: 'decide-attempt-1' })
+  assert.deepEqual(writes(seen).map(keyOf), ['draft-attempt-1', 'decide-attempt-1'])
 })
 
 test('a register refusal surfaces unchanged', async () => {
