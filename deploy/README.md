@@ -2,7 +2,7 @@
 
 This folder is a public reference. It is not a supported product, is not published with Registry Stack releases, and has not been checked for production use.
 
-Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence and a prebuilt App Kit host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
+Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
 This guide targets Registry Stack v0.47.0. The example values pin every image by digest from that release manifest. The `deploy/` folder is not part of any release tag. Use it from the commit that carries this guide, and record that commit with the installation. Install `bregctl` v0.47.0 to match the images.
 
@@ -22,6 +22,8 @@ The single-server preparation stores retained application volumes below `/var/li
 | Casework | Same-release image, sealed package, separate PostgreSQL database and audited producer and reviewer identities |
 | Evidence | Same-release image, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
+| Session and gateway | Same-release Session image from v0.52.0, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
+| Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
