@@ -276,6 +276,48 @@ class NativeFixtureContracts(unittest.TestCase):
                              [["dev", *map(str, args)] for args in commands])
             self.assertEqual((installation / "current").read_text(), "existing generation\n")
 
+    def test_native_breg_start_uses_the_managed_database_and_validated_docker(self):
+        fixture_environment = {
+            "PATH": "/usr/bin",
+            "DOCKER_HOST": DOCKER_BINDING["host"],
+            "SSL_CERT_FILE": "/synthetic/fixture-ca.pem",
+            "COORDINATOR_TEST_DATABASE_URL": "postgresql://127.0.0.1/fixture?sslmode=verify-full",
+        }
+        ca_override = {"RSTACK_DEV_DATABASE_CA": "/synthetic/external-ca.pem"}
+        for overrides in (ca_override, dict(ca_override, RSTACK_DEV_DATABASE_URL="postgresql://external.invalid/test")):
+            with self.subTest(overrides=tuple(overrides)), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                released = root / "released"
+                released.mkdir()
+                (released / "rstack").write_text("frozen test rstack\n")
+                run = "b" * 32
+
+                def invoke(command, *, env, **kwargs):
+                    self.assertEqual(command[5:], ["dev", "start", str(root / "project")])
+                    self.assertEqual(Path(env["PATH"].split(os.pathsep)[0]), root / "bin")
+                    for name in fixture_environment.keys() - {"PATH"}:
+                        self.assertEqual(env[name], fixture_environment[name])
+                    self.assertFalse("RSTACK_DEV_DATABASE_URL" in env, "rstack inherited a database URL")
+                    self.assertFalse("RSTACK_DEV_DATABASE_CA" in env, "rstack inherited a database CA")
+                    native.private(Path(env["RSTACK_DEV_STATE_DIR"]) / run / "worker.lock", "")
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({"run_id": run}).encode(), stderr=b"")
+
+                with patch.dict(os.environ, fixture_environment | overrides, clear=True), \
+                        patch.object(native, "source_digest", return_value="synthetic"), \
+                        patch.object(native, "discover_docker", return_value=DOCKER_BINDING) as discover, \
+                        patch.object(native, "verified_docker", return_value=(DOCKER_COMMAND, {})) as verify, \
+                        patch.object(native.subprocess, "run", side_effect=invoke):
+                    journey = native.Journey(root, released, 2, required_binaries=["rstack"],
+                                             require_reviewed_notice_starter=False, use_dev_issuer=True)
+                    self.assertEqual(journey.ctl("rstack", "dev", "start", root / "project", track_run=True),
+                                     {"run_id": run})
+                    for name, value in overrides.items():
+                        self.assertTrue(os.environ.get(name) == value, f"caller environment changed for {name}")
+                discover.assert_called_once_with(journey.env)
+                verify.assert_called_once_with(DOCKER_BINDING, journey.env)
+                launches = native.read_launches(root, journey.invocation)
+                self.assertEqual([receipt["id"] for receipt in launches["runs"]], [run])
+
     def test_cli_consumer_keeps_flat_casework_and_nested_coordinator_reports(self):
         journey = native.Journey.__new__(native.Journey)
         journey.bin = Path("/synthetic/bin")
@@ -625,7 +667,9 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], stopped)
                 return []
 
+            clock = SimpleNamespace(monotonic=Mock(side_effect=(0, 0, 5, 0, 0, 5, 5)), sleep=Mock())
             with patch.object(native, "cleanup_containers", side_effect=cleanup_containers) as docker, \
+                    patch.object(native, "time", clock), \
                     lock_path.open("r+") as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 for recorded in (issuer, stopped):
@@ -640,8 +684,56 @@ class OwnedCleanupTests(unittest.TestCase):
                 self.record(journey, issuer=issuer)
                 journey.cleanup(False)
             self.assertEqual(docker.call_count, 2)
+            self.assertEqual(clock.sleep.call_count, 2)
             journey.proxies[0].close.assert_called_once_with()
             journey.ctl.assert_not_called()
+
+    def test_naturally_expired_issuer_waits_for_the_exact_retained_lock(self):
+        for issue in (None, "changed", "missing", "modified", "directory reappeared"):
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as directory:
+                journey = self.journey(directory)
+                journey.ctl = Mock()
+                run = "b" * 32
+                run_dir, receipt = self.rstack_run(journey, run)
+                (run_dir / "worker.lock").unlink()
+                run_dir.rmdir()
+                lock_path = native.worker_receipts(journey.root, journey.invocation) / (run + ".lock")
+                issuer = {"kind": "rstack", "confirmed": True, **receipt}
+                self.record(journey, issuer=issuer)
+
+                with lock_path.open("r+") as held, patch.object(journey, "check_containers") as containers:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                    def release(_interval):
+                        containers.assert_not_called()
+                        if issue in ("changed", "missing"):
+                            lock_path.rename(lock_path.with_suffix(".original"))
+                            if issue == "changed":
+                                native.private(lock_path, "")
+                        elif issue == "modified":
+                            info = lock_path.stat()
+                            os.utime(lock_path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+                        elif issue == "directory reappeared":
+                            run_dir.mkdir(mode=0o700)
+                            os.link(lock_path, run_dir / "worker.lock")
+                        fcntl.flock(held, fcntl.LOCK_UN)
+
+                    clock = SimpleNamespace(monotonic=Mock(side_effect=(0, 0, 0.1)), sleep=Mock(side_effect=release))
+                    with patch.object(native, "time", clock):
+                        if issue is None:
+                            journey.cleanup(False)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, "rstack run .* is unconfirmed"):
+                                journey.cleanup(False)
+                    clock.sleep.assert_called_once()
+                journey.ctl.assert_not_called()
+                recorded = native.read_launches(journey.root, journey.invocation)["issuer"]
+                if issue is None:
+                    self.assertEqual(containers.call_args_list, [call(verify_only=True), call()])
+                    self.assertEqual(recorded, dict(issuer, stopped=True))
+                else:
+                    containers.assert_not_called()
+                    self.assertEqual(recorded, issuer)
 
     def test_absent_rstack_issuer_still_needs_its_exact_retained_lock(self):
         for issue in ("missing", "mismatched"):
@@ -685,13 +777,20 @@ class OwnedCleanupTests(unittest.TestCase):
             issuer = {"kind": "rstack", "confirmed": True, **receipt}
             self.record(journey, issuer=issuer)
 
-            def stop(*args, **kwargs):
-                run_dir.rename(run_dir.with_name("stopped"))
-                return 1
+            with (run_dir / "worker.lock").open("r+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-            journey.ctl = Mock(side_effect=stop)
-            with patch.object(native, "cleanup_containers", return_value=[]):
-                journey.cleanup(False)
+                def stop(*args, **kwargs):
+                    (run_dir / "worker.lock").unlink()
+                    run_dir.rmdir()
+                    return 1
+
+                journey.ctl = Mock(side_effect=stop)
+                clock = SimpleNamespace(monotonic=Mock(side_effect=(0, 0, 0.1)),
+                                        sleep=Mock(side_effect=lambda _: fcntl.flock(held, fcntl.LOCK_UN)))
+                with patch.object(native, "cleanup_containers", return_value=[]), patch.object(native, "time", clock):
+                    journey.cleanup(False)
+                clock.sleep.assert_called_once()
             journey.ctl.assert_called_once_with("rstack", "dev", "stop", run, success=False)
             self.assertEqual(native.read_launches(journey.root, journey.invocation)["issuer"], dict(issuer, stopped=True))
 

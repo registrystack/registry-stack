@@ -64,6 +64,7 @@ POSTGRES_IMAGE = ("public.ecr.aws/docker/library/postgres:17.11"
 MAILPIT_IMAGE = ("ghcr.io/axllent/mailpit:v1.31.2"
                  "@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d")
 DOCKER_INVOCATION_LABEL = "org.registrystack.invocation"
+RSTACK_EXIT_WAIT_SECONDS = 5
 # Scope statement logging to each credential-bearing psql connection. Keep
 # ordinary server error messages and the logging settings of other sessions.
 PASSWORD_SETUP_PGOPTIONS = ("-c log_statement=none -c log_min_error_statement=panic "
@@ -249,9 +250,14 @@ def confirm_rstack_exit(run_dir, lock_path, receipt, *, wait_seconds=0):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
-                    if time.monotonic() >= deadline:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         raise
-                    time.sleep(0.1)
+                    time.sleep(min(0.1, remaining))
+            # The descriptor can still refer to the original lock after its path changes.
+            retained = lock_path.lstat()
+            if not stat.S_ISREG(retained.st_mode) or worker_lock_identity(retained) != receipt.get("lock"):
+                raise RuntimeError("rstack run ownership is unconfirmed")
             try:
                 run_dir.lstat()
             except FileNotFoundError:
@@ -272,10 +278,11 @@ def stop_rstack_run(root, invocation, receipt, stop, *, clean=False):
         if present:
             if stop(run, "--recover") != 0:
                 raise RuntimeError("rstack run cleanup is unconfirmed")
-            confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5)
+            confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=RSTACK_EXIT_WAIT_SECONDS)
             if clean and stop(run, "--clean") != 0:
                 raise RuntimeError("rstack run cleanup is unconfirmed")
-    confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=5 if present else 0)
+    wait_seconds = RSTACK_EXIT_WAIT_SECONDS if present or not clean else 0
+    confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=wait_seconds)
     receipt["stopped"] = True
 
 
@@ -891,6 +898,9 @@ class Journey:
                 self.issuer_fixture = binaries / "examples/journey-issuer"
         self.mailpit_url = None
         self.env = os.environ.copy()
+        # rstack dev provisions the journey's own managed database through Docker.
+        self.env.pop("RSTACK_DEV_DATABASE_URL", None)
+        self.env.pop("RSTACK_DEV_DATABASE_CA", None)
         self.bin = root / "bin"
         self.bin.mkdir(mode=0o700)
         # An empty installation root makes rstack use the frozen binary overrides.
@@ -1808,7 +1818,8 @@ class Journey:
                 self.root, self.invocation, receipt, require_clean=not is_issuer,
             )
             if not present:
-                confirm_rstack_exit(run_dir, lock_path, receipt)
+                wait_seconds = RSTACK_EXIT_WAIT_SECONDS if is_issuer else 0
+                confirm_rstack_exit(run_dir, lock_path, receipt, wait_seconds=wait_seconds)
                 if is_issuer:
                     issuer_exited = True
                     if receipt.get("stopped") is not True:
