@@ -321,6 +321,7 @@ execution:
 
 Add an `attests` entry to each Proposal grant with `submit`. Give it a source label that describes the
 channel's identity check. A channel is a portal connector, a service desk, or a self-service sign-in.
+The examples grant access to `venue` Records in the caller's verified jurisdiction.
 
 A portal connector is a service that files for the applicant the portal signed in.
 Set `principalClaim` to the verified connector claim. The named client limits this profile to the portal connector.
@@ -338,6 +339,12 @@ accessProfiles:
           party: owner
           submitsFor: anyone
           operations: [get, submit]
+          targets:
+            - recordType: venue
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
           attests:
             - guard: applicant-identity
               sourceLabel: Municipal permit portal sign-in
@@ -357,6 +364,12 @@ accessProfiles:
           party: owner
           submitsFor: anyone
           operations: [get, submit]
+          targets:
+            - recordType: venue
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
           attests:
             - guard: applicant-identity
               sourceLabel: Municipal service desk
@@ -376,6 +389,12 @@ accessProfiles:
         - action: register-venue
           party: owner
           operations: [get, submit]
+          targets:
+            - recordType: venue
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
           attests:
             - guard: applicant-identity
               sourceLabel: National eID sign-in
