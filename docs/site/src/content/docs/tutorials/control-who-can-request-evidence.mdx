@@ -99,7 +99,7 @@ rstack evidence check . --target local-target.yaml
 ```
 
 ```text test-excerpt
-warning[evidence.posture.local-assurance] local-target.yaml:1:1 /assuranceProfile
+warning[evidence.posture.local-assurance] local-target.yaml /assuranceProfile
   Local assurance permits locally held signing keys; production refuses it
   next: Build a production or evidence-grade package with a Transit signer.
 0 errors, 1 warning in 1 file
@@ -132,19 +132,22 @@ Add one synthetic person per application to `dev.yaml`. The issuer derives each 
 requester tag from the selected profile:
 
 ```diff lang="yaml" title="dev.yaml" test-edit
-       evidence: {evidence_audience: 'urn:example:audience:standalone-app'}
+       evidence:
+         evidence_audience: 'urn:example:audience:standalone-app'
 +  age-checker:
 +    subject: "urn:registrystack:evidence:local:client:age-checker"
 +    client: age-checker
 +    roles: [age-checker-service]
 +    claims:
-+      evidence: {evidence_audience: "urn:example:audience:standalone-app"}
++      evidence:
++        evidence_audience: "urn:example:audience:standalone-app"
 +  region-router:
 +    subject: "urn:registrystack:evidence:local:client:region-router"
 +    client: region-router
 +    roles: [region-router-service]
 +    claims:
-+      evidence: {evidence_audience: "urn:example:audience:standalone-app"}
++      evidence:
++        evidence_audience: "urn:example:audience:standalone-app"
  journeyFile: dev-journeys.yaml
 ```
 
