@@ -1,0 +1,217 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+DEPLOY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPLOY))
+from one_host_config import ConfigError, override_origins  # noqa: E402
+
+SCRIPT = DEPLOY / "one_host_config.py"
+COMPOSE_SESSION = DEPLOY / "examples" / "business-registration" / "session.yaml"
+UPSTREAMS = [
+    "--upstream", "registry=127.0.0.1:8100",
+    "--upstream", "pages=127.0.0.1:8200",
+    "--upstream", "functions=127.0.0.1:8300",
+]
+
+# A stand-in for the registry-session executable. It records each call and
+# writes a gateway that depends on every argument and on the runtime file, so
+# a test sees exactly what the generator passed and generated.
+FAKE_SESSION = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import hashlib, json, os, sys
+    args = sys.argv[1:]
+    with open(os.environ["FAKE_SESSION_LOG"], "a") as log:
+        log.write(json.dumps(args) + "\\n")
+    runtime = open(args[1], "rb").read()
+    if os.environ.get("FAKE_SESSION_REFUSE") in args:
+        print("refused by the fake session", file=sys.stderr)
+        sys.exit(1)
+    if "--standalone-out" in args:
+        out = args[args.index("--standalone-out") + 1]
+        rest = [a for a in args[2:] if a != out]
+        document = {"args": rest, "runtime": hashlib.sha256(runtime).hexdigest()}
+        open(out, "w").write(json.dumps(document, indent=2) + "\\n")
+""")
+
+
+class GeneratorTest(unittest.TestCase):
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp(prefix="one-host-config-")).resolve()
+        self.session = self.scratch / "registry-session"
+        self.session.write_text(FAKE_SESSION)
+        self.session.chmod(0o755)
+        self.log = self.scratch / "calls.jsonl"
+        self.env = {**os.environ, "FAKE_SESSION_LOG": str(self.log)}
+        self.env.pop("FAKE_SESSION_REFUSE", None)
+
+    def tearDown(self):
+        for path in sorted(self.scratch.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        self.scratch.rmdir()
+
+    def generate(self, *extra, mode="--output", target=None, env=None):
+        target = target or self.scratch / "out"
+        command = [
+            sys.executable, "-I", str(SCRIPT), "--session-bin", str(self.session),
+            "--source", str(COMPOSE_SESSION), "--listen", "127.0.0.1:8443", *UPSTREAMS,
+            *extra, mode, str(target),
+        ]
+        return subprocess.run(command, capture_output=True, text=True, env=env or self.env)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_unchanged_source_is_copied_byte_for_byte_and_checked(self):
+        result = self.generate("--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.scratch / "out"
+        self.assertEqual((out / "session.yaml").read_bytes(), COMPOSE_SESSION.read_bytes())
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["envoy.json", "session.yaml"])
+        runtime = str(out / "session.yaml")
+        calls = self.calls()
+        self.assertEqual([c[2:4] for c in calls], [["check", "--posture"], ["gateway", "envoy"], ["gateway", "envoy"]])
+        self.assertEqual(calls[0][4:], ["production", "--deny-warnings"])
+        generate, verify = calls[1], calls[2]
+        self.assertEqual(generate[4:6], ["--posture", "production"])
+        self.assertEqual(
+            generate[generate.index("--listen"):],
+            ["--listen", "127.0.0.1:8443", *UPSTREAMS,
+             "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key"],
+        )
+        self.assertEqual(verify[4:7], ["--posture", "production", "--verify-assembled"])
+        # Every call reads the staged copy, never the source path.
+        for call in calls:
+            self.assertEqual(call[0], "--runtime-config")
+            self.assertNotEqual(call[1], str(COMPOSE_SESSION))
+            self.assertNotEqual(call[1], runtime)
+        document = json.loads((out / "envoy.json").read_text())
+        self.assertNotIn(str(self.scratch), json.dumps(document))
+
+    def test_overrides_change_only_the_origins(self):
+        result = self.generate("--public-origin", "https://apply.example.org",
+                               "--issuer-origin", "https://id.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text().splitlines()
+        source = COMPOSE_SESSION.read_text().splitlines()
+        changed = [(a, b) for a, b in zip(source, written) if a != b]
+        self.assertEqual(len(source), len(written))
+        self.assertEqual(changed[0], ("publicOrigin: https://127.0.0.1:8443",
+                                      "publicOrigin: https://apply.example.org"))
+        self.assertEqual(
+            [b for _, b in changed[1:]],
+            [
+                "  id: https://id.example.org",
+                "  authorization: https://id.example.org/oauth2/authorize",
+                "  endSession: https://id.example.org/oauth2/logout",
+                "  token: https://id.example.org/oauth2/token",
+                "  revocation: https://id.example.org/oauth2/revoke",
+                "  jwks: https://id.example.org/oauth2/jwks",
+            ],
+        )
+
+    def test_identity_receipt_reaches_the_check(self):
+        receipt = self.scratch / "identity-receipt.json"
+        receipt.write_text("{}")
+        result = self.generate("--identity-receipt", str(receipt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[0][-2:], ["--identity-receipt", str(receipt)])
+
+    def test_check_accepts_current_files_and_names_stale_ones(self):
+        self.assertEqual(self.generate().returncode, 0)
+        self.log.unlink()
+        result = self.generate(mode="--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("current", result.stdout)
+        result = self.generate("--public-origin", "https://apply.example.org", mode="--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("session.yaml", result.stderr)
+        self.assertIn("envoy.json", result.stderr)
+        (self.scratch / "out" / "extra").write_text("x")
+        result = self.generate(mode="--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("extra", result.stderr)
+
+    def test_refusals_write_nothing(self):
+        for refused in ("check", "--standalone-out", "--verify-assembled"):
+            with self.subTest(refused=refused):
+                env = {**self.env, "FAKE_SESSION_REFUSE": refused}
+                result = self.generate(env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refused by the fake session", result.stderr)
+                self.assertFalse((self.scratch / "out").exists())
+
+    def test_output_must_be_new(self):
+        (self.scratch / "out").mkdir()
+        result = self.generate()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("exists", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_output_files_are_readable_configuration(self):
+        self.assertEqual(self.generate().returncode, 0)
+        for name in ("session.yaml", "envoy.json"):
+            mode = stat.S_IMODE((self.scratch / "out" / name).stat().st_mode)
+            self.assertEqual(mode, 0o644, name)
+
+
+class OverrideTest(unittest.TestCase):
+    SOURCE = COMPOSE_SESSION.read_text()
+
+    def test_no_override_returns_the_source(self):
+        self.assertEqual(override_origins(self.SOURCE, None, None), self.SOURCE)
+
+    def test_origins_must_be_bare_https_origins(self):
+        for origin in ("http://apply.example.org", "https://apply.example.org/", "https://apply.example.org/x",
+                       "https://Apply.example.org", "apply.example.org", "https://apply.example.org?x"):
+            with self.subTest(origin=origin):
+                with self.assertRaises(ConfigError):
+                    override_origins(self.SOURCE, origin, None)
+                with self.assertRaises(ConfigError):
+                    override_origins(self.SOURCE, None, origin)
+
+    def test_source_needs_one_public_origin_and_issuer_block(self):
+        with self.assertRaises(ConfigError):
+            override_origins(self.SOURCE.replace("publicOrigin:", "origin:"), "https://a.example", None)
+        with self.assertRaises(ConfigError):
+            override_origins(self.SOURCE.replace("\nissuer:", "\nissuers:"), None, "https://a.example")
+
+    def test_issuer_override_leaves_other_blocks(self):
+        source = self.SOURCE + "x-note: https://identity.reference.test:9443/kept\n"
+        written = override_origins(source, None, "https://id.example.org")
+        self.assertTrue(written.endswith("x-note: https://identity.reference.test:9443/kept\n"))
+
+
+@unittest.skipUnless(os.environ.get("REGISTRY_SESSION_BIN"), "set REGISTRY_SESSION_BIN to run the real CLI")
+class RealSessionTest(unittest.TestCase):
+    """With the matching Session CLI, the Compose source generates and verifies."""
+
+    def test_compose_source_generates_a_verified_gateway(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch).resolve() / "out"
+            command = [
+                sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
+                "--source", str(COMPOSE_SESSION), "--listen", "127.0.0.1:8443", *UPSTREAMS,
+                "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key",
+            ]
+            result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            named = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
+                 "--source", str(COMPOSE_SESSION), "--public-origin", "https://apply.example.org",
+                 "--listen", "127.0.0.1:8443", *UPSTREAMS, "--output", str(out) + "-named"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(named.returncode, 0, named.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

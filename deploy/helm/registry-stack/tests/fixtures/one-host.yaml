@@ -1,0 +1,90 @@
+staging:
+  image:
+    repository: docker.io/library/busybox
+    digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+envoy:
+  image:
+    repository: docker.io/envoyproxy/envoy
+    digest: sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+
+breg:
+  enabled: true
+  serve: true
+  image:
+    repository: ghcr.io/registrystack/breg
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  runtimeConfig:
+    configMapName: breg-runtime
+  runtimeSecrets:
+    secretName: breg-runtime-inputs
+  package:
+    existingClaim: breg-package
+    expectedDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+  audit:
+    existingClaim: breg-audit
+  networkPolicy:
+    ingress: []
+    dependencyEgress:
+      - to:
+          ipBlock:
+            cidr: 192.0.2.0/24
+        ports:
+          - protocol: TCP
+            port: 5432
+
+session:
+  enabled: true
+  serve: true
+  image:
+    repository: ghcr.io/registrystack/registry-session
+    digest: sha256:5555555555555555555555555555555555555555555555555555555555555555
+  runtimeConfig:
+    configMapName: one-host-gateway
+  runtimeSecrets:
+    secretName: session-runtime-inputs
+  audit:
+    existingClaim: session-audit
+  gateway:
+    config:
+      configMapName: one-host-gateway
+    tls:
+      secretName: session-gateway-tls
+  upstreams:
+    - cluster: registry
+      listenPort: 8100
+      target: breg
+    - cluster: pages
+      listenPort: 8200
+      target: pages
+    - cluster: functions
+      listenPort: 8300
+      target: functions
+  ingress:
+    enabled: true
+    className: traefik
+    host: apply.registry.example
+    tls:
+      secretName: apply-tls
+  networkPolicy:
+    ingress:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-system
+    dependencyEgress:
+      - to:
+          ipBlock:
+            cidr: 203.0.113.10/32
+        ports:
+          - protocol: TCP
+            port: 443
+
+application:
+  enabled: true
+  serve: true
+  image:
+    repository: registry.example/business-registration-host
+    digest: sha256:6666666666666666666666666666666666666666666666666666666666666666
+  bundle:
+    existingClaim: business-bundle
+    expectedDigest: "7777777777777777777777777777777777777777777777777777777777777777"

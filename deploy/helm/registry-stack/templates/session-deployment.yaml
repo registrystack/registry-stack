@@ -1,0 +1,278 @@
+{{- if and .Values.session.enabled .Values.session.serve }}
+{{- $root := . }}
+{{- $gatewayPort := int .Values.session.gateway.listenPort }}
+{{- $checkPort := int .Values.session.checkPort }}
+{{- $tls := .Values.session.gateway.tls.secretName }}
+{{- /* The relay: the Pod port to the gateway's loopback listener, one loopback
+listener per Session upstream to its chart Service, and the health routes of
+Session's check listener for the kubelet. */}}
+{{- $listeners := list (include "registry-stack.envoyTcpListener" (dict "name" "app_tcp" "address" "0.0.0.0" "port" 8080 "cluster" "gateway") | fromYaml) }}
+{{- $clusters := list (include "registry-stack.envoyCluster" (dict "name" "gateway" "address" "127.0.0.1" "port" $gatewayPort) | fromYaml) }}
+{{- $seen := dict }}
+{{- range .Values.session.upstreams }}
+{{- $port := int .listenPort }}
+{{- if or (eq $port $gatewayPort) (eq $port $checkPort) (hasKey $seen (toString $port)) }}
+{{- fail (printf "session.upstreams: %s reuses loopback port %d." .cluster $port) }}
+{{- end }}
+{{- $_ := set $seen (toString $port) true }}
+{{- $target := include "registry-stack.oneHostTarget" (dict "root" $root "target" .target "owner" (printf "session.upstreams %s" .cluster)) | fromJson }}
+{{- $name := printf "upstream_%s" .cluster }}
+{{- $listeners = append $listeners (include "registry-stack.envoyTcpListener" (dict "name" $name "address" "127.0.0.1" "port" $port "cluster" $name) | fromYaml) }}
+{{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" $name "type" "STRICT_DNS" "address" $target.host "port" (int $target.port)) | fromYaml) }}
+{{- end }}
+{{- $health := include "registry-stack.sessionHealthListener" . | fromYaml }}
+{{- $listeners = append $listeners $health }}
+{{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" "session_check" "address" "127.0.0.1" "port" $checkPort) | fromYaml) }}
+{{- $relay := dict "static_resources" (dict "listeners" $listeners "clusters" $clusters) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "registry-stack.sessionName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: session
+spec:
+  # Sessions live in memory in one process.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.session.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: stage-runtime-inputs
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              mkdir -p /work/runtime/private /work/gateway/private /work/secrets/private
+              cp /staging/runtime/runtime.yaml /work/runtime/private/runtime.yaml
+              cp /staging/gateway/envoy.json /work/gateway/private/envoy.json
+              for source in /staging/secrets/*; do
+                [ -f "$source" ] || continue
+                target="/work/secrets/private/${source##*/}"
+                [ ! -e "$target" ]
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+              {{- if $tls }}
+              mkdir -p /work/tls/private
+              for source in /staging/tls/*; do
+                [ -f "$source" ] || continue
+                target="/work/tls/private/${source##*/}"
+                [ ! -e "$target" ]
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+              chmod 0700 /work/tls/private
+              {{- end }}
+              chmod 0700 /work/runtime/private /work/gateway/private /work/secrets/private
+              chmod 0400 /work/runtime/private/runtime.yaml /work/gateway/private/envoy.json
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-source
+              mountPath: /staging/runtime
+              readOnly: true
+            - name: gateway-source
+              mountPath: /staging/gateway
+              readOnly: true
+            - name: runtime-secret-source
+              mountPath: /staging/secrets
+              readOnly: true
+            {{- if $tls }}
+            - name: tls-source
+              mountPath: /staging/tls
+              readOnly: true
+            {{- end }}
+            - name: runtime-private
+              mountPath: /work/runtime
+            - name: config-private
+              mountPath: /work/gateway
+            - name: secret-private
+              mountPath: /work/secrets
+            {{- if $tls }}
+            - name: tls-private
+              mountPath: /work/tls
+            {{- end }}
+        # The runtime file and the generated gateway are checked again where they
+        # serve, by the Session image that runs them. Neither check reads a secret.
+        - name: check-runtime
+          image: {{ include "registry-stack.image" .Values.session.image | quote }}
+          imagePullPolicy: {{ .Values.session.image.pullPolicy }}
+          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "check", "--posture", "production", "--deny-warnings"]
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-private
+              mountPath: /etc/registry-session
+              subPath: private
+              readOnly: true
+        - name: verify-gateway
+          image: {{ include "registry-stack.image" .Values.session.image | quote }}
+          imagePullPolicy: {{ .Values.session.image.pullPolicy }}
+          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "gateway", "envoy", "--posture", "production", "--verify-assembled", "/etc/registry-gateway/envoy.json"]
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-private
+              mountPath: /etc/registry-session
+              subPath: private
+              readOnly: true
+            - name: config-private
+              mountPath: /etc/registry-gateway
+              subPath: private
+              readOnly: true
+      containers:
+        - name: session
+          image: {{ include "registry-stack.image" .Values.session.image | quote }}
+          imagePullPolicy: {{ .Values.session.image.pullPolicy }}
+          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "--posture", "production"]
+          {{- with .Values.session.caBundleKey }}
+          env:
+            - name: SSL_CERT_FILE
+              value: {{ printf "/run/session-secrets/%s" . | quote }}
+          {{- end }}
+          # Both Session listeners bind the Pod's loopback. The relay serves only
+          # the health routes of the check listener to the kubelet.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.session.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-private
+              mountPath: /etc/registry-session
+              subPath: private
+              readOnly: true
+            - name: secret-private
+              mountPath: /run/session-secrets
+              subPath: private
+              readOnly: true
+            - name: audit
+              mountPath: {{ .Values.session.audit.mountPath }}
+        - name: gateway
+          image: {{ include "registry-stack.image" .Values.envoy.image | quote }}
+          imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
+          command: ["envoy", "--disable-hot-restart"]
+          args: ["-c", "/etc/registry-gateway/envoy.json"]
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.session.gateway.resources | nindent 12 }}
+          volumeMounts:
+            - name: config-private
+              mountPath: /etc/registry-gateway
+              subPath: private
+              readOnly: true
+            {{- if $tls }}
+            - name: tls-private
+              mountPath: /run/tls
+              subPath: private
+              readOnly: true
+            {{- end }}
+        - name: relay
+          image: {{ include "registry-stack.image" .Values.envoy.image | quote }}
+          imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
+          command: ["envoy", "--disable-hot-restart"]
+          args:
+            - --config-yaml
+            - {{ toJson $relay | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.session.relay.resources | nindent 12 }}
+      volumes:
+        - name: runtime-source
+          configMap:
+            name: {{ .Values.session.runtimeConfig.configMapName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.session.runtimeConfig.key }}
+                path: runtime.yaml
+        - name: gateway-source
+          configMap:
+            name: {{ .Values.session.gateway.config.configMapName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.session.gateway.config.key }}
+                path: envoy.json
+        - name: runtime-secret-source
+          secret:
+            secretName: {{ .Values.session.runtimeSecrets.secretName }}
+            defaultMode: 0444
+        {{- if $tls }}
+        - name: tls-source
+          secret:
+            secretName: {{ $tls }}
+            defaultMode: 0444
+        - name: tls-private
+          emptyDir:
+            medium: Memory
+        {{- end }}
+        - name: runtime-private
+          emptyDir:
+            medium: Memory
+        - name: config-private
+          emptyDir:
+            medium: Memory
+        - name: secret-private
+          emptyDir:
+            medium: Memory
+        - name: audit
+          persistentVolumeClaim:
+            claimName: {{ .Values.session.audit.existingClaim }}
+      {{- with .Values.session.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.session.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.session.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

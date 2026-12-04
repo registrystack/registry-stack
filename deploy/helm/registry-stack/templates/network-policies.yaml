@@ -14,11 +14,29 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.breg.networkPolicy.ingress }}
+  {{- /* The one-host Session gateway and application host reach BReg through their relays. */}}
+  {{- $oneHost := list }}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+  {{- range .Values.session.upstreams }}
+  {{- if eq .target "breg" }}
+  {{- $oneHost = append $oneHost "session" }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if and .Values.application.enabled .Values.application.serve }}
+  {{- $oneHost = append $oneHost "application" }}
+  {{- end }}
+  {{- $oneHost = uniq $oneHost }}
+  {{- if or .Values.breg.networkPolicy.ingress $oneHost }}
   ingress:
     - from:
       {{- range .Values.breg.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- range $oneHost }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $.Chart "Release" $.Release "Values" $.Values "component" .) | nindent 14 }}
       {{- end }}
       ports:
         - protocol: TCP
@@ -120,11 +138,24 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.casework.networkPolicy.ingress }}
+  {{- $sessionReaches := false }}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+  {{- range .Values.session.upstreams }}
+  {{- if eq .target "casework" }}
+  {{- $sessionReaches = true }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if or .Values.casework.networkPolicy.ingress $sessionReaches }}
   ingress:
     - from:
       {{- range .Values.casework.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $sessionReaches }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
       {{- end }}
       ports:
         - protocol: TCP
