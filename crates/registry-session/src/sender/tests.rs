@@ -2177,10 +2177,7 @@ async fn no_check_response_on_a_casework_route_carries_the_source_bearer() {
             ("GET", "/v1/review-policies".to_owned()),
             ("HEAD", "/v1/review-policies".to_owned()),
             ("POST", format!("/v1/review-tasks/{TASK}/release")),
-            (
-                "GET",
-                "/v1/review-tasks/00000000-0000-4000-8000-00000000000A".to_owned(),
-            ),
+            ("GET", format!("/v1/review-tasks/{TASK}/")),
         ]
         .map(|(method, path)| (method.to_owned(), path)),
     );

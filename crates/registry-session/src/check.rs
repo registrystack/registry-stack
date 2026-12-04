@@ -208,8 +208,9 @@ impl<G: Grants> Checker<G> {
             Route::Page(_) => "page",
         };
         // An operation the sender sends is never checked: the gateway routes
-        // it to the sender, and a check reaching for one, a HEAD on a sender
-        // read included, means a route out of place.
+        // it to the sender, and a check reaching for one, as a HEAD on a
+        // sender read or in any spelling Casework reads as the same
+        // operation, means a route out of place.
         let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
             Decision::Refused
         } else {
@@ -954,6 +955,123 @@ pub(crate) mod tests {
             .await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
+    }
+
+    /// Casework reads an identifier in a path in every spelling its UUID
+    /// parser accepts, after percent-decoding. On a module with a source pair,
+    /// a path that names a sender operation in any such spelling is refused,
+    /// so the sender stays the only door to it. A path naming no operation
+    /// keeps the ordinary route, and a module without a pair is unchanged.
+    #[tokio::test]
+    async fn every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair() {
+        let base = "/check/api/casework/v1";
+        let id = "00000000-0000-4000-8000-00000000000a";
+        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
+        let cookie = paired.sign_in("staff");
+        let session = paired.cookie_header(&cookie);
+        let page = [
+            ("cookie", session.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        for (method, path) in [
+            (
+                "GET",
+                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
+            ),
+            (
+                "GET",
+                format!("{base}/review-tasks/0000000000004000800000000000000a"),
+            ),
+            (
+                "GET",
+                format!("{base}/review-tasks/0000000000004000800000000000000A"),
+            ),
+            ("GET", format!("{base}/review-tasks/{{{id}}}")),
+            ("GET", format!("{base}/review-tasks/%7B{id}%7D")),
+            ("GET", format!("{base}/review-tasks/urn:uuid:{id}")),
+            ("GET", format!("{base}/review-tasks/URN:UUID:{id}")),
+            (
+                "GET",
+                format!("{base}/review-tasks/00000000%2D0000-4000-8000-00000000000a"),
+            ),
+            (
+                "GET",
+                format!("{base}/review-tasks/00000000%2d0000-4000-8000-00000000000a"),
+            ),
+            (
+                "GET",
+                format!("{base}/review-tasks/%30%30000000-0000-4000-8000-00000000000%61"),
+            ),
+            ("GET", format!("{base}/review%2Dtasks/{id}")),
+            ("GET", format!("{base}/review-tasks%2Fsupervision")),
+            (
+                "HEAD",
+                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
+            ),
+            (
+                "PUT",
+                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
+            ),
+            (
+                "POST",
+                format!("{base}/review-tasks/0000000000004000800000000000000a/claim"),
+            ),
+            (
+                "GET",
+                format!("{base}/review-requests/urn:uuid:{id}/history"),
+            ),
+        ] {
+            let reply = paired.call(method, &path, &page).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
+            assert_eq!(
+                reply.header(ANSWER_MARKER_HEADER),
+                Some("1"),
+                "{method} {path}"
+            );
+            assert!(reply.authorization().is_none(), "{method} {path}");
+        }
+        // Near misses that name no operation keep the ordinary route.
+        for (method, path) in [
+            ("GET", format!("{base}/review-tasks/{id}/")),
+            ("GET", format!("{base}/review-tasks/{id}/draft/extra")),
+            ("GET", format!("{base}/review-tasks/not-a-task")),
+            (
+                "GET",
+                format!("{base}/review-tasks/{{0000000000004000800000000000000a}}"),
+            ),
+            (
+                "POST",
+                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/release"),
+            ),
+        ] {
+            let reply = paired.call(method, &path, &page).await;
+            assert_eq!(reply.status, StatusCode::OK, "{method} {path}");
+            assert_eq!(
+                reply.authorization(),
+                Some(paired.bearer(&cookie, CASEWORK)),
+                "{method} {path}"
+            );
+        }
+
+        let plain = Harness::new();
+        let cookie = plain.sign_in("staff");
+        let session = plain.cookie_header(&cookie);
+        let page = [
+            ("cookie", session.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        for path in [
+            format!("{base}/review-tasks/{id}"),
+            format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
+        ] {
+            let reply = plain.call("GET", &path, &page).await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}");
+            assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
+        }
     }
 
     #[tokio::test]

@@ -205,12 +205,15 @@ pub(crate) fn sender_call<'a>(
 }
 
 /// Whether a request of `method` to `path` (no query) reaches, on a module
-/// with a source pair, an operation the sender sends: a sender call itself,
-/// or a HEAD to a path the sender reads with GET. Each such operation has one
+/// with a source pair, an operation the sender sends: a sender call itself, a
+/// HEAD to a path the sender reads with GET, or either with the path in a
+/// spelling Casework reads as the same operation. Each such operation has one
 /// door, the sender's, so the check refuses every other way to it.
 pub(crate) fn reaches_a_sender_operation(config: &RuntimeConfig, method: &str, path: &str) -> bool {
     let read = if method == "HEAD" { "GET" } else { method };
     sender_call(config, read, path).is_some()
+        || shapes::as_casework_reads(path)
+            .is_some_and(|read_path| sender_call(config, read, &read_path).is_some())
 }
 
 /// A session that may send, with its pair of tokens.
