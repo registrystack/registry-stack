@@ -2083,6 +2083,23 @@ fn level_rules(value: &Value, place: &str, above_generated: bool, findings: &mut
         ));
     }
     if above_generated {
+        // A copy of a credential under another name is not removed where the
+        // original is, so it would reach upstreams and logs: the check has put
+        // the bearer in `authorization`, and the cookie stays for the sender.
+        for entry in array(value, "request_headers_to_add") {
+            if copies_credential(entry) {
+                findings.push(format!(
+                    "{place} adds the request header {} with a value that copies a credential \
+                     header, or holds text this check cannot read (raw_value), above the \
+                     generated routes",
+                    entry
+                        .pointer("/header/key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(unnamed)")
+                        .to_ascii_lowercase()
+                ));
+            }
+        }
         for header in added_headers(value, "request_headers_to_add") {
             if header == AUTHORIZATION_HEADER || header == COOKIE_HEADER {
                 findings.push(format!(
@@ -4555,6 +4572,38 @@ mod tests {
         virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
             response_header("content-security-policy", "default-src 'self'");
         verified_against(FIXTURE, &document).expect("no sender route");
+    }
+
+    #[test]
+    fn a_request_header_above_the_routes_that_copies_a_credential_is_refused() {
+        for runtime in [FIXTURE.to_owned(), paired_text()] {
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for header in [
+                    json!({"key": "x-copy", "value": "%REQ(authorization)%"}),
+                    json!({"key": "x-copy", "value": "%REQ(Cookie)%"}),
+                    json!({"key": "x-copy", "value": "%REQ(x-other?authorization)%"}),
+                    json!({"key": "x-copy", "raw_value": "JVJFUShjb29raWUpJQ=="}),
+                ] {
+                    let mut document = assembled_from(&runtime);
+                    manager(&mut document).pointer_mut(pointer).expect("level")
+                        ["request_headers_to_add"] = json!([{"header": header}]);
+                    let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
+                    else {
+                        panic!("{pointer} {header} passed");
+                    };
+                    assert!(
+                        found
+                            .iter()
+                            .any(|finding| finding.contains("request header x-copy")),
+                        "{pointer} {header}: {found:?}"
+                    );
+                }
+            }
+        }
+        let mut document = assembled();
+        virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
+            json!([{"header": {"key": "x-request", "value": "%REQ(x-request-id)%"}}]);
+        verified_against(FIXTURE, &document).expect("another header passes");
     }
 
     #[test]
