@@ -6326,28 +6326,26 @@ mod tests {
             .respond_json(200, json!({"keys": [public_jwk(&key)]}))
             .await;
         let write_config = |declared_kind: Option<&str>| {
-            let kind_line = declared_kind
-                .map(|kind| format!("      actorKind: {kind}\n"))
-                .unwrap_or_default();
             let path = directory.path().join(format!(
                 "offer-admission-{}.yaml",
                 declared_kind.unwrap_or("none")
             ));
-            let base =
-                include_str!("../../../products/evidence/examples/oid4vci-runtime/runtime.yaml");
-            let rendered = base
-                .replace(
-                    "      issuer: https://mint.example.org",
-                    &format!("      issuer: {}", issuer.url()),
-                )
-                .replace(
-                    "      jwksSource: {type: uri, uri: https://mint.example.org/.well-known/jwks.json}",
-                    &format!(
-                        "      jwksSource: {{type: uri, uri: {}/jwks.json}}\n      algorithms: [ES256]\n{kind_line}",
-                        issuer.url()
-                    ),
-                );
-            fs::write(&path, rendered).unwrap();
+            let mut config = registry_platform_yaml::Reader::new("runtime.yaml")
+                .scan(include_bytes!(
+                    "../../../products/evidence/examples/oid4vci-runtime/runtime.yaml"
+                ))
+                .unwrap()
+                .unwrap()
+                .to_json_value();
+            let primary = &mut config["offers"]["issuers"]["primary"];
+            assert_eq!(primary["jwksSource"]["type"], "uri");
+            primary["issuer"] = json!(issuer.url());
+            primary["jwksSource"]["uri"] = json!(format!("{}/jwks.json", issuer.url()));
+            primary["algorithms"] = json!(["ES256"]);
+            if let Some(kind) = declared_kind {
+                primary["actorKind"] = json!(kind);
+            }
+            fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
             DeliveryConfig::load(
                 &path,
                 registry_platform_config::DeclaredPosture {

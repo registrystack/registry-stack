@@ -589,14 +589,14 @@ fn casework_read_only_context_provider_and_schema_files_resolve() {
 #[test]
 fn casework_routing_teams_clocks_and_holiday_sets_resolve() {
     let casework = fixture("products/casework/examples/multi-stage-routing-clocks/casework.yaml")
-        .replacen("  staff: {", "  <|profile|>staff: {", 1)
-        .replacen("  triage: {", "  <|triage|>triage: {", 1)
+        .replacen("  staff:\n", "  <|profile|>staff:\n", 1)
+        .replacen("  triage:\n", "  <|triage|>triage:\n", 1)
         .replacen(
-            "  northern-review: {",
-            "  <|northern|>northern-review: {",
+            "  northern-review:\n",
+            "  <|northern|>northern-review:\n",
             1,
         )
-        .replacen("  overdue-review: {", "  <|overdue|>overdue-review: {", 1)
+        .replacen("  overdue-review:\n", "  <|overdue|>overdue-review:\n", 1)
         .replacen("  regional-team:", "  <|team|>regional-team:", 1)
         .replacen("    serves: [triage,", "    serves: [<|serves|>triage,", 1)
         .replacen(
@@ -611,8 +611,8 @@ fn casework_routing_teams_clocks_and_holiday_sets_resolve() {
             1,
         )
         .replacen(
-            "          fields: {region:",
-            "          fields: {<|field-use|>region:",
+            "            region:\n",
+            "            <|field-use|>region:\n",
             1,
         )
         .replacen(
@@ -636,12 +636,8 @@ fn casework_routing_teams_clocks_and_holiday_sets_resolve() {
             "    clocks: [<|clock-use|>review-deadline, response-budget]",
             1,
         )
-        .replacen("      approved: {", "      <|outcome|>approved: {", 1)
-        .replacen(
-            "        region: {type: string,",
-            "        <|field|>region: {type: string,",
-            1,
-        )
+        .replacen("      approved:\n", "      <|outcome|>approved:\n", 1)
+        .replacen("        region:\n", "        <|field|>region:\n", 1)
         .replacen("  office:\n", "  <|calendar|>office:\n", 1)
         .replacen(
             "    holidaySet: office-holidays",
@@ -655,8 +651,8 @@ fn casework_routing_teams_clocks_and_holiday_sets_resolve() {
             1,
         )
         .replacen(
-            "        action: {reassign: {queue: overdue-review}}",
-            "        action: {reassign: {queue: <|step-queue|>overdue-review}}",
+            "            queue: overdue-review",
+            "            queue: <|step-queue|>overdue-review",
             1,
         )
         .replacen(
