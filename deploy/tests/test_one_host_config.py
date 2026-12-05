@@ -269,6 +269,23 @@ class GeneratorTest(unittest.TestCase):
         written = (self.scratch / "out" / "breg-runtime.yaml").read_text()
         self.assertIn("        issuer: https://id.example.org/realms/main\n", written)
 
+    def test_spaces_after_a_colon_are_one_separator(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text().replace(
+            "issuer: https://identity.reference.test:9443\n", "issuer:  https://identity.reference.test:9443\n"))
+        result = self.generate("--breg-runtime", str(breg), "--issuer-origin", "https://id.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("        issuer:  https://id.example.org\n",
+                      (self.scratch / "out" / "breg-runtime.yaml").read_text())
+
+    def test_an_old_origin_closing_a_flow_mapping_elsewhere_is_refused(self):
+        identity = self.scratch / "identity.yaml"
+        identity.write_text(COMPOSE_IDENTITY.read_text() + "x-note: {seen: https://127.0.0.1:8443}\n")
+        result = self.generate("--identity-deployment", str(identity), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("x-note", result.stderr)
+        self.assertFalse((self.scratch / "out").exists())
+
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"
@@ -310,6 +327,12 @@ class GeneratorTest(unittest.TestCase):
             "spaced flow mapping app": ("--identity-deployment", identity.replace(
                 "sessionApps:\n", "sessionApps:\n  -  {id: other-app, origin: \"https://other.example.org\", "
                 "redirectUris: [https://other.example.org/session/callback]}\n"), "sessionApps"),
+            "spaced flow mapping origin": ("--identity-deployment", identity.replace(
+                "    origin: https://127.0.0.1:8443\n", "    origin:  {url: https://127.0.0.2:8443}\n"),
+                "sessionApps.origin"),
+            "spaced alias in an issuer": ("--breg-runtime", breg.replace(
+                "        allowedClients: [business-registrar]\n", "        allowedClients:  *clients\n"),
+                "authentication.oidc.issuers.thunderid.allowedClients"),
             "redirect flow mapping": ("--identity-deployment", identity.replace(
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris: [{uri: https://127.0.0.2:8443/session/signed-out}]\n"),

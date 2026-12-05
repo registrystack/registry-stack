@@ -35,7 +35,7 @@ IDENTITY_OUTPUT = "identity-deployment.yaml"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 ORIGIN = re.compile(rf"https://(?P<host>{LABEL}(?:\.{LABEL})*)(?::(?P<port>[0-9]{{1,5}}))?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
-KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$")
+KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ ]+(.*))?$")
 # The container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
@@ -241,7 +241,7 @@ def rewrite_members(text, rules, name):
     for _, old, new, _ in rules:
         if new is None or new == old:
             continue
-        stray = re.compile(re.escape(old) + r"(?=[/\]\s,'\"]|$)")
+        stray = re.compile(re.escape(old) + r"(?=[/\]}\s,'\"]|$)")
         for index, line in enumerate(original):
             if index not in owned and not line.strip().startswith("#") and stray.search(line):
                 raise ConfigError(f"{name}: line {index + 1} ({line.strip()}) names {old}, the origin session.yaml "
