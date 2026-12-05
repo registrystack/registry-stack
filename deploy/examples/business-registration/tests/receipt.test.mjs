@@ -119,11 +119,13 @@ test('the browser proof reads the registered record from the page if DevTools lo
       return { waitFor: async () => { assert.ok(clicked); rendered = true } }
     },
   }
-  const registered = await registerBusiness(page, origin, 'registrar')
-  assert.deepEqual(registered, {
-    recordId, legalName: fields['#legal-name'], registrationNumber: fields['#registration-number'], registeringOffice: 'central',
+  const input = { legalName: 'Synthetic business for registrar', registrationNumber: 'LOGOUT-test' }
+  const registered = await registerBusiness(page, origin, input)
+  assert.deepEqual(registered, { status: 200, recordId })
+  assert.deepEqual(fields, {
+    '#legal-name': input.legalName,
+    '#registration-number': input.registrationNumber,
   })
-  assert.match(registered.registrationNumber, /^LOGOUT-[0-9a-f]{8}$/u)
 })
 
 test('baseline receipt pins the two registrar sessions and logout', () => {
