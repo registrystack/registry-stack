@@ -3,13 +3,15 @@
 //! The pass door: the check the gateway's internal listener calls.
 //!
 //! A function's host calls a product through the internal listener with its
-//! call pass as the one bearer. The gateway forwards the original method and
-//! path under [`PASS_CHECK_PREFIX`]. The door finds the pass, checks its
-//! deadline, that the path is a module the pass may reach for the holder's
-//! sign-in kind, and that the holder's session still lives, then answers with
-//! the person's token for that module, renewed when due. Each swap is
-//! recorded before the token leaves; one the journal cannot record is
-//! refused. A `DELETE` of [`RELEASE_PATH`] gives a pass back early.
+//! call pass as the one bearer, at `/products/<product>/...`, acting as the
+//! caller. The gateway forwards the original method and path under
+//! [`PASS_CHECK_PREFIX`]. The door finds the pass, checks its deadline, the
+//! authority the host acts under, that the product is one the pass may reach,
+//! that the product's module admits the holder's sign-in kind, and that the
+//! holder's session still lives, then answers with the person's token for
+//! that module, renewed when due. Each swap is recorded before the token
+//! leaves; one the journal cannot record is refused. A `DELETE` of
+//! [`RELEASE_PATH`] gives a pass back early.
 //!
 //! The router here is served on the pass listener only, which only the
 //! gateway reaches. It never reads a cookie: a request that carries one is
@@ -24,15 +26,23 @@ use axum::Router;
 use tokio::time::Instant;
 
 use super::{clean_path, healthy, single_header, Checker, Decision};
-use crate::config::{Route, RELEASE_PATH};
+use crate::config::{ModuleConfig, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts};
 use crate::pass::{Lookup, PassGrant, PassHolder};
-use crate::wire::SOURCE_PROFILE_HEADER;
 use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
+use crate::wire::{FUNCTION_AUTHORITY_HEADER, SOURCE_PROFILE_HEADER};
 
 /// The path prefix the internal listener adds to the original path.
 pub const PASS_CHECK_PREFIX: &str = "/pass";
+
+/// The path under which a function's host reaches a product on the internal
+/// listener: `/products/<product>` and the paths below it.
+pub const PRODUCTS_PREFIX: &str = "/products/";
+
+/// The one authority a swap may act under: the person who called the
+/// function. Acting as the service is not built.
+const CALLER_AUTHORITY: &str = "caller";
 
 /// The headers the gateway removes from a swapped call before it goes on.
 const SWAP_REMOVES: &str = "cookie,registry-source-authorization,registry-function-authority,\
@@ -100,6 +110,28 @@ impl Answer {
     }
 }
 
+/// The product a path on the internal listener names, and the rest of the
+/// path below it: `/products/<product>` gives an empty rest, and
+/// `/products/<product>/<rest>` gives `/<rest>`.
+fn product_path(path: &str) -> Option<(&str, &str)> {
+    let named = path.strip_prefix(PRODUCTS_PREFIX)?;
+    let (product, rest) = named
+        .find('/')
+        .map_or((named, ""), |slash| named.split_at(slash));
+    (!product.is_empty()).then_some((product, rest))
+}
+
+/// The path the module sees from its public route for `rest` below the
+/// product: the module's prefix joined with `rest` at a segment boundary.
+fn public_path(module: &ModuleConfig, rest: &str) -> String {
+    let path = format!("{}{rest}", module.prefix.trim_end_matches('/'));
+    if path.is_empty() {
+        "/".to_owned()
+    } else {
+        path
+    }
+}
+
 /// The one call pass a request presents as its bearer, when it presents
 /// exactly one `Authorization` value of the form `Bearer rsp1_...`.
 fn presented_pass(headers: &HeaderMap) -> Option<&str> {
@@ -143,13 +175,10 @@ impl<G: Grants> Checker<G> {
             self.inner.passes.release(pass);
             return Answer::Released;
         }
-        let config = &self.inner.config;
-        let Some(Route::Module(module)) = config.route(path) else {
+        // The host names a product, never a module's own path.
+        let Some((product, rest)) = product_path(path) else {
             return refused;
         };
-        if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
-            return refused;
-        }
         let grant = match self.inner.passes.lookup(pass) {
             Lookup::Live(grant) => grant,
             Lookup::Ended => return Answer::Decided(Decision::CallEnded),
@@ -157,8 +186,28 @@ impl<G: Grants> Checker<G> {
             Lookup::OtherBoot => return Answer::Decided(Decision::Restarted),
             Lookup::NotAPass => return refused,
         };
+        // Read after the lookup, so an ended pass says so whatever the host
+        // sent.
+        if single_header(headers, FUNCTION_AUTHORITY_HEADER) != Ok(Some(CALLER_AUTHORITY)) {
+            return refused;
+        }
+        let config = &self.inner.config;
+        let Some(module) = grant.module_of(product).and_then(|id| {
+            config
+                .modules
+                .iter()
+                .find(|module| module.id.as_str() == id)
+        }) else {
+            return refused;
+        };
+        // The module sees the path its public route would give it, and a
+        // pass never reaches a call the sender sends.
+        let public = public_path(module, rest);
+        if crate::sender::reaches_a_sender_operation(config, method.as_str(), &public) {
+            return refused;
+        }
         let PassHolder::Person { session, kind } = &grant.holder;
-        if !grant.reaches(module.id.as_str()) || !module.admits(kind) {
+        if !module.admits(kind) {
             return refused;
         }
         let Some(live) = self.inner.store.still_live(session) else {
@@ -266,20 +315,28 @@ mod tests {
 
     use super::super::tests::{captured_logs, AuditLines, Harness, Reply, PERSON};
     use super::*;
+    use crate::pass::PassProduct;
     use crate::store::SessionKey;
 
     const CASEWORK: &str = "https://casework.example/api";
 
-    /// A harness with one function the citizen and staff may call, reaching
-    /// BReg and Casework.
-    fn harness(lines: &AuditLines) -> Harness {
-        let text = crate::config::functions_tests::with_function()
-            .replace("[breg, documents]", "[breg, casework]")
+    /// The runtime file of [`harness`]: one function the citizen and staff
+    /// may call, reaching the `permits` product through the BReg module and
+    /// the `casework` product through the Casework module.
+    fn text() -> String {
+        crate::config::functions_tests::with_function()
+            .replace(
+                "{product: documents, module: documents}",
+                "{product: casework, module: casework}",
+            )
             .replace(
                 "signIns: [citizen]\npages",
                 "signIns: [citizen, staff]\npages",
-            );
-        Harness::with_functions(&text, lines)
+            )
+    }
+
+    fn harness(lines: &AuditLines) -> Harness {
+        Harness::with_functions(&text(), lines)
     }
 
     impl Harness {
@@ -302,10 +359,19 @@ mod tests {
                 .await
         }
 
+        /// A swap as the binding sends it: the pass as bearer, acting as the
+        /// caller.
         async fn swap(&self, pass: &str, target: &str) -> Reply {
             let bearer = format!("Bearer {pass}");
-            self.door("GET", target, &[("authorization", &bearer)])
-                .await
+            self.door(
+                "GET",
+                target,
+                &[
+                    ("authorization", &bearer),
+                    ("registry-function-authority", "caller"),
+                ],
+            )
+            .await
         }
     }
 
@@ -315,7 +381,7 @@ mod tests {
         let harness = harness(&lines);
         let (pass, cookie) = harness.pass_for("citizen").await;
         let reply = harness
-            .swap(&pass, "/pass/api/registry/records?name=query-canary")
+            .swap(&pass, "/pass/products/permits/records?name=query-canary")
             .await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.authorization(), Some(harness.bearer(&cookie, PERSON)));
@@ -346,6 +412,8 @@ mod tests {
             &cookie,
             "query-canary",
             "/api/registry",
+            "/products",
+            "permits",
             "access-",
         ] {
             assert!(!audit.contains(secret), "the audit carries {secret}");
@@ -353,32 +421,187 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pass_never_reaches_a_module_it_was_not_given_or_a_page_or_function() {
+    async fn a_pass_reaches_only_its_products_never_a_module_path_a_page_or_a_function() {
         let lines = AuditLines::default();
         let harness = harness(&lines);
-        let (pass, _) = harness.pass_for("citizen").await;
-        // Declared but not open to a citizen, then undeclared.
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        // Declared but its module is not open to a citizen, undeclared, a
+        // module's own public path, and every path outside /products/.
         for target in [
+            "/pass/products/casework/tasks",
+            "/pass/products/documents/x",
+            "/pass/products/breg/records",
+            "/pass/products/registry/records",
+            "/pass/api/registry/records",
             "/pass/api/casework/tasks",
-            "/pass/api/documents/x",
             "/pass/apply/",
             "/pass/api/functions/renew",
             "/pass/session/me",
             "/pass/api/nowhere",
-            "/pass/api/registry/../casework/tasks",
-            "/check/api/registry/records",
-            "/api/registry/records",
+            "/pass/products",
+            "/pass/products/",
+            "/pass/productsx/permits/records",
+            "/pass/products/permits/../casework/tasks",
+            "/pass/products/x/../y",
+            "/pass/products/permits/./records",
+            "/pass/products//permits/records",
+            "/check/products/permits/records",
+            "/products/permits/records",
         ] {
             let reply = harness.swap(&pass, target).await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{target}");
+            assert_eq!(reply.code(), "session.refused", "{target}");
             assert_eq!(reply.authorization(), None, "{target}");
         }
+        // The product's own path, and the paths below it.
+        for target in ["/pass/products/permits", "/pass/products/permits/"] {
+            let reply = harness.swap(&pass, target).await;
+            assert_eq!(reply.status, StatusCode::OK, "{target}");
+            assert_eq!(
+                reply.authorization(),
+                Some(harness.bearer(&cookie, PERSON)),
+                "{target}"
+            );
+        }
         let (staff, staff_cookie) = harness.pass_for("staff").await;
-        let reply = harness.swap(&staff, "/pass/api/casework/tasks").await;
+        let reply = harness.swap(&staff, "/pass/products/casework/tasks").await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(
             reply.authorization(),
             Some(harness.bearer(&staff_cookie, CASEWORK))
+        );
+        // The swap record names the module, not the product.
+        let audit = lines.text();
+        assert!(audit.contains("\"module\":\"casework\""), "{audit}");
+    }
+
+    /// A pass minted for a kind keeps only the products whose module admits
+    /// it, and the door asks the module again on each swap.
+    #[tokio::test]
+    async fn a_product_whose_module_does_not_admit_the_kind_is_refused() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let grant = harness.checker.passes().find(&pass).expect("live");
+        assert_eq!(grant.module_of("casework"), None);
+        assert_eq!(grant.module_of("permits"), Some("breg"));
+        // A grant that names a module the kind may not call, as a pass minted
+        // before a change of the file could.
+        let forged = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                },
+                function: "renew".to_owned(),
+                as_caller: vec![PassProduct {
+                    product: "casework".to_owned(),
+                    module: "casework".to_owned(),
+                }],
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        let reply = harness
+            .swap(forged.expose(), "/pass/products/casework/tasks")
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.code(), "session.refused");
+        assert_eq!(reply.authorization(), None);
+    }
+
+    /// The binding names the authority it acts under, once, as `caller`.
+    /// Acting as the service is not built, so `service` is refused.
+    #[tokio::test]
+    async fn a_swap_needs_one_caller_authority() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let bearer = format!("Bearer {pass}");
+        let target = "/pass/products/permits/records";
+        let authority = "registry-function-authority";
+        let cases: [&[(&str, &str)]; 6] = [
+            &[("authorization", &bearer)],
+            &[
+                ("authorization", &bearer),
+                (authority, "caller"),
+                (authority, "caller"),
+            ],
+            &[("authorization", &bearer), (authority, "service")],
+            &[("authorization", &bearer), (authority, "Caller")],
+            &[("authorization", &bearer), (authority, "caller ")],
+            &[("authorization", &bearer), (authority, "")],
+        ];
+        for headers in cases {
+            let reply = harness.door("GET", target, headers).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(reply.code(), "session.refused", "{headers:?}");
+            assert_eq!(reply.authorization(), None, "{headers:?}");
+        }
+        assert!(!lines.text().contains("function-swap"));
+        // An ended pass says so whatever the authority, so the host learns
+        // the call is over.
+        let released = harness
+            .door(
+                "DELETE",
+                "/pass/registry-call-pass",
+                &[("authorization", &bearer)],
+            )
+            .await;
+        assert_eq!(released.status, StatusCode::NO_CONTENT);
+        let reply = harness
+            .door("GET", target, &[("authorization", &bearer)])
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.code(), "session.call-ended");
+    }
+
+    /// A pass never reaches a call the sender sends, through the product's
+    /// path either.
+    #[tokio::test]
+    async fn a_pass_never_reaches_a_sender_operation() {
+        let lines = AuditLines::default();
+        let text = text()
+            .replace(
+                "checkListener: 10.0.0.5:8121\n",
+                "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
+            )
+            .replace(
+                "    signIns: [staff]\n",
+                "    signIns: [staff]\n    sourcePair:\n      sourceAudience: person\n      \
+                 sourceProfiles:\n        staff: proposal-reviewer\n      peer: \
+                 https://casework.internal:8543/\n      caBundleRef: secret:file/casework-ca.pem\n",
+            );
+        let harness = Harness::with_functions(&text, &lines);
+        let (pass, cookie) = harness.pass_for("staff").await;
+        for (method, target) in [
+            ("GET", "/pass/products/casework/v1/review-tasks"),
+            ("HEAD", "/pass/products/casework/v1/review-tasks"),
+        ] {
+            let bearer = format!("Bearer {pass}");
+            let reply = harness
+                .door(
+                    method,
+                    target,
+                    &[
+                        ("authorization", &bearer),
+                        ("registry-function-authority", "caller"),
+                    ],
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {target}");
+            assert_eq!(reply.authorization(), None, "{method} {target}");
+        }
+        // A Casework path outside the sender's shapes is swapped.
+        let reply = harness
+            .swap(&pass, "/pass/products/casework/v1/review-policies")
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.authorization(),
+            Some(harness.bearer(&cookie, CASEWORK))
         );
     }
 
@@ -389,7 +612,7 @@ mod tests {
         let (pass, cookie) = harness.pass_for("citizen").await;
         let bearer = format!("Bearer {pass}");
         let session = harness.cookie_header(&cookie);
-        let target = "/pass/api/registry/records";
+        let target = "/pass/products/permits/records";
         // Anything but one bearer of the pass's shape is no pass at all.
         let longer = format!("Bearer {pass}x");
         let not_a_pass: [&[(&str, &str)]; 7] = [
@@ -445,10 +668,10 @@ mod tests {
         let harness = harness(&lines);
         let (pass, _) = harness.pass_for("citizen").await;
         harness.clock.advance(Duration::from_millis(9_999));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::OK);
         harness.clock.advance(Duration::from_millis(1));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN);
         assert_eq!(reply.code(), "session.call-ended");
         assert_eq!(reply.authorization(), None);
@@ -463,7 +686,7 @@ mod tests {
         let idle = harness.config.session.idle_lifetime_seconds();
         let (pass, cookie) = harness.pass_for("citizen").await;
         harness.clock.advance(Duration::from_secs(8));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::OK);
         harness.clock.advance(Duration::from_secs(idle - 8));
         assert!(
@@ -484,7 +707,7 @@ mod tests {
             .store
             .remove(&SessionKey::of_cookie(&cookie))
             .expect("signed out");
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply.code(), "session.expired");
         assert_eq!(reply.authorization(), None);
@@ -499,7 +722,7 @@ mod tests {
         let before = harness.bearer(&cookie, PERSON);
         // At half the token's lifetime, inside the pass's deadline.
         harness.clock.advance(Duration::from_secs(5));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::OK);
         let renewed = reply.authorization().expect("a token");
         assert_eq!(harness.issuer.refresh_calls(), 1);
@@ -518,7 +741,7 @@ mod tests {
             .await
             .expect("revoked");
         harness.clock.advance(Duration::from_secs(5));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply.authorization(), None);
     }
@@ -529,7 +752,7 @@ mod tests {
         let harness = harness(&lines);
         let (pass, _) = harness.pass_for("citizen").await;
         lines.fail();
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.authorization(), None);
     }
@@ -567,7 +790,10 @@ mod tests {
                     kind: "citizen".to_owned(),
                 },
                 function: "renew".to_owned(),
-                modules: vec!["breg".to_owned()],
+                as_caller: vec![PassProduct {
+                    product: "permits".to_owned(),
+                    module: "breg".to_owned(),
+                }],
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
@@ -589,8 +815,9 @@ mod tests {
             harness.clock.advance(Duration::from_secs(5));
             harness.issuer.close_gate();
             let bearer = format!("Bearer {pass}");
-            let (reply, ()) =
-                tokio::join!(harness.swap(&pass, "/pass/api/registry/records"), async {
+            let (reply, ()) = tokio::join!(
+                harness.swap(&pass, "/pass/products/permits/records"),
+                async {
                     harness.issuer.refresh_started().await;
                     if sign_out {
                         harness
@@ -608,7 +835,8 @@ mod tests {
                         assert_eq!(released.status, StatusCode::NO_CONTENT);
                     }
                     harness.issuer.open_gate();
-                });
+                }
+            );
             let (status, code) = if sign_out {
                 (StatusCode::UNAUTHORIZED, "session.expired")
             } else {
@@ -639,7 +867,7 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         harness.clock.advance(Duration::from_secs(5));
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.authorization(), None);
         assert_eq!(harness.issuer.refresh_calls(), 0);
@@ -658,7 +886,7 @@ mod tests {
                     kind: "citizen".to_owned(),
                 },
                 function: "renew".to_owned(),
-                modules: vec![],
+                as_caller: vec![],
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
@@ -726,7 +954,7 @@ mod tests {
             assert_eq!(reply.status, StatusCode::NO_CONTENT);
             assert_eq!(reply.header("registry-session-answer"), Some("1"));
         }
-        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN);
         assert_eq!(reply.code(), "session.call-ended");
         assert_eq!(harness.checker.passes().live(), 0);
@@ -759,7 +987,7 @@ mod tests {
         let reply = harness
             .call(
                 "GET",
-                "/pass/api/registry/records",
+                "/pass/products/permits/records",
                 &[("authorization", &bearer)],
             )
             .await;
@@ -775,11 +1003,15 @@ mod tests {
         let (pass, cookie) = harness.pass_for("citizen").await;
         let access = harness.bearer(&cookie, PERSON);
         harness
-            .swap(&pass, "/pass/api/registry/path-canary?q=query-canary")
+            .swap(&pass, "/pass/products/permits/path-canary?q=query-canary")
             .await;
-        harness.swap(&pass, "/pass/api/casework/path-canary").await;
+        harness
+            .swap(&pass, "/pass/products/casework/path-canary")
+            .await;
         lines.fail();
-        harness.swap(&pass, "/pass/api/registry/path-canary").await;
+        harness
+            .swap(&pass, "/pass/products/permits/path-canary")
+            .await;
         let text = captured_logs();
         assert!(text.contains("pass check"));
         for secret in [

@@ -5,7 +5,7 @@
 //! When a page calls a function, the check mints a pass and gives it to the
 //! function's host instead of the person's token. The host calls a product
 //! through the gateway's internal listener with the pass, and the pass door
-//! swaps it for the person's token, one declared module at a time, until the
+//! swaps it for the person's token, one declared product at a time, until the
 //! pass's deadline. The table holds each pass by its digest, so it never holds
 //! a value the host presents, and bounds how many are live per session, per
 //! function and in total: a call over a bound is refused at once.
@@ -131,15 +131,25 @@ pub enum PassHolder {
     },
 }
 
+/// A product a pass reaches as the caller, and the module that reaches it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassProduct {
+    /// The product's name, as the host's path names it.
+    pub product: String,
+    /// The id of the module the product is reached through.
+    pub module: String,
+}
+
 /// What one pass allows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PassGrant {
     pub holder: PassHolder,
     /// The function the pass was minted for.
     pub function: String,
-    /// The modules the pass may reach: those the function declares that
-    /// admit the holder's sign-in kind.
-    pub modules: Vec<String>,
+    /// The products the pass may reach as the caller, each with its module:
+    /// those the function declares whose module admits the holder's sign-in
+    /// kind.
+    pub as_caller: Vec<PassProduct>,
     /// The call the pass belongs to, as the function's host was told it.
     pub call_id: String,
     /// When the pass stops working.
@@ -147,10 +157,14 @@ pub struct PassGrant {
 }
 
 impl PassGrant {
-    /// Whether the pass may reach the module `id`.
+    /// The module through which the pass reaches the product `product` as
+    /// the caller, if it may reach that product.
     #[must_use]
-    pub fn reaches(&self, id: &str) -> bool {
-        self.modules.iter().any(|module| module == id)
+    pub fn module_of(&self, product: &str) -> Option<&str> {
+        self.as_caller
+            .iter()
+            .find(|pair| pair.product == product)
+            .map(|pair| pair.module.as_str())
     }
 
     fn session(&self) -> SessionKey {
@@ -458,7 +472,10 @@ mod tests {
                 kind: "citizen".to_owned(),
             },
             function: "renew".to_owned(),
-            modules: vec!["breg".to_owned()],
+            as_caller: vec![PassProduct {
+                product: "permits".to_owned(),
+                module: "breg".to_owned(),
+            }],
             call_id: "call-1".to_owned(),
             deadline: clock.now() + Duration::from_secs(seconds),
         }
@@ -720,11 +737,13 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_reaches_only_its_modules() {
+    fn a_grant_reaches_only_its_products_each_through_its_module() {
         let (clock, _table) = table(16, 4096);
         let grant = grant(&clock, "a", 10);
-        assert!(grant.reaches("breg"));
-        assert!(!grant.reaches("documents"));
-        assert!(!grant.reaches("bre"));
+        assert_eq!(grant.module_of("permits"), Some("breg"));
+        // A module id is not a product, nor is a part of a product's name.
+        for other in ["breg", "documents", "permit", "permits/", ""] {
+            assert_eq!(grant.module_of(other), None, "{other}");
+        }
     }
 }

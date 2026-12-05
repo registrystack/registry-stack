@@ -138,13 +138,14 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
   It needs a live session of a kind the function names.
 - A pass is 256 random bits behind the prefix `rsp1_` and an id the service draws at each start, so a pass from before a restart is told apart from one that ended.
   The service holds only its SHA-256 digest, bound to the session, the sign-in kind and the function.
-  The digest also binds the call id, a deadline of at most 60 seconds, and the declared modules that admit that kind.
+  The digest also binds the call id, a deadline of at most 60 seconds, and the declared products whose module admits that kind.
   The number of live passes is bounded per session, per function and in total, and a call over any bound is refused at once.
-- The function's host calls a product only through the gateway's internal listener, with the pass as its one bearer.
-  The internal listener routes only the modules some function reaches, and asks the pass door on a separate private listener before each call.
+- The function's host calls a product only through the gateway's internal listener, at `/products/<product>`, with the pass as its one bearer and `caller` as its one authority.
+  The internal listener routes only the products some function reaches, each to the module the runtime file pairs with it, and asks the pass door on a separate private listener before each call.
   The door reads only that bearer and refuses a cookie or a source profile.
-  It answers with the person's token for that module only while the pass is live and the session lives.
-  The module must be one the pass may reach.
+  It answers with the person's token for the product's module only while the pass is live and the session lives.
+  The product must be one the pass may reach, and its module must admit the person's sign-in kind.
+  A module's own path is refused there.
   A sign-out or a refused renewal ends every pass of the session at once.
   The gateway puts the token in place of the pass, so the incoming bearer never reaches the product.
 - The admission and every swap are recorded in the audit journal before the pass or the token leaves the service.

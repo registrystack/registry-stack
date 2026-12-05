@@ -650,7 +650,8 @@ fn functions_standalone_runtime() -> String {
         .replace(
             "pages:\n",
             "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
-             modules: [breg]\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+             asCaller: [{product: permits, module: breg}]\n      \
+             callers: {page: {signIns: [citizen]}}\npages:\n",
         )
 }
 
@@ -940,7 +941,9 @@ impl Drop for Container {
 
 /// The generated gateway, run in the pinned Envoy with the service and the
 /// upstreams stood in by direct responses: every answer to a function call
-/// carries the call id the check gave it, and no other.
+/// carries the call id the check gave it, and no other, and a host's call at
+/// `/products/<product>/...` on the internal listener reaches the product's
+/// module with the path its public route gives it.
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
@@ -955,6 +958,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         .and_then(serde_json::Value::as_array_mut)
         .expect("listeners");
     listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
+    listeners[1]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}});
     let problem = [
         ("content-type", "application/problem+json"),
         ("cache-control", "no-store"),
@@ -1008,7 +1012,19 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("x-seen-traceparent", "%REQ(traceparent)%"),
         ("x-seen-caller", "%REQ(registry-call-caller)%"),
         ("x-seen-timeout", "%REQ(registry-call-timeout)%"),
+        ("x-seen-path", "%REQ(:PATH)%"),
     ];
+    // The pass door allows every swap, so only the internal listener's own
+    // routes decide where a call goes.
+    listeners.push(stub_listener(
+        "stub-pass",
+        8124,
+        json!([stub_route(
+            "/pass/",
+            200,
+            &[("authorization", "Bearer swapped")]
+        )]),
+    ));
     listeners.push(stub_listener(
         "stub-functions",
         8300,
@@ -1034,6 +1050,8 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             "--pull=never",
             "--publish",
             "127.0.0.1::8080",
+            "--publish",
+            "127.0.0.1::8130",
             "--mount",
             &mount,
             "--entrypoint",
@@ -1052,16 +1070,20 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         String::from_utf8_lossy(&output.stderr)
     );
     let container = Container(String::from_utf8_lossy(&output.stdout).trim().to_owned());
-    let port = Command::new("docker")
-        .args(["port", &container.0, "8080/tcp"])
-        .output()
-        .expect("published port");
-    let address = String::from_utf8_lossy(&port.stdout)
-        .lines()
-        .next()
-        .expect("an address")
-        .trim()
-        .to_owned();
+    let published = |port: &str| {
+        let output = Command::new("docker")
+            .args(["port", &container.0, port])
+            .output()
+            .expect("published port");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .expect("an address")
+            .trim()
+            .to_owned()
+    };
+    let address = published("8080/tcp");
+    let internal = published("8130/tcp");
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1163,6 +1185,31 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         "registry-session-answer",
     ] {
         assert_eq!(header(&product, name), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(header(&product, "x-seen-path"), ["/records"]);
+
+    // On the internal listener a host names the product, and the module
+    // sees the path its public route gives it, with the swapped token.
+    let host = |path: &str| {
+        http.get(format!("http://{internal}{path}"))
+            .header("authorization", "Bearer rsp1_stub")
+            .header("registry-function-authority", "caller")
+            .send()
+    };
+    let swapped = host("/products/permits/records?q=1").await.expect("answer");
+    assert_eq!(swapped.status(), 200);
+    assert_eq!(header(&swapped, "x-seen-path"), ["/records?q=1"]);
+    assert_eq!(header(&swapped, "x-seen-authorization"), ["Bearer swapped"]);
+    // A module's public path, or a product no function reaches, has no
+    // route there.
+    for path in ["/api/registry/records", "/products/breg/records"] {
+        let answer = host(path).await.expect("answer");
+        assert_eq!(answer.status(), 404, "{path}");
+        assert_eq!(
+            header(&answer, "x-seen-path"),
+            Vec::<String>::new(),
+            "{path}"
+        );
     }
     drop(container);
 }

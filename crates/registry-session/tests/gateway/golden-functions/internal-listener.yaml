@@ -55,9 +55,9 @@ filter_chains:
                     path: "/registry-call-pass"
                   direct_response:
                     status: 404
-                - name: "registry-session.internal.module-casework"
+                - name: "registry-session.internal.product-casework"
                   match:
-                    prefix: "/api/casework/"
+                    prefix: "/products/casework/"
                   route:
                     cluster: "casework"
                     prefix_rewrite: "/"
@@ -68,9 +68,9 @@ filter_chains:
                   response_headers_to_remove:
                     - "registry-session-answer"
                     - "registry-source-authorization"
-                - name: "registry-session.internal.module-registry"
+                - name: "registry-session.internal.product-permits"
                   match:
-                    prefix: "/api/registry/"
+                    prefix: "/products/permits/"
                   route:
                     cluster: "registry"
                     prefix_rewrite: "/"

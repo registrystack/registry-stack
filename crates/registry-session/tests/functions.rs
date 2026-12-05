@@ -34,7 +34,8 @@ impl Harness {
         support::page(response).await
     }
 
-    /// What the internal listener's call to the pass listener gets back.
+    /// What the internal listener's call to the pass listener gets back. A
+    /// call with a pass acts as the caller, as the binding sends it.
     async fn door(&self, method: &str, path: &str, pass: Option<&str>) -> Page {
         let base = self.pass.as_deref().expect("a pass listener");
         let mut request = self.http.request(
@@ -42,7 +43,9 @@ impl Harness {
             format!("{base}{path}"),
         );
         if let Some(pass) = pass {
-            request = request.header("authorization", format!("Bearer {pass}"));
+            request = request
+                .header("authorization", format!("Bearer {pass}"))
+                .header("registry-function-authority", "caller");
         }
         support::page(request.send().await.expect("response")).await
     }
@@ -68,15 +71,20 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
         .to_owned();
 
     let swap = harness
-        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .door("GET", "/pass/products/permits/records", Some(&pass))
         .await;
     assert_eq!(swap.status, StatusCode::OK);
     assert_eq!(audience_of(bearer(&swap)), PERSON_AUDIENCE);
-    let refused = harness
-        .door("GET", "/pass/api/casework/tasks", Some(&pass))
-        .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    assert_eq!(refused.header("authorization"), None);
+    // A product whose module the citizen may not call, and a module's own
+    // public path, are refused.
+    for path in [
+        "/pass/products/casework/tasks",
+        "/pass/api/registry/records",
+    ] {
+        let refused = harness.door("GET", path, Some(&pass)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(refused.header("authorization"), None, "{path}");
+    }
 
     harness
         .sign_out(
@@ -85,7 +93,7 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
         )
         .await;
     let ended = harness
-        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .door("GET", "/pass/products/permits/records", Some(&pass))
         .await;
     assert_eq!(ended.status, StatusCode::UNAUTHORIZED);
     assert_eq!(ended.header("authorization"), None);
@@ -97,7 +105,12 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
         2,
         "{audit}"
     );
-    for secret in [pass.as_str(), "citizen-subject-canary", "/api/registry"] {
+    for secret in [
+        pass.as_str(),
+        "citizen-subject-canary",
+        "/api/registry",
+        "/products",
+    ] {
         assert!(!audit.contains(secret), "the audit carries {secret}");
     }
 }
@@ -123,7 +136,7 @@ async fn a_host_gives_its_pass_back_on_the_pass_listener() {
         .await;
     assert_eq!(again.status, StatusCode::NO_CONTENT);
     let swap = harness
-        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .door("GET", "/pass/products/permits/records", Some(&pass))
         .await;
     assert_eq!(swap.status, StatusCode::FORBIDDEN);
 }
@@ -183,7 +196,7 @@ async fn each_listener_serves_only_its_own_door() {
     let base = harness.pass.as_deref().expect("a pass listener");
     let response = harness
         .http
-        .get(format!("{base}/pass/api/registry/records"))
+        .get(format!("{base}/pass/products/permits/records"))
         .header("cookie", &citizen.cookie)
         .send()
         .await

@@ -17,11 +17,11 @@ use registry_platform_yaml::{Diagnostic, Reader, Report};
 use serde_json::Value;
 
 use crate::{
-    check::{CHECK_PREFIX, PASS_CHECK_PREFIX},
+    check::{CHECK_PREFIX, PASS_CHECK_PREFIX, PRODUCTS_PREFIX},
     config::{
-        clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress, Route,
-        RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RELEASE_PATH, RUNTIME_KIND,
-        SESSION_COOKIE, SESSION_PREFIX,
+        clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress,
+        ModuleConfig, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE,
+        RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE, SESSION_PREFIX,
     },
     sender::shapes::{Shape, SHAPES},
     wire::{
@@ -1325,13 +1325,13 @@ pub(crate) struct Internal<'a> {
     function_host: &'a GatewayAddress,
     /// The port of the pass listener on the service's host.
     pass_check_port: u32,
-    /// One route per module some function reaches, longest prefix first.
+    /// One route per product some function reaches, longest prefix first.
     routes: Vec<GuardedRoute<'a>>,
 }
 
 /// The internal listener `config` generates, or `None` without a function. A
-/// function that reaches a module without an upstream is refused: the
-/// listener would have no route to it.
+/// function that reaches a product through a module without an upstream is
+/// refused: the listener would have no route to it.
 fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError> {
     if config.functions().is_empty() {
         return Ok(None);
@@ -1360,28 +1360,31 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
         );
     }
     let mut routes = Vec::new();
-    for module in &config.modules {
-        if !config.function_reaches(module.id.as_str()) {
+    for pair in config.caller_products() {
+        let product = pair.product.as_str();
+        let Some(module) = config
+            .modules
+            .iter()
+            .find(|module| module.id == pair.module)
+        else {
+            findings.push(format!(
+                "a function reaches the product {} through the module {}, which modules does \
+                 not declare",
+                quoted(product),
+                quoted(pair.module.as_str())
+            ));
             continue;
-        }
+        };
         let Some(upstream) = &module.upstream else {
             findings.push(format!(
-                "a function reaches the module {}, which has no upstream, so the internal \
-                 listener has no route to it",
+                "a function reaches the product {} through the module {}, which has no \
+                 upstream, so the internal listener has no route to it",
+                quoted(product),
                 quoted(module.id.as_str())
             ));
             continue;
         };
-        routes.push(GuardedRoute::upstream(
-            format!(
-                "{INTERNAL_LISTENER}.{}",
-                gateway_route_name(Route::Module(module))
-            ),
-            module.prefix.clone(),
-            Guarded::Module,
-            upstream,
-            false,
-        ));
+        routes.push(product_route(product, module, upstream));
     }
     let (Some(pass_check_port), Some(bind), Some(function_host), true) = (
         pass_check_port,
@@ -1406,12 +1409,41 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
     }))
 }
 
+/// The internal listener's route to `product`, reached through `module`. It
+/// holds `/products/<product>` and, when the module's prefix ends with `/`,
+/// only the paths below it, as the module's public route matches its prefix.
+/// It replaces that prefix with the module's `prefixRewrite`, or with the
+/// module's own prefix when it has none, so the product sees the path its
+/// public route gives it, and forwards to the module's cluster with its
+/// timeout.
+fn product_route<'a>(
+    product: &str,
+    module: &'a ModuleConfig,
+    upstream: &'a UpstreamConfig,
+) -> GuardedRoute<'a> {
+    let slash = if module.prefix.ends_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let mut route = GuardedRoute::upstream(
+        format!("{INTERNAL_LISTENER}.product-{product}"),
+        format!("{PRODUCTS_PREFIX}{product}{slash}"),
+        Guarded::Module,
+        upstream,
+        false,
+    );
+    route.prefix_rewrite = Some(route.prefix_rewrite.unwrap_or(module.prefix.as_str()));
+    route
+}
+
 /// The internal listener: a whole Envoy listener for the host to add beside
 /// its public one. It serves only the function hosts' product calls, each
 /// checked at the pass door, which swaps the call's pass for the person's
-/// token: one route per module a function reaches, as the public routes reach
-/// it, the release path, and a 404 for every other path. It reads the path as
-/// sent, as the public routes do, and has no page, function or session route.
+/// token: one route per product a function reaches, at `/products/<product>`,
+/// to the product's module as its public route reaches it, the release path,
+/// and a 404 for every other path. It reads the path as sent, as the public
+/// routes do, and has no module, page, function or session route.
 fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -> String {
     let mut out = header(
         "internal listener, to add as a whole to the host's listeners: only the function hosts \
@@ -3044,7 +3076,7 @@ end
     }
 
     #[test]
-    fn the_internal_listener_routes_only_the_reached_modules_through_the_pass_door() {
+    fn the_internal_listener_routes_only_the_reached_products_through_the_pass_door() {
         let generated = files(&functions_fixture());
         let listener = parse_fragment(
             generated
@@ -3086,12 +3118,12 @@ end
                     &json!({"path": "/registry-call-pass"})
                 ),
                 (
-                    "registry-session.internal.module-casework",
-                    &json!({"prefix": "/api/casework/"})
+                    "registry-session.internal.product-casework",
+                    &json!({"prefix": "/products/casework/"})
                 ),
                 (
-                    "registry-session.internal.module-registry",
-                    &json!({"prefix": "/api/registry/"})
+                    "registry-session.internal.product-permits",
+                    &json!({"prefix": "/products/permits/"})
                 ),
                 (
                     "registry-session.internal.reserved",
@@ -3283,6 +3315,93 @@ end
             );
             assert!(route["route"].get("prefix_rewrite").is_none(), "{name}");
         }
+    }
+
+    /// The internal routes of `text`, by name, each with its match and
+    /// route.
+    fn internal_routes(runtime: &str) -> Vec<(String, Value, Value)> {
+        let generated = files(&crate::config::tests::load(runtime).expect("loads"));
+        let listener = fragment_of(&generated, "internal-listener.yaml");
+        listener
+            .pointer("/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes")
+            .and_then(Value::as_array)
+            .expect("routes")
+            .iter()
+            .map(|route| {
+                (
+                    text(route, "name").expect("name").to_owned(),
+                    route["match"].clone(),
+                    route["route"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// A product is reached at `/products/<product>` as its module's public
+    /// route reaches it: the same matching, and the module's path in place
+    /// of the product's prefix.
+    #[test]
+    fn a_product_route_gives_the_module_the_path_its_public_route_gives() {
+        // Without a prefixRewrite the module sees its own public prefix; a
+        // prefix without a closing / holds that path too.
+        let text = functions_fixture_text()
+            .replace(
+                "    prefix: /api/registry/\n    audience: person\n    upstream:\n      \
+                 cluster: registry\n      prefixRewrite: /\n",
+                "    prefix: /api/registry\n    audience: person\n    upstream:\n      \
+                 cluster: registry\n      prefixRewrite: /v1\n",
+            )
+            .replace(
+                "      cluster: casework\n      prefixRewrite: /\n",
+                "      cluster: casework\n",
+            );
+        assert_ne!(text, functions_fixture_text());
+        let routes = internal_routes(&text);
+        let product = |name: &str| {
+            routes
+                .iter()
+                .find(|(found, _, _)| found == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        let (_, matched, route) = product("registry-session.internal.product-permits");
+        assert_eq!(
+            matched,
+            json!({"path_separated_prefix": "/products/permits"})
+        );
+        assert_eq!(
+            route,
+            json!({"cluster": "registry", "prefix_rewrite": "/v1", "timeout": "30s"})
+        );
+        let (_, matched, route) = product("registry-session.internal.product-casework");
+        assert_eq!(matched, json!({"prefix": "/products/casework/"}));
+        assert_eq!(
+            route,
+            json!({"cluster": "casework", "prefix_rewrite": "/api/casework/", "timeout": "30s"})
+        );
+        // Two functions reaching one product share its route; a module
+        // reaching two products gives each its own.
+        let text = functions_fixture_text().replace(
+            "pages:\n",
+            "    - id: status\n      prefix: /api/functions/status\n      asCaller:\n        \
+             - {product: permits, module: registry}\n        \
+             - {product: licences, module: registry}\n      callers:\n        page:\n          \
+             signIns: [citizen]\npages:\n",
+        );
+        let names: Vec<String> = internal_routes(&text)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "registry-session.internal.release",
+                "registry-session.internal.product-casework",
+                "registry-session.internal.product-licences",
+                "registry-session.internal.product-permits",
+                "registry-session.internal.reserved",
+            ]
+        );
     }
 
     #[test]

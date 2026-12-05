@@ -313,7 +313,7 @@ functions:
   entries:
     - id: renew
       prefix: /api/functions/renew
-      modules: [registry, casework]
+      asCaller: [{product: permits, module: registry}, {product: casework, module: casework}]
       callers:
         page:
           signIns: [citizen, staff]
@@ -335,7 +335,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A pass holds its slot until it is given back or its deadline passes. |
 | `functions.entries` | The functions, each with its `id`, a local id. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
-| `modules` | The modules the function reaches as the caller, by id. Each declares a `product`, and no two share one. A call reaches a declared module only when that module admits the caller's sign-in kind. May be empty. |
+| `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
 | `timeoutSeconds` | The pass's lifetime, 1 to 60. Default 10. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
@@ -358,8 +358,8 @@ a call pass, `rsp1_<bootId>_<secret>`: `bootId` is 8 lower-case base32
 characters the service draws at start, and `secret` 43 base64url
 characters, 256 random bits. The service holds the pass only as a SHA-256
 digest beside the session, the sign-in
-kind, the function, the modules the pass may reach, the call id and the
-deadline. It records the admission in the audit journal before it answers,
+kind, the function, the products the pass may reach with their modules, the
+call id and the deadline. It records the admission in the audit journal before it answers,
 and a call the journal cannot record gets no pass. The allow removes the
 cookie, any `Authorization` and `Registry-Source-Authorization`, attaches
 no token, and sets these request headers for the host:
@@ -372,18 +372,28 @@ no token, and sets these request headers for the host:
 | `registry-call-caller` | base64url, without padding, of the JSON `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind", "claims"}}`, with the person's allow-listed claims. |
 | `traceparent` | `00-<call id>-<16 hex>-01`, in place of any the browser sent. |
 
-The host calls a product through the internal door with
-`Authorization: Bearer <pass>`. The internal door has one route per
-module some function reaches, matched as the public route matches it, and
-asks the pass door, on `passCheckListener` under `/pass/`, before each call. The
-door reads only that one bearer. It refuses a request with a cookie or
-`Registry-Source-Profile`, a path that is not a module the pass may reach,
-a sender call, and any bearer that is not one pass, with 403
-`session.refused`. A pass of this start that is unknown, given back or past
-its deadline is 403 `session.call-ended`, one whose session ended is 401
+The host calls a product through the internal door at
+`/products/<product>` and the paths below it, with
+`Authorization: Bearer <pass>` and `Registry-Function-Authority: caller`.
+The path names the product, never a module. The internal door has one route
+per product some function reaches, matched as the public route of the
+product's module matches its prefix. It replaces `/products/<product>` with
+the module's `upstream.prefixRewrite`, or with the module's own `prefix`
+when it has none, so the product sees the path its public route gives it,
+and forwards to the module's cluster with its timeout. It asks the pass
+door, on `passCheckListener` under `/pass/`, before each call. The
+door reads only that one bearer. It refuses with 403 `session.refused` a
+request with a cookie or `Registry-Source-Profile`, a path outside
+`/products/<product>`, a module's own public path included, any bearer that
+is not one pass, an authority that is not exactly one `caller` (acting as
+the service, `service`, is not built), a product the pass may not reach, a
+product whose module does not admit the person's sign-in kind, and a sender
+call reached through the product's path. A pass of this start that is
+unknown, given back or past its deadline is 403 `session.call-ended`,
+whatever authority the host sent, one whose session ended is 401
 `session.expired`, and one from before a restart is 503
 `session.restarted`. Otherwise it reads the person's token
-for that module, renews it when due as the check does, records the swap in
+for the product's module, renews it when due as the check does, records the swap in
 the audit journal, and answers with the token, which the gateway puts in
 place of the pass, and a `traceparent` with the call id as its trace id, in
 place of any the host sent. The gateway removes what the binding sent for
@@ -422,9 +432,11 @@ value-free line per call.
 | `platform.session-runtime.prefix-under-functions` | A module or page prefix is `/api/functions` or under it. Declare the function under `functions`, or move the prefix. |
 | `platform.session-runtime.prefix-holds-functions` | With a function, a module prefix holds `/api/functions/` (`/api` or `/api/`), so a call to an undeclared function would reach the module with a product token. Choose another prefix. |
 | `platform.session-runtime.prefix-holds-release-path` | A module or page prefix holds `/registry-call-pass`. Choose another prefix. |
-| `platform.session-runtime.function-module-unknown` | A function names a module that `modules` does not declare. |
-| `platform.session-runtime.function-module-without-product` | A function names a module without a `product`. |
-| `platform.session-runtime.function-product-repeated` | A function names two modules of the same product. Name one. |
+| `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
+| `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
+| `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
+| `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |
+| `platform.session-runtime.function-product-two-modules` | Two functions reach one `product` through different modules, but the internal door has one route per product. Use the same module in both. |
 | `platform.session-runtime.function-without-caller` | A function names no caller. Add `callers.page`. |
 | `platform.session-runtime.pass-check-listener-missing` | The file declares functions but no `passCheckListener`. |
 | `platform.session-runtime.pass-check-listener-without-function` | `passCheckListener` is named, but no function is declared. |

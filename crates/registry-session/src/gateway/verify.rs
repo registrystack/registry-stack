@@ -1069,7 +1069,12 @@ pub fn write_verified_route_inventory(
                 .iter()
                 .filter(|id| function.admits_page(id))
                 .collect();
-            let modules: Vec<_> = function.modules.iter().map(|id| id.as_str()).collect();
+            let mut modules: Vec<&str> = Vec::new();
+            for pair in &function.as_caller {
+                if !modules.contains(&pair.module.as_str()) {
+                    modules.push(pair.module.as_str());
+                }
+            }
             json!({
                 "id": function.id.as_str(),
                 "prefix": function.prefix(),

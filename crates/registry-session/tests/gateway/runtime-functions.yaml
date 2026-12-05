@@ -90,7 +90,9 @@ functions:
   entries:
     - id: renew
       prefix: /api/functions/renew
-      modules: [registry, casework]
+      asCaller:
+        - {product: permits, module: registry}
+        - {product: casework, module: casework}
       callers:
         page:
           signIns: [citizen, staff]

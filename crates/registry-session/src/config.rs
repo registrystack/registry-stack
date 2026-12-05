@@ -979,7 +979,8 @@ pub use address::{AddressForm, GatewayAddress};
 pub(crate) use functions::tests as functions_tests;
 pub use functions::{
     FunctionCallersConfig, FunctionConfig, FunctionHostConfig, FunctionsConfig,
-    InternalDoorsConfig, PageCallerConfig, PassesConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
+    InternalDoorsConfig, PageCallerConfig, PassesConfig, ProductModule, FUNCTIONS_PREFIX,
+    RELEASE_PATH,
 };
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;

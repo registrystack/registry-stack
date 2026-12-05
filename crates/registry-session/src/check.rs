@@ -31,7 +31,7 @@ use crate::config::{
 };
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
-use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassTable};
+use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable};
 use crate::store::{
     random_token, well_formed_token, Access, CheckedAccess, Live, SessionKey, Store,
 };
@@ -446,17 +446,20 @@ impl<G: Grants> Checker<G> {
             return Decision::Unavailable;
         };
         let call_id = call_id.to_owned();
-        let modules = function
-            .modules
+        let as_caller = function
+            .as_caller
             .iter()
-            .filter(|id| {
+            .filter(|pair| {
                 inner
                     .config
                     .modules
                     .iter()
-                    .any(|module| module.id == **id && module.admits(&live.kind))
+                    .any(|module| module.id == pair.module && module.admits(&live.kind))
             })
-            .map(|id| id.as_str().to_owned())
+            .map(|pair| PassProduct {
+                product: pair.product.as_str().to_owned(),
+                module: pair.module.as_str().to_owned(),
+            })
             .collect();
         let lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
         let grant = PassGrant {
@@ -465,7 +468,7 @@ impl<G: Grants> Checker<G> {
                 kind: live.kind.clone(),
             },
             function: function.id.as_str().to_owned(),
-            modules,
+            as_caller,
             call_id: call_id.clone(),
             deadline: inner.passes.now() + lifetime,
         };
@@ -900,7 +903,7 @@ pub(crate) fn percent_encode(value: &str) -> String {
 }
 
 pub mod pass_door;
-pub use pass_door::{pass_router, PASS_CHECK_PREFIX};
+pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
 
 /// The router for the check listener: the check itself, `/healthz`, `/readyz`.
 pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
@@ -2606,7 +2609,19 @@ pub(crate) mod tests {
         let grant = harness.checker.passes().find(pass).expect("live");
         assert_eq!(grant.function, "renew");
         assert_eq!(grant.call_id, call_id);
-        assert_eq!(grant.modules, ["breg", "documents"]);
+        assert_eq!(
+            grant.as_caller,
+            [
+                PassProduct {
+                    product: "permits".to_owned(),
+                    module: "breg".to_owned()
+                },
+                PassProduct {
+                    product: "documents".to_owned(),
+                    module: "documents".to_owned()
+                }
+            ]
+        );
         assert_eq!(
             grant.holder,
             PassHolder::Person {
@@ -2624,12 +2639,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_pass_reaches_only_the_declared_modules_that_admit_the_kind() {
+    async fn a_pass_reaches_only_the_declared_products_whose_module_admits_the_kind() {
         let lines = AuditLines::default();
-        let text = functions().replace(
-            "    prefix: /api/documents/\n    audience: person\n",
-            "    prefix: /api/documents/\n    audience: person\n    signIns: [staff]\n",
-        );
+        let text = functions()
+            .replace(
+                "    prefix: /api/documents/\n    audience: person\n",
+                "    prefix: /api/documents/\n    audience: person\n    signIns: [staff]\n",
+            )
+            .replace(
+                "signIns: [citizen]\npages",
+                "signIns: [citizen, staff]\npages",
+            );
         let harness = Harness::with_functions(&text, &lines);
         let cookie = harness.sign_in("citizen");
         let reply = harness.function(&cookie, "GET").await;
@@ -2638,7 +2658,9 @@ pub(crate) mod tests {
             .passes()
             .find(pass_of(&reply))
             .expect("live");
-        assert_eq!(grant.modules, ["breg"]);
+        assert_eq!(grant.module_of("permits"), Some("breg"));
+        assert_eq!(grant.module_of("documents"), None);
+        assert_eq!(grant.as_caller.len(), 1);
     }
 
     #[tokio::test]

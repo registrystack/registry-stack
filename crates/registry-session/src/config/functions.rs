@@ -6,16 +6,17 @@
 //! A service function is the host's own code, reached under
 //! `/api/functions/<id>`. A call to it gets no product token. The check gives
 //! it a call pass instead: an opaque handle bound to the person's session, the
-//! function, the modules it declares and a deadline. The function's product
-//! calls come back through the gateway's internal door with the pass, and
-//! the pass door, on its own listener, swaps it for the person's token for one
-//! declared module. This block says which modules each function reaches, who
+//! function, the products it declares and a deadline. The function's product
+//! calls come back through the gateway's internal door with the pass, at
+//! `/products/<product>/...`, and the pass door, on its own listener, swaps it
+//! for the person's token to the module that reaches that product. This block
+//! says which products each function reaches and through which module, who
 //! may call it and how long a call may last. The gateway block says where the
 //! function host is and where its internal door listens.
 
 use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
 use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueIdList, UniqueList};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig, SESSION_PREFIX};
 
@@ -115,12 +116,13 @@ pub struct FunctionConfig {
     /// The path the function is reached at: `/api/functions/<id>`, without a
     /// closing `/`. It holds that path and the paths below it.
     pub prefix: String,
-    /// The modules whose products the function reaches as the person who
-    /// called it, by module id. Each has a product, and no two share one.
-    /// Declaring a module never widens what the person may do: a call reaches
-    /// it only when the module admits the caller's sign-in kind.
+    /// The products the function reaches as the person who called it, each
+    /// with the module of this file that reaches it. A product is named once
+    /// per function, and with one module across the functions. Declaring a
+    /// product never widens what the person may do: a call reaches it only
+    /// when its module admits the caller's sign-in kind.
     #[serde(default)]
-    pub modules: UniqueList<LocalId>,
+    pub as_caller: UniqueList<ProductModule>,
     /// Who may call the function.
     pub callers: FunctionCallersConfig,
     /// How long one call may last: the pass's deadline. The gateway's route
@@ -157,6 +159,20 @@ impl FunctionConfig {
             .as_ref()
             .is_some_and(|page| page.sign_ins.iter().any(|allowed| allowed.as_str() == kind))
     }
+}
+
+/// A product a function reaches, and the module of this file that reaches
+/// it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductModule {
+    /// The product's name, as the service's author wrote it. The function's
+    /// host reaches it at `/products/<product>` on the internal door.
+    pub product: LocalId,
+    /// The id of the module that reaches the product. It declares a
+    /// `product`.
+    pub module: LocalId,
 }
 
 /// The callers a function admits. Each kind of caller is named once.
@@ -236,13 +252,22 @@ impl RuntimeConfig {
             .find(|function| function.id.as_str() == id)
     }
 
-    /// Whether any function names the module `id`, so the internal door
-    /// routes to it.
+    /// Every product some function reaches as its caller, once, with its
+    /// module, in the order the functions first name them. The internal door
+    /// has one route for each.
     #[must_use]
-    pub fn function_reaches(&self, module: &str) -> bool {
-        self.functions()
+    pub fn caller_products(&self) -> Vec<&ProductModule> {
+        let mut products: Vec<&ProductModule> = Vec::new();
+        for pair in self
+            .functions()
             .iter()
-            .any(|function| function.modules.iter().any(|id| id.as_str() == module))
+            .flat_map(|function| function.as_caller.iter())
+        {
+            if !products.iter().any(|seen| seen.product == pair.product) {
+                products.push(pair);
+            }
+        }
+        products
     }
 
     /// The address of the gateway's internal door for function hosts.
@@ -301,8 +326,27 @@ pub(super) fn function_findings(
     for (index, page) in config.pages.iter().enumerate() {
         reserved_prefix(&format!("/pages/{index}/prefix"), &page.prefix, findings);
     }
+    // The internal door has one route per product, to one module.
+    let mut routed: Vec<&ProductModule> = Vec::new();
     for (index, function) in config.functions().iter().enumerate() {
-        one_function(config, function, &entry_pointer(index), findings);
+        let base = entry_pointer(index);
+        one_function(config, function, &base, findings);
+        let earlier = routed.len();
+        for (position, pair) in function.as_caller.iter().enumerate() {
+            if routed[..earlier]
+                .iter()
+                .any(|seen| seen.product == pair.product && seen.module != pair.module)
+            {
+                findings.push(Finding::new(
+                    "platform.session-runtime.function-product-two-modules",
+                    &format!("{base}/asCaller/{position}/module"),
+                    "another function reaches this product through another module, but the \
+                     internal door has one route per product",
+                    "Reach the product through the same module in every function.",
+                ));
+            }
+            routed.push(pair);
+        }
     }
     pass_check_listener_findings(config, any, defers, findings);
     gateway_findings(config, any, findings);
@@ -452,10 +496,26 @@ fn one_function(
             "Write the function's prefix as /api/functions/<id>.",
         ));
     }
-    let mut products = Vec::new();
-    for (position, id) in function.modules.iter().enumerate() {
-        let pointer = format!("{base}/modules/{position}");
-        let Some(module) = config.modules.iter().find(|module| module.id == *id) else {
+    let mut products: Vec<&LocalId> = Vec::new();
+    let sign_ins = function.callers.page.as_ref().map(|page| &page.sign_ins);
+    for (position, pair) in function.as_caller.iter().enumerate() {
+        let at = format!("{base}/asCaller/{position}");
+        if products.contains(&&pair.product) {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-product-repeated",
+                &format!("{at}/product"),
+                "the function names the same product twice, so the product would have two \
+                 modules",
+                "Name each product once.",
+            ));
+        }
+        products.push(&pair.product);
+        let pointer = format!("{at}/module");
+        let Some(module) = config
+            .modules
+            .iter()
+            .find(|module| module.id == pair.module)
+        else {
             findings.push(Finding::new(
                 "platform.session-runtime.function-module-unknown",
                 &pointer,
@@ -464,7 +524,7 @@ fn one_function(
             ));
             continue;
         };
-        let Some(product) = module.product else {
+        if module.product.is_none() {
             findings.push(Finding::new(
                 "platform.session-runtime.function-module-without-product",
                 &pointer,
@@ -472,17 +532,20 @@ fn one_function(
                 "Name a module that declares its product.",
             ));
             continue;
-        };
-        if products.contains(&product) {
+        }
+        // The check keeps, at each call, only the products whose module
+        // admits the caller's kind: a module no caller kind is admitted to
+        // would never be reached.
+        if sign_ins.is_some_and(|kinds| !kinds.iter().any(|kind| module.admits(kind.as_str()))) {
             findings.push(Finding::new(
-                "platform.session-runtime.function-product-repeated",
+                "platform.session-runtime.function-module-not-admitted",
                 &pointer,
-                "the function names two modules of the same product, so its client for that \
-                 product would have two addresses",
-                "Name one module of each product.",
+                "the module admits none of the sign-in kinds that may call the function, so \
+                 the function could never reach the product",
+                "Name a module the function's callers may call, or add their kind to the \
+                 module's signIns.",
             ));
         }
-        products.push(product);
     }
     let Some(page) = &function.callers.page else {
         findings.push(Finding::new(
@@ -653,7 +716,8 @@ pub(crate) mod tests {
     use crate::config::tests::{code, document, findings_of, found, load, refused};
 
     /// [`document`] with one function the citizen may call from a page,
-    /// reaching the BReg and Documents modules, with its pass check
+    /// reaching the `permits` product through the BReg module and the
+    /// `documents` product through the Documents module, with its pass check
     /// listener.
     pub(crate) fn with_function() -> String {
         document()
@@ -664,7 +728,8 @@ pub(crate) mod tests {
             .replace(
                 "pages:\n",
                 "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
-                 modules: [breg, documents]\n      callers:\n        page:\n          \
+                 asCaller: [{product: permits, module: breg}, {product: documents, \
+                 module: documents}]\n      callers:\n        page:\n          \
                  signIns: [citizen]\npages:\n",
             )
     }
@@ -677,8 +742,12 @@ pub(crate) mod tests {
         assert_eq!(function.timeout_seconds.get(), 10);
         assert!(function.admits_page("citizen"));
         assert!(!function.admits_page("staff"));
-        assert!(config.function_reaches("breg"));
-        assert!(!config.function_reaches("casework"));
+        let reached: Vec<(&str, &str)> = config
+            .caller_products()
+            .iter()
+            .map(|pair| (pair.product.as_str(), pair.module.as_str()))
+            .collect();
+        assert_eq!(reached, [("permits", "breg"), ("documents", "documents")]);
         let passes = config.passes();
         assert_eq!(passes.per_session.get(), 16);
         assert_eq!(passes.per_function.get(), 64);
@@ -713,9 +782,31 @@ pub(crate) mod tests {
         let callers = "      callers:\n        page:\n          signIns: [citizen]\n";
         let cases = [
             (
-                with_function().replace("[breg, documents]", "[breg, missing]"),
+                with_function().replace("module: documents}", "module: missing}"),
                 "function-module-unknown",
-                "/functions/entries/0/modules/1",
+                "/functions/entries/0/asCaller/1/module",
+            ),
+            (
+                with_function().replace("{product: documents,", "{product: permits,"),
+                "function-product-repeated",
+                "/functions/entries/0/asCaller/1/product",
+            ),
+            // Casework admits staff only, and only a citizen may call.
+            (
+                with_function().replace("module: documents}", "module: casework}"),
+                "function-module-not-admitted",
+                "/functions/entries/0/asCaller/1/module",
+            ),
+            // The internal door has one route per product.
+            (
+                with_function().replace(
+                    "pages:\n",
+                    "    - id: status\n      prefix: /api/functions/status\n      \
+                     asCaller: [{product: permits, module: documents}]\n      callers:\n        \
+                     page:\n          signIns: [citizen]\npages:\n",
+                ),
+                "function-product-two-modules",
+                "/functions/entries/1/asCaller/0/module",
             ),
             (
                 with_function().replace(callers, "      callers: {}\n"),
@@ -779,18 +870,42 @@ pub(crate) mod tests {
                 "prefix-holds-release-path",
                 "/pages/0/prefix",
             ),
-            (
-                with_function().replace(
-                    "  - id: documents\n    product: documents\n",
-                    "  - id: documents\n    product: breg\n",
-                ),
-                "function-product-repeated",
-                "/functions/entries/0/modules/1",
-            ),
         ];
         for (text, name, pointer) in cases {
             refused(&text, &code(name), pointer);
         }
+        for (text, pointer) in [
+            (
+                with_function().replace("asCaller:", "modules:"),
+                "/functions/entries/0/modules",
+            ),
+            (
+                with_function().replace("module: breg}", "module: breg, audience: person}"),
+                "/functions/entries/0/asCaller/0/audience",
+            ),
+        ] {
+            refused(&text, "config.unknown-key", pointer);
+        }
+    }
+
+    /// Two projects of one product kind are two products: a function may
+    /// reach both, and two functions may reach one product through the same
+    /// module.
+    #[test]
+    fn a_function_may_reach_two_products_of_one_kind() {
+        let text = with_function().replace(
+            "  - id: documents\n    product: documents\n",
+            "  - id: documents\n    product: breg\n",
+        );
+        assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
+        let text = with_function().replace(
+            "pages:\n",
+            "    - id: status\n      prefix: /api/functions/status\n      \
+             asCaller: [{product: permits, module: breg}]\n      callers:\n        \
+             page:\n          signIns: [citizen]\npages:\n",
+        );
+        assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
+        assert_eq!(load(&text).expect("loads").caller_products().len(), 2);
     }
 
     const GATEWAY_FUNCTIONS: &str = include_str!("../../tests/gateway/runtime-functions.yaml");
@@ -1015,7 +1130,7 @@ pub(crate) mod tests {
         refused(
             &text,
             &code("function-module-without-product"),
-            "/functions/entries/0/modules/1",
+            "/functions/entries/0/asCaller/1/module",
         );
     }
 
@@ -1103,6 +1218,11 @@ pub(crate) mod tests {
     fn a_kind_only_a_function_admits_still_reaches_something() {
         let text = with_function()
             .replace("  - prefix: /apply/\n    signIn: citizen\n", "")
+            .replace(
+                "asCaller: [{product: permits, module: breg}, {product: documents, module: \
+                 documents}]",
+                "asCaller: []",
+            )
             .replace(
                 "    prefix: /api/registry/\n    audience: person\n",
                 "    prefix: /api/registry/\n    audience: person\n    signIns: [staff]\n",

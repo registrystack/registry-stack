@@ -969,7 +969,8 @@ fn with_source_pair(
 }
 
 /// `text` with a pass listener at `pass` and a `renew` function the citizen
-/// and staff may call from a page, reaching BReg and Casework.
+/// and staff may call from a page, reaching the `permits` product through the
+/// BReg module and the `casework` product through the Casework module.
 fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::SocketAddr) -> String {
     let check_line = format!("checkListener: \"{check}\"\n");
     assert!(text.contains(&check_line) && text.contains("pages:\n"));
@@ -980,7 +981,8 @@ fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::Socket
     .replace(
         "pages:\n",
         "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
-         modules: [breg, casework]\n      callers:\n        page:\n          \
+         asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
+         callers:\n        page:\n          \
          signIns: [citizen, staff]\npages:\n",
     )
 }

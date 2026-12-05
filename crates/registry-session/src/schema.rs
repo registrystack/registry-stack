@@ -639,7 +639,22 @@ mod tests {
                 false,
             ),
             ("- id: renew", "- id: Renew", false),
-            ("modules: [breg, documents]", "modules: [breg, breg]", false),
+            (
+                "{product: documents, module: documents}]",
+                "{product: documents, module: documents}, {product: documents, module: documents}]",
+                false,
+            ),
+            (
+                "{product: documents, module: documents}",
+                "{product: documents}",
+                false,
+            ),
+            (
+                "{product: documents, module: documents}",
+                "{product: Documents, module: documents}",
+                false,
+            ),
+            ("asCaller:", "modules:", false),
             (
                 "  entries:\n",
                 "  passes:\n    perSession: 64\n    perFunction: 2\n    total: 8\n  entries:\n",

@@ -184,6 +184,15 @@
       "additionalProperties": false,
       "description": "One service function.",
       "properties": {
+        "asCaller": {
+          "default": [],
+          "description": "The products the function reaches as the person who called it, each\nwith the module of this file that reaches it. A product is named once\nper function, and with one module across the functions. Declaring a\nproduct never widens what the person may do: a call reaches it only\nwhen its module admits the caller's sign-in kind.",
+          "items": {
+            "$ref": "#/$defs/ProductModule"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "callers": {
           "$ref": "#/$defs/FunctionCallersConfig",
           "description": "Who may call the function."
@@ -191,15 +200,6 @@
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The function's id. It is reached at `/api/functions/<id>` and below."
-        },
-        "modules": {
-          "default": [],
-          "description": "The modules whose products the function reaches as the person who\ncalled it, by module id. Each has a product, and no two share one.\nDeclaring a module never widens what the person may do: a call reaches\nit only when the module admits the caller's sign-in kind.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
         },
         "prefix": {
           "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
@@ -730,6 +730,25 @@
       "required": [
         "bind",
         "tlsTermination"
+      ],
+      "type": "object"
+    },
+    "ProductModule": {
+      "additionalProperties": false,
+      "description": "A product a function reaches, and the module of this file that reaches\nit.",
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The id of the module that reaches the product. It declares a\n`product`."
+        },
+        "product": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The product's name, as the service's author wrote it. The function's\nhost reaches it at `/products/<product>` on the internal door."
+        }
+      },
+      "required": [
+        "product",
+        "module"
       ],
       "type": "object"
     },
