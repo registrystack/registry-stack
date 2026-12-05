@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
-import { deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths } from './route-parity-fixtures.mjs'
+import {
+  deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionWriteOrigins,
+} from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const examples = join(root, 'products/platform/examples/service-previews')
@@ -155,7 +157,13 @@ async function deployedRoutes(scratch, deployment) {
   const assemblyBytes = await readFile(assembly)
   assert.equal(checked.gatewayDigest, 'sha256:' + createHash('sha256').update(assemblyBytes).digest('hex'))
   const config = JSON.parse(assemblyBytes)
-  const [host] = config.static_resources.listeners[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts
+  const manager = config.static_resources.listeners[0].filter_chains[0].filters[0].typed_config
+  const [host] = manager.route_config.virtual_hosts
+  const csrf = manager.http_filters.find(filter => filter.name === 'registry-session.csrf')
+  assert.deepEqual(csrf.typed_config.additional_origins ?? [], [])
+  for (const route of host.routes) {
+    assert.deepEqual(route.typed_per_filter_config?.[csrf.name]?.additional_origins ?? [], [])
+  }
   const routes = []
   assert.deepEqual(checked.modules.map(module => module.id).sort(), Object.keys(deployment.upstreams).sort(),
     'Checked Session modules differ from the declared upstream browser contract.')
@@ -620,6 +628,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
   ])
   assert.equal(seen.length, 0)
   const admitted = await call('draft', jwt(), {
+    origin: 'null', referer: 'https://other.invalid',
     cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; theme=dark; ReGiStRy-SiGnIn=synthetic',
     'registry-run-id': 'unverified', 'registry-call-run-id': 'forged',
   })
@@ -725,26 +734,51 @@ test('the preview admits a page HEAD without Origin just as Session does', async
   assert.deepEqual(seen.map(call => call.method), ['HEAD'])
 })
 
-test('the preview refuses foreign origins on function writes before lookup, like Envoy', async t => {
+test('function write origins follow the Envoy and Session checks in order', async t => {
   const { gateway, seen } = await pageFunctionParity(t)
-  const call = (name, method, origin) => fetch(gateway.origin + '/api/functions/' + name, {
-    method, headers: { 'registry-client': 'page', origin },
+  const call = (door, name, method, headers) => fetch(gateway.origin + door + name, {
+    method, headers: { 'registry-client': 'page', ...headers },
   })
-  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-    for (const name of ['draft', 'missing']) {
-      const response = await call(name, method, 'https://other.invalid')
-      assert.equal(response.status, 403, method + ' ' + name)
-      assert.equal(response.headers.get('registry-session-answer'), null)
-      assert.equal(response.headers.get(functionCallHeaders.id), null)
-      await response.body.cancel()
-    }
+  const refused = {
+    type: 'https://id.registrystack.org/problems/registry-platform/session/refused',
+    title: 'Forbidden', status: 403, code: 'session.refused',
   }
-  for (const [method, origin] of [['POST', gateway.origin], ['GET', 'https://other.invalid']]) {
-    const missing = await call('missing', method, origin)
-    assert.equal(missing.status, 404)
-    assert.deepEqual(await missing.json(), sessionFunctionNotFound)
+  for (const [label, headers, known, unknown] of sessionFunctionWriteOrigins(gateway.origin)) {
+    await t.test(label, async () => {
+      const methods = ['POST', 'PUT', 'PATCH', 'DELETE']
+      const before = seen.length
+      for (const method of methods) {
+        for (const [name, expected] of [['draft', known], ['missing', unknown]]) {
+          const answer = await call('/api/functions/', name, method, headers)
+          const marker = answer.headers.get('registry-session-answer')
+          const callId = answer.headers.get(functionCallHeaders.id)
+          if (expected === 'csrf') {
+            assert.deepEqual([answer.status, marker, callId], [403, null, null])
+            assert.equal(answer.headers.get('content-type'), 'text/plain')
+            assert.equal(await answer.text(), 'Invalid origin')
+          } else if (expected === 'admitted') {
+            // Envoy admitted the origin and Session reached the session
+            // check. Preview already has its synthetic signed-in person.
+            assert.deepEqual([answer.status, marker], [204, null])
+            assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
+          } else {
+            const problem = expected === 'refused' ? refused : sessionFunctionNotFound
+            assert.deepEqual([answer.status, marker, await answer.json()], [problem.status, '1', problem])
+            if (name === 'draft') assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
+            else assert.equal(callId, null)
+          }
+          const machine = await call('/api/machine/functions/', name, method, headers)
+          assert.deepEqual([machine.status, machine.headers.get('registry-session-answer'),
+            machine.headers.get('www-authenticate'), machine.headers.get(functionCallHeaders.id),
+            await machine.json()], [401, '1', 'Bearer', null, { ...refused, status: 401 }])
+        }
+      }
+      assert.deepEqual(seen.slice(before).map(request => request.method), known === 'admitted' ? methods : [])
+    })
   }
-  assert.deepEqual(seen, [])
+  const read = await call('/api/functions/', 'missing', 'GET', { origin: 'https://other.invalid' })
+  assert.equal(read.status, 404)
+  assert.deepEqual(await read.json(), sessionFunctionNotFound)
 })
 
 test('the preview relays the function outcome header only on answers', async t => {

@@ -28,6 +28,15 @@ const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+// Envoy compares the original host and port without normalizing them. An
+// absent or empty Origin falls back to Referer. An opaque Origin refuses.
+function csrfSourceAuthority({ origin, referer }) {
+  if (origin === 'null') return ''
+  const source = origin || referer || ''
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@\\\s]*@)?([^/?#@\\\s]+)(?:[/?#]\S*)?$/iu.exec(source)?.[1]
+  return authority !== undefined && URL.canParse(source) ? authority : source
+}
+
 // Session permits a final slash and URL path segments, without path parameters or encoded NUL.
 function cleanFunctionPath(path) {
   return path.slice(1).split('/').every((part, index, parts) => part === ''
@@ -673,8 +682,10 @@ export async function startPreviewGateway({
     }
     const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
     // Envoy's CSRF filter runs before Session looks up the page function.
-    if (functionPrefix === pageFunctionPrefix && csrfMethods.has(method) && foreignOrigin) {
-      throw new RequestError(403, 'Open the service page to make this request')
+    const pageFunctionWrite = functionPrefix === pageFunctionPrefix && csrfMethods.has(method)
+    if (pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
+      response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
+      return
     }
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
@@ -741,7 +752,12 @@ export async function startPreviewGateway({
     if (headers['registry-client'] !== 'page'
       || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (!['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+      if (pageFunctionWrite) {
+        response.setHeader(functionCallHeaders.id, newCallId())
+        sendSessionProblem(response, 403)
+        return
+      }
       throw new RequestError(403, 'Open the service page to make this request')
     }
     // Source credentials belong to the private review door.

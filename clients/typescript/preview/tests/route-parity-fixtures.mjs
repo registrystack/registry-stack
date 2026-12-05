@@ -61,6 +61,32 @@ export const sessionFunctionNotFound = {
   title: 'Not found', status: 404, code: 'session.not-found',
 }
 
+// Envoy's generated CSRF policy compares the source authority first. After
+// lookup, Session separately checks the full Origin on a declared function.
+export function sessionFunctionWriteOrigins(origin) {
+  const { host, protocol } = new URL(origin)
+  const otherScheme = (protocol === 'http:' ? 'https://' : 'http://') + host
+  const otherPort = new URL(origin)
+  otherPort.port = otherPort.port === '1' ? '2' : '1'
+  const page = origin + '/apply/path?view=full'
+  const otherSite = 'https://other.invalid'
+  return [
+    ['no Origin or Referer', {}, 'csrf', 'csrf'],
+    ['same-origin Referer only', { referer: page }, 'admitted', 'not-found'],
+    ['foreign Referer only', { referer: otherSite + '/apply' }, 'csrf', 'csrf'],
+    ['null Origin', { origin: 'null' }, 'csrf', 'csrf'],
+    ['null Origin with same-origin Referer', { origin: 'null', referer: page }, 'csrf', 'csrf'],
+    ['empty Origin with same-origin Referer', { origin: '', referer: page }, 'refused', 'not-found'],
+    ['different Origin scheme', { origin: otherScheme }, 'refused', 'not-found'],
+    ['different Referer scheme', { referer: otherScheme + '/apply' }, 'admitted', 'not-found'],
+    ['different Origin port', { origin: otherPort.origin }, 'csrf', 'csrf'],
+    ['foreign Origin', { origin: otherSite }, 'csrf', 'csrf'],
+    ['foreign Origin with same-origin Referer', { origin: otherSite, referer: page }, 'csrf', 'csrf'],
+    ['same Origin with foreign Referer', { origin, referer: otherSite + '/apply' }, 'admitted', 'not-found'],
+    ['same Origin', { origin }, 'admitted', 'not-found'],
+  ]
+}
+
 // Session removes the incoming outcome header and relays a binding's own answer.
 export const sessionFunctionOutcome = {
   header: 'registry-function-outcome',
