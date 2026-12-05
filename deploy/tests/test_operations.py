@@ -960,12 +960,21 @@ class FrontStopStartTest(StopTest):
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
     def test_a_front_deployment_of_another_owner_is_left_alone(self):
-        # The same grouping labels on Deployments this release does not own.
+        # The same grouping labels on running workloads this release does not
+        # own. The stop neither deletes nor names them, and their Pods hold the
+        # front wait, so the products keep serving until an operator acts.
         self.front_off_recorded()
         self.front_deployments = (("other-app", self.FOREIGN), ("hand-made", {}))
-        with patch("stack_operator.time", fake_clock()):
+        self.front_replicasets = ("other-app-5d9", "hand-made-7c4")
+        self.front_pods = lambda: [{"status": {"phase": "Running"}}, {"status": {"phase": "Running"}}]
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\.$",
+            ),
+        ):
             self.installation().stop()
-        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+        self.assertEqual(self.applied, [])
 
     def test_the_front_wait_holds_while_a_replicaset_remains(self):
         # Helm's background deletion removed the Deployment, but its
