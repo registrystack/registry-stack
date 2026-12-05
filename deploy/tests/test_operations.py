@@ -646,7 +646,9 @@ class StopTest(unittest.TestCase):
         return ""
 
     def kubectl(self, command, *args, **kwargs):
-        self.assertEqual((command, *args), ("get", "pods", "-l", "app.kubernetes.io/instance=directory", "-o", "json"))
+        self.assertEqual((command, *args[:4]), ("get", "pods", "-l", "app.kubernetes.io/instance=directory", "-o"))
+        self.assertEqual(args[4], "json")
+        self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
         return json.dumps({"items": self.pods})
 
     def installation(self, releases=({"name": "directory"},)):
@@ -696,6 +698,53 @@ class StopTest(unittest.TestCase):
             self.installation().stop()
         self.assertEqual(self.recorded, release_values(self.target, serve=False))
 
+    def test_a_pod_poll_keeps_within_the_stop_budget(self):
+        # A slow API answers an empty list only after the budget has run out.
+        self.args.timeout = 5
+        self.recorded = release_values(self.target, serve=False)
+        now = [0.0]
+        sleeps = []
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: sleeps.append(seconds))
+        requests = []
+
+        def slow(command, *args, **kwargs):
+            requests.append((args[5], kwargs.get("timeout")))
+            now[0] += 3 if len(requests) == 1 else 40
+            return json.dumps({"items": [{"status": {"phase": "Running"}}] if len(requests) == 1 else []})
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=slow)
+        with patch("stack_operator.time", clock), self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"):
+            installation.stop()
+        # The first request gets the whole budget, the second what is left.
+        self.assertEqual([request for request, _ in requests], ["--request-timeout=5s", "--request-timeout=2s"])
+        self.assertTrue(all(timeout is not None and timeout <= 5 + 30 for _, timeout in requests))
+        self.assertEqual(sleeps, [2])
+
+    def test_a_pod_poll_sleeps_no_longer_than_the_budget_left(self):
+        self.args.timeout = 3
+        self.recorded = release_values(self.target, serve=False)
+        self.pods = [{"status": {"phase": "Running"}}]
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def answer(command, *args, **kwargs):
+            now[0] += 2
+            return self.kubectl(command, *args, **kwargs)
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=answer)
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)),
+            self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"),
+        ):
+            installation.stop()
+        self.assertEqual(sleeps, [1])
+
     def test_stop_requires_a_helm_release(self):
         installation = self.installation(releases=())
         with self.assertRaisesRegex(OperationError, "no release to stop"):
@@ -714,6 +763,8 @@ class FrontStopStartTest(StopTest):
         self.args.values.write_text(json.dumps(self.target))
         self.recorded = release_values(self.target, serve=True)
         self.applied = []
+        # fake_clock advances on every reading, and each poll reads it three times.
+        self.args.timeout = 30
 
     def helm(self, args, label, data=None, timeout=60):
         values = json.loads(data)

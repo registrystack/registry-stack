@@ -6,6 +6,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -529,11 +530,19 @@ class Installation:
 
     def wait_for_pods(self, selector, message):
         deadline = time.monotonic() + self.args.timeout
-        while time.monotonic() < deadline:
-            pods = decode_json(self.kubectl("get", "pods", "-l", selector, "-o", "json"), "Pods")
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Bound each request by the budget left, and accept no answer
+            # that arrives after it.
+            seconds = math.ceil(remaining)
+            output = self.kubectl(
+                "get", "pods", "-l", selector, "-o", "json", f"--request-timeout={seconds}s", timeout=seconds + 5,
+            )
+            if time.monotonic() >= deadline:
+                break
+            pods = decode_json(output, "Pods")
             if all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods["items"]):
                 return
-            time.sleep(2)
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)
 
     def apply_values(self, values, label):
