@@ -433,6 +433,7 @@ cannot fill the audit disk. Records for a signed-in person name the
 | `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, until its deadline, count as refused. |
 | `status` | end | The `registry-function-status` the release sent, when it is a three-digit HTTP status. |
 
+If an admitted call times out before reaching the function, Session omits `function-swap` and writes `function-end` with `ended: deadline` and no `status`.
 A pass that stopped working stays known until its deadline, so the door can
 say why and its end can count what is still presented: its end is written
 then, at most the function's timeout and one sweep after it stopped. A
