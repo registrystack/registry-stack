@@ -429,7 +429,7 @@ For protected calls in a page:
 
 - The client sends no `Authorization` header.
 - A call that sets `Registry-Source-Authorization` or `Registry-Source-Profile`, in any case, throws a `TypeError` before anything is sent.
-  The session part adds both. The server entry sends them.
+  A direct server client may supply those headers for a pair-mode provider.
 - Fetch sends cookies with `credentials: 'same-origin'`, so they go to the page's own origin only.
   The server entry sends `'omit'` instead.
 - The client sends one fixed header, `Registry-Client: page`, on every call.
@@ -472,10 +472,14 @@ Operations authenticated by a signature never send cookies.
 `registry.casework.reviews` gives a staff page the review queue: the reviewer's list, the next task, holdings, own decisions, the supervisor's list, one task and its context, claim, release, delegate, assign, decide, ask, and the private decision draft.
 The page holds no token.
 The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
-The session part adds the reviewer's tokens and source profile when it forwards the call to Casework.
-Every route below except `release` takes that source credential.
-In an `rstack dev` actors preview of a Casework project bound as a context provider, the gateway does the same on those routes.
-It adds the actor's Casework credential, BReg credential and BReg profile, and leaves the access profile to the page.
+Configure deployed Casework in session mode for live source reads.
+Casework receives the reviewer's Casework bearer and presents it to the private review door.
+Session swaps that bearer for the reviewer's BReg token and checks the configured source profile.
+See [Configure Casework source reads](../../configure/session/#configure-casework-source-reads).
+
+In an `rstack dev` actors preview, the gateway supplies the actor's Casework and BReg credentials to the local pair-mode provider.
+It pins the actor's BReg profile and leaves the Casework access profile to the page.
+The preview pairs the routes that take a source credential, including the review commands below except `release`.
 It passes back an empty answer, or one declared as JSON or problem JSON.
 It forwards `traceparent` only when Casework sends exactly one well-formed value.
 

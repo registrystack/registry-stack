@@ -816,9 +816,9 @@ export class Transport {
       }
       const headers = new Headers()
       for (const [key, value] of Object.entries(values.headers ?? {})) {
-        // A page holds no token. Its session part adds the source credential and source profile.
+        // Source credentials and profiles are set by the server handling the review.
         if (this.#options.token === undefined && pageSourceHeaders.includes(key.toLowerCase())) {
-          throw new InputError('A page client cannot send ' + key + ', because the session part adds it')
+          throw new InputError('A page client cannot send ' + key + '. Casework source access is configured on the server.')
         }
         if (['authorization', 'cookie', 'idempotency-key'].includes(key.toLowerCase())) continue
         if (value !== undefined) headers.set(key, String(value))

@@ -83,7 +83,9 @@ and keeps the typed `call` and page methods.
 When you install Casework, a page client adds `registry.casework.reviews`, the review task
 commands for a staff page: the inbox, the next task, holdings, own decisions and supervision,
 one task and its context, claim, release, delegate, assign, decide, ask, and the private draft. The
-commands send no credential: the session part adds the reviewer's tokens and source profile.
+commands send no credential. A deployed Casework provider in session mode receives the
+reviewer's Casework bearer and uses Session's private review door for live source reads.
+An `rstack dev` actors preview supplies the actor's credential pair to the local provider.
 `registry.casework.call` stays as it was. A server client has no `reviews` member.
 See [tasks/README.md](tasks/README.md).
 
@@ -605,8 +607,8 @@ harmless. A 303 replays as a GET with no body.
 
 - The client sends no `Authorization` header.
 - A call that sets `Registry-Source-Authorization` or `Registry-Source-Profile`, in any
-  case, throws a `TypeError` before anything is sent. The session part adds both. The server
-  entry sends them.
+  case, throws a `TypeError` before anything is sent. A direct server client may supply those
+  headers for a pair-mode provider.
 - Fetch sends cookies with `credentials: 'same-origin'`, so they go to the
   page's own origin only. The server entry sends `'omit'`.
 - The page client sends `Registry-Client: page` on every call. The session part

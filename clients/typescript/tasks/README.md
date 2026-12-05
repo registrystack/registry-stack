@@ -143,9 +143,14 @@ await documents.call('listDocumentPolicies')   // every other operation stays re
 ## Review tasks in Casework
 
 `registry.casework.reviews` is for a staff page. The page holds no token. The commands never take,
-accept or send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no
-option lets a page set them: the session part adds the reviewer's tokens and source profile on its
-own connection to Casework. Only the members each command names reach the query or the body.
+accept or send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`.
+Only the members each command names reach the query or the body.
+
+In a deployment, configure Casework in session mode for live source reads. Session gives
+Casework the reviewer's Casework bearer. Casework presents it at the private review door,
+where Session supplies the reviewer's Base Registry Engine (BReg) token for the source read.
+In an `rstack dev` actors preview, the gateway supplies both actor credentials and the BReg
+profile to the local pair-mode provider.
 
 ```ts
 const reviews = registry.casework.reviews

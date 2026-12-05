@@ -58,9 +58,9 @@ interface Keyed { idempotencyKey?: string }
 export type CaseworkClient = Pick<Client, 'call'>
 
 /**
- * Commands a staff page runs on review tasks. None takes, accepts or sends `Authorization`,
- * `Registry-Source-Authorization` or `Registry-Source-Profile`: the page holds no token, and the session part
- * adds the reviewer's credentials and source profile on its own connection to Casework.
+ * Commands a staff page runs on review tasks. The page supplies no credentials or source profile.
+ * With deployed Session, Casework receives the reviewer's Casework bearer and uses the private
+ * review door for live source reads. An actors preview supplies the credential pair locally.
  */
 export interface CaseworkCommands {
   /** The reviewer's list. Follow `nextCursor` unchanged for the next page. */
