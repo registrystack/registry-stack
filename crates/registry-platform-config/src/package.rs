@@ -109,6 +109,45 @@ pub fn is_envelope_file(path: &str) -> bool {
     path == SUM_FILE || path == REVISION_FILE
 }
 
+/// Whether a project-relative file can be created below `root`, allowing
+/// missing parent directories and optionally replacing an existing file.
+/// Inspects the destination and its parents without following symbolic links.
+#[cfg(unix)]
+pub fn file_destination_available(root: &Path, relative: &Path, replace: bool) -> bool {
+    use rustix::fs::{open, openat, statat, AtFlags, FileType, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::path::Component;
+
+    let mut components = relative.components();
+    let Some(Component::Normal(filename)) = components.next_back() else {
+        return false;
+    };
+    if components
+        .clone()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return false;
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(mut directory) = open(root, flags, Mode::empty()) else {
+        return false;
+    };
+    for component in components {
+        match openat(&directory, component.as_os_str(), flags, Mode::empty()) {
+            Ok(child) => directory = child,
+            Err(Errno::NOENT) => return true,
+            Err(_) => return false,
+        }
+    }
+    match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(metadata) => {
+            replace && FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
+        }
+        Err(Errno::NOENT) => true,
+        Err(_) => false,
+    }
+}
+
 /// A revision is one printable line of at most [`MAX_REVISION_BYTES`] bytes
 /// without leading or trailing whitespace.
 pub fn check_revision(revision: &str) -> Result<(), &'static str> {
@@ -310,7 +349,9 @@ fn plan_sum_file(
     let mut entries = BTreeMap::new();
     let mut folded = BTreeMap::new();
     for (path, bytes) in files {
-        if is_envelope_file(path) {
+        // The writer reserves these root entries before writing either
+        // envelope file. A directory at either name also occupies the entry.
+        if path.split('/').next().is_some_and(is_envelope_file) {
             return Err(PackageErrorKind::Reserved { path: path.clone() });
         }
         entries.insert(path.as_str(), bytes.as_slice());

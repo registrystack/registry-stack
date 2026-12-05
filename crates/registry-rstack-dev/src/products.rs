@@ -607,20 +607,33 @@ impl<'a> ProductRunner<'a> {
         if run_issuer {
             bind_casework_run_issuer(plan, &project.root, &prepared.root)?;
             if self.input.automatic_review {
-                let report = self.projected_casework_report(&prepared.root);
-                check_projected_casework(&prepared, report, stopping(self.root, self.terminate))?;
+                let report = self.prepared_casework_report(&prepared.root, None);
+                check_prepared_casework(
+                    &prepared,
+                    report,
+                    stopping(self.root, self.terminate),
+                    false,
+                )?;
             } else {
                 self.tool(Product::Casework, "check", &[prepared.root.as_os_str()])?;
             }
         } else {
             copy_project(&project.root, &prepared.root)?;
         }
+        if let Some(binding) = &plan.bindings.casework_context_provider {
+            let report = self.prepared_casework_report(&prepared.root, Some(&binding.id));
+            check_prepared_casework(&prepared, report, stopping(self.root, self.terminate), true)?;
+        }
         self.ensure_active()?;
         self.prepared_casework_project = Some(prepared.root);
         Ok(())
     }
 
-    fn projected_casework_report(&self, project: &Path) -> Result<(ExitStatus, Value)> {
+    fn prepared_casework_report(
+        &self,
+        project: &Path,
+        provider: Option<&str>,
+    ) -> Result<(ExitStatus, Value)> {
         self.ensure_active()?;
         // Drain the report while polling the guard so a blocked pipe cannot
         // delay the supervisor's response to a stop request.
@@ -641,14 +654,19 @@ impl<'a> ProductRunner<'a> {
             );
             Ok(())
         };
+        let mut args = vec![
+            "--format".as_ref(),
+            "json".as_ref(),
+            "check".as_ref(),
+            project.as_os_str(),
+        ];
+        if let Some(provider) = provider {
+            use registry_platform_config::service_authoring::REVIEW_PACKAGE_PROVIDER_ARG;
+            args.extend([REVIEW_PACKAGE_PROVIDER_ARG.as_ref(), provider.as_ref()]);
+        }
         let mut child = spawn_guarded_tool(
             &self.input.binaries[&Product::Casework].tool,
-            &[
-                "--format".as_ref(),
-                "json".as_ref(),
-                "check".as_ref(),
-                project.as_os_str(),
-            ],
+            &args,
             self.root,
             ("caseworkctl", "check"),
             stdout.into(),
@@ -4520,15 +4538,16 @@ fn inspect_projected_casework(
         &[project.root.as_os_str()],
         terminate,
     );
-    check_projected_casework(project, report, terminate.load(Ordering::Relaxed))
+    check_prepared_casework(project, report, terminate.load(Ordering::Relaxed), false)
 }
 
-/// Reuse Casework's project authority checks after rebinding. Report the
-/// native refusal class at its plan field without carrying producer values.
-fn check_projected_casework(
+/// Report the Casework refusal class at its plan field without carrying
+/// authored paths or producer values from the owner report.
+fn check_prepared_casework(
     project: &SelectedProduct,
     report: Result<(ExitStatus, Value)>,
     interrupted: bool,
+    package: bool,
 ) -> Result<()> {
     let unavailable = |error| {
         if interrupted {
@@ -4537,7 +4556,11 @@ fn check_projected_casework(
         inspection_unavailable(
             Product::Casework,
             &project.field,
-            "check the Casework project with the run issuer",
+            if package {
+                "check the prospective Casework review package"
+            } else {
+                "check the Casework project with the run issuer"
+            },
             error,
         )
     };
@@ -4552,6 +4575,14 @@ fn check_projected_casework(
         return Ok(());
     }
     if status.code() == Some(1) && casework_domain_refusal(&report, "check") {
+        if package {
+            return Err(plan::SemanticRefusal::new(
+                &project.field,
+                "Casework refused the prospective review package.",
+                "Correct the Casework package inputs and retry the development run.",
+            )
+            .into());
+        }
         let duplicate = report["diagnostics"]
             .as_array()
             .into_iter()

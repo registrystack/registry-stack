@@ -235,6 +235,39 @@ pub(super) fn compare(
         json!({"package":package,"packageDigest":verified.digest(),"agreements":compared,"networkAccess":false,"databaseAccess":false}),
     )
 }
+pub(super) fn pairing_description(
+    provider: &registry_casework_core::ReviewContextProviderPolicy,
+) -> Result<String> {
+    let relative = provider
+        .description
+        .clone()
+        .unwrap_or_else(|| format!("context-providers/{}.json", provider.id));
+    if !relative.starts_with("context-providers/") || relative.contains("..") {
+        return Err(PairingFailure::DescriptionPathInvalid {
+            path: format!("/contextProviders/{}/description", provider.id),
+        }
+        .into());
+    }
+    Ok(relative)
+}
+
+pub(super) fn policy_with_description(
+    mut document: Value,
+    original: &[u8],
+    id: &str,
+    relative: &str,
+) -> Result<Vec<u8>> {
+    let providers = document["contextProviders"]
+        .as_object_mut()
+        .context("contextProviders is required")?;
+    providers.get_mut(id).context("provider disappeared")?["description"] = json!(relative);
+    let header: String = std::str::from_utf8(original)?
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        .collect();
+    Ok(format!("{header}{}", serde_norway::to_string(&document)?).into_bytes())
+}
+
 pub(super) fn pair(
     project: &Path,
     id: &str,
@@ -275,26 +308,13 @@ pub(super) fn pair(
         }
         .into());
     }
-    let relative = provider
-        .description
-        .clone()
-        .unwrap_or_else(|| format!("context-providers/{id}.json"));
+    let relative = pairing_description(provider)?;
     let file = project.join(&relative);
-    if !relative.starts_with("context-providers/") || relative.contains("..") {
-        return Err(PairingFailure::DescriptionPathInvalid {
-            path: format!("/contextProviders/{}/description", provider.id),
-        }
-        .into());
-    }
     if apply {
         fs::create_dir_all(file.parent().context("export path has no parent")?)?;
-        let mut document = crate::project::read_project(project)?
+        let document = crate::project::read_project(project)?
             .document
             .to_json_value();
-        let providers = document["contextProviders"]
-            .as_object_mut()
-            .context("contextProviders is required")?;
-        providers.get_mut(id).context("provider disappeared")?["description"] = json!(relative);
         let bytes = serde_json::to_vec_pretty(&export)?;
         // Both replacements are prepared before mutation and never change BReg inputs.
         // An existing description already names this exact destination. Leave
@@ -304,11 +324,7 @@ pub(super) fn pair(
             None
         } else {
             let original = crate::project::read_package_input(&project.join("casework.yaml"))?;
-            let header: String = std::str::from_utf8(&original)?
-                .split_inclusive('\n')
-                .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-                .collect();
-            let policy_bytes = format!("{header}{}", serde_norway::to_string(&document)?);
+            let policy_bytes = policy_with_description(document, &original, id, &relative)?;
             let staged = tempfile::NamedTempFile::new_in(project)?;
             fs::write(staged.path(), policy_bytes)?;
             Some(staged)
@@ -334,6 +350,171 @@ pub(super) fn pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prospective_pair_checks_the_owner_package_namespace() {
+        let temporary = crate::canonical_tempdir();
+        let project = temporary.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        let provider = "facility-proposal-context";
+        let directory = "context-providers";
+        let schema_bytes = fs::read(project.join("schemas/correct-address.schema.json")).unwrap();
+        let schema: Value = serde_json::from_slice(&schema_bytes).unwrap();
+        let export = serde_json::to_vec(&json!({
+            "apiVersion": DESCRIPTION_API_VERSION, "kind": DESCRIPTION_KIND,
+            "sourceNamespace": "facility-registry", "actionId": "correct-address",
+            "contextId": "facility-address-context",
+            "contract": {"id": schema["$id"], "revision": schema["x-registry-definition-revision"],
+                         "schemaDigest": sha256_uri(&schema_bytes)},
+            "schema": schema, "schemaBytes": std::str::from_utf8(&schema_bytes).unwrap(),
+        }))
+        .unwrap();
+
+        for (description, display, allowed) in [
+            ("REVISION", None, false),
+            ("REVISION/provider.json", None, false),
+            ("SHA256SUMS", None, false),
+            ("SHA256SUMS/provider.json", None, false),
+            (
+                "context-providers/Facility-proposal-context.json",
+                None,
+                false,
+            ),
+            ("Context-Providers/independent.json", None, false),
+            (
+                "retained.json",
+                Some("Context-Providers/display.json"),
+                false,
+            ),
+            (
+                "context-providers/Ordinary name, résumés.json",
+                Some("schemas/display.json"),
+                true,
+            ),
+        ] {
+            // Use a fresh project so that differently cased directory names are
+            // never materialized together, even on a case-insensitive host.
+            let scratch = tempfile::tempdir_in(temporary.path()).unwrap();
+            let project = scratch.path().join("project");
+            crate::project::init(&project, "canonical-review").unwrap();
+            let mut authored = policy.clone();
+            let mut retained = authored["contextProviders"][provider].clone();
+            retained["description"] = json!(description);
+            retained["deploymentRef"] = json!("retained-slot");
+            authored["contextProviders"]["retained"] = retained;
+            let path = project.join(description);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &export).unwrap();
+            if let Some(display) = display {
+                let path = project.join(display);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, &schema_bytes).unwrap();
+                authored["reviewPolicies"]["facility-address-review"]["displaySchema"] =
+                    json!({"$ref": display});
+            }
+            let bytes = serde_norway::to_string(&authored).unwrap();
+            let policy_file = project.join("casework.yaml");
+            fs::write(&policy_file, &bytes).unwrap();
+            crate::project::check(&project, false, false).unwrap();
+            let result = crate::project::check_review_package(&project, provider);
+            if allowed {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err();
+                let report = crate::configuration_report(&error).expect("package refusal report");
+                assert_eq!(
+                    report.diagnostics()[0].message,
+                    "The prospective Casework package inputs cannot be packaged.",
+                    "{description}"
+                );
+            }
+            assert_eq!(fs::read_to_string(&policy_file).unwrap(), bytes);
+            assert_eq!(fs::read(path).unwrap(), export);
+            if allowed {
+                let relative = format!("{directory}/{provider}.json");
+                let selected = project.join(&relative);
+                assert!(!selected.exists());
+                fs::write(&selected, &export).unwrap();
+                let paired =
+                    policy_with_description(authored, bytes.as_bytes(), provider, &relative)
+                        .unwrap();
+                fs::write(&policy_file, paired).unwrap();
+                let packaged = crate::project::package_dry_run(&project, None).unwrap();
+                let mut expected = [
+                    "casework.yaml",
+                    description,
+                    display.unwrap(),
+                    relative.as_str(),
+                ];
+                expected.sort_unstable();
+                assert_eq!(packaged["files"], json!(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn prospective_pair_refuses_to_replace_a_display_schema() {
+        let temporary = crate::canonical_tempdir();
+        let project = temporary.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let provider = "facility-proposal-context";
+        let relative = "context-providers/facility-proposal-context.json";
+        let mut policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        let display = project.join(relative);
+        fs::create_dir_all(display.parent().unwrap()).unwrap();
+        let schema = fs::read(project.join("schemas/correct-address.schema.json")).unwrap();
+        fs::write(&display, &schema).unwrap();
+        policy["reviewPolicies"]["facility-address-review"]["displaySchema"] =
+            json!({"$ref": relative});
+        fs::write(
+            project.join("casework.yaml"),
+            serde_norway::to_string(&policy).unwrap(),
+        )
+        .unwrap();
+        crate::project::check(&project, false, false).unwrap();
+
+        let error = crate::project::check_review_package(&project, provider).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<crate::project::ProjectRefusal>(),
+            Some(crate::project::ProjectRefusal::ReviewPackageDestination)
+        ));
+        assert_eq!(fs::read(display).unwrap(), schema);
+    }
+
+    #[test]
+    fn prospective_pair_reports_package_warnings_as_a_domain_refusal() {
+        let temporary = crate::canonical_tempdir();
+        let project = temporary.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let policy_file = project.join("casework.yaml");
+        let mut policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        policy["queues"]["decisions"]["label"] =
+            policy["queues"]["facility-addresses"]["label"].clone();
+        fs::write(&policy_file, serde_norway::to_string(&policy).unwrap()).unwrap();
+        let unpaired = crate::project::check(&project, false, false).unwrap();
+        assert!(unpaired["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["severity"] == "warning"));
+
+        let error = crate::project::check_review_package(&project, "facility-proposal-context")
+            .unwrap_err();
+        let report = crate::configuration_report(&error).unwrap();
+        assert!(report.has_errors());
+        assert_eq!(report.diagnostics()[0].code, "caseworkctl.refused");
+    }
+
     #[test]
     fn pairing_preserves_schema_header_exact_pins_and_existing_description_bytes() {
         let temporary = crate::canonical_tempdir();

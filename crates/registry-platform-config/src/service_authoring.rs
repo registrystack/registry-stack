@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve a native review pair from the products' offline compiler reports.
 
-use crate::package::{check_path, PackageLimits};
+use crate::package::{check_path, file_destination_available, PackageLimits};
 use crate::service_compiler::{Product, ReviewContextContract, ReviewWiring};
 use crate::sha256_uri;
 use registry_platform_canonical_json::{
@@ -12,8 +12,7 @@ use registry_platform_yaml::{
     MAXIMUM_DOCUMENT_BYTES,
 };
 use rustix::{
-    fs::{fcntl_getfl, fcntl_setfl, open, openat, statat, AtFlags, FileType, Mode, OFlags},
-    io::Errno,
+    fs::{fcntl_getfl, fcntl_setfl, openat, Mode, OFlags},
     process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions},
 };
 use serde::{Deserialize, Deserializer};
@@ -47,6 +46,7 @@ const TOOL_POLL: Duration = Duration::from_millis(10);
 const TOOL_UNAVAILABLE: &str = "rstack.service.review-tool-unavailable";
 const TOOL_FAILED: &str = "rstack.service.review-inspection";
 const TOOL_INTERRUPTED: &str = "rstack.service.review-interrupted";
+pub const REVIEW_PACKAGE_PROVIDER_ARG: &str = "--review-package-provider";
 
 pub enum ReviewToolFailure {
     Unavailable,
@@ -439,6 +439,36 @@ pub fn inspect_review(
             ),
         ));
     }
+    let package = owner_report(
+        &run,
+        casework,
+        &[
+            "check".as_ref(),
+            casework.project.as_os_str(),
+            REVIEW_PACKAGE_PROVIDER_ARG.as_ref(),
+            pair.context_provider.as_str().as_ref(),
+        ],
+    );
+    match package {
+        Ok(report) if report["version"] == cases.version => {}
+        Err(ReviewToolFailure::Refused) => {
+            return Err(problem(
+                service,
+                "rstack.service.review-provider-description",
+                casework.source_pointer(),
+                "Casework refused the prospective review package.",
+                "Correct the Casework package inputs and retry planning the review pair.",
+            ))
+        }
+        Ok(_) => {
+            return Err(inspection_error(
+                service,
+                casework,
+                ReviewToolFailure::Failed,
+            ))
+        }
+        Err(failure) => return Err(inspection_error(service, casework, failure)),
+    }
     Ok(Some(pair))
 }
 
@@ -453,35 +483,9 @@ fn usable_pair_description(project: &Path, relative: &str, description_is_declar
     {
         return false;
     }
-    let mut components = Path::new(relative).components();
-    let Some(Component::Normal(filename)) = components.next_back() else {
-        return false;
-    };
-    let Ok(mut directory) = open(project, NOFOLLOW_DIR_FLAGS, Mode::empty()) else {
-        return false;
-    };
-    // The runner copies only files and directories. Inspect the selected path
-    // without following links and let native pairing create missing parents.
-    for component in components {
-        let Component::Normal(name) = component else {
-            return false;
-        };
-        match openat(&directory, name, NOFOLLOW_DIR_FLAGS, Mode::empty()) {
-            Ok(child) => directory = child,
-            Err(Errno::NOENT) => return true,
-            Err(_) => return false,
-        }
-    }
-    match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
-        // Pairing can replace the selected provider's declared description.
-        // An existing file at an implicit destination could be a project input.
-        Ok(metadata) => {
-            description_is_declared
-                && FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
-        }
-        Err(Errno::NOENT) => true,
-        Err(_) => false,
-    }
+    // Pairing can replace the selected provider's declared description. An
+    // existing file at an implicit destination could be a project input.
+    file_destination_available(project, Path::new(relative), description_is_declared)
 }
 
 fn has_review_authority(service: &Document, product: &Product) -> Result<bool, Report> {
