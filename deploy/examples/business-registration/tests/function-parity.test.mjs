@@ -185,6 +185,12 @@ test('a page function sees the same headers on both hosts, and the browser no co
   assert.ok(probeHeaders.includes('cookie'))
 })
 
+test('each host loads a function as its own file in the bundle', { skip }, async () => {
+  const [dev, ref] = await both('page', 'module-file', '{}')
+  assert.deepEqual(ref, dev)
+  assert.deepEqual(JSON.parse(ref.body), { protocol: 'file:', file: 'functions/module-file.mjs' })
+})
+
 test('an oversized page body never enters the function on either host', { skip }, async () => {
   const body = json({ padding: 'x'.repeat(40_000) })
   const dev = await seen(gateway.origin + '/api/functions/list-records', { ...pageHeaders, origin: gateway.origin }, body)

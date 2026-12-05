@@ -46,6 +46,16 @@ export default defineFunction(async request => Response.json(
 ))
 `
 
+// A test-only page function that answers with the URL scheme and the last two path segments
+// of the module the host loaded it as. Under rstack dev that is its bundle file.
+const moduleFile = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction(async () => {
+  const url = new URL(import.meta.url)
+  return Response.json({ protocol: url.protocol, file: url.pathname.split('/').slice(-2).join('/') })
+})
+`
+
 const bregctl = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then printf 'bregctl %s\\n' "$REFERENCE_FIXTURE_VERSION"; exit; fi
@@ -55,7 +65,8 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
 // permit-review's assess-permit for pages and digest-application for the
-// Coordinator only, plus list-records and echo-request for pages, as one exported bundle.
+// Coordinator only, plus list-records, echo-request and module-file for pages, as one
+// exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -65,7 +76,7 @@ export async function permitReviewBundle(scratch) {
   for (const name of ['assess-permit', 'digest-application']) {
     await cp(new URL('functions/' + name + '/', permitReview), join(project, 'functions', name), { recursive: true })
   }
-  for (const [name, source] of [['list-records', listRecords], ['echo-request', echoRequest]]) {
+  for (const [name, source] of [['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile]]) {
     await mkdir(join(project, 'functions', name), { recursive: true })
     await writeFile(join(project, 'functions', name, 'index.ts'), source)
   }
@@ -88,7 +99,7 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request']
+  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -97,7 +108,8 @@ export async function permitReviewBundle(scratch) {
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: {
-      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request'], coordinatorFunctions: ['digest-application'],
+      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file'],
+      coordinatorFunctions: ['digest-application'],
     },
   }, built)
 
