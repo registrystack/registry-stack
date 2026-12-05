@@ -710,6 +710,72 @@ try {
 `, compiled, join(root, 'preview'))
 })
 
+test('a door-refused generated write does not count against another live handler', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const live = Promise.withResolvers()
+const finish = Promise.withResolvers()
+const released = Promise.withResolvers()
+const seen = []
+const peer = createServer((incoming, response) => {
+  incoming.resume()
+  incoming.on('end', () => {
+    if (incoming.url === '/registry-call-pass') {
+      response.writeHead(204).end()
+      released.resolve()
+      return
+    }
+    seen.push(incoming.method)
+    response.writeHead(429, {
+      'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '13',
+    }).end(JSON.stringify({ status: 429, code: 'session.rate-limited',
+      type: 'https://id.registrystack.org/problems/registry-platform/session/rate-limited' }))
+  })
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const productsUrl = '127.0.0.1:' + peer.address().port
+const call = (handler, headers = {}) => handler.handle(
+  new Request('http://app.example/api/functions/renew', { headers: platformHeaders(headers) }),
+  hostCall({ productsUrl }),
+)
+const other = call(defineFunction('renew', async () => {
+  live.resolve()
+  await finish.promise
+  throw new FunctionProblem(429, 'application.limited', 'Try again later')
+}), { 'registry-call-id': 'b'.repeat(32) })
+try {
+  await live.promise
+  const refused = await call(defineFunction('renew', async (_request, ctx) => {
+    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
+      senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Fixture' },
+    } })
+    return new Response(null, { status: 204 })
+  }))
+  const refusal = await refused.json()
+  await released.promise
+  finish.resolve()
+  const bystander = await other
+  assert.deepEqual(seen, ['POST'])
+  assert.deepEqual([bystander.status, (await bystander.json()).outcomeUnknown], [429, false])
+  assert.deepEqual([refused.status, refusal.outcomeUnknown], [429, false])
+} finally {
+  finish.resolve()
+  await other
+  await settle()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
+})
+
 test('K2 maps door and product failures and preserves write uncertainty', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
@@ -1018,7 +1084,9 @@ try {
     let outgoing
     let settled
     const handler = defineFunction('renew', async () => {
-      outgoing = request(origin, { method: 'POST' }, response => response.resume())
+      outgoing = request(origin, {
+        method: 'POST', headers: { traceparent: '00-' + callId + '-00f067aa0ba902b7-01' },
+      }, response => response.resume())
       settled = once(outgoing, 'close')
       outgoing.write('started')
       assert.equal(await firstChunk.promise, 'started')

@@ -612,12 +612,26 @@ const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
 type OutboundTracking = {
   context: DispatchContext
   active: Set<Dispatch>
+  doorTraces: Set<string>
   wrapFetch(): void
 }
 const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
-type RequestStarted = { request?: { method?: string } }
+type DiagnosticRequest = { method?: string; headers?: unknown; getHeader?(name: string): unknown }
+type RequestStarted = { request?: DiagnosticRequest }
+
+function diagnosticTrace(request: DiagnosticRequest): unknown {
+  if (request.getHeader !== undefined) return request.getHeader("traceparent")
+  const { headers } = request
+  // Undici publishes the outgoing header names and values in a flat array.
+  if (!Array.isArray(headers)) return undefined
+  for (let index = 0; index + 1 < headers.length; index += 2) {
+    const name: unknown = headers[index]
+    if (typeof name === "string" && name.toLowerCase() === "traceparent") return headers[index + 1]
+  }
+  return undefined
+}
 
 function isWriteMethod(method: string): boolean {
   const upper = method.toUpperCase()
@@ -651,9 +665,11 @@ function installOutboundTracking(): OutboundTracking | undefined {
   if (AsyncLocalStorage === undefined || diagnostics === undefined) return undefined
   const context = new AsyncLocalStorage()
   const active = new Set<Dispatch>()
-  const trackWrite = (message: RequestStarted) => {
-    const method = message.request?.method
-    if (method === undefined || !isWriteMethod(method)) return
+  const doorTraces = new Set<string>()
+  const trackWrite = ({ request }: RequestStarted) => {
+    if (request?.method === undefined || !isWriteMethod(request.method)) return
+    const trace = diagnosticTrace(request)
+    if (typeof trace === "string" && doorTraces.delete(trace)) return
     // A pool can dispatch a queued write in the async context of a
     // different request. Conservatively count it against every live handler.
     for (const dispatch of active) dispatch.writes++
@@ -673,17 +689,34 @@ function installOutboundTracking(): OutboundTracking | undefined {
   // A native request can send body chunks before request.start fires.
   diagnostics.subscribe("http.client.request.created", trackWrite)
   wrapFetch()
-  return { context, active, wrapFetch }
+  return { context, active, doorTraces, wrapFetch }
 }
 
 // Each function bundle has a copy of the binding. They share the host's tracker.
 const outboundTracking = hostGlobal[dispatchContextKey] ??= installOutboundTracking()
-const dispatchContext = outboundTracking?.context
 
 function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
   outboundTracking?.wrapFetch()
   outboundTracking?.active.add(dispatch)
-  return dispatchContext === undefined ? invoke() : dispatchContext.run(dispatch, invoke)
+  return outboundTracking === undefined ? invoke() : outboundTracking.context.run(dispatch, invoke)
+}
+
+async function sendDoorRequest(door: Door, callId: string, input: RequestInfo | URL,
+    init: RequestInit & { headers: Headers | Record<string, string> }): Promise<Response> {
+  if (outboundTracking === undefined) return door.fetch(input, init)
+  // Only this hop uses this span. The gateway sets the product's trace
+  // context after the swap. A diagnostic can consume this marker once.
+  const span = crypto.randomUUID().replaceAll("-", "").slice(0, 16)
+  const trace = "00-" + callId + "-" + span + "-01"
+  if (init.headers instanceof Headers) init.headers.set("traceparent", trace)
+  else init.headers.traceparent = trace
+  const { context, doorTraces } = outboundTracking
+  doorTraces.add(trace)
+  try {
+    return await context.exit(() => door.fetch(input, init))
+  } finally {
+    doorTraces.delete(trace)
+  }
 }
 
 // A fetch over a Unix socket, which Node.js's own fetch cannot reach.
@@ -918,8 +951,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     requestSignal.throwIfAborted()
     const write = operation?.mutating === true
     if (write) dispatch.writes++
-    const send = () => door.fetch(input, { ...init, headers, signal: requestSignal })
-    const response = await (dispatchContext === undefined ? send() : dispatchContext.exit(send))
+    const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal })
     if (response.headers.get("registry-session-answer") === "1" && response.body !== null
       && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
       const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
@@ -1089,7 +1121,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     early.abort(new DOMException("The call has ended.", "AbortError"))
     if (pass === null) return
     try {
-      const ending = await door.fetch(door.base + "/registry-call-pass", {
+      const ending = await sendDoorRequest(door, callId, door.base + "/registry-call-pass", {
         method: "DELETE",
         headers: {
           authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
