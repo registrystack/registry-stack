@@ -662,7 +662,7 @@ impl<'a> ProductRunner<'a> {
         ];
         if let Some(provider) = provider {
             use registry_platform_config::service_authoring::REVIEW_PACKAGE_PROVIDER_ARG;
-            args.extend([REVIEW_PACKAGE_PROVIDER_ARG.as_ref(), provider.as_ref()]);
+            args.extend([REVIEW_PACKAGE_PROVIDER_ARG, provider].map(std::ffi::OsStr::new));
         }
         let mut child = spawn_guarded_tool(
             &self.input.binaries[&Product::Casework].tool,
