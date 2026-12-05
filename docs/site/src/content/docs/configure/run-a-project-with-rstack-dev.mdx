@@ -879,7 +879,7 @@ Use `bregctl` and `caseworkctl` from the same build.
 Use a separate service per local review pair. The development runner has one authority and one provider slot.
 Choose a provider with `human-display` and `service-status` for this pair. If it declares a `description`, use a path under `context-providers/`.
 If you omit `description`, leave its default destination `context-providers/<provider-id>.json` unused.
-Give every other Casework provider its own description file when you [pair its export](../casework/#pair-and-verify-the-export).
+[Pair an export](../casework/#pair-and-verify-the-export) for every other Casework provider, and keep the selected provider's description path separate from the retained providers' paths.
 Set deployment URLs and credential references in each product's runtime configuration.
 In `casework.yaml`, `trustedProducers` pins each producer's issuer, access profile and subject.
 Set any initiator trust and requester-read rules in the same Casework policy.
