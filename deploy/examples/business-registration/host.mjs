@@ -863,12 +863,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         functionsListen: process.env.REGISTRY_FUNCTIONS_LISTEN,
         secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
       })
-      const stop = () => host.close().catch(() => {
+      let fatal = false
+      const stop = () => host.close().then(() => {
+        if (fatal) process.exit(1)
+      }, () => {
         console.error('The reference host could not close its listeners.')
-        process.exitCode = 1
+        process.exit(1)
       })
+      const fault = () => {
+        if (fatal) return
+        fatal = true
+        console.error('The reference host is draining after an unhandled error.')
+        stop()
+      }
       process.once('SIGINT', stop)
       process.once('SIGTERM', stop)
+      process.on('uncaughtException', fault)
+      process.on('unhandledRejection', fault)
     } catch (error) {
       const message = error instanceof HostError
         ? error.message
