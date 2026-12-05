@@ -8416,6 +8416,10 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
 
 #[tokio::test]
 async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
+    use registry_platform_crypto::{
+        jws::{parse_compact_jws, JwsLimits},
+        SigningAlgorithm,
+    };
     use wiremock::{
         matchers::{method, path, query_param},
         Mock, MockServer, ResponseTemplate,
@@ -8504,6 +8508,7 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         &format!("{}/source/", door.uri()),
     );
     let scalar_path = format!("/source/v1/proposals/{proposal}/review-context");
+    let status_path = format!("/v1/proposals/{proposal}/review-status");
     let reply = |document: Value| {
         ResponseTemplate::new(200)
             .insert_header(
@@ -8579,7 +8584,7 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             "/v1/registry".to_owned(),
             metadata("status-reader", "get-review-status"),
         ),
-        (format!("/v1/proposals/{proposal}/review-status"), document),
+        (status_path.clone(), document),
     ] {
         Mock::given(method("GET"))
             .and(path(route))
@@ -8706,18 +8711,62 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         .into()
     );
     let direct_requests = direct.received_requests().await.unwrap();
-    for request in direct_requests
-        .iter()
-        .filter(|request| request.method.as_str() == "GET")
-    {
-        assert!(
-            request
-                .headers
-                .get("authorization")
-                .is_some_and(|value| value == "Bearer fixture-service-bearer"),
-            "direct reads must carry the service bearer"
-        );
+    let (_, assertion_key) = registry_platform_testing::fixtures::ed25519_pair();
+    let mut observed_direct = std::collections::BTreeSet::new();
+    for request in &direct_requests {
+        let method = request.method.as_str();
+        let path = request.url.path();
+        let mut authorization = request.headers.get_all("authorization").iter();
+        match (method, path) {
+            ("POST", "/token") => {
+                assert!(
+                    authorization.next().is_none(),
+                    "the token exchange uses a client assertion"
+                );
+                let body = std::str::from_utf8(&request.body).unwrap();
+                let fields = body.split('&').collect::<Vec<_>>();
+                assert_eq!(fields.len(), 4);
+                assert!(fields.contains(&"grant_type=client_credentials"));
+                assert!(fields.contains(&"client_id=status-reader"));
+                assert!(fields.contains(
+                    &"client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer"
+                ));
+                let assertion = body
+                    .split('&')
+                    .find_map(|field| field.strip_prefix("client_assertion="))
+                    .expect("the status reader sends a client assertion");
+                let jws = parse_compact_jws(assertion, &JwsLimits::default())
+                    .expect("the token request carries a compact assertion");
+                let payload = jws
+                    .verify(&assertion_key, &[SigningAlgorithm::EdDsa])
+                    .expect("the assertion is signed by the status reader's key");
+                let claims: Value = serde_json::from_slice(payload).expect("assertion claims");
+                assert!(
+                    claims["iss"] == "status-reader"
+                        && claims["sub"] == "status-reader"
+                        && claims["aud"] == "https://identity.example.test",
+                    "the assertion binds the status reader to the token endpoint's audience"
+                );
+            }
+            ("GET", path) if path == "/v1/registry" || path == status_path => {
+                assert!(
+                    matches!((authorization.next(), authorization.next()), (Some(value), None) if value == "Bearer fixture-service-bearer"),
+                    "direct reads must carry exactly one service bearer"
+                );
+            }
+            _ => panic!("unexpected direct BReg request {method} {path}"),
+        }
+        observed_direct.insert((method, path));
     }
+    assert_eq!(
+        observed_direct,
+        [
+            ("POST", "/token"),
+            ("GET", "/v1/registry"),
+            ("GET", status_path.as_str())
+        ]
+        .into()
+    );
     idp.stop().await;
 }
 
