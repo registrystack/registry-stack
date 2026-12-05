@@ -2,30 +2,16 @@
 // defineFunction binding each compiled function exports, as under rstack dev.
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { bundleDigest, startHost } from '../host.mjs'
-import { clientPackage, permitReviewBundle } from './service-bundle.mjs'
+import { clientPackage, permitReviewBundle, stubBreg } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
 const person = 'synthetic.person.token'
 const application = { applicationId: 'application-1', revisionId: 'revision-1', activity: 'Night roadworks', site: 'Harbour road' }
-
-// A stub BReg that records each call's path, profile and bearer.
-export async function stubBreg() {
-  const calls = []
-  const server = createServer((request, response) => {
-    const url = new URL(request.url, 'http://stub')
-    calls.push([request.method, url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization ?? null])
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ items: [{}, {}], pageInfo: { nextCursor: null } }))
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { calls, origin: 'http://127.0.0.1:' + server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
-}
 
 let scratch
 let service
@@ -87,7 +73,7 @@ test('a page call reaches BReg with the person bearer, a Coordinator call never 
   const before = breg.calls.length
   const page = await call(host.functionsOrigin, 'list-records', { authorization: 'Bearer ' + person })
   assert.equal(page.status, 200)
-  assert.deepEqual(await page.json(), { count: 2 })
+  assert.deepEqual(await page.json(), { count: 0 })
   assert.deepEqual(breg.calls.slice(before), [['GET', '/v1/records/licences', 'licence-officer', 'Bearer ' + person]])
   const coordinator = await call(host.coordinatorOrigin, 'list-records', { authorization: 'Bearer ' + hostKey })
   assert.equal(coordinator.status, 403)

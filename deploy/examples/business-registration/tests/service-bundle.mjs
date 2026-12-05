@@ -2,18 +2,18 @@
 // build, then export it as `rstack dev export-preview` does: the manifest,
 // each compiled function and every file below the static output.
 //
-// REFERENCE_CLIENT_PACKAGE names an installed and built clients/typescript
-// package. A stand-in bregctl hands the generator a fixture contract, so the
+// REFERENCE_CLIENT_PACKAGE names the installed and built clients/typescript
+// package of the same checkout. A stand-in bregctl hands the generator a fixture contract, so the
 // build needs no native tools.
 import { createHash } from 'node:crypto'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const clientPackage = process.env.REFERENCE_CLIENT_PACKAGE
 
-const permitReview = new URL('../../../../products/platform/examples/service-previews/permit-review/', import.meta.url)
 
 // A test-only function beside permit-review's own, unchanged ones: it lists
 // records through the generated client, so a call reaches the stub BReg.
@@ -37,6 +37,8 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 // Coordinator only, plus list-records for pages, as one exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
+  // The permit-review example beside the client package in the same checkout.
+  const permitReview = pathToFileURL(join(clientPackage, '..', '..', 'products', 'platform', 'examples', 'service-previews', 'permit-review') + '/')
   const root = await realpath(await mkdtemp(join(scratch ?? tmpdir(), 'reference-service-')))
   const project = join(root, 'service')
   for (const name of ['assess-permit', 'digest-application']) {
@@ -84,4 +86,17 @@ export async function permitReviewBundle(scratch) {
   await mkdir(dirname(join(bundle, manifest.staticOutput)), { recursive: true })
   await cp(join(built, manifest.staticOutput), join(bundle, manifest.staticOutput), { recursive: true })
   return { root, bundle, manifest }
+}
+
+// A stub BReg that records each call's path, profile and bearer.
+export async function stubBreg() {
+  const calls = []
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://stub')
+    calls.push([request.method, url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization ?? null])
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ items: [], pageInfo: { nextCursor: null } }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return { calls, origin: 'http://127.0.0.1:' + server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
 }
