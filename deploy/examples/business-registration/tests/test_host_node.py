@@ -13,7 +13,8 @@ NODE = shutil.which("node")
 NPM = shutil.which("npm")
 # The service function tests build a preview bundle with the client package's own preview
 # build, so they need it installed and built: `npm ci` and `npm run build` in clients/typescript.
-# REFERENCE_CLIENT_PACKAGE names another such package.
+# REFERENCE_CLIENT_PACKAGE names another such package, and then the tests must run.
+REQUIRED = bool(os.environ.get("REFERENCE_CLIENT_PACKAGE"))
 CLIENT = Path(os.environ.get("REFERENCE_CLIENT_PACKAGE") or EXAMPLE.parents[2] / "clients" / "typescript")
 CLIENT_READY = (CLIENT / "node_modules" / "esbuild").is_dir() and (CLIENT / "dist" / "generate-project.js").is_file()
 
@@ -39,8 +40,9 @@ class ReferenceHost(unittest.TestCase):
     def test_host_node_suite_passes(self):
         self.run_suite("test", dict(os.environ))
 
-    @unittest.skipUnless(CLIENT_READY, "Install and build clients/typescript to run the service function tests")
+    @unittest.skipUnless(CLIENT_READY or REQUIRED, "Install and build clients/typescript to run the service function tests")
     def test_service_functions_run_unchanged_and_match_rstack_dev(self):
+        self.assertTrue(CLIENT_READY, "REFERENCE_CLIENT_PACKAGE names a client package that is not installed and built")
         self.run_suite("test:functions", dict(os.environ, REFERENCE_CLIENT_PACKAGE=str(CLIENT)))
 
 
