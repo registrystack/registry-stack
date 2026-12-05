@@ -85,12 +85,31 @@ test('the restore check reads and writes the private inputs as root on Linux, as
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .'
+  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
   assert.ok(readme.includes('\nsudo ' + backup + '\n'), 'The README stores a linked input as its contents.')
   assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
-  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" -xpzf "\$backup\/reference-config\.tgz"\n/)
+  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --numeric-owner -xpzf "\$backup\/reference-config\.tgz"\n/)
   assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
 })
+
+// The archives hold every credential of the instance.
+const archivesPrivate =
+  'chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz'
+
+// A new host can give a system user's name another ID, so every host archive
+// keeps and restores numeric owners, and the archives are owner-only.
+for (const readmePath of ['README.md', 'reviewed-notice/README.md']) {
+  test(readmePath + ' keeps numeric owners in its host archives and makes them owner-only', () => {
+    const readme = readFileSync(join(recipe, readmePath), 'utf8')
+    const section = readme.slice(readme.indexOf('ack up and restore the instance\n'))
+    const tars = [...section.matchAll(/\nsudo tar -C [^\n]*/g)].map(match => match[0].slice(1))
+    assert.equal(tars.length, 4, 'The section archives and restores REFERENCE_CONFIG and the outside inputs.')
+    for (const command of tars) assert.match(command, / --numeric-owner -[cx]pzf /, command)
+    const backup = section.slice(0, section.indexOf('To restore'))
+    const made = backup.indexOf('\nsudo ' + archivesPrivate + '\n')
+    assert.ok(made > backup.indexOf('outside-inputs.tgz'), 'The backup makes every archive owner-only once written.')
+  })
+}
 
 // The README's archive and restore commands for the inputs outside
 // REFERENCE_CONFIG, without their `sudo`, so they run as this user in a scratch
@@ -163,11 +182,12 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
     'The overlay has no host client to check and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
   for (const command of [backup, restore,
-    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .',
-    'tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"']) {
+    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
+    'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"']) {
     assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
     assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
   }
+  assert.ok(script.includes('\nas_root ' + archivesPrivate + '\n'), 'The restore check makes the archives owner-only.')
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
   assert.ok(create, 'The section restore creates the project.')
   assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')

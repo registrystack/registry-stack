@@ -684,7 +684,10 @@ on another host needs them at the same paths. Both archives use
 `--dereference`, so a link is stored as its contents: a service's
 `service.yaml` in `REFERENCE_CONFIG` linked into the source checkout, or a
 `REFERENCE_ARTIFACTS` path that links to a release directory, restores without
-the link's target.
+the link's target. They also use `--numeric-owner`, so the files keep the user
+IDs the containers run as, such as 999 for PostgreSQL and 10001 for ThunderID,
+even where a new host gives those IDs other names. The backup then makes every
+archive readable by root only.
 
 The volume copies restore only into the same PostgreSQL major version as the
 pinned `postgres` image. Keep the backup directory private: it holds every
@@ -701,9 +704,10 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
-sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .
-sudo tar -C / --dereference -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
+sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
+sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
+sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 "${compose[@]}" up --detach --wait --no-build
 ```
 
@@ -723,8 +727,8 @@ the setup jobs: the restored databases are already provisioned and activated,
 and PostgreSQL skips its initialization scripts on a restored data directory.
 
 ```bash
-sudo tar -C / -xpzf "$backup/outside-inputs.tgz"
-sudo tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
+sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
 "${compose[@]}" create --build

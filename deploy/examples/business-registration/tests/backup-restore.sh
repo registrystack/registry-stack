@@ -103,8 +103,9 @@ for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
     "$ubuntu" tar -C /from -cpzf "/to/$volume.tgz" .
 done
-as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .
-as_root_tar -C / --dereference -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
+as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
+as_root_tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
+as_root chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 
 # Destroy the instance as the README removes it, locally built images included,
 # and keep the replaced configuration aside.
@@ -117,12 +118,12 @@ install -d -m 0700 "$REFERENCE_CONFIG"
 mv "$outside" "$scratch/replaced-outside"
 
 # The README's restore.
-as_root_tar -C / -xpzf "$backup/outside-inputs.tgz"
+as_root_tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 if as_root test -L "$REFERENCE_ARTIFACTS" || ! as_root test -d "$REFERENCE_ARTIFACTS"; then
   refuse 'The backup kept REFERENCE_ARTIFACTS as a link, not its contents.'
 fi
 [[ "$before_outside" == "$(outside_digests)" ]] || refuse 'The restored outside inputs differ from what the instance read.'
-as_root_tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+as_root_tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
 # A linked input comes back as a file holding what the link pointed at.
 while read -r path digest; do
   [[ -n "$path" ]] || continue
