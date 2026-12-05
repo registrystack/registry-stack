@@ -150,10 +150,10 @@ test('the host holds no token: it serves a call that carries none and adds none'
   assert.equal((await call(host, '/api/functions/register-business', { body: '{}' })).status, 201)
   const [handled] = globalThis.referenceHandled
   assert.equal(new Map(handled.headers).get('authorization'), undefined)
-  // What a host hands a module, and nothing else: no client, no credential.
-  assert.deepEqual(handled.keys, ['bundleDigest', 'declarationDigest', 'limits', 'log', 'productsUrl', 'secrets', 'serviceId'])
+  // The module has only the values the host authorises for the call.
+  assert.deepEqual(handled.keys, ['bundleDigest', 'connections', 'declarationDigest', 'limits', 'log', 'productsUrl', 'secrets', 'serviceId'])
   assert.deepEqual(handled.host, {
-    productsUrl, secrets: {}, bundleDigest: await bundleDigest(root), declarationDigest,
+    productsUrl, secrets: {}, connections: {}, bundleDigest: await bundleDigest(root), declarationDigest,
     serviceId: 'business-registration', limits: { timeoutSeconds: 10, bodyBytes: 65_536 }, log: 'function',
   })
   assert.doesNotMatch(JSON.stringify(handled.host), /bearer|rsp1_/iu)
