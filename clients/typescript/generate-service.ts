@@ -989,14 +989,20 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     } else if (failedSwap !== undefined) {
       answer = swapAnswer(failedSwap)
     } else if (error instanceof FunctionProblem) {
-      const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome, detail: _detail, ...extras } = error.extras
-      const status = error.status === 429 && dispatch.writes > 0 ? 503 : error.status
-      if (status !== error.status) log.warn("The function returned 429 after a write. The answer status was changed to 503.")
-      answer = new Response(JSON.stringify({
-        ...extras, type: typeof type === "string" ? type : problemType + error.code.replace(/^function[.]/u, ""),
-        title: typeof title === "string" ? title : "Function refused", status, code: error.code,
-        ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: dispatch.writes > 0,
-      }), { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
+      try {
+        const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
+          detail: _detail, toJSON: _toJSON, ...extras } = error.extras
+        const status = error.status === 429 && dispatch.writes > 0 ? 503 : error.status
+        answer = new Response(JSON.stringify({
+          ...extras, type: typeof type === "string" ? type : problemType + error.code.replace(/^function[.]/u, ""),
+          title: typeof title === "string" ? title : "Function refused", status, code: error.code,
+          ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: dispatch.writes > 0,
+        }), { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
+        if (status !== error.status) log.warn("The function returned 429 after a write. The answer status was changed to 503.")
+      } catch {
+        log.error("The function problem could not be encoded as JSON.")
+        answer = failureAnswer(500, "failed", "Function failed", "The function failed.")
+      }
     } else if (early.signal.aborted && early.signal.reason?.name === "TimeoutError") {
       answer = timeoutAnswer()
     } else {

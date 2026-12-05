@@ -796,6 +796,46 @@ assert.equal((await call(busy)).status, 429)
 `, compiled)
 })
 
+
+test('unserializable author problems return a typed failure and release the call', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const releases = []
+const work = []
+globalThis.fetch = async (url, init) => {
+  if (new URL(url).pathname === '/registry-call-pass') releases.push(init.headers['registry-function-status'])
+  return new Response(null, { status: 204 })
+}
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const circular = {}
+circular.self = circular
+for (const [index, extras] of [{ unsafe: 1n }, { unsafe: circular }].entries()) {
+  const handler = defineFunction('renew', async (_request, ctx) => {
+    ctx.afterResponse(Promise.resolve().then(() => work.push(index)))
+    if (index) await fetch('https://outbound.example/', { method: 'POST' })
+    throw new FunctionProblem(422, 'application.refused', 'synthetic author detail', extras)
+  })
+  const answer = await handler.handle(new Request('http://127.0.0.1/api/functions/renew', {
+    headers: platformHeaders(),
+  }), hostCall())
+  assert.equal(answer.status, 500)
+  assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+  assert.equal(answer.headers.get('registry-call-id'), callId)
+  const body = await answer.json()
+  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['function.failed', callId, Boolean(index)])
+  assert.doesNotMatch(JSON.stringify(body), /synthetic author detail/u)
+}
+await settle()
+assert.deepEqual(work, [0, 1])
+assert.deepEqual(releases, ['500', '500'])
+`, compiled)
+})
+
 test('the binding decodes every caller header emitted by Session', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
