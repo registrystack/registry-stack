@@ -106,17 +106,16 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
 
     let audit = sink.text();
     assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
-    // The swap that got the token, and the one refused on the live pass, a
-    // request and a response each. The path outside the products and the
-    // swap after sign-out write nothing.
+    // The three swaps on the live pass each write a request and response,
+    // including the refusal outside the product routes.
     assert_eq!(
         audit.matches("\"action\":\"function-swap\"").count(),
-        4,
+        6,
         "{audit}"
     );
     assert_eq!(
         audit.matches("\"outcome\":\"refused\"").count(),
-        1,
+        2,
         "{audit}"
     );
     for secret in [

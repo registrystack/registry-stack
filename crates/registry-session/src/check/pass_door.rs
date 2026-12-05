@@ -232,26 +232,19 @@ impl<G: Grants> Checker<G> {
     async fn decide_pass(&self, method: &Method, target: &str, headers: &HeaderMap) -> Answer {
         let deadline = Instant::now() + self.inner.config.check_timeout();
         let refused = Answer::Decided(Decision::Refused);
-        let Some(stripped) = target
-            .strip_prefix(PASS_CHECK_PREFIX)
-            .filter(|rest| rest.starts_with('/'))
-        else {
-            return refused;
-        };
-        let path = stripped.split_once('?').map_or(stripped, |(path, _)| path);
-        // A host holds no cookie and selects no source: a request with
-        // either did not come from a function's host as it should.
-        if !clean_path(path)
-            || headers.contains_key(header::COOKIE)
-            || headers.contains_key(SOURCE_PROFILE_HEADER)
-        {
-            return refused;
-        }
         // Anything but one bearer of the pass's shape is no pass at all.
         let Some(pass) = presented_pass(headers) else {
             return refused;
         };
-        if path == RELEASE_PATH {
+        let path = target
+            .strip_prefix(PASS_CHECK_PREFIX)
+            .map(|rest| rest.split_once('?').map_or(rest, |(path, _)| path))
+            .filter(|path| clean_path(path));
+        // A host holds no cookie and selects no source: a request with
+        // either did not come from a function's host as it should.
+        let forbidden_headers =
+            headers.contains_key(header::COOKIE) || headers.contains_key(SOURCE_PROFILE_HEADER);
+        if path == Some(RELEASE_PATH) && !forbidden_headers {
             if method != Method::DELETE {
                 return refused;
             }
@@ -268,10 +261,26 @@ impl<G: Grants> Checker<G> {
             return Answer::Released;
         }
         // The host names a product, never a module's own path.
-        let Some((product, rest)) = product_path(path) else {
-            return refused;
+        let target = path.and_then(product_path);
+        let lookup = target.map_or_else(
+            || self.inner.passes.lookup(pass),
+            |(product, _)| self.inner.passes.lookup_swap(pass, product),
+        );
+        let Some((product, rest)) = target.filter(|_| !forbidden_headers) else {
+            let Lookup::Live(grant) = lookup else {
+                return refused;
+            };
+            let (module, rest) = target.map_or((None, ""), |(product, rest)| {
+                (self.swap_module(&grant, product), rest)
+            });
+            let facts = swap_facts(&grant, method, module, rest, headers);
+            let (answer, _) = self.refuse_swap(&grant, facts, SwapRefusal::REFUSED).await;
+            if let Some((product, _)) = target {
+                self.inner.passes.count_swap(pass, product, false);
+            }
+            return answer;
         };
-        let grant = match self.inner.passes.lookup_swap(pass, product) {
+        let grant = match lookup {
             Lookup::Live(grant) => grant,
             Lookup::Ended => return Answer::Decided(Decision::CallEnded),
             Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
@@ -289,6 +298,15 @@ impl<G: Grants> Checker<G> {
         answer
     }
 
+    fn swap_module(&self, grant: &PassGrant, product: &str) -> Option<&ModuleConfig> {
+        let id = grant.module_of(product)?;
+        self.inner
+            .config
+            .modules
+            .iter()
+            .find(|module| module.id.as_str() == id)
+    }
+
     /// Decide a swap presented with the live pass of `grant` to `product`,
     /// at `rest` below it. Every answer but one for a pass that stopped
     /// working meanwhile is recorded before it leaves.
@@ -302,31 +320,10 @@ impl<G: Grants> Checker<G> {
         deadline: Instant,
     ) -> (Answer, Counted) {
         let config = &self.inner.config;
-        let module = grant.module_of(product).and_then(|id| {
-            config
-                .modules
-                .iter()
-                .find(|module| module.id.as_str() == id)
-        });
-        // The route value of the path below the product, as the gateway's
-        // access log reads it.
-        let route = if rest.is_empty() { "/" } else { rest };
-        let mut facts = CallFacts::swap(&grant.function, &grant.call_id)
-            .route(route)
-            .method_class(*method == Method::GET || *method == Method::HEAD)
-            .bundle_digest(bundle_digest(headers));
+        let module = self.swap_module(grant, product);
+        let facts = swap_facts(grant, method, module, rest, headers);
         let authority = single_header(headers, FUNCTION_AUTHORITY_HEADER);
-        if let Ok(Some(named @ (CALLER_AUTHORITY | SERVICE_AUTHORITY))) = authority {
-            facts = facts.authority(named);
-        }
-        if let Some(module) = module {
-            facts = facts.module(module.id.as_str(), module.product.map(|kind| kind.as_str()));
-        }
-        let refused = SwapRefusal {
-            outcome: Outcome::Refused,
-            problem: ProblemKind::Refused,
-            answer: Decision::Refused,
-        };
+        let refused = SwapRefusal::REFUSED;
         // Read after the lookup, so an ended pass says so whatever the host
         // sent.
         if authority != Ok(Some(CALLER_AUTHORITY)) {
@@ -480,12 +477,44 @@ impl<G: Grants> Checker<G> {
     }
 }
 
+fn swap_facts(
+    grant: &PassGrant,
+    method: &Method,
+    module: Option<&ModuleConfig>,
+    rest: &str,
+    headers: &HeaderMap,
+) -> CallFacts {
+    // Use the path below the product, as the gateway's access log does.
+    let route = if rest.is_empty() { "/" } else { rest };
+    let mut facts = CallFacts::swap(&grant.function, &grant.call_id)
+        .route(route)
+        .method_class(*method == Method::GET || *method == Method::HEAD)
+        .bundle_digest(bundle_digest(headers));
+    if let Ok(Some(named @ (CALLER_AUTHORITY | SERVICE_AUTHORITY))) =
+        single_header(headers, FUNCTION_AUTHORITY_HEADER)
+    {
+        facts = facts.authority(named);
+    }
+    if let Some(module) = module {
+        facts = facts.module(module.id.as_str(), module.product.map(|kind| kind.as_str()));
+    }
+    facts
+}
+
 /// A swap refused on a live pass: recorded with this outcome and the
 /// problem's suffix as its reason, then answered.
 struct SwapRefusal {
     outcome: Outcome,
     problem: ProblemKind,
     answer: Decision,
+}
+
+impl SwapRefusal {
+    const REFUSED: Self = Self {
+        outcome: Outcome::Refused,
+        problem: ProblemKind::Refused,
+        answer: Decision::Refused,
+    };
 }
 
 /// The router for the pass listener: the door itself, `/healthz`, `/readyz`.
@@ -1455,6 +1484,32 @@ mod tests {
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
             assert_eq!(reply.authorization(), None);
         }
+    }
+
+    #[tokio::test]
+    async fn early_swap_refusals_are_audited_only_with_a_live_pass() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        for (path, extra) in [
+            ("/pass/api/registry", ("accept", "application/json")),
+            ("/pass/products/permits/records", ("cookie", "irrelevant")),
+            (
+                "/pass/products/permits/records",
+                ("registry-source-profile", "irrelevant"),
+            ),
+        ] {
+            for authorization in ["Bearer non-pass", &format!("Bearer {pass}")] {
+                let reply = harness
+                    .door("GET", path, &[("authorization", authorization), extra])
+                    .await;
+                assert_eq!(reply.code(), "session.refused");
+                assert_eq!(reply.authorization(), None);
+            }
+        }
+        let swaps = lines.responses("function-swap");
+        assert_eq!(swaps.len(), 3);
+        assert_eq!(lines.text().matches("\"reason\":\"refused\"").count(), 3);
     }
 
     #[tokio::test]
