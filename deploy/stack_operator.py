@@ -6,7 +6,6 @@ import contextlib
 import copy
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -562,7 +561,7 @@ class Installation:
                     for pod in pods
                 )
             )
-            if not waiting:
+            if not waiting and time.monotonic() < deadline:
                 return
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError("Session and application host workloads did not terminate. The products still serve.")
@@ -572,11 +571,11 @@ class Installation:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
-        # Bound each request by the budget left, and accept no answer that
-        # arrives after it.
-        seconds = math.ceil(remaining)
+        # Bound the request and the kubectl process by the budget left, and
+        # accept no answer that arrives after it.
         output = self.kubectl(
-            "get", resource, "-l", selector, "-o", "json", f"--request-timeout={seconds}s", timeout=seconds + 5,
+            "get", resource, "-l", selector, "-o", "json",
+            f"--request-timeout={max(1, int(remaining * 1000))}ms", timeout=remaining,
         )
         if time.monotonic() >= deadline:
             return None
@@ -585,7 +584,8 @@ class Installation:
     def wait_for_pods(self, selector, message):
         deadline = time.monotonic() + self.args.timeout
         while (pods := self.list_items("pods", selector, deadline)) is not None:
-            if all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods):
+            terminal = all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods)
+            if terminal and time.monotonic() < deadline:
                 return
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)

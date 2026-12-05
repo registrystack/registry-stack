@@ -663,7 +663,7 @@ class StopTest(unittest.TestCase):
     def kubectl(self, command, *args, **kwargs):
         self.assertEqual((command, *args[:4]), ("get", "pods", "-l", "app.kubernetes.io/instance=directory", "-o"))
         self.assertEqual(args[4], "json")
-        self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
+        self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*ms$")
         return json.dumps({"items": self.pods})
 
     def installation(self, releases=({"name": "directory"},)):
@@ -718,23 +718,30 @@ class StopTest(unittest.TestCase):
         self.args.timeout = 5
         self.recorded = release_values(self.target, serve=False)
         now = [0.0]
-        sleeps = []
-        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: sleeps.append(seconds))
-        requests = []
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        polls = []
 
         def slow(command, *args, **kwargs):
-            requests.append((args[5], kwargs.get("timeout")))
-            now[0] += 3 if len(requests) == 1 else 40
-            return json.dumps({"items": [{"status": {"phase": "Running"}}] if len(requests) == 1 else []})
+            polls.append((5 - now[0], args[5], kwargs.get("timeout")))
+            now[0] += 1.25 if len(polls) == 1 else 40
+            return json.dumps({"items": [{"status": {"phase": "Running"}}] if len(polls) == 1 else []})
 
         installation = self.installation()
         installation.kubectl = Mock(side_effect=slow)
-        with patch("stack_operator.time", clock), self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"):
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)),
+            self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"),
+        ):
             installation.stop()
-        # The first request gets the whole budget, the second what is left.
-        self.assertEqual([request for request, _ in requests], ["--request-timeout=5s", "--request-timeout=2s"])
-        self.assertTrue(all(timeout is not None and timeout <= 5 + 30 for _, timeout in requests))
-        self.assertEqual(sleeps, [2])
+        # Each poll, its request and its process get no more than the budget left.
+        self.assertEqual([remaining for remaining, _, _ in polls], [5, 1.75])
+        for remaining, request, timeout in polls:
+            with self.subTest(remaining=remaining):
+                self.assertEqual(request, f"--request-timeout={int(remaining * 1000)}ms")
+                self.assertEqual(timeout, remaining)
 
     def test_a_pod_poll_sleeps_no_longer_than_the_budget_left(self):
         self.args.timeout = 3
