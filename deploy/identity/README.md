@@ -260,6 +260,17 @@ describes. Pass this issuer's HTTPS origin as the Session issuer origin, and
 put the Session client secret in the credentials Secret under the key derived
 from its `requiredEnvironment` name.
 
+For a service with machine or Coordinator callable functions, set
+`publicOrigin` to the service's HTTPS origin. Each Session app uses that
+same origin. Set `coordinatorProject` on the client that each Coordinator
+project uses to call the machine door.
+
+Run `rstack function call --caller /absolute/private/identity-out/secrets/function-caller.yaml <functionId>`
+with the default caller file and its signing key in the same directory.
+Deliver each generated service role's signing key only to the Session
+deployment that uses it. The issuer material is prepared from the public
+agent documents in `registry-schema/agents/`.
+
 ## Issuer front gateway
 
 The generator also writes `front-gateway/envoy.yaml`, the issuer front
@@ -389,11 +400,10 @@ The generator's `registry-schema/` output needs one additional stateful setup
 that the 1.0.1 chart does not run. Stop serving, mount the generated agent
 documents alongside ThunderID's shipped bootstrap bundle, run the pinned
 upstream `setup.sh` Job once, then resume one replica. The prepare script
-stores the single generated agent document under the key `agent.yaml` in the
-`registry-identity-agents` Secret. The Job then needs no edit when the issuer or
-client changes. The script stops if the generator produced more than one agent
-document. Do not rerun the Job against retained state without reviewing
-upstream bootstrap semantics.
+stores the generated public agent documents under `agent.yaml`, `agent-2.yaml`
+and subsequent keys in the `registry-identity-agents` Secret. Regenerate the
+material when the issuer or client list changes. Review upstream bootstrap
+semantics before rerunning the Job against retained state.
 
 A deployment with zero machine clients has no agent document. The script
 then writes no agent Secrets and no schema Job. Skip the scale-down, the Job

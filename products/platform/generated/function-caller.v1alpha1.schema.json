@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    },
+    "Url": {
+      "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/rstack/function-caller/function-caller.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/rstack/function-caller/v1alpha1",
+      "type": "string"
+    },
+    "audience": {
+      "pattern": "^urn:registry:service:[a-z][a-z0-9_-]{0,63}:functions$",
+      "type": "string"
+    },
+    "baseUrl": {
+      "$ref": "#/$defs/Url",
+      "pattern": "^https://[^/?#@]+/?$|^http://(?:127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?/?$"
+    },
+    "caFile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "clientId": {
+      "$ref": "#/$defs/LocalId"
+    },
+    "kind": {
+      "const": "RStackFunctionCaller",
+      "type": "string"
+    },
+    "signingKeyRef": {
+      "$ref": "#/$defs/SecretReference"
+    },
+    "tokenEndpoint": {
+      "$ref": "#/$defs/Url",
+      "pattern": "^(?:[Hh][Tt][Tt][Pp][Ss]://[^/?#@]+|[Hh][Tt][Tt][Pp]://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]+)?)(?:/[^?#]*)?$"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "baseUrl",
+    "tokenEndpoint",
+    "clientId",
+    "audience",
+    "signingKeyRef"
+  ],
+  "title": "Registry Stack function caller",
+  "type": "object"
+}

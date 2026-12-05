@@ -36,6 +36,44 @@ pub const IDENTITY_DEPLOYMENT_SCHEMA_ID: &str =
 
 pub const IDENTITY_DEPLOYMENT_SCHEMA_FILE: &str = "identity-deployment.schema.json";
 
+pub const FUNCTION_CALLER_SCHEMA_ID: &str =
+    "https://id.registrystack.org/schemas/rstack/function-caller/function-caller.v1alpha1.schema.json";
+pub const FUNCTION_CALLER_SCHEMA_FILE: &str = "function-caller.v1alpha1.schema.json";
+
+pub fn function_caller_schema() -> Result<String, serde_json::Error> {
+    use crate::function_caller::{self, FunctionCaller};
+    let mut schema = serde_json::to_value(schemars::schema_for!(FunctionCaller))?;
+    install_envelope(
+        &mut schema,
+        function_caller::API_VERSION,
+        function_caller::KIND,
+    );
+    install_bounds(
+        &mut schema,
+        "/properties/baseUrl",
+        json!({
+            "pattern": "^https://[^/?#@]+/?$|^http://(?:127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?/?$"
+        }),
+    );
+    install_bounds(
+        &mut schema,
+        "/properties/tokenEndpoint",
+        json!({"pattern": ENDPOINT_PATTERN}),
+    );
+    install_bounds(
+        &mut schema,
+        "/properties/audience",
+        json!({
+            "pattern": "^urn:registry:service:[a-z][a-z0-9_-]{0,63}:functions$"
+        }),
+    );
+    render(
+        schema,
+        FUNCTION_CALLER_SCHEMA_ID,
+        "Registry Stack function caller",
+    )
+}
+
 /// A claim name: letters, digits and underscores.
 const CLAIM_NAME_PATTERN: &str = "^[A-Za-z0-9_]{1,128}$";
 
@@ -324,9 +362,24 @@ fn install_deployment_constraints(schema: &mut Value) {
         install_bounds(
             schema,
             &format!("/$defs/{definition}/properties/roles"),
-            json!({"minItems": 1, "maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
+            json!({"minItems": usize::from(definition != "Client"), "maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
         );
     }
+    install_bounds(
+        schema,
+        "/$defs/Client",
+        json!({
+            "if": {"not": {"required": ["coordinatorProject"]}},
+            "then": {"required": ["roles"], "properties": {"roles": {"minItems": 1}}}
+        }),
+    );
+    install_bounds(
+        schema,
+        "/properties/publicOrigin",
+        json!({
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#@]+/?$"
+        }),
+    );
     for pointer in [
         "/$defs/BrowserApp/properties/clientSecretRef",
         "/$defs/SessionApp/properties/clientSecretRef",
@@ -430,6 +483,47 @@ mod tests {
                  tooling-schemas -- --output products/platform/schemas`"
             );
         }
+    }
+
+    #[test]
+    fn the_function_caller_schema_matches_its_reader() {
+        let generated = function_caller_schema().unwrap();
+        let committed = std::fs::read_to_string(
+            Path::new(PLATFORM)
+                .join("generated")
+                .join(FUNCTION_CALLER_SCHEMA_FILE),
+        )
+        .unwrap();
+        assert_eq!(committed, generated);
+        let schema: Value = serde_json::from_str(&generated).unwrap();
+        let validator = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let example = include_str!("../fixtures/identity/function-caller.yaml");
+        let acceptable = |text: &str| {
+            let document = Reader::new("function-caller.yaml")
+                .read(
+                    text.as_bytes(),
+                    &registry_platform_yaml::Expect::one(&crate::function_caller::FORMAT),
+                )
+                .unwrap();
+            let schema_check = validator.is_valid(&document.to_json_value());
+            assert_eq!(
+                crate::function_caller::read("function-caller.yaml", text.as_bytes()).is_ok(),
+                schema_check
+            );
+            schema_check
+        };
+        assert!(acceptable(example));
+        assert!(!acceptable(&example.replace(
+            "https://service.example.test",
+            "https://service.example.test/subpath"
+        )));
+        assert!(!acceptable(&example.replace(
+            "secret:file/signing-permits-functions-caller.jwk",
+            "file:/private/caller.key"
+        )));
     }
 
     #[test]

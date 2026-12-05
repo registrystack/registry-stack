@@ -13,6 +13,9 @@ if (!receiptPath || !kitDir || !outputDir || !agentCountText || !frontGatewayPat
   throw new Error("usage: render-deployment.mjs RECEIPT KIT_DIR OUTPUT_DIR AGENT_COUNT FRONT_GATEWAY_ENVOY");
 }
 const agentCount = Number(agentCountText);
+if (!Number.isSafeInteger(agentCount) || agentCount < 0) {
+  throw new Error("agent count must be a non-negative integer");
+}
 
 // The kit's manifests carry these defaults. Each is replaced exactly.
 const DEFAULT_NAMESPACE = "registry-identity-qualification";
@@ -112,7 +115,7 @@ await render("postgres-network-policy.yaml", [
     1,
   ],
 ]);
-if (agentCount === 1) {
+if (agentCount > 0) {
   const entries = environment
     .map(
       (name) =>
@@ -123,10 +126,17 @@ if (agentCount === 1) {
         `                  key: ${secretKey(name)}\n`,
     )
     .join("");
+  const agentMount = (suffix) =>
+    "            - name: agents\n" +
+    `              mountPath: /opt/thunderid/bootstrap/80-registry-agent${suffix}.yaml\n` +
+    `              subPath: agent${suffix}.yaml\n` +
+    "              readOnly: true\n";
+  const mounts = Array.from({ length: agentCount }, (_, i) => agentMount(i === 0 ? "" : `-${i + 1}`));
   await render("schema-bootstrap-job.yaml", [
     [`${DEFAULT_NAMESPACE}\n`, `${namespace}\n`, 2],
     [`/dev/tcp/${DEFAULT_POSTGRES_HOST}/5432`, `/dev/tcp/${postgresHost}/5432`, 1],
     [DEFAULT_CREDENTIAL_ENTRIES, entries, 1],
+    [agentMount(""), mounts.join(""), 1],
   ]);
 }
 

@@ -11,6 +11,12 @@
 - Session requires tokens for a configured Casework source audience to carry
   exactly that audience at sign-in and renewal.
 
+- Hosted identity generation reads `publicOrigin` and client
+  `coordinatorProject` bindings from `identity-deployment.yaml`. It renders the
+  functions audience and scoped machine clients, creates a signing key for
+  each function service role, and writes the default caller's
+  `function-caller.yaml` beside its private key.
+
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
   `rstack.service.function-list-form`, which shows the mapping. A declaration

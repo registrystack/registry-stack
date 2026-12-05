@@ -514,17 +514,21 @@ class PreparerScripts(unittest.TestCase):
         self.assertIn("front-gateway/envoy.yaml is absent", result.stderr)
         self.assertFalse(out.exists())
 
-    def test_material_failure_leaves_no_output_that_blocks_a_rerun(self) -> None:
+    def test_prepares_multiple_agents_without_staging_their_private_keys(self) -> None:
         root, ca = self.generated(agents=2)
+        (root / "secrets").mkdir()
+        (root / "secrets" / "signing-test.jwk").write_text("synthetic private-key canary")
         out = self.scratch / "out"
         result = self.run_script("prepare-material.sh", root, ca, out)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("at most one agent", result.stderr)
-        self.assertFalse(out.exists())
-        (root / "registry-schema" / "agents" / "00000001-agent.yaml").unlink()
-        rerun = self.run_script("prepare-material.sh", root, ca, out)
-        self.assertEqual(rerun.returncode, 0, rerun.stderr)
-        self.assertTrue(out.is_dir())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("--from-file=agent.yaml=", calls)
+        self.assertIn("--from-file=agent-2.yaml=", calls)
+        self.assertNotIn("signing-test.jwk", calls)
+        job = (out / "manifests" / "schema-bootstrap-job.yaml").read_text()
+        self.assertIn("subPath: agent.yaml", job)
+        self.assertIn("subPath: agent-2.yaml", job)
+        self.assertFalse((out / "secrets").exists())
 
     def test_default_render_reproduces_the_kit_manifests(self) -> None:
         root, ca = self.generated()

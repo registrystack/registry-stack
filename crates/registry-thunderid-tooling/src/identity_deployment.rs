@@ -137,12 +137,19 @@ pub struct Client {
     pub id: String,
     /// A JWKS file holding public keys only, relative to this file.
     pub public_jwks_file: String,
+    /// Coordinator project whose machine-door calls use this client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_project: Option<LocalId>,
     /// The side of the trust line the client sits on. Only a `registry`
     /// client may be granted an exchange profile; omitted counts as `host`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
     /// Job IDs defined under `roles` in the sibling `service.yaml`.
-    #[serde(deserialize_with = "set")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "set"
+    )]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
     pub roles: Vec<String>,
     /// Static claims the issuer puts in the client's tokens; each name and
@@ -289,6 +296,9 @@ pub struct IdentityDeployment {
     pub api_version: String,
     pub kind: String,
     pub organization_unit: OrganizationUnit,
+    /// Public service origin for the functions machine door and all Session apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<registry_platform_yaml::Url>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clients: Vec<Client>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -512,6 +522,28 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
         found.push(document.diagnostic_at_value(Severity::Error, code, pointer, message, action));
     };
     let unit = &deployment.organization_unit;
+    if let Some(origin) = &deployment.public_origin {
+        if !crate::function_caller::is_origin(origin.as_str())
+            || !crate::identity_facts::https_url(origin.as_str())
+        {
+            error(
+                "/publicOrigin",
+                "identity.deployment.invalid-public-origin",
+                "publicOrigin must be an HTTPS origin",
+                "Write the service's HTTPS scheme, host and optional port.",
+            );
+        }
+        for (index, app) in deployment.session_apps.iter().enumerate() {
+            if url::Url::parse(origin.as_str()).ok() != url::Url::parse(&app.origin).ok() {
+                error(
+                    &format!("/sessionApps/{index}/origin"),
+                    "identity.deployment.public-origin-mismatch",
+                    "the session app origin differs from publicOrigin",
+                    "Use the same service origin for this app and publicOrigin.",
+                );
+            }
+        }
+    }
     if LocalId::new(unit.handle.clone()).is_err() || unit.name.is_empty() || unit.name.len() > 128 {
         error(
             "/organizationUnit",
@@ -532,7 +564,8 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
             "Write an absolute URI such as urn:registry:person.",
         );
     }
-    if deployment.clients.is_empty()
+    if deployment.public_origin.is_none()
+        && deployment.clients.is_empty()
         && deployment.browser_apps.is_empty()
         && deployment.session_apps.is_empty()
     {
@@ -653,7 +686,9 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write a path relative to this file, with `/` separators and no `..`.",
             );
         }
-        check_roles(&pointer, &client.roles, &mut error);
+        if client.coordinator_project.is_none() || !client.roles.is_empty() {
+            check_roles(&pointer, &client.roles, &mut error);
+        }
         if let Some(kind) = client.claims.get(ACTOR_KIND_CLAIM) {
             if !matches!(kind, ClaimValue::One(kind) if ActorKind::parse(kind).is_some()) {
                 unknown_actor_kind(&pointer, &mut error);

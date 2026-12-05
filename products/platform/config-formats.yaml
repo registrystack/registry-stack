@@ -5053,6 +5053,47 @@ formats:
     securityMembers: []
     restrictingMembers: []
 
+  - id: rstack/function-caller
+    product: rstack
+    title: Hosted service function caller
+    files: [function-caller.yaml]
+    syntax: yaml
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+      kind: RStackFunctionCaller
+      checkedBy:
+        file: crates/registry-thunderid-tooling/src/function_caller.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+      kind: RStackFunctionCaller
+    schema:
+      path: products/platform/generated/function-caller.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/function-caller/function-caller.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-thunderid-tooling --features schema --example tooling-schemas -- --function-caller-output products/platform/generated
+      driftCheck: crates/registry-thunderid-tooling/src/schema.rs
+      differentialTest: crates/registry-thunderid-tooling/src/schema.rs
+    reader:
+      crate: registry-thunderid-tooling
+      file: crates/registry-thunderid-tooling/src/function_caller.rs
+      function: read
+      type: FunctionCaller
+    emittedBy:
+      file: crates/registry-thunderid-tooling/src/identity_generate.rs
+      symbol: generate
+    check: rstack identity check {file}
+    example: crates/registry-thunderid-tooling/fixtures/identity/function-caller.yaml
+    conformance:
+      requiredText: /clientId
+      optionalText: none
+      integer: none
+      boolean: none
+    securityMembers: []
+    restrictingMembers: [/baseUrl, /tokenEndpoint, /clientId, /audience, /signingKeyRef, /caFile]
+
 outOfScope:
   - files: products/breg/generated/event-schemas/proposal-lifecycle.schema.json
     reason: Generated Proposal lifecycle event payload, governed by the BReg event contract rather than a configuration format.

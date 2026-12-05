@@ -66,17 +66,11 @@ if [[ ! -d "$(dirname "$output_dir")" ]]; then
 	exit 1
 fi
 
-# The schema Job mounts one machine-client agent document. The generator names
-# it after an identifier derived from the issuer and client, so copy it under
-# the fixed key `agent.yaml` that the Job expects. A deployment without
-# machine clients needs neither the agent Secrets nor the Job.
+# The schema Job mounts each generated public agent document by its Secret key.
+# A deployment without machine clients needs neither the agent Secrets nor the Job.
 shopt -s nullglob
 agent_files=("$generated_dir"/registry-schema/agents/*.yaml)
 shopt -u nullglob
-if [[ "${#agent_files[@]}" -gt 1 ]]; then
-	printf 'expected at most one agent document in registry-schema/agents, found %s\n' "${#agent_files[@]}" >&2
-	exit 1
-fi
 
 if command -v k3s >/dev/null 2>&1; then
 	kubectl_command=(sudo -n k3s kubectl)
@@ -121,14 +115,18 @@ node "$kit_dir/render-deployment.mjs" \
 	--namespace "$namespace" \
 	--from-file="postgres-ca.pem=$postgres_ca" \
 	--dry-run=client -o yaml >"$staging/postgres-ca.yaml"
-if [[ "${#agent_files[@]}" -eq 1 ]]; then
+if [[ "${#agent_files[@]}" -gt 0 ]]; then
+	agent_args=(--from-file="agent.yaml=${agent_files[0]}")
+	for ((index = 1; index < ${#agent_files[@]}; index++)); do
+		agent_args+=(--from-file="agent-$((index + 1)).yaml=${agent_files[index]}")
+	done
 	"${kubectl_command[@]}" create secret generic registry-identity-agent-type \
 		--namespace "$namespace" \
 		--from-file="$generated_dir/registry-schema/agent-type.yaml" \
 		--dry-run=client -o yaml >"$staging/agent-type.yaml"
 	"${kubectl_command[@]}" create secret generic registry-identity-agents \
 		--namespace "$namespace" \
-		--from-file="agent.yaml=${agent_files[0]}" \
+		"${agent_args[@]}" \
 		--dry-run=client -o yaml >"$staging/agents.yaml"
 fi
 chmod 0600 "$staging"/*.yaml "$staging"/manifests/*.yaml "$staging"/helm/*.yaml

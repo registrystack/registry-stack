@@ -31,7 +31,11 @@ pub fn check_file(path: &Path, facts: &[PathBuf]) -> FileCheck {
 }
 
 fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Report {
-    let formats = [facts_file::FORMAT, deployment_file::FORMAT];
+    let formats = [
+        facts_file::FORMAT,
+        deployment_file::FORMAT,
+        crate::function_caller::FORMAT,
+    ];
     let mut hook = registry_platform_config::AuthoredExpressions;
     let document = match Reader::new(file)
         .with_hook(&mut hook)
@@ -46,13 +50,19 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
             Err(refused) => report_of(file, refused),
         };
     }
+    if document.envelope().kind == crate::function_caller::KIND {
+        return match crate::function_caller::read(file, bytes) {
+            Ok(_) => document.warnings(),
+            Err(report) => report,
+        };
+    }
     let deployment = match deployment_file::read(file, bytes) {
         Ok((deployment, _)) => deployment,
         Err(refused) => return report_of(file, refused),
     };
     let mut report = document.warnings();
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let public_jwks = generate::read_public_jwks(base, &deployment);
+    let mut public_jwks = generate::read_public_jwks(base, &deployment);
     let service_path = base.join("service.yaml");
     let service_label = service_path.display().to_string();
     let service_bytes = match read_bounded(&service_path) {
@@ -66,6 +76,12 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         label: &service_label,
         bytes: &service_bytes,
     };
+    if let Err(refused) =
+        generate::prepare_function_keys(service, &deployment, &document, &mut public_jwks, false)
+    {
+        report.extend(report_of(file, refused));
+        return report;
+    }
     if facts.is_empty() {
         let service = match registry_platform_config::service_roles::decode_role_document(
             service.label,
@@ -115,6 +131,9 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
             ),
         ] {
             for (index, ids) in principals.into_iter().enumerate() {
+                if group == "clients" && ids.is_empty() {
+                    continue;
+                }
                 if let Err(error) =
                     registry_platform_config::service_roles::assign_roles(&service.roles, ids)
                 {

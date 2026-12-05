@@ -196,6 +196,107 @@ fn text(generated: &Generated, path: &str) -> String {
     String::from_utf8(generated.files[path].clone()).expect("utf-8")
 }
 
+fn machine_service_deployment(
+    edit: impl FnOnce(&mut Value, &mut Value),
+) -> Result<Summary, ToolingError> {
+    let fixture = case();
+    let facts: Vec<_> = fixture
+        .facts
+        .iter()
+        .map(|(label, text)| Source {
+            label,
+            bytes: text.as_bytes(),
+        })
+        .collect();
+    let (deployment, service) = role_documents(&fixture.deployment, &facts);
+    let mut deployment: Value = serde_json::from_slice(&deployment).unwrap();
+    let mut service: Value = serde_json::from_slice(&service).unwrap();
+    deployment["publicOrigin"] = json!("https://portal.example.test");
+    service["service"] = json!({"manifest": "manifest.yaml", "publicService": "permits"});
+    service["functions"] =
+        json!({"draft-notice": {"callers": {"machine": {"roles": ["clients-1"]}}}});
+    edit(&mut deployment, &mut service);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path();
+    fs::write(
+        path.join("identity-deployment.yaml"),
+        serde_json::to_vec_pretty(&deployment).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        path.join("service.yaml"),
+        serde_json::to_vec_pretty(&service).unwrap(),
+    )
+    .unwrap();
+    for (name, bytes) in &fixture.jwks {
+        let key = path.join(name);
+        fs::create_dir_all(key.parent().unwrap()).unwrap();
+        fs::write(key, bytes).unwrap();
+    }
+    let facts: Vec<_> = fixture
+        .facts
+        .iter()
+        .map(|(label, text)| {
+            let file = path.join(format!("{label}.yaml"));
+            fs::write(&file, text).unwrap();
+            file
+        })
+        .collect();
+    let output = path.join("output");
+    let summary = generate_to_directory(&path.join("identity-deployment.yaml"), &facts, &output)?;
+    assert!(summary
+        .files
+        .iter()
+        .any(|path| path.ends_with("function-caller.yaml")));
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
+    assert_eq!(
+        receipt["clients"]["permits-functions-caller"]["kind"],
+        "machine"
+    );
+    let caller_path = output.join("secrets/function-caller.yaml");
+    let caller =
+        crate::function_caller::read("function-caller.yaml", &fs::read(caller_path).unwrap())
+            .expect("the generated caller file reads back");
+    assert_eq!(caller.audience, "urn:registry:service:permits:functions");
+    assert_eq!(caller.base_url.as_str(), "https://portal.example.test");
+    let client = &receipt["clients"]["permits-functions-caller"];
+    let private_path = output.join("secrets").join(caller.signing_key_ref.name());
+    let private = zeroize::Zeroizing::new(fs::read_to_string(&private_path).unwrap());
+    let key = registry_platform_crypto::PrivateJwk::parse(&private).unwrap();
+    let public_path = output.join(client["publicJwksFile"].as_str().unwrap());
+    let public: Value = serde_json::from_slice(&fs::read(public_path).unwrap()).unwrap();
+    assert_eq!(public, json!({"keys": [key.public()]}));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(private_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    Ok(summary)
+}
+
+#[test]
+fn machine_function_deployment_generates_a_default_caller() {
+    machine_service_deployment(|_, _| {}).unwrap();
+}
+
+#[test]
+fn coordinator_function_deployment_checks_for_a_client_per_project() {
+    let refusal = machine_service_deployment(|_, service| {
+        service["products"] =
+            json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
+        service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
+    })
+    .unwrap_err();
+    let report = refusal.report().expect("positioned deployment refusal");
+    assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code
+        == "identity.deployment.coordinator-client-required"
+        && diagnostic.message.contains("notices")));
+}
+
 #[test]
 fn a_deployment_renders_every_output_file() {
     let generated = case().run().expect("generates");
@@ -1316,7 +1417,7 @@ fn an_output_that_appears_before_publication_is_refused_and_left_alone() {
     let root = scratch("race");
     let output = root.join("out");
     let files = BTreeMap::from([("a.txt".to_owned(), b"a".to_vec())]);
-    let result = write_private_tree_with(&output, &files, || {
+    let result = write_private_tree_with(&output, &files, &BTreeMap::new(), || {
         fs::create_dir(&output).unwrap();
     });
     assert!(matches!(result, Err(ToolingError::OutputExists)));

@@ -117,6 +117,13 @@
     "Client": {
       "additionalProperties": false,
       "description": "A machine client: authenticates with `private_key_jwt` against its own\npublic key set.",
+      "if": {
+        "not": {
+          "required": [
+            "coordinatorProject"
+          ]
+        }
+      },
       "properties": {
         "claims": {
           "additionalProperties": {
@@ -133,6 +140,17 @@
           },
           "type": "object"
         },
+        "coordinatorProject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Coordinator project whose machine-door calls use this client."
+        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The OAuth client id."
@@ -147,7 +165,7 @@
             "$ref": "#/$defs/LocalId"
           },
           "maxItems": 16,
-          "minItems": 1,
+          "minItems": 0,
           "type": "array",
           "uniqueItems": true
         },
@@ -165,9 +183,18 @@
       },
       "required": [
         "id",
-        "publicJwksFile",
-        "roles"
+        "publicJwksFile"
       ],
+      "then": {
+        "properties": {
+          "roles": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "roles"
+        ]
+      },
       "type": "object"
     },
     "ExternalId": {
@@ -464,6 +491,18 @@
         "string",
         "null"
       ]
+    },
+    "publicOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Url"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Public service origin for the functions machine door and all Session apps.",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#@]+/?$"
     },
     "sessionApps": {
       "items": {

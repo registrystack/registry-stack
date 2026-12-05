@@ -40,6 +40,8 @@ use crate::render::{Area, DeploymentExtras, ExtensionUserType, Mode};
 use crate::version::ThunderIdPin;
 use crate::{local, ToolingError};
 
+mod functions;
+
 pub const RECEIPT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-receipt/v1";
 pub const RECEIPT_KIND: &str = "PlatformIdentityReceipt";
 /// The receipt's file name; it is the last entry published.
@@ -1156,6 +1158,8 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
     };
     let service = decode_role_document(inputs.service.label, inputs.service.bytes)
         .map_err(service_refusal)?;
+    let function_bindings =
+        functions::bind(inputs.service, &deployment, &document, &service.roles)?;
     let assigned_roles: BTreeSet<&str> = deployment
         .clients
         .iter()
@@ -1286,6 +1290,38 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             local::Wording::Deployment,
         )?;
     }
+    if let Some(audience) = &function_bindings.audience {
+        if deployment.person_audience.as_ref() == Some(audience)
+            || facts
+                .products
+                .values()
+                .any(|product| &product.audience == audience)
+            || description
+                .resource_servers
+                .iter()
+                .any(|server| &server.identifier == audience)
+        {
+            return Err(ToolingError::IdentityRefused {
+                code: "identity.deployment.function-audience-collision",
+                message: "the functions audience must be distinct from all product, person and exchange audiences",
+                location: "service.yaml:/service/publicService".to_owned(),
+            });
+        }
+        if description.resource_servers.len() >= crate::description::MAXIMUM_RESOURCE_SERVERS {
+            return Err(ToolingError::IdentityRefused {
+                code: "identity.deployment.too-many-function-resources",
+                message:
+                    "the functions resource would exceed the issuer's eight-resource-server bound",
+                location: "service.yaml:/functions".to_owned(),
+            });
+        }
+        local::declare_resource_as(
+            &mut description,
+            audience,
+            &function_bindings.scopes.iter().cloned().collect::<Vec<_>>(),
+            local::Wording::Deployment,
+        )?;
+    }
     let server_id = |description: &crate::description::IssuerDescription, audience: &str| {
         description
             .resource_servers
@@ -1343,11 +1379,63 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         .collect();
     check_profile_scopes(&mut findings, &facts, &interactive);
 
-    for (index, client) in deployment.clients.iter().enumerate() {
-        let pointer = format!("/clients/{index}");
+    let function_server = function_bindings
+        .audience
+        .as_deref()
+        .and_then(|audience| server_id(&description, audience));
+    let function_clients =
+        function_bindings
+            .generated_clients()
+            .map(|id| deployment_file::Client {
+                id: id.to_owned(),
+                public_jwks_file: functions::jwks_file(id),
+                coordinator_project: None,
+                side: None,
+                roles: function_bindings
+                    .roles
+                    .get(id)
+                    .map(|(role, _)| vec![role.clone()])
+                    .unwrap_or_default(),
+                claims: BTreeMap::new(),
+            });
+    for (index, client) in deployment
+        .clients
+        .iter()
+        .cloned()
+        .chain(function_clients)
+        .enumerate()
+    {
+        let pointer = if index < deployment.clients.len() {
+            format!("/clients/{index}")
+        } else {
+            "/clients".to_owned()
+        };
+        let is_default = function_bindings.caller.as_ref() == Some(&client.id);
         let reaching = |_: &str| vec![client.id.clone()];
         let found_before = findings.found.len();
-        let assignment = assign(&mut findings, &pointer, &client.roles);
+        let mut assignment = (!client.roles.is_empty())
+            .then(|| assign(&mut findings, &pointer, &client.roles))
+            .flatten();
+        if let (Some(assignment), Some((_, targets))) =
+            (&mut assignment, function_bindings.roles.get(&client.id))
+        {
+            assignment
+                .profiles
+                .retain(|product, _| targets.contains(*product));
+            if assignment
+                .profiles
+                .keys()
+                .any(|product| !facts.products.contains_key(*product))
+            {
+                findings.error(
+                    &pointer,
+                    "identity.deployment.function-product-facts-required",
+                    "a generated function identity targets a product with no identity facts",
+                    "Provide identity facts for every product reached by an asService role.",
+                );
+                continue;
+            }
+        }
         let granted = resolve_profiles(
             &mut findings,
             &facts,
@@ -1403,6 +1491,9 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             &granted,
             &mut attributes,
         );
+        if is_default {
+            attributes.insert(ACTOR_KIND.to_owned(), json!(ActorKind::Service.as_str()));
+        }
         if settled {
             check_required_claims(&mut findings, &pointer, &granted, &attributes);
             check_refused_claims(&mut findings, &pointer, &granted, &attributes);
@@ -1430,6 +1521,11 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             .collect();
         let agent_id = local::derived_uuid(&format!("{sid}:machine:{}", client.id));
         let mut role_permissions = permissions(&description, &facts, &granted);
+        if let (Some(server), Some(scopes)) =
+            (&function_server, function_bindings.clients.get(&client.id))
+        {
+            role_permissions.push((server.clone(), scopes.iter().cloned().collect()));
+        }
         check_permission_bound(&mut findings, &pointer, &role_permissions);
         let mut token_exchange = None;
         if !exchanges.is_empty() && client.side != Some(Side::Registry) {
@@ -1501,6 +1597,13 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             token_exchange,
         });
         let mut identity = json!({"kind": "machine", "sub": agent_id});
+        if let Some(project) = &client.coordinator_project {
+            identity["coordinatorProject"] = json!(project);
+        }
+        if is_default || function_bindings.roles.contains_key(&client.id) {
+            identity["publicJwksFile"] = json!(client.public_jwks_file);
+            identity["signingKeyRef"] = json!(functions::signing_ref(&client.id));
+        }
         if holds_exchange {
             // Only a client declaring `side: registry` reaches here.
             identity["exchange"] = json!(true);
@@ -2022,6 +2125,44 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         crate::front_gateway::FILE.to_owned(),
         crate::front_gateway::render(&pin.version).into_bytes(),
     );
+    for client in function_bindings.generated_clients() {
+        let path = functions::jwks_file(client);
+        let key = &inputs.public_jwks[&path];
+        files.insert(path, key.clone());
+    }
+    if let (Some(client), Some(origin), Some(audience)) = (
+        &function_bindings.caller,
+        &deployment.public_origin,
+        &function_bindings.audience,
+    ) {
+        let caller = crate::function_caller::FunctionCaller {
+            api_version: crate::function_caller::API_VERSION.to_owned(),
+            kind: crate::function_caller::KIND.to_owned(),
+            base_url: origin.clone(),
+            token_endpoint: registry_platform_yaml::Url::new(format!(
+                "{}/oauth2/token",
+                facts.issuer.trim_end_matches('/')
+            ))
+            .map_err(|_| ToolingError::InvalidRender {
+                reason: "the issuer has no usable function caller token endpoint",
+            })?,
+            client_id: registry_platform_yaml::LocalId::new(client.as_str())
+                .expect("generated client was checked"),
+            audience: audience.clone(),
+            signing_key_ref: registry_platform_config::SecretReference::parse(
+                functions::signing_ref(client),
+            )
+            .expect("the generated secret reference has a fixed prefix and a checked client id"),
+            ca_file: None,
+        };
+        let bytes = serde_norway::to_string(&caller).map_err(|_| ToolingError::InvalidRender {
+            reason: "the function caller file did not serialize",
+        })?;
+        files.insert(
+            format!("secrets/{}", crate::function_caller::FILE),
+            bytes.into_bytes(),
+        );
+    }
 
     let required_environment = deployment.required_environment();
     let mut inputs_receipt = json!({
@@ -2137,6 +2278,24 @@ pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn prepare_function_keys(
+    source: Source<'_>,
+    deployment: &IdentityDeployment,
+    document: &Document,
+    jwks: &mut BTreeMap<String, Vec<u8>>,
+    retain_private: bool,
+) -> Result<functions::PrivateFiles, ToolingError> {
+    let service = decode_role_document(source.label, source.bytes).map_err(|report| {
+        ToolingError::FileRefused {
+            what: "the service file",
+            fix: "Correct the roles in service.yaml.",
+            report: Box::new(report),
+        }
+    })?;
+    let bindings = functions::bind(source, deployment, document, &service.roles)?;
+    functions::prepare_keys(&bindings, jwks, retain_private)
+}
+
 /// Read the deployment file, the facts files and the public key files the
 /// deployment names, and write the generated tree into `output`, which must
 /// not exist. Opens no other file; a secret is never read.
@@ -2163,7 +2322,7 @@ pub fn generate_to_directory_with_expected_issuer(
     };
     let deployment_bytes = read_bounded(deployment).map_err(unreadable)?;
     let deployment_label = deployment.display().to_string();
-    let (parsed, _): (IdentityDeployment, _) =
+    let (parsed, document): (IdentityDeployment, _) =
         deployment_file::read(&deployment_label, &deployment_bytes)?;
     let base = deployment.parent().unwrap_or_else(|| Path::new("."));
     let service_path = base.join("service.yaml");
@@ -2171,7 +2330,12 @@ pub fn generate_to_directory_with_expected_issuer(
         reason: "the identity deployment requires a readable sibling service.yaml",
     })?;
     let service_label = service_path.display().to_string();
-    let public_jwks = read_public_jwks(base, &parsed);
+    let mut public_jwks = read_public_jwks(base, &parsed);
+    let service = Source {
+        label: &service_label,
+        bytes: &service_bytes,
+    };
+    let private_files = prepare_function_keys(service, &parsed, &document, &mut public_jwks, true)?;
     let labels: Vec<String> = facts
         .iter()
         .map(|path| path.display().to_string())
@@ -2185,15 +2349,12 @@ pub fn generate_to_directory_with_expected_issuer(
         .zip(&fact_bytes)
         .map(|(label, bytes)| Source { label, bytes })
         .collect();
-    let generated = generate(&Inputs {
+    let mut generated = generate(&Inputs {
         deployment: Source {
             label: &deployment_label,
             bytes: &deployment_bytes,
         },
-        service: Source {
-            label: &service_label,
-            bytes: &service_bytes,
-        },
+        service,
         facts: &sources,
         public_jwks: &public_jwks,
     })?;
@@ -2204,7 +2365,9 @@ pub fn generate_to_directory_with_expected_issuer(
             location: "facts".to_owned(),
         });
     }
-    write_private_tree(output, &generated.files)?;
+    write_private_tree(output, &generated.files, &private_files)?;
+    generated.summary.files.extend(private_files.into_keys());
+    generated.summary.files.sort();
     Ok(generated.summary)
 }
 
@@ -2216,8 +2379,9 @@ pub fn generate_to_directory_with_expected_issuer(
 fn write_private_tree(
     output: &Path,
     files: &BTreeMap<String, Vec<u8>>,
+    private_files: &functions::PrivateFiles,
 ) -> Result<(), ToolingError> {
-    write_private_tree_with(output, files, || {})
+    write_private_tree_with(output, files, private_files, || {})
 }
 
 /// The order top-level entries move into the output: by name, with the
@@ -2232,6 +2396,7 @@ fn in_publication_order(mut names: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
 fn write_private_tree_with(
     output: &Path,
     files: &BTreeMap<String, Vec<u8>>,
+    private_files: &functions::PrivateFiles,
     before_publish: impl FnOnce(),
 ) -> Result<(), ToolingError> {
     use std::io::Write;
@@ -2263,7 +2428,15 @@ fn write_private_tree_with(
     };
     let written = (|| -> std::io::Result<()> {
         builder.recursive(true);
-        for (relative, bytes) in files {
+        for (relative, bytes) in files
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
+            .chain(
+                private_files
+                    .iter()
+                    .map(|(path, bytes)| (path, bytes.as_slice())),
+            )
+        {
             let target = staging.join(relative);
             if let Some(parent) = target.parent() {
                 builder.create(parent)?;
