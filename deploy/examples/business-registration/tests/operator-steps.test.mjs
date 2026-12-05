@@ -97,7 +97,7 @@ test('the restore check reads and writes the private inputs as root on Linux, as
 // directory.
 function outsideInputCommands(readme) {
   const command = direction => {
-    const found = new RegExp('\\nsudo (tar -C / [^\\n]*-' + direction + 'pzf "\\$backup/outside-inputs\\.tgz"(?:[^\\n]*\\\\\\n[^\\n]*)*)\\n')
+    const found = new RegExp('\\nsudo (tar -C / [^\\n]*-' + direction + 'pzf "\\$backup/outside-inputs\\.tgz"(?:[^\\n]*\\\\\\n)*[^\\n]*)\\n')
       .exec(readme)
     assert.ok(found, 'The README ' + (direction == 'c' ? 'archives' : 'restores') + ' the outside inputs.')
     return found[1]
@@ -105,39 +105,79 @@ function outsideInputCommands(readme) {
   return { backup: command('c'), restore: command('x') }
 }
 
-test('the outside-input backup stores a linked input as its contents, so the restore needs no link target', t => {
-  const root = scratch(t)
-  const { backup, restore } = outsideInputCommands(readFileSync(join(recipe, 'README.md'), 'utf8'))
-  const live = join(root, 'live')
-  const release = join(live, 'releases/v1')
-  mkdirSync(release, { recursive: true })
-  writeFileSync(join(release, 'bregctl'), 'bregctl executable\n', { mode: 0o755 })
-  const inputs = {
-    REFERENCE_ARTIFACTS: join(live, 'artifacts'),
-    BUSINESS_BUNDLE: join(live, 'bundle'),
-    REFERENCE_HOST_CLIENT: join(live, 'host-client'),
-    REFERENCE_ENV: join(live, 'reference.env'),
-  }
-  symlinkSync(release, inputs.REFERENCE_ARTIFACTS)
-  mkdirSync(inputs.BUSINESS_BUNDLE)
-  writeFileSync(join(inputs.BUSINESS_BUNDLE, 'index.mjs'), 'bundle\n')
-  mkdirSync(inputs.REFERENCE_HOST_CLIENT)
-  writeFileSync(join(inputs.REFERENCE_HOST_CLIENT, 'client.mjs'), 'client\n')
-  writeFileSync(inputs.REFERENCE_ENV, 'REFERENCE_UID=1000\n', { mode: 0o600 })
-  const env = { ...process.env, ...inputs, backup: root }
-  const archived = spawnSync('bash', ['-c', 'set -euo pipefail\n' + backup], { env, encoding: 'utf8' })
-  assert.equal(archived.status, 0, archived.stderr)
+// Each recipe's outside inputs: the base recipe mounts a bundle and builds the
+// application from a host client; reviewed-notice has neither.
+const outsideInputs = {
+  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_HOST_CLIENT', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+  'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+}
 
-  // A new host: neither the inputs nor the link's target exist.
-  renameSync(live, join(root, 'old-host'))
-  const restored = spawnSync('bash', ['-c', 'set -euo pipefail\n' + restore], { env, encoding: 'utf8' })
-  assert.equal(restored.status, 0, restored.stderr)
-  assert.ok(lstatSync(inputs.REFERENCE_ARTIFACTS).isDirectory(), 'The linked input comes back as a directory.')
-  assert.equal(readFileSync(join(inputs.REFERENCE_ARTIFACTS, 'bregctl'), 'utf8'), 'bregctl executable\n')
-  assert.equal(statSync(join(inputs.REFERENCE_ARTIFACTS, 'bregctl')).mode & 0o777, 0o755)
-  assert.equal(readFileSync(join(inputs.BUSINESS_BUNDLE, 'index.mjs'), 'utf8'), 'bundle\n')
-  assert.equal(readFileSync(join(inputs.REFERENCE_HOST_CLIENT, 'client.mjs'), 'utf8'), 'client\n')
-  assert.equal(readFileSync(inputs.REFERENCE_ENV, 'utf8'), 'REFERENCE_UID=1000\n')
+for (const [readmePath, names] of Object.entries(outsideInputs)) {
+  test(readmePath + ' archives its outside inputs by contents, so the restore needs no link target', t => {
+    const root = scratch(t)
+    const { backup, restore } = outsideInputCommands(readFileSync(join(recipe, readmePath), 'utf8'))
+    assert.deepEqual([...backup.matchAll(/"\$\{(\w+)#\/\}"/g)].map(match => match[1]), names,
+      'The backup archives exactly the inputs this recipe has outside REFERENCE_CONFIG.')
+    const live = join(root, 'live')
+    const release = join(live, 'releases/v1')
+    mkdirSync(release, { recursive: true })
+    writeFileSync(join(release, 'bregctl'), 'bregctl executable\n', { mode: 0o755 })
+    const inputs = Object.fromEntries(names.map(name => [name, join(live, name)]))
+    for (const name of names) {
+      if (name == 'REFERENCE_ARTIFACTS') {
+        symlinkSync(release, inputs[name])
+      } else if (name == 'REFERENCE_ENV') {
+        writeFileSync(inputs[name], 'REFERENCE_UID=1000\n', { mode: 0o600 })
+      } else {
+        mkdirSync(inputs[name])
+        writeFileSync(join(inputs[name], 'index.mjs'), name + '\n')
+      }
+    }
+    const env = { ...process.env, ...inputs, backup: root }
+    const archived = spawnSync('bash', ['-c', 'set -euo pipefail\n' + backup], { env, encoding: 'utf8' })
+    assert.equal(archived.status, 0, archived.stderr)
+
+    // A new host: neither the inputs nor the link's target exist.
+    renameSync(live, join(root, 'old-host'))
+    const restored = spawnSync('bash', ['-c', 'set -euo pipefail\n' + restore], { env, encoding: 'utf8' })
+    assert.equal(restored.status, 0, restored.stderr)
+    const artifacts = inputs.REFERENCE_ARTIFACTS
+    assert.ok(lstatSync(artifacts).isDirectory(), 'The linked input comes back as a directory.')
+    assert.equal(readFileSync(join(artifacts, 'bregctl'), 'utf8'), 'bregctl executable\n')
+    assert.equal(statSync(join(artifacts, 'bregctl')).mode & 0o777, 0o755)
+    assert.equal(readFileSync(inputs.REFERENCE_ENV, 'utf8'), 'REFERENCE_UID=1000\n')
+    for (const name of names.filter(name => !['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'].includes(name))) {
+      assert.equal(readFileSync(join(inputs[name], 'index.mjs'), 'utf8'), name + '\n')
+    }
+  })
+}
+
+test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
+  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  assert.doesNotMatch(readme, /Back up and restore with the base recipe's commands/,
+    "The base recipe's backup archives a bundle and host client this overlay does not have.")
+  const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
+  assert.match(section, /\nPROJECT=reviewed-notice\n/)
+  assert.doesNotMatch(section, /build-host-client|BUSINESS_BUNDLE|REFERENCE_HOST_CLIENT|--build/,
+    'The overlay has no host client to check and no application image to build.')
+  const { backup, restore } = outsideInputCommands(section)
+  for (const command of [backup, restore,
+    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .',
+    'tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"']) {
+    assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
+    assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
+  }
+  const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
+  assert.ok(create, 'The section restore creates the project.')
+  assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')
+  assert.doesNotMatch(script, /build-host-client|create --build/)
+  // The outside inputs are gone, link target included, before the restore.
+  const removed = script.indexOf('mv "$outside" "$scratch/replaced-outside"')
+  assert.ok(removed != -1 && removed < script.indexOf('\nas_root_' + restore + '\n'),
+    'The restore check removes the outside inputs before restoring them.')
+  assert.match(script, /\nln -s releases\/current "\$outside\/artifacts"\n/,
+    'The restore check keeps REFERENCE_ARTIFACTS as a link to a release directory.')
 })
 
 // On Linux the runner hands some inputs to a service's user with owner-only
@@ -205,7 +245,7 @@ test('the reviewed-notice runner never globs or reads a directory it handed to a
   assert.deepEqual(readsOfServiceOwnedPaths(runner), [])
 })
 
-test('the restore check tears down and recreates the instance with the README commands', () => {
+test('the restore check tears down the instance with the README command', () => {
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   const teardown = '"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local'
@@ -215,8 +255,8 @@ test('the restore check tears down and recreates the instance with the README co
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/
   const restored = create.exec(readme.slice(readme.indexOf('To restore, start from no instance')))
   assert.ok(restored, 'The README restore creates the project.')
-  assert.ok(script.includes('\n' + restored[1] + '\n'), 'The restore check creates the project as the README does.')
-  assert.doesNotMatch(restored[1], /--no-build/, 'A restore on a new host has no application image to reuse.')
+  assert.equal(restored[1], '"${compose[@]}" create --build',
+    'A restore on a new host has no application image to reuse, so the base recipe builds it.')
 })
 
 test('each runner removes the copied issuer secrets once the agent bootstrap has read them', () => {

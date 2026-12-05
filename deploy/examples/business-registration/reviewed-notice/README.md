@@ -450,15 +450,63 @@ messages in memory only. Keep `WORK` and the source checkout as well: they
 hold the deployment copies of the service projects and the link target of
 `identity/service.yaml`.
 
-Back up and restore with the base recipe's commands in
-[Back up and restore the instance](../README.md#back-up-and-restore-the-instance),
-with `PROJECT=reviewed-notice` and the `compose` array above. The runner runs
-those commands on this overlay and checks that the issuer keeps its signing
-keys, BReg its activation ledger and the run its state. To remove the
-instance, follow [Remove the instance](../README.md#remove-the-instance) with
-the same `compose` array. This overlay builds no local image and has no bundle
-image to remove. `WORK/identity/registry-schema` belongs to UID 10001 on
-Linux, so delete it with root.
+To remove the instance, follow
+[Remove the instance](../README.md#remove-the-instance) with the same
+`compose` array. This overlay builds no local image and has no bundle image to
+remove. `WORK/identity/registry-schema` belongs to UID 10001 on Linux, so
+delete it with root.
+
+### Back up and restore the instance
+
+Back up the three project volumes and `REFERENCE_CONFIG` together, from one
+stopped instance, for the reasons the base recipe gives in
+[Back up and restore the instance](../README.md#back-up-and-restore-the-instance).
+This overlay has no preview bundle, host client or application image, so its
+only inputs outside `REFERENCE_CONFIG` are `REFERENCE_ARTIFACTS` and
+`REFERENCE_ENV`. Both archives use `--dereference`, so a link is stored as its
+contents: `identity/service.yaml`, which links into `WORK` or the source
+checkout, and a `REFERENCE_ARTIFACTS` path that links to a release directory.
+Keep the backup directory private: it holds every credential of the instance.
+
+```bash
+PROJECT=reviewed-notice
+backup=/srv/backups/reviewed-notice-$(date -u +%Y%m%dT%H%M%SZ)
+sudo install -d -m 0700 "$backup"
+"${compose[@]}" stop
+for volume in postgres-data issuer-certs issuer-secrets; do
+  docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
+    ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
+    tar -C /from -cpzf "/to/$volume.tgz" .
+done
+sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .
+sudo tar -C / --dereference -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
+"${compose[@]}" up --detach --wait --no-build
+```
+
+To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
+path, the same `REFERENCE_UID`, and this recipe from the same source. Set
+`RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ARTIFACTS`, `REFERENCE_ENV` and the
+`compose` array as above. Stop any other copy of the instance first, and keep
+the audit files of an instance you replace. Do not run the setup jobs: the
+restored databases are already provisioned and activated.
+
+```bash
+sudo tar -C / -xpzf "$backup/outside-inputs.tgz"
+sudo tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+"${compose[@]}" create
+for volume in postgres-data issuer-certs issuer-secrets; do
+  docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
+    ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
+    tar -C /to -xpzf "/from/$volume.tgz"
+done
+"${compose[@]}" up --detach --wait --no-build
+```
+
+The runner runs these commands on this overlay. It keeps `REFERENCE_ARTIFACTS`
+as a link to a release directory and removes both before the restore. It then
+checks that the restored executables and environment file match, that the
+issuer keeps its signing keys, BReg its activation ledger and the run its
+state, and that the restored instance files a new application.
 
 ## What the runner sets at deploy time
 
