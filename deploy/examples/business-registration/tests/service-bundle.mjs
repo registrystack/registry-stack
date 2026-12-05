@@ -248,10 +248,31 @@ export async function stubBreg() {
 // products and forwards the call to BReg with the actor's own credential and BReg profile,
 // as rstack dev's gateway does, so BReg never sees the pass or anything the page sent.
 // Session bounds the live passes one person holds; this stand-in makes many calls in a row,
-// some of which no binding releases, so it holds more.
+// some of which no binding releases, so it holds more. It also stays open until each pass it
+// minted, or a gateway minted on its passes, is released or past its deadline, so no binding's
+// release finds the door closed.
 export async function startSession({ manifest, breg, credential, person, passes }) {
   const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
-  const store = passes ?? wire.createCallPasses({ limit: 256 })
+  const base = passes ?? wire.createCallPasses({ limit: 256 })
+  // Each live pass and its deadline. A binding receives its pass within moments of the mint, so
+  // its own deadline timer, and the release it then sends, end within a second of the pass's.
+  const minted = new Map()
+  const store = {
+    bootId: base.bootId,
+    mint(entry) {
+      const pass = base.mint(entry)
+      if (pass !== undefined) minted.set(pass, entry.deadline + 1_000)
+      return pass
+    },
+    find: pass => base.find(pass),
+    end(pass) {
+      base.end(pass)
+      minted.delete(pass)
+    },
+  }
+  async function settled() {
+    while ([...minted.values()].some(until => performance.now() < until)) await new Promise(resolve => setTimeout(resolve, 50))
+  }
   const refusals = []
   const door = await wire.startCallListener({ passes: store, log: message => refusals.push(message) })
   const timeoutFor = wire.functionTimeoutFor(Object.fromEntries(
@@ -267,7 +288,8 @@ export async function startSession({ manifest, breg, credential, person, passes 
     response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') }).end(body)
   }
 
-  // One page call to a function host at url, as Session's check sends it.
+  // One page call to a function host at url, as Session's check sends it. A body goes as bytes,
+  // so the call carries a content type only when the page sent one.
   function call(url, name, { method = 'POST', headers = {}, body, signal } = {}) {
     const callId = wire.newCallId()
     const timeout = timeoutFor(name)
@@ -283,8 +305,16 @@ export async function startSession({ manifest, breg, credential, person, passes 
     sent.set(wire.functionCallHeaders.timeout, String(timeout))
     sent.set(wire.functionCallHeaders.caller, caller)
     sent.set('traceparent', wire.callTraceparent(callId))
-    return fetch(url, { method, headers: sent, body, signal, redirect: 'manual' })
+    return fetch(url, {
+      method, headers: sent, body: typeof body === 'string' ? Buffer.from(body) : body, signal, redirect: 'manual',
+    })
   }
 
-  return { productsUrl: new URL(door.origin).host, passes: store, refusals, call, close: () => door.close() }
+  return {
+    productsUrl: new URL(door.origin).host, passes: store, refusals, call,
+    close: async () => {
+      await settled()
+      await door.close()
+    },
+  }
 }
