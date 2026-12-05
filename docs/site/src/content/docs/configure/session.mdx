@@ -14,7 +14,7 @@ standards_referenced: []
 If you operate pages behind an Envoy gateway, use `registry-session` to hold signed-in people's tokens on the server.
 The gateway attaches the person's own token when a page calls a product.
 The service checks each call.
-For Casework reviews that read live BReg context, configure a private review door.
+For Casework reviews that read live Base Registry Engine (BReg) context, configure a private review door.
 
 {/* Evidence: crates/registry-session/src/lib.rs command;
     crates/registry-session/src/check.rs Checker, Decision;
