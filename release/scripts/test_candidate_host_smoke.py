@@ -369,6 +369,15 @@ class CandidateHostSmokeTest(TestCase):
             "functionMessage": output.group(2),
         })
 
+    def test_candidate_runner_checks_the_staged_coordinator_workflow(self):
+        runner = RUNNER.read_text()
+        staged = runner.index('yaml="$dependencies/node_modules/yaml/dist/index.js"')
+        candidate = runner[staged:runner.index("\nelse\n", staged)]
+        check = ('REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 '
+                 'node --test "$recipe/tests/coordinator.test.mjs"')
+        self.assertEqual(runner.count("coordinator.test.mjs"), 1)
+        self.assertIn('if [[ "$profile" == coordinator ]]; then\n    ' + check + '\n  fi', candidate)
+
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40
         args = Namespace(source_sha=source, run_id=1, run_attempt=1, current_run=True)
@@ -668,10 +677,9 @@ class CandidateHostSmokeTest(TestCase):
                       steps[run]["run"])
         self.assertLess(steps[run]["run"].index('"${stage}/coordinatorctl" --version'),
                         steps[run]["run"].index("candidate-host-smoke.sh"))
-        fixture = 'node --test "${stage}/source/deploy/examples/business-registration/tests/coordinator.test.mjs"'
-        coordinator_only = steps[run]["run"].split('if [[ "${profile}" == coordinator ]]; then')[1].split('\nfi')[0]
-        self.assertIn(fixture, coordinator_only)
-        self.assertLess(steps[run]["run"].index(fixture), steps[run]["run"].index("candidate-host-smoke.sh"))
+        # The runner checks the staged workflow once it has staged the yaml package. The step
+        # runs no Coordinator suite of its own, which would skip that check.
+        self.assertNotIn("coordinator.test.mjs", steps[run]["run"])
         self.assertLess(steps[run]["run"].index('sha256sum "${stage}/inputs.json"'),
                         steps[run]["run"].index('"${stage}/coordinatorctl" --version'))
         self.assertLess(steps[run]["run"].index(".assets.coordinatorctl.sha256"),
