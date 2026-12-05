@@ -219,6 +219,11 @@ def rewrite_members(text, rules, name):
                               "block YAML, so this tool cannot check the origins there.")
     owned = set()
     for pattern, old, new, prefix, is_list in rules:
+        shape = "a flat list of at least one URI." if is_list else "one value, not a list."
+        for index, path, _, _ in events:
+            # A member holds its value or its items, never a mapping or list below them.
+            if len(path) > len(pattern) and matches(path[:len(pattern)], pattern):
+                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path[:len(pattern)])} as {shape}")
         if "*" in pattern:
             # Every entry the wildcard stands for holds the member once.
             for line, entry, raw, _ in events:
@@ -228,9 +233,6 @@ def rewrite_members(text, rules, name):
                                       f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
         for index, path, raw, item in events:
-            if is_list and len(path) > len(pattern) and matches(path[:len(pattern)], pattern):
-                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(pattern)} as a flat list of at least "
-                                  "one URI.")
             if item and raw == "" and matches(path, pattern):
                 raise ConfigError(f"{name}: line {index + 1}, write a URI after the dash of this "
                                   f"{'.'.join(path)} item.")
@@ -243,8 +245,7 @@ def rewrite_members(text, rules, name):
             flow = raw.startswith("[")
             if (flow or item) if not is_list else \
                     not (flow or item) or (flow and (item or not any(e.strip() for e in raw[1:-1].split(",")))):
-                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as "
-                                  + ("a flat list of at least one URI." if is_list else "one value, not a list."))
+                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as {shape}")
 
             def rewrite(value, path=path, old=old, new=new, prefix=prefix):
                 if value != old and not (prefix and value.startswith(old + "/")):

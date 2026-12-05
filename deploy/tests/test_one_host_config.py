@@ -353,6 +353,32 @@ class GeneratorTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.refused(flag, text, path, "line ")
 
+    def test_a_mapping_list_under_a_scalar_member_is_refused_by_line(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        second = ("  - id: second-app\n    clientSecretRef: secret:env/SECOND_CLIENT_SECRET\n"
+                  "    origin: https://127.0.0.1:8443\n"
+                  "    redirectUris: [https://127.0.0.1:8443/session/callback]\n"
+                  "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n")
+        origin = "    origin: https://127.0.0.1:8443\n"
+        nested = "    origin:\n      - url: https://127.0.0.1:8443\n"
+        cases = {
+            "session origin": ("--identity-deployment", identity.replace(origin, nested), "sessionApps.origin"),
+            "session origin beside a good app": ("--identity-deployment", identity.replace(origin, nested).replace(
+                "users:\n", second + "users:\n"), "sessionApps.origin"),
+            "public origin": ("--breg-runtime", breg.replace(
+                "  publicOrigin: https://127.0.0.1:8443/registry/businesses\n",
+                "  publicOrigin:\n    - url: https://127.0.0.1:8443/registry/businesses\n"), "listener.publicOrigin"),
+            "issuer": ("--breg-runtime", breg.replace(
+                "        issuer: https://identity.reference.test:9443\n",
+                "        issuer:\n          - url: https://identity.reference.test:9443\n"),
+                "authentication.oidc.issuers.thunderid.issuer"),
+        }
+        for case, (flag, text, path) in cases.items():
+            with self.subTest(case=case):
+                line = 1 + next(index for index, row in enumerate(text.split("\n")) if "- url: " in row)
+                self.refused(flag, text, f"line {line}, write {path} as one value, not a list.")
+
     def test_a_file_without_an_origin_member_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         identity = COMPOSE_IDENTITY.read_text()
