@@ -9,11 +9,13 @@ recipe does. --check regenerates and compares byte for byte.
 
 With --breg-runtime and --identity-deployment, the BReg runtime file and the
 identity deployment beside it take the same origins, in the members that hold
-them: BReg's listener.publicOrigin and every OIDC issuer, and each session
-app's origin and redirect URIs. Each such member must name session.yaml's
-origin first, so a file from another deployment is refused rather than half
-rewritten, and each takes its new value from its own original value. When an
-origin changes, a configuration line outside those members that still names
+them: BReg's listener.publicOrigin and the one issuer of every entry under
+authentication.oidc.issuers, and each session app's origin and redirect URIs.
+Each such member must name session.yaml's origin first, so a file from another
+deployment is refused rather than half rewritten, and each takes its new value
+from its own original value. Those members must be plain block YAML: a line
+there that is not a key with a one-line scalar or flow list of scalars, or a
+plain list item, is refused by its line number. When an origin changes, a configuration line outside those members that still names
 the old one is refused. The BReg copy also binds the chart's fixed paths.
 """
 
@@ -30,7 +32,7 @@ BREG_OUTPUT = "breg-runtime.yaml"
 IDENTITY_OUTPUT = "identity-deployment.yaml"
 ORIGIN = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
-KEY = re.compile(r"([A-Za-z][A-Za-z0-9]*):(?: (.*))?$")
+KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$")
 # The container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
@@ -90,36 +92,64 @@ def source_origins(source):
     return public[0], f"https://{issuer_url.netloc}"
 
 
+def plain(raw):
+    """Whether raw is empty, a one-line scalar or a one-line flow list of scalars."""
+    if raw[:1] in ("&", "*", "!", "|", ">", "{", "%", "@", "`"):
+        return False
+    if raw.startswith("["):
+        inner = raw[1:-1]
+        return raw.endswith("]") and not any(c in inner for c in "[]{}") and \
+            all(plain(item.strip()) for item in inner.split(","))
+    if raw[:1] in ("'", '"'):
+        return len(raw) >= 2 and raw[-1] == raw[0] and raw[0] not in raw[1:-1] and "\\" not in raw
+    return True
+
+
 def walk(lines):
     """Yield (index, path, raw value) for each block member and scalar list item.
 
     A list item's path is its list's. Comments and blank lines are skipped, so
-    nothing in a comment counts as configuration.
+    nothing in a comment counts as configuration. A line that is not plain
+    block YAML yields None as its value, under the path it falls in.
     """
     stack = []
+    scalar = None
     for index, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
         body = line[indent:]
+        if scalar and indent > scalar[0]:
+            # A scalar continued on the next line.
+            yield index, scalar[1], None
+            continue
+        scalar = None
         if body.startswith("- "):
             while stack and stack[-1][0] > indent:
                 stack.pop()
             body, indent = body[2:], indent + 2
             key = KEY.match(body)
             if not key:
-                yield index, tuple(name for _, name in stack), body
+                path = tuple(name for _, name in stack)
+                yield index, path, body if plain(body) and not body.startswith("-") else None
+                scalar = (indent - 2, path)
                 continue
         else:
             key = KEY.match(body)
             if not key:
+                while stack and stack[-1][0] >= indent:
+                    stack.pop()
+                yield index, tuple(name for _, name in stack), None
                 continue
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = tuple(name for _, name in stack) + (key[1],)
-        yield index, path, key[2] or ""
-        if not key[2]:
+        raw = key[2] or ""
+        yield index, path, raw if plain(raw) else None
+        if raw:
+            scalar = (indent, path)
+        else:
             stack.append((indent, key[1]))
 
 
@@ -148,16 +178,29 @@ def rewrite_members(text, rules, name):
     rules: (path pattern, old origin, new origin or None, whether a path may follow).
     """
     lines = text.split("\n")
+    events = list(walk(lines))
+    roots = [pattern[:pattern.index("*")] if "*" in pattern else pattern for pattern, _, _, _ in rules]
+    for index, path, raw in events:
+        if raw is None and any(path[:len(root)] == root or root[:len(path)] == path for root in roots):
+            raise ConfigError(f"{name}: line {index + 1}, under {'.'.join(path) or 'the top level'}, is not plain "
+                              "block YAML, so this tool cannot check the origins there.")
     owned = set()
     for pattern, old, new, prefix in rules:
+        if "*" in pattern:
+            # Every entry the wildcard stands for holds the member once.
+            for line, entry, raw in events:
+                if matches(entry, pattern[:-1]) and (raw or sum(
+                        1 for _, path, value in events if path == entry + pattern[-1:] and value) != 1):
+                    raise ConfigError(f"{name}: line {line + 1}, {'.'.join(entry)} must be a block mapping holding one "
+                                      f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
-        for index, path, raw in list(walk(lines)):
+        for index, path, raw in events:
             # A block list's own line holds no value: its items follow.
             if not raw or not matches(path, pattern):
                 continue
             seen = True
             if " #" in raw:
-                raise ConfigError(f"{name}: write {'.'.join(path)} without an inline comment.")
+                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} without an inline comment.")
 
             def rewrite(value, path=path, old=old, new=new, prefix=prefix):
                 if value != old and not (prefix and value.startswith(old + "/")):
@@ -188,8 +231,8 @@ def set_members(text, values, name):
     found = set()
     for index, path, raw in list(walk(lines)):
         if path in values:
-            if path in found:
-                raise ConfigError(f"{name} sets {'.'.join(path)} twice.")
+            if path in found or raw is None:
+                raise ConfigError(f"{name} must set {'.'.join(path)} once, as a one-line block member.")
             found.add(path)
             lines[index] = lines[index][:len(lines[index]) - len(raw)] + values[path]
     missing = [".".join(path) for path in values if path not in found]

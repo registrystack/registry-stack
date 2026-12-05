@@ -222,6 +222,88 @@ class GeneratorTest(unittest.TestCase):
                         self.assertNotIn("Traceback", result.stderr)
                         self.assertFalse((self.scratch / "out").exists())
 
+    def refused(self, flag, text, *names):
+        companion = self.scratch / "companion.yaml"
+        companion.write_text(text)
+        for overrides in ((), ("--public-origin", "https://apply.example.org",
+                               "--issuer-origin", "https://id.example.org")):
+            with self.subTest(overrides=bool(overrides)):
+                result = self.generate(flag, str(companion), *overrides)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                for name in names:
+                    self.assertIn(name, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.scratch / "out").exists())
+
+    def test_every_issuer_entry_is_checked_whatever_its_id(self):
+        breg = COMPOSE_BREG.read_text()
+        backup = ("    issuers:\n      backup-issuer:\n        issuer: https://other.reference.test:9443\n"
+                  "        audience: urn:example:business-register\n")
+        self.refused("--breg-runtime", breg.replace("    issuers:\n", backup),
+                     "authentication.oidc.issuers.backup-issuer.issuer", "https://other.reference.test:9443")
+
+    def test_an_issuer_id_with_an_underscore_is_rewritten(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text().replace("      thunderid:\n", "      thunder_id:\n"))
+        result = self.generate("--breg-runtime", str(breg), "--issuer-origin", "https://id.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "breg-runtime.yaml").read_text()
+        self.assertIn("      thunder_id:\n        issuer: https://id.example.org\n", written)
+        self.assertNotIn("identity.reference.test", written)
+
+    def test_an_issuer_entry_without_an_issuer_is_refused(self):
+        breg = COMPOSE_BREG.read_text()
+        second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"
+        self.refused("--breg-runtime", breg.replace("    issuers:\n", second),
+                     "authentication.oidc.issuers.spare", "issuer")
+
+    def test_every_session_app_is_checked(self):
+        identity = COMPOSE_IDENTITY.read_text()
+        other = ("sessionApps:\n  - id: other-app\n    clientSecretRef: secret:env/OTHER_CLIENT_SECRET\n"
+                 "    origin: https://127.0.0.2:8443\n    redirectUris: [https://127.0.0.2:8443/session/callback]\n"
+                 "    postLogoutRedirectUris: [https://127.0.0.2:8443/session/signed-out]\n")
+        self.refused("--identity-deployment", identity.replace("sessionApps:\n", other),
+                     "sessionApps.origin", "https://127.0.0.2:8443")
+
+    def test_a_structure_the_tool_cannot_read_is_refused_by_path(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        thunderid = "      thunderid:\n        issuer: https://identity.reference.test:9443\n"
+        cases = {
+            "flow mapping": ("--breg-runtime", breg.replace(
+                thunderid, "      thunderid: {issuer: https://other.reference.test:9443}\n      spare:\n"
+                "        issuer: https://identity.reference.test:9443\n"),
+                "authentication.oidc.issuers.thunderid"),
+            "alias": ("--breg-runtime", breg.replace(
+                "    issuers:\n", "    issuers: &issuers\n"), "authentication.oidc.issuers"),
+            "continued scalar": ("--breg-runtime", breg.replace(
+                "        issuer: https://identity.reference.test:9443\n",
+                "        issuer:\n          https://identity.reference.test:9443\n"),
+                "authentication.oidc.issuers.thunderid.issuer"),
+            "inline comment": ("--identity-deployment", identity.replace(
+                "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.1:8443 # loopback\n"),
+                "sessionApps.origin"),
+            "second document": ("--breg-runtime", breg + "---\nauthentication: {}\n", "line"),
+            "quoted key": ("--breg-runtime", breg.replace(
+                "      thunderid:\n", '      "thunderid":\n'), "authentication.oidc.issuers"),
+            "redirect alias": ("--identity-deployment", identity.replace(
+                "    redirectUris: [https://127.0.0.1:8443/session/callback]\n",
+                "    redirectUris:\n      - *callback\n"), "sessionApps.redirectUris"),
+            "redirect flow mapping": ("--identity-deployment", identity.replace(
+                "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
+                "    postLogoutRedirectUris: [{uri: https://127.0.0.2:8443/session/signed-out}]\n"),
+                "sessionApps.postLogoutRedirectUris"),
+        }
+        for case, (flag, text, path) in cases.items():
+            with self.subTest(case=case):
+                self.refused(flag, text, path, "line ")
+
+    def test_a_wrapped_value_outside_the_origin_members_is_left_alone(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text() + "x-note: one line\n  wrapped onto the next\n")
+        result = self.generate("--breg-runtime", str(breg), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_each_member_takes_its_own_origin_once(self):
         # The new public origin is the old issuer origin and the reverse.
         result = self.generate(*COMPANIONS, "--public-origin", "https://identity.reference.test:9443",
