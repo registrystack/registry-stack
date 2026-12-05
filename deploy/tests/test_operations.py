@@ -754,24 +754,61 @@ class FrontStopStartTest(StopTest):
 
     FRONT_SELECTOR = "app.kubernetes.io/instance=directory,app.kubernetes.io/component in (session,application)"
 
+    # Front Deployments this release still has in Kubernetes, and those whose
+    # deletion the API refuses.
+    front_deployments = ()
+    undeletable = ()
+
     def kubectl(self, command, *args, **kwargs):
+        if (command, *args[:1]) == ("get", "deployments"):
+            self.assertEqual(args, ("deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
+            items = [{"metadata": {"name": name}} for name in self.front_deployments]
+            return json.dumps({"items": items})
+        if command == "delete":
+            self.assertEqual(args[0], "deployment")
+            if args[1] in self.undeletable:
+                raise OperationError("kubectl delete failed with exit 1.")
+            self.front_deployments = tuple(name for name in self.front_deployments if name != args[1])
+            return ""
         if args[2] == self.FRONT_SELECTOR:
-            return json.dumps({"items": []})
+            return self.front_pods()
         return super().kubectl(command, *args, **kwargs)
+
+    def front_pods(self):
+        # A surviving front Deployment keeps its Pod running.
+        running = bool(self.front_deployments)
+        return json.dumps({"items": [{"status": {"phase": "Running"}}] if running else []})
 
     def hold_front_pod(self, polls):
         """Keep one front Pod Running, as during its termination, for the first polls."""
         self.front_polls = []
 
-        def kubectl(command, *args, **kwargs):
-            if args[2] != self.FRONT_SELECTOR:
-                return StopTest.kubectl(self, command, *args, **kwargs)
-            self.assertEqual((command, *args), ("get", "pods", "-l", self.FRONT_SELECTOR, "-o", "json"))
+        def front_pods():
             self.front_polls.append(copy.deepcopy(self.applied))
             running = len(self.front_polls) <= polls
             return json.dumps({"items": [{"status": {"phase": "Running"}}] if running else []})
 
-        self.kubectl = kubectl
+        self.front_pods = front_pods
+
+    def test_a_retried_stop_removes_a_front_deployment_that_survived(self):
+        # The first apply recorded front-off values, but an API error left
+        # the Session Deployment, which keeps its Pod running.
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        self.front_deployments = ("directory-registry-stack-session",)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(self.front_deployments, ())
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_front_deployment_that_cannot_be_removed_is_named(self):
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        self.front_deployments = self.undeletable = ("directory-registry-stack-session",)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, "directory-registry-stack-session.*The products still serve"),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [])
 
     def test_stop_waits_for_the_front_pods_before_stopping_the_products(self):
         self.args.timeout = 30

@@ -501,14 +501,31 @@ class Installation:
             if recorded != front_stopped:
                 self.apply_values(front_stopped, "Stop Session and the application host")
             if any(recorded.get(module, {}).get("enabled") for module in FRONT):
+                front = f"{self.selector},app.kubernetes.io/component in (session,application)"
+                self.remove_front_deployments(front)
                 # Helm's wait does not cover the Pods of removed Deployments,
                 # and a terminating front Pod can still forward to BReg.
                 self.wait_for_pods(
-                    f"{self.selector},app.kubernetes.io/component in (session,application)",
-                    "Session and application host Pods did not terminate. The products still serve.",
+                    front, "Session and application host Pods did not terminate. The products still serve.",
                 )
             self.apply_values(stopped, "Stop the Helm release")
         self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
+
+    def remove_front_deployments(self, selector):
+        """Delete front Deployments that outlived the front-off release.
+
+        The recorded values no longer render them, so a failed earlier apply
+        can leave one that Helm will not remove and that keeps its Pods running.
+        """
+        deployments = decode_json(self.kubectl("get", "deployments", "-l", selector, "-o", "json"), "Deployments")
+        for deployment in deployments["items"]:
+            name = deployment["metadata"]["name"]
+            try:
+                self.kubectl("delete", "deployment", name, "--ignore-not-found", "--wait=false")
+            except OperationError as error:
+                raise OperationError(
+                    f"Deployment {name} outlived the stopped front and was not removed. The products still serve. {error}"
+                ) from error
 
     def wait_for_pods(self, selector, message):
         deadline = time.monotonic() + self.args.timeout
