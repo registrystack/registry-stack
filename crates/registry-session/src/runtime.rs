@@ -20,7 +20,7 @@ use crate::check::{check_router, pass_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
 use crate::issuer::HttpIssuer;
-use crate::journal::Journal;
+use crate::journal::{Journal, OpenWriter};
 use crate::public::{self, App};
 use crate::revoker;
 use crate::sender::{sender_router, Sender};
@@ -70,7 +70,8 @@ fn limiter(rate: RateLimitConfig) -> Result<TokenBucketLimiter, RuntimeError> {
 
 impl Service {
     /// Resolve the secrets, open the audit journal and build both routers. A
-    /// `writer` replaces the configured audit destination, for tests.
+    /// `writer` replaces the configured audit destination, for tests, and is
+    /// never reopened.
     pub async fn build(
         loaded: LoadedRuntimeConfig<RuntimeConfig>,
         writer: Option<AuditWriter>,
@@ -115,32 +116,39 @@ impl Service {
                 .with_ended_sessions(ended.clone()),
         );
 
-        let writer = match writer {
-            Some(writer) => writer,
-            None => AuditWriter::open(
-                config
+        let (writer, reopen) = match writer {
+            Some(writer) => (writer, None),
+            None => {
+                let destination = config
                     .audit
                     .destination()
-                    .map_err(|error| RuntimeError::Audit(error.to_string()))?,
-                posture,
-            )
-            .await
-            .map_err(|error| RuntimeError::Audit(error.operator_description()))?,
+                    .map_err(|error| RuntimeError::Audit(error.to_string()))?;
+                let writer = AuditWriter::open(destination.clone(), posture)
+                    .await
+                    .map_err(|error| RuntimeError::Audit(error.operator_description()))?;
+                // The same destination and posture, opened again after the
+                // writer stops.
+                let reopen: OpenWriter = Arc::new(move || {
+                    let destination = destination.clone();
+                    Box::pin(AuditWriter::open(destination, posture))
+                });
+                (writer, Some(reopen))
+            }
         };
-        let journal = Arc::new(
-            Journal::new(
-                writer,
-                audit_profile.key_hasher(),
-                config.issuer.id.as_str(),
-                config
-                    .sign_ins
-                    .iter()
-                    .map(|sign_in| (sign_in.id.as_str(), sign_in.client_id.as_str())),
-            )
-            .map_err(|_| {
-                RuntimeError::Audit("a client pseudonym could not be derived".to_owned())
-            })?,
-        );
+        let journal = Journal::new(
+            writer,
+            audit_profile.key_hasher(),
+            config.issuer.id.as_str(),
+            config
+                .sign_ins
+                .iter()
+                .map(|sign_in| (sign_in.id.as_str(), sign_in.client_id.as_str())),
+        )
+        .map_err(|_| RuntimeError::Audit("a client pseudonym could not be derived".to_owned()))?;
+        let journal = Arc::new(match reopen {
+            Some(reopen) => journal.with_reopen(reopen, clock.clone()),
+            None => journal,
+        });
 
         let config = Arc::new(config);
         tokio::spawn(revoker.run(issuer.clone()));

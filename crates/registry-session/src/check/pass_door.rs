@@ -987,6 +987,30 @@ mod tests {
         assert_eq!(harness.issuer.refresh_calls(), 0);
     }
 
+    /// A swap the journal cannot record is refused; once the audit
+    /// destination heals, the next swap is recorded and carries the token,
+    /// with no restart.
+    #[tokio::test]
+    async fn a_swap_goes_ahead_again_once_the_journal_recovers() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_reopening(&text(), &lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        lines.fail();
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.authorization(), None);
+
+        lines.heal();
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.authorization().is_some());
+        assert_eq!(
+            lines.text().matches("\"action\":\"function-swap\"").count(),
+            2,
+            "one request and one response"
+        );
+    }
+
     #[tokio::test]
     async fn call_headers_print_neither_the_pass_nor_the_caller() {
         let lines = AuditLines::default();

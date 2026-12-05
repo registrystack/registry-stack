@@ -203,3 +203,38 @@ async fn each_listener_serves_only_its_own_door() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+/// A file journal whose writer stopped is opened again on the same file and
+/// lock, and the next call is audited and admitted, with no restart. The
+/// writer pins its active file, so one moved away stops it as a failed write
+/// does.
+#[tokio::test]
+async fn a_file_journal_that_stopped_is_reopened_without_a_restart() {
+    let harness = Harness::start_with(Options {
+        functions: true,
+        ..Options::default()
+    })
+    .await;
+    let citizen = harness.sign_in("/apply/", "citizen-subject").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+
+    let moved = harness.directory.path().join("moved-audit.jsonl");
+    std::fs::rename(&harness.audit_path, &moved).expect("move the active audit file");
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    assert!(call.header("registry-call-pass").is_some());
+
+    let before = std::fs::read_to_string(&moved).expect("moved audit file");
+    assert_eq!(
+        before.matches("\"action\":\"function-admit\"").count(),
+        2,
+        "{before}"
+    );
+    let after = std::fs::read_to_string(&harness.audit_path).expect("reopened audit file");
+    assert_eq!(
+        after.matches("\"action\":\"function-admit\"").count(),
+        2,
+        "{after}"
+    );
+}

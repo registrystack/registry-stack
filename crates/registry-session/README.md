@@ -427,6 +427,15 @@ function, the call id and, for a swap, the module id. It names no path,
 query, pass, token or subject. The check and the pass door log one
 value-free line per call.
 
+When the audit destination fails, the journal's writer stops, and every
+admission and swap is refused with `session.unavailable`. Module calls do not
+use the journal and keep working. The next call that needs the journal opens
+the configured destination again, at most once a second. For a file, the
+stopped writer is dropped first, so its single-writer lock is free once the
+entries begun on it settle. Once the destination takes entries again,
+admissions and swaps go ahead without a restart. Each failed attempt logs one
+error and each reopen one warning, and neither names the path.
+
 | Finding | Meaning and recovery |
 | --- | --- |
 | `platform.session-runtime.prefix-under-functions` | A module or page prefix is `/api/functions` or under it. Declare the function under `functions`, or move the prefix. |

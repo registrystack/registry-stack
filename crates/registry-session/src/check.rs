@@ -1198,26 +1198,51 @@ pub(crate) mod tests {
             self.held.1.notify_all();
         }
 
+        /// Take writes again after [`AuditLines::fail`].
+        pub(crate) fn heal(&self) {
+            self.failing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
         pub(crate) fn text(&self) -> String {
             String::from_utf8(self.lines.lock().expect("lines").clone()).expect("utf-8")
         }
 
         pub(crate) fn journal(&self, config: &RuntimeConfig) -> Arc<Journal> {
+            Arc::new(self.unshared_journal(config))
+        }
+
+        /// [`AuditLines::journal`] that opens a fresh writer over this sink
+        /// once the one in use stops, at most once a second by `clock`.
+        pub(crate) fn reopening_journal(
+            &self,
+            config: &RuntimeConfig,
+            clock: Arc<ManualClock>,
+        ) -> Arc<Journal> {
+            let lines = self.clone();
+            let open: crate::journal::OpenWriter = Arc::new(move || {
+                let writer = registry_platform_audit::AuditWriter::from_line_sink_without_posture(
+                    Box::new(lines.clone()),
+                );
+                Box::pin(async move { Ok(writer) })
+            });
+            Arc::new(self.unshared_journal(config).with_reopen(open, clock))
+        }
+
+        fn unshared_journal(&self, config: &RuntimeConfig) -> Journal {
             let writer = registry_platform_audit::AuditWriter::from_line_sink_without_posture(
                 Box::new(self.clone()),
             );
-            Arc::new(
-                Journal::new(
-                    writer,
-                    registry_platform_audit::AuditProfile::unkeyed_dev_only().key_hasher(),
-                    &config.issuer.id,
-                    config
-                        .sign_ins
-                        .iter()
-                        .map(|kind| (kind.id.as_str(), kind.client_id.as_str())),
-                )
-                .expect("journal"),
+            Journal::new(
+                writer,
+                registry_platform_audit::AuditProfile::unkeyed_dev_only().key_hasher(),
+                &config.issuer.id,
+                config
+                    .sign_ins
+                    .iter()
+                    .map(|kind| (kind.id.as_str(), kind.client_id.as_str())),
             )
+            .expect("journal")
         }
     }
 
@@ -1225,16 +1250,27 @@ pub(crate) mod tests {
         /// A harness over [`crate::config::functions_tests::with_function`],
         /// with `text` edited as given, auditing to `lines`.
         pub(crate) fn with_functions(text: &str, lines: &AuditLines) -> Self {
-            let mut harness =
+            let harness =
                 Self::with_config(crate::config::tests::load(text).expect("config"), None);
-            harness.checker = Checker::new(
-                harness.config.clone(),
-                harness.store.clone(),
-                harness.issuer.clone(),
-            )
-            .with_journal(lines.journal(&harness.config));
-            harness.router = check_router(harness.checker.clone());
-            harness
+            let journal = lines.journal(&harness.config);
+            harness.journaling(journal)
+        }
+
+        /// [`Harness::with_functions`] whose journal reopens a stopped writer
+        /// over `lines`, at most once a second by the harness clock.
+        pub(crate) fn with_functions_reopening(text: &str, lines: &AuditLines) -> Self {
+            let harness =
+                Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let journal = lines.reopening_journal(&harness.config, harness.clock.clone());
+            harness.journaling(journal)
+        }
+
+        fn journaling(mut self, journal: Arc<Journal>) -> Self {
+            self.checker =
+                Checker::new(self.config.clone(), self.store.clone(), self.issuer.clone())
+                    .with_journal(journal);
+            self.router = check_router(self.checker.clone());
+            self
         }
 
         /// A function call from the service's own page.
@@ -2913,6 +2949,46 @@ pub(crate) mod tests {
             .await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
         assert_eq!(reply.header("registry-call-id"), None);
+    }
+
+    /// A function call the journal cannot record is refused; once the audit
+    /// destination heals, the next call is recorded and gets its pass, with
+    /// no restart. A reopen is tried at most once a second.
+    #[tokio::test]
+    async fn a_function_call_is_admitted_again_once_the_journal_recovers() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_reopening(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        lines.fail();
+        for _ in 0..2 {
+            let reply = harness.function(&cookie, "POST").await;
+            assert_problem(
+                &reply,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable",
+            );
+        }
+        lines.heal();
+        let reply = harness.function(&cookie, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        assert_eq!(harness.checker.passes().live(), 0);
+
+        harness.clock.advance(Duration::from_secs(1));
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.header("registry-call-pass").is_some());
+        assert_eq!(
+            lines
+                .text()
+                .matches("\"action\":\"function-admit\"")
+                .count(),
+            2,
+            "one request and one response"
+        );
     }
 
     #[tokio::test]
