@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
@@ -372,6 +372,51 @@ test('runs the function bytes verified at startup after the file changes', async
   const { host } = await start(t, root)
   await writeFile(join(root, 'functions/register-business.mjs'), 'export default () => () => new Response("replaced")')
   assert.deepEqual(await (await post(host.functionsOrigin)).json(), { received: submission })
+})
+
+test('each function loads under its own file in the bundle, as rstack dev loads it', async t => {
+  const module = `
+    import { fileURLToPath } from 'node:url'
+    let calls = 0
+    export default () => () => Response.json({ path: fileURLToPath(import.meta.url), calls: ++calls })
+  `
+  // Two functions with the same bytes are two modules, with their own state.
+  const root = await fixture(t, { module, manifest: manifestFor(['first', 'second']) })
+  const { host } = await start(t, root)
+  const call = async name => (await post(host.functionsOrigin, { path: '/functions/' + name })).json()
+  const functions = join(await realpath(root), 'functions')
+  assert.deepEqual(await call('first'), { path: join(functions, 'first.mjs'), calls: 1 })
+  assert.deepEqual(await call('first'), { path: join(functions, 'first.mjs'), calls: 2 })
+  assert.deepEqual(await call('second'), { path: join(functions, 'second.mjs'), calls: 1 })
+})
+
+test('a function imports no other bundle file, at start or during a call', async t => {
+  const helper = 'export const loaded = true\n'
+  const atStart = await fixture(t, { module: `import './helper.mjs'\nexport default () => () => new Response('')` })
+  await writeFile(join(atStart, 'functions', 'helper.mjs'), helper)
+  await assert.rejects(
+    startHost(atStart, await bundleDigest(atStart), { functionsPort: 0, pagesPort: 0 }),
+    /A function imports a bundle file the host did not check\./,
+  )
+  const duringCall = await fixture(t, {
+    module: `export default () => async () => Response.json(await import('./helper.mjs'))`,
+  })
+  await writeFile(join(duringCall, 'functions', 'helper.mjs'), helper)
+  const { host, outcomes } = await start(t, duringCall)
+  assert.equal((await post(host.functionsOrigin)).status, 500)
+  assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 500 }])
+})
+
+test('one process loads a bundle\'s functions once', async t => {
+  const root = await fixture(t)
+  const { host } = await start(t, root)
+  await host.close()
+  // A second load would reuse the modules already imported, not the bytes it checks.
+  const again = startHost(root, await bundleDigest(root), { functionsPort: 0, pagesPort: 0 })
+  await assert.rejects(
+    again.then(async second => { await second.close() }),
+    /This process already loaded the functions of this bundle\. Start a new host process\./,
+  )
 })
 
 test('refuses a bundle without a file the host serves', async t => {
