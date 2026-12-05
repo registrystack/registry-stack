@@ -207,6 +207,21 @@ class GeneratorTest(unittest.TestCase):
                     self.assertIn("session.yaml", result.stderr)
                     self.assertFalse((self.scratch / "out").exists())
 
+    def test_origins_are_refused_before_any_companion_is_read(self):
+        drifted = self.scratch / "drifted.yaml"
+        drifted.write_text(COMPOSE_BREG.read_text().replace("identity.reference.test", "other.reference.test"))
+        missing = self.scratch / "missing.yaml"
+        for flag in ("--public-origin", "--issuer-origin"):
+            for origin in ("https://bad\\1", "https://bad\\g<0>.example", "https://Apply.example.org"):
+                for companion in (str(drifted), str(missing)):
+                    with self.subTest(flag=flag, origin=origin, companion=companion):
+                        result = self.generate("--breg-runtime", companion, "--identity-deployment", companion,
+                                               flag, origin)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(f"{flag} must be", result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+                        self.assertFalse((self.scratch / "out").exists())
+
     def test_each_member_takes_its_own_origin_once(self):
         # The new public origin is the old issuer origin and the reverse.
         result = self.generate(*COMPANIONS, "--public-origin", "https://identity.reference.test:9443",

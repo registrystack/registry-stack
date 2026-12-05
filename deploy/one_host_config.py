@@ -236,6 +236,10 @@ def run_session(session_bin, runtime, *arguments):
 
 def generate(args, stage):
     """Write and check both files in stage, a new private directory."""
+    # Refuse a bad origin before reading any input, so its message is the one shown.
+    for value, flag in ((args.public_origin, "--public-origin"), (args.issuer_origin, "--issuer-origin")):
+        if value is not None:
+            bare_origin(value, flag)
     source = Path(args.source).read_text(encoding="utf-8")
     for name, text in companion_files(args, source).items():
         (stage / name).write_text(text, encoding="utf-8")
