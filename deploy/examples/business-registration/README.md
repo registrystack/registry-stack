@@ -13,10 +13,15 @@ internal Docker networks are plain HTTP, as described in
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
-The Node host hands each page call to the function's binding with that token.
-The binding gives the function a product client that carries the token, and a
-copy of the request without its `Authorization`, `Cookie` and
-`Proxy-Authorization` headers. `register-business` calls the existing
+The Node host hands each page call to the function's binding as the `rstack
+dev` gateway relays it: with that token and only the `Accept`, `Content-Type`,
+`If-Match` and `Idempotency-Key` request headers. The binding gives the
+function a product client that carries the token, and a copy of the request
+without its `Authorization`, `Cookie` and `Proxy-Authorization` headers. The
+browser gets the function's status and body with only its `Content-Type`,
+`ETag`, `Retry-After` and well-formed `traceparent` headers, plus
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, so a function
+cannot set a cookie. `register-business` calls the existing
 `register-business` Action through that client. The Action declares only the
 two registration fields. Its plan writes the registering office, `central`, and
 BReg refuses a registrar whose verified `registry_office` claim names another
@@ -34,15 +39,19 @@ connection at `http://127.0.0.1:8100` for the manifest's product, and no
 credential or secret. The host checks the manifest's shape before it imports
 anything: distinct function names of 1 to 64 lowercase letters, digits, `-` or
 `_`, starting with a letter, exactly the page and Coordinator-only functions
-the preview selects, a relative `staticOutput`, and every named module present
-and covered by the bundle digest. It imports each module from the bytes it
-hashed, never from the file again. Request bodies are limited to 32 KiB, as
-under `rstack dev`.
+the preview selects, a relative `staticOutput` with no empty, `.` or `..`
+segment, the preview's HTML page in it, only directories and regular files,
+and every named module present and covered by the bundle digest. It loads each
+module under its own file URL in the bundle, as `rstack dev` does, from the
+bytes it hashed, and refuses any other import of a bundle file, so it never
+reads the bundle again. One host process loads a bundle once. The host reads
+the whole request body before any function runs, and refuses one over 32 KiB
+with 413, as the `rstack dev` gateway refuses a page's upload.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
-`Authorization: Bearer` with the function host key, compared in constant time,
-removes that header, and runs the function as a Coordinator call: its product
+`Authorization: Bearer` with the function host key, compared in constant time
+as fixed-size SHA-256 digests, removes that header, and runs the function as a Coordinator call: its product
 client carries no registry authority, and a registry call answers 403 with
 `preview.coordinator-registry-authority-denied`. A function the preview selects
 for the Coordinator only answers 404 to a page. `FUNCTION_HOST_KEY_FILE` names
@@ -56,6 +65,12 @@ the HTTP status, for example
 names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
+
+Two answers at the private listeners differ from the `rstack dev` function
+host on purpose. A page function's path answers any method but `POST` with 405
+and `Allow: POST`, where `rstack dev` answers 404. The Coordinator listener
+answers 404 to a function path with a query, where `rstack dev` serves the
+path. The parity test pins both.
 
 ## Plain HTTP issuer hops
 
@@ -251,7 +266,10 @@ function it serves comes from the bundle, through the function's own
 The bundle holds exactly the preview's `manifest.json`, the compiled
 `functions/register-business.mjs` and every file of the manifest's
 `staticOutput` directory, including `index.html`, `app.js` and `service.css`.
-The page loads its assets by relative URL, so the same page runs at `/` under
+The host serves the page the manifest's `preview.page` names at `/`, here
+`index.html`, and every other HTML, CSS, JavaScript, icon, image or font file
+of the static output whose path segments are plain names, as the `rstack dev`
+gateway does. The page loads its assets by relative URL, so the same page runs at `/` under
 `rstack dev` and at `/apply/` here. Two exports of the same source give the same
 bytes. The bundle digest is the SHA-256 of a compact UTF-8 JSON array of
 `["path","sha256"]` pairs, one per bundle file, sorted by the bytes of the path,
