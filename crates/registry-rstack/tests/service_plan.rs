@@ -645,8 +645,6 @@ fn rejects_a_wrong_policy_pin_or_source_for_a_declared_policy() {
             "/policy/digest",
             json!(format!("sha256:{}", "0".repeat(64))),
         ),
-        ("/policy/version", Value::Null),
-        ("/policy/digest", Value::Null),
         ("/source", json!("other-desk")),
     ] {
         let mut report = original.clone();
@@ -661,7 +659,59 @@ fn rejects_a_wrong_policy_pin_or_source_for_a_declared_policy() {
     }
 }
 
+#[test]
+fn review_selection_requires_omission_or_a_pair_of_non_null_pins() {
+    let fixture = strict_review_fixture();
+    let breg = fixture.root().join("registry/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    let policy = "/explanation/actions/0/execution/proposal/review/policy";
+    let digest = report.pointer(policy).unwrap()["digest"].clone();
+    let id = "repair-approval";
+    for invalid in [
+        json!({"id": id, "version": null}),
+        json!({"id": id, "digest": null}),
+        json!({"id": id, "version": null, "digest": null}),
+        json!({"id": id, "version": null, "digest": digest}),
+        json!({"id": id, "version": "2", "digest": null}),
+        json!({"id": id, "version": 2, "digest": digest}),
+        json!({"id": id, "version": "2", "digest": "sha256:invalid"}),
+    ] {
+        *report.pointer_mut(policy).unwrap() = invalid;
+        fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+        assert_refusal(
+            fixture.run(&["--dev-config", "dev.yaml"]),
+            "rstack.service.review-inspection",
+            "/products/breg/projects/workshop/path",
+        );
+    }
+    for partial in [
+        json!({"id": id, "version": "2"}),
+        json!({"id": id, "digest": digest}),
+    ] {
+        *report.pointer_mut(policy).unwrap() = partial;
+        fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+        assert_refusal(
+            fixture.run(&["--dev-config", "dev.yaml"]),
+            "rstack.service.review-unresolved",
+            "/products/casework/path",
+        );
+    }
+
+    *report.pointer_mut(policy).unwrap() = json!({"id": id});
+    fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["reviewWiring"]["policy"], id);
+    assert_eq!(
+        plan["devPlan"]["bindings"]["bregReviewAuthority"]["id"],
+        "committee"
+    );
+}
+
 const RUN_ISSUER_GUARD: &str = r#"{"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"synthetic-producer"}}"#;
+const EXTERNAL_REVIEW_ISSUER: &str = "http://127.0.0.1:41400";
 
 fn strict_review_fixture() -> ReviewFixture {
     ReviewFixture::new(
@@ -707,6 +757,7 @@ fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &
         for issuer in [
             "https://issuer.example.test",
             service_review::WORKFLOW_ISSUER,
+            EXTERNAL_REVIEW_ISSUER,
         ] {
             assert!(!report.to_string().contains(issuer));
         }
@@ -723,10 +774,64 @@ fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &
     for issuer in [
         "https://issuer.example.test",
         service_review::WORKFLOW_ISSUER,
+        EXTERNAL_REVIEW_ISSUER,
     ] {
         assert!(!report.to_string().contains(issuer));
     }
     assert!(!fixture.root().join("runs").exists());
+}
+
+#[test]
+fn abbreviated_review_refuses_external_keys_even_with_the_matching_producer_issuer() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    fixture.set_producer_issuer(EXTERNAL_REVIEW_ISSUER);
+    let dev = fixture.root().join("dev.yaml");
+    let jwks = format!("{EXTERNAL_REVIEW_ISSUER}/keys");
+    let external = fs::read_to_string(&dev).unwrap().replace(
+        "issuer: https://issuer.example.test",
+        &format!("issuer: {EXTERNAL_REVIEW_ISSUER}\nexternalJwksUri: {jwks}"),
+    );
+    fs::write(&dev, &external).unwrap();
+
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(metadata["reviewWiring"]["authority"], "signoff");
+    assert!(metadata.get("devPlan").is_none());
+    assert_review_refused_before_provisioning(&fixture, "/externalJwksUri", "run's own key set");
+
+    let explicit = external
+        .replace("{producer:", "{id: signoff, producer:")
+        .replace(
+            "{identity: synthetic-status}",
+            "{id: frozen-note, action: amend-catalogue, identity: synthetic-status}",
+        );
+    let project = |settings: &str| {
+        fs::write(&dev, settings).unwrap();
+        let output = fixture.run(&["--dev-config", "dev.yaml"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(plan["devPlan"]["externalJwksUri"], jwks);
+        plan["devPlan"].clone()
+    };
+    let projected = project(&explicit);
+    let service = fixture.root().join("service.yaml");
+    let authored = fs::read_to_string(&service).unwrap();
+    let (envelope, inventory) = authored.split_once("products:").unwrap();
+    fs::write(&service, envelope).unwrap();
+    assert_eq!(
+        project(&format!("{explicit}products:{inventory}")),
+        projected
+    );
 }
 
 #[test]

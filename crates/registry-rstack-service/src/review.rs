@@ -430,8 +430,18 @@ struct Authority {
 struct PolicySelection {
     #[serde(deserialize_with = "review_policy_id")]
     id: ExternalId,
+    #[serde(default, deserialize_with = "deserialize_present_pin")]
     version: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_pin")]
     digest: Option<Digest>,
+}
+
+fn deserialize_present_pin<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 fn review_policy_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ExternalId, D::Error> {

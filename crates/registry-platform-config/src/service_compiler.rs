@@ -907,6 +907,14 @@ fn connect_review(
         "Resolve the service review wiring or supply the complete explicit bindings.",
     )
     })?;
+    const EXTERNAL_JWKS: &str = "/externalJwksUri";
+    if settings.span_of(EXTERNAL_JWKS).is_some() {
+        return Err(refusal(
+            EXTERNAL_JWKS,
+            "The abbreviated review bindings need the run's own key set, so they cannot use externalJwksUri.",
+            "Remove externalJwksUri and use a runner-managed issuer, or supply the complete explicit bindings.",
+        ));
+    }
     for (binding, field, expected) in [
         (REVIEW_AUTHORITY, "id", &review.authority),
         (CONTEXT_PROVIDER, "id", &review.context_provider),

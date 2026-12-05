@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Synthetic owner reports for the offline service planner's process boundary.
+//! Synthetic owner reports for review wiring projection and preflight refusals.
 
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::sha256_uri;
@@ -180,6 +180,15 @@ impl ReviewFixture {
             .env("RSTACK_BREGCTL_BIN", self.root().join("bregctl"))
             .env("RSTACK_CASEWORKCTL_BIN", self.root().join("caseworkctl"));
         command
+    }
+
+    pub(super) fn set_producer_issuer(&self, issuer: &str) {
+        let mut report: Value = serde_json::from_slice(
+            &fs::read(self.root().join("casework/explanation.json")).unwrap(),
+        )
+        .unwrap();
+        report["trustedProducers"][0]["issuer"] = json!(issuer);
+        self.write_casework(report);
     }
 
     pub(super) fn add_coordinator(&self, policy: &str) {

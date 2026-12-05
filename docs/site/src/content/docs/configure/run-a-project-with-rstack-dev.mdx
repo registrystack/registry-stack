@@ -864,6 +864,7 @@ bindings:
 
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
+Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
 Set each `identity` to a test person whose role grants the matching access profile.
 You can also keep an existing `dev.yaml` with its own `products` and complete explicit bindings.
 When upgrading a policy that sets `trustedInitiatorIssuer`, also set `trustedInitiatorPrincipalClaim`.
