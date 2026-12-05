@@ -419,7 +419,7 @@ export async function startPreviewGateway({
   }
 
   async function relay(request, response, target, authorization, {
-    bodyLimit = maxProductBodySize, timeoutMs = timeout, traceparent,
+    streamUpload = false, timeoutMs = timeout, traceparent,
   } = {}) {
     const headers = new Headers({ authorization: await authorization() })
     for (const name of ['accept', 'content-type', 'if-match', 'if-none-match', 'idempotency-key']) {
@@ -427,14 +427,26 @@ export async function startPreviewGateway({
       if (typeof value === 'string') headers.set(name, value)
     }
     if (traceparent !== undefined) headers.set('traceparent', traceparent)
+    let body
+    if (streamUpload) {
+      // Like the deployed pass door, let the product enforce its own route's limit.
+      const length = request.headers['content-length']
+      if (!['GET', 'HEAD'].includes(request.method)
+        && ((length !== undefined && length !== '0') || request.headers['transfer-encoding'] !== undefined)) {
+        if (length !== undefined) headers.set('content-length', length)
+        body = request.iterator({ destroyOnReturn: false })
+      }
+    } else if (['POST', 'PUT', 'PATCH'].includes(request.method)) {
+      body = await readRequestBody(request, maxProductBodySize)
+    }
     const upstream = await fetchRelay(target, {
       method: request.method,
-      body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readRequestBody(request, bodyLimit) : undefined,
+      body, duplex: 'half',
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     }, traceparent)
-    const body = await readResponseBody(upstream)
+    const answer = await readResponseBody(upstream)
     const result = { ...responseSecurity }
     for (const name of ['content-type', 'etag', 'retry-after']) {
       const value = upstream.headers.get(name)
@@ -444,7 +456,7 @@ export async function startPreviewGateway({
     // empty answers apart. Repeated values arrive joined and fail the test.
     const trace = upstream.headers.get('traceparent')
     if (trace !== null && answerTraceContext.test(trace)) result.traceparent = trace
-    response.writeHead(upstream.status, result).end(body)
+    response.writeHead(upstream.status, result).end(answer)
   }
 
   // Relays one function call to the function host. The gateway mints a pass
@@ -605,17 +617,13 @@ export async function startPreviewGateway({
         }
       }
       await relay(request, response, product.origin + path + url.search, credential, {
-        bodyLimit: bodyLimitFor(name), timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        streamUpload: true, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
         traceparent: callTraceparent(callId),
       })
     } catch (error) {
-      if (error instanceof RequestError && error.status === 413) {
-        sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
-      } else {
-        log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
-        const timedOut = error?.name === 'TimeoutError'
-        sendFunctionProblem(response, timedOut ? 504 : 502, callId, timedOut ? functionTimeout : functionUpstreamFailed)
-      }
+      log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
+      const timedOut = error?.name === 'TimeoutError'
+      sendFunctionProblem(response, timedOut ? 504 : 502, callId, timedOut ? functionTimeout : functionUpstreamFailed)
     }
   }
 

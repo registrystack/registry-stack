@@ -750,13 +750,23 @@ test('preview page function paths admit Session subpaths and mark an unknown fun
   assert.deepEqual(seen.map(call => call.url), suffixes.map(suffix => '/functions/draft' + suffix))
 })
 
-test('the preview pass door uses the function body limit and preserves the 413 problem', async t => {
+test('the preview pass door streams uploads and preserves an unmarked 413 from the product', async t => {
+  const productLimit = 64 * 1024
   const seenBodies = []
   const product = createServer(async (request, response) => {
     let length = 0
-    for await (const chunk of request) length += chunk.length
+    for await (const chunk of request) {
+      if (length === 0) product.emit('upload-started')
+      length += chunk.length
+    }
     seenBodies.push(length)
-    response.writeHead(204).end()
+    if (length > productLimit) {
+      // The deployed pass door removes this marker from upstream responses.
+      response.writeHead(413, { 'content-type': 'text/plain', 'registry-session-answer': '1' })
+        .end('Product request exceeds its limit.')
+    } else {
+      response.writeHead(204).end()
+    }
   })
   product.listen(0, '127.0.0.1')
   await once(product, 'listening')
@@ -765,34 +775,36 @@ test('the preview pass door uses the function body limit and preserves the 413 p
   const door = await startCallListener({ passes, log() {} })
   t.after(() => door.close())
   const declarationDigest = 'd'.repeat(64)
-  const bodyBytes = 1024 * 1024 + 32
   const { gateway, seen } = await pageFunctionParity(t, {
-    passes, declarationDigest, functionProducts: { draft: ['records'] }, functionLimits: { draft: { bodyBytes } },
+    passes, declarationDigest, functionProducts: { draft: ['records'] }, functionLimits: { draft: { bodyBytes: 32 } },
     products: { records: { origin: 'http://127.0.0.1:' + product.address().port, profile: null,
       allows: compileRoutes({}), authorization: () => 'synthetic' } },
   })
   const admitted = await fetch(gateway.origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
   assert.equal(admitted.status, 204)
-  const callId = admitted.headers.get(functionCallHeaders.id)
-  const swap = length => fetch(door.origin + '/products/records/v1/records', {
-    method: 'POST', body: Buffer.alloc(length), headers: {
+  const swap = body => fetch(door.origin + '/products/records/v1/records', {
+    method: 'POST', body, duplex: 'half', signal: AbortSignal.timeout(5000), headers: {
       authorization: 'Bearer ' + seen[0].headers[functionCallHeaders.pass],
       [functionDoorHeaders.authority]: 'caller',
       [functionDoorHeaders.declarationDigest]: declarationDigest,
     },
   })
-  const refused = await swap(bodyBytes + 1)
+  assert.equal((await swap(Buffer.alloc(productLimit))).status, 204)
+  assert.deepEqual(seenBodies, [productLimit])
+
+  // The client holds the second chunk until the product sees the first.
+  const upstreamStarted = once(product, 'upload-started', { signal: AbortSignal.timeout(3000) })
+  async function* upload() {
+    yield Buffer.alloc(productLimit)
+    await upstreamStarted
+    yield Buffer.alloc(1)
+  }
+  const refused = await swap(upload())
   assert.deepEqual([refused.status, refused.headers.get('content-type'), refused.headers.get('cache-control'),
     refused.headers.get(functionCallHeaders.id), refused.headers.get('registry-session-answer')],
-  [413, 'application/problem+json', 'no-store', callId, null])
-  assert.deepEqual(await refused.json(), {
-    type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
-    title: 'Function body too large', status: 413, code: 'function.body-too-large',
-    detail: 'The request body exceeds the function limit.', traceId: callId, outcomeUnknown: false,
-  })
-  assert.deepEqual(seenBodies, [])
-  assert.equal((await swap(bodyBytes)).status, 204)
-  assert.deepEqual(seenBodies, [bodyBytes])
+  [413, 'text/plain', 'no-store', null, null])
+  assert.equal(await refused.text(), 'Product request exceeds its limit.')
+  assert.deepEqual(seenBodies, [productLimit, productLimit + 1])
 })
 
 test('the preview refuses the same pass release headers as Session and keeps the pass live', async t => {
