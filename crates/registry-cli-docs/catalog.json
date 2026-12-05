@@ -29599,7 +29599,7 @@
                 },
                 {
                   "display": "--deny-warnings",
-                  "description": "Exit 1 for an unaccepted warning. Service validation currently reports errors only",
+                  "description": "Exit 1 for an unaccepted warning",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
