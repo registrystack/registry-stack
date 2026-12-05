@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { expectRetrySafe, fakeContext } from '../functions/testing.ts'
+
+const request = () => new Request('http://127.0.0.1/api/functions/renew', {
+  method: 'POST', body: 'example', headers: { 'idempotency-key': 'test-call-key' },
+})
+
+test('function test contexts expose deterministic defaults and refuse unstubbed product operations', async () => {
+  const ctx = fakeContext('renew', { asCaller: { records: { list: async () => ({ items: [] }) } } })
+  assert.equal(ctx.basePath, '/api/functions/renew')
+  assert.match(ctx.idempotencyKey('change', 'record'), /^[0-9a-f]{64}$/u)
+  assert.deepEqual(await ctx.asCaller.records!.list!(), { items: [] })
+  assert.throws(() => ctx.asCaller.records!.get!(), /asCaller.records.get is not stubbed/u)
+  assert.throws(() => ctx.asService.notifications!.send!(), /asService.notifications.send is not stubbed/u)
+})
+
+test('retry safety runs twice with one call key, independent request streams and the same derived keys', async () => {
+  const keys: string[] = []
+  const seen: string[] = []
+  await expectRetrySafe(async (incoming, ctx) => {
+    seen.push(incoming.headers.get('idempotency-key')!, await incoming.text())
+    keys.push(ctx.idempotencyKey('update', 7))
+    return Response.json({ ok: true })
+  }, request())
+  assert.deepEqual(seen, ['test-call-key', 'example', 'test-call-key', 'example'])
+  assert.equal(keys.length, 2)
+  assert.equal(keys[0], keys[1])
+  let attempts = 0
+  await assert.rejects(expectRetrySafe(() => Response.json({ attempt: ++attempts }), request()), /different answers/u)
+})

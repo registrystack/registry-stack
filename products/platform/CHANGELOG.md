@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TypeScript function tests can use `fakeContext` for explicit product stubs
+  and `expectRetrySafe` to compare answers to the same keyed call.
+
 - TypeScript functions can throw `FunctionProblem`. The binding maps Session
   and product failures to function problems. Its retry status and uncertainty
   reflect the caller kind and calls the function dispatched.

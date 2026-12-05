@@ -22,6 +22,10 @@
       "types": "./dist/functions/index.d.ts",
       "default": "./dist/functions/index.js"
     },
+    "./functions/testing": {
+      "types": "./dist/functions/testing.d.ts",
+      "default": "./dist/functions/testing.js"
+    },
     "./schema": {
       "types": "./dist/schema.d.ts",
       "default": "./dist/schema.js"

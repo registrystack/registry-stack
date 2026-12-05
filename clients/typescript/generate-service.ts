@@ -625,9 +625,6 @@ type DispatchContext = {
 // Attribute outbound fetches to the calling handler, including concurrent handlers in one host.
 // Product clients use the same fetch infrastructure but track dispatch at the product door.
 const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
-type Hash = { update(value: Uint8Array | string): Hash; digest(format: "hex"): string }
-const nodeCrypto = node?.getBuiltinModule?.("node:crypto") as { createHash(algorithm: "sha256"): Hash } | undefined
-const utf8Bytes = new TextEncoder()
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
   { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
 const dispatchContext = AsyncLocalStorage === undefined ? undefined : new AsyncLocalStorage()
@@ -826,13 +823,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     : "service:" + (caller.role ?? "")
   const idempotencyKey: CallContext["idempotencyKey"] = (label, ...parts) => {
     if (callKey === undefined) throw new TypeError("Deriving an idempotency key for this call requires an Idempotency-Key header.")
-    if (nodeCrypto === undefined) throw new TypeError("Deriving an idempotency key requires Node.js.")
-    const hash = nodeCrypto.createHash("sha256")
-    for (const value of ["registry-function-key/v1", host.serviceId, name, callerKey, callKey, label, ...parts]) {
-      const bytes = utf8Bytes.encode(String(value))
-      hash.update(String(bytes.length) + ":").update(bytes)
-    }
-    return hash.digest("hex")
+    return deriveFunctionKey(host.serviceId, name, callerKey, callKey, label, ...parts)
   }
   const writeCounts = new Map<string, number>()
   let warned = false
@@ -1144,7 +1135,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   })
   return [
     'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
-    'import { FunctionProblem } from ' + JSON.stringify(packageName + '/functions'),
+    'import { deriveFunctionKey, FunctionProblem } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     '',
     '// The functions service.yaml declares and the clients they get, keyed by authored product reference.',

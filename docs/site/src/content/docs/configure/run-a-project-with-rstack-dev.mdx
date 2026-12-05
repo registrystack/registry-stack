@@ -277,6 +277,13 @@ the function's log lines for that call. Refusals, the busy answer and the gatewa
 An answer the gateway gives before it routes the call to a function carries none. Examples are a
 refused entry check or an unknown function.
 
+### Test a function
+
+Import `fakeContext` and `expectRetrySafe` from `@registrystack/client/functions/testing`.
+Give `fakeContext(name, overrides)` the product methods your test expects to call. A call
+to a method without a stub fails. Pass your handler and a request to `expectRetrySafe`
+to run the handler twice with the same call key and compare its answers.
+
 ### Declare who may call a function
 
 Declare each function in `service.yaml` under `functions`, a map from the function's ID to its
