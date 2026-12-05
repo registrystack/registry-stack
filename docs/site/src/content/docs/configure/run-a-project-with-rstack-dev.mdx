@@ -299,6 +299,7 @@ functions:
   kind of each product. A function that declares `asService` must name its `callers`.
 - `secrets`: the secret names the function receives in `ctx.secrets`. A name has 1 to 63
   characters: a lowercase letter, then lowercase letters, digits and `-`.
+  The `connection-` prefix is reserved for connection credentials.
 - `connections` under a function lists the names it receives from the service's top-level
   `connections` map.
 - `outbound`: the host names the function calls outside the service, such as `api.example.org`,

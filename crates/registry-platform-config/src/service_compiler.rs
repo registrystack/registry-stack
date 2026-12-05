@@ -119,12 +119,16 @@ struct FunctionDeclaration {
     as_caller: Option<UniqueList<LocalId>>,
     /// The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it.
     as_service: Option<ServiceIdentityDeclaration>,
-    /// Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.
+    /// Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The connection- prefix is reserved for connection credentials. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.
     #[cfg_attr(
         feature = "schema",
         schemars(extend(
             "minItems" = 1,
-            "items" = {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}
+            "items" = {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "not": {"pattern": "^connection-"}
+            }
         ))
     )]
     secrets: Option<UniqueList<String>>,
@@ -1104,6 +1108,15 @@ fn resolve_functions(
             .into_iter()
             .enumerate()
             .filter_map(|(index, name)| {
+                if name.starts_with("connection-") {
+                    findings.add(
+                        &format!("/secrets/{index}"),
+                        "rstack.service.function-secret-reserved",
+                        "The connection- prefix is reserved for connection credentials in the function secrets directory.",
+                        "Use a secret name that starts with another prefix.",
+                    );
+                    return None;
+                }
                 let valid = secret_name(&name);
                 if valid.is_none() {
                     findings.add(

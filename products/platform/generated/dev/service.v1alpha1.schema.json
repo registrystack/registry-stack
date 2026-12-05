@@ -124,8 +124,11 @@
           "uniqueItems": true
         },
         "secrets": {
-          "description": "Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
+          "description": "Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The connection- prefix is reserved for connection credentials. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
           "items": {
+            "not": {
+              "pattern": "^connection-"
+            },
             "pattern": "^[a-z][a-z0-9-]{0,62}$",
             "type": "string"
           },

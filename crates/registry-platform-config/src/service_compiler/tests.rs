@@ -1042,6 +1042,46 @@ fn a_secret_name_is_lower_case_letters_digits_and_hyphens() {
 }
 
 #[test]
+fn function_secret_names_cannot_use_the_connection_credential_prefix() {
+    let report =
+        function_plan("functions: {review-inbox: {secrets: [connection-ledger, connection-]}}\n")
+            .err()
+            .expect("connection credential names are reserved");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/review-inbox/secrets/0"
+            ),
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/review-inbox/secrets/1"
+            ),
+        ])
+    );
+    for diagnostic in report
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        assert_eq!(
+            diagnostic.message,
+            "The connection- prefix is reserved for connection credentials in the function secrets directory."
+        );
+        assert!(!diagnostic.suggested_action.contains("connection-ledger"));
+    }
+
+    let plan =
+        function_plan("functions: {review-inbox: {secrets: [connection, db-connection-key]}}\n")
+            .expect("only the connection- prefix is reserved");
+    assert_eq!(
+        compiled(&plan, "review-inbox").secrets,
+        [id("connection"), id("db-connection-key")]
+    );
+}
+
+#[test]
 fn a_service_with_functions_names_its_public_service() {
     let service = FUNCTION_SERVICE.replace(
         "service:\n  manifest: manifest.yaml\n  publicService: permits\n",
