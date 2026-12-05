@@ -55,6 +55,9 @@
           }
         },
         "checkPort": {"$ref": "#/definitions/loopbackPort"},
+        "caseworkSender": {
+          "description": "Removed. Configure sourceReads and session.reviewDoor instead."
+        },
         "reviewDoor": {
           "type": "object",
           "additionalProperties": false,

@@ -1648,7 +1648,8 @@ class CaseworkReviewDoorTest(ChartTest):
                                     setting, values=self.VALUES)
 
     def test_chart_refuses_the_sender_slot(self):
-        self.assert_refused((), "caseworkSender", values=(*self.VALUES, CASEWORK_SENDER))
+        self.assert_refused((), "session.caseworkSender", "sourceReads",
+                            values=(*self.VALUES, CASEWORK_SENDER))
 
 
 class WorkflowModulesTest(ChartTest):
