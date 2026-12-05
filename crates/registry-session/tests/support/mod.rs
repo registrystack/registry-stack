@@ -701,7 +701,7 @@ fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     if *shared.fault.lock().expect("lock") == Some(Fault::ServiceEndpointUnavailable) {
         return json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &json!({"error": "temporarily_unavailable"}),
+            &json!({"error": "temporarily_unavailable", "error_description": "token-endpoint-diagnostic-canary"}),
         );
     }
     let get = |name| form.get(name).map_or("", String::as_str);

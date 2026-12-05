@@ -128,8 +128,13 @@ impl ServiceTokens {
         };
         let token = match timeout_at(deadline, credential.provider.bearer_token()).await {
             Ok(Ok(token)) => token,
-            _ => {
-                tracing::warn!(service_role = %role, %audience, "the service identity could not acquire its token");
+            Ok(Err(error)) => {
+                // TokenError displays only bounded, provider-defined diagnostics.
+                tracing::warn!(service_role = %role, %audience, %error, "the service identity could not acquire its token");
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(service_role = %role, %audience, %error, "the service identity could not acquire its token");
                 return None;
             }
         };

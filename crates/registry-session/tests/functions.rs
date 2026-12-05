@@ -336,8 +336,10 @@ async fn a_failed_service_acquisition_logs_its_role_and_audience_and_audits_the_
         .text()
         .lines()
         .any(|line| line.contains("could not acquire its token")
+            && line.contains("status 503")
             && line.contains("service_role=lookup")
             && line.contains(&format!("audience={}", support::CASEWORK_AUDIENCE))));
+    assert!(!logs.text().contains("token-endpoint-diagnostic-canary"));
     assert_eq!(
         journal
             .text()
