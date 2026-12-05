@@ -266,7 +266,23 @@ impl<G: Grants> Checker<G> {
             facts = facts.run(&run.correlation);
         }
         let deadline = started + lifetime;
-        let pass = destination.passes.mint(PassGrant {
+        let has_time = || {
+            deadline
+                .saturating_duration_since(destination.passes.now())
+                .as_millis()
+                > 0
+        };
+        if !has_time() {
+            return machine_run_refusal(
+                journal,
+                &holder,
+                facts,
+                call_id,
+                ProblemKind::CoordinatorTimeout,
+            )
+            .await;
+        }
+        let pass = destination.passes.reserve_machine(PassGrant {
             holder: holder.clone(),
             function: function.id.as_str().to_owned(),
             as_caller: vec![],
@@ -289,10 +305,7 @@ impl<G: Grants> Checker<G> {
                 return Decision::Unavailable;
             }
         };
-        let remaining = deadline
-            .saturating_duration_since(destination.passes.now())
-            .as_millis();
-        if remaining == 0 {
+        if !has_time() {
             return machine_run_refusal(
                 journal,
                 &holder,
@@ -315,29 +328,27 @@ impl<G: Grants> Checker<G> {
                 answer: Box::new(Decision::RateLimited { retry_after: 1 }),
             };
         };
-        let remaining = deadline
-            .saturating_duration_since(destination.passes.now())
-            .as_millis();
-        if remaining == 0 {
-            destination.passes.end_at_deadline(&pass.keep());
+        let caller = URL_SAFE_NO_PAD.encode(
+            json!({
+                "kind": "service",
+                "via": caller.via,
+                "role": caller.role,
+                "clientId": caller.client
+            })
+            .to_string(),
+        );
+        let pass = pass.keep();
+        let Some(remaining) = destination.passes.finish_machine_admission(&pass) else {
             return Decision::CallRefused {
                 call_id,
                 answer: Box::new(Decision::CoordinatorTimeout),
             };
-        }
+        };
         Decision::Call(Box::new(CallHeaders {
-            pass: pass.keep(),
+            pass,
             traceparent: format!("00-{call_id}-{span}-01"),
             call_id,
-            caller: URL_SAFE_NO_PAD.encode(
-                json!({
-                    "kind": "service",
-                    "via": caller.via,
-                    "role": caller.role,
-                    "clientId": caller.client
-                })
-                .to_string(),
-            ),
+            caller,
             timeout_milliseconds: remaining,
             machine: Some(machine),
         }))

@@ -624,6 +624,11 @@ async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
     harness
         .issuer
         .advance_clock_on_next_jwks(clock, Duration::from_secs(1));
+    let calls = harness.calls.clone();
+    let runtime = tokio::runtime::Handle::current();
+    journal.on_next_write(move || {
+        runtime.block_on(calls.end_all(Duration::ZERO));
+    });
     let answer = call(&harness, "renew", &token, &[]).await;
     assert_eq!(answer.header("registry-session-status"), Some("504"));
     assert_eq!(answer.status, StatusCode::FAILED_DEPENDENCY);
@@ -647,4 +652,9 @@ async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
     assert!(record["clientPseudonym"]
         .as_str()
         .is_some_and(|id| !id.is_empty()));
+    harness.calls.end_all(Duration::from_secs(5)).await;
+    assert!(
+        !journal.text().contains("\"action\":\"function-end\""),
+        "cleanup during the refusal audit must find no pass to end"
+    );
 }

@@ -347,6 +347,9 @@ pub struct PassTable {
 /// Whether a held pass still works, and if not, why it stopped.
 #[derive(Debug)]
 enum State {
+    /// A machine admission is being audited. It holds capacity and never ends
+    /// in the journal until its admission is recorded.
+    Pending,
     Live,
     /// Its session ended. It keeps its slot until its deadline, as its host
     /// may still be running.
@@ -389,6 +392,7 @@ impl Held {
     /// still working.
     fn ended(self, if_live: Ended) -> EndedPass {
         let (ended, release) = match self.state {
+            State::Pending => unreachable!("only an admitted pass can end"),
             State::Live => (if_live, Release::default()),
             State::SessionEnded => (Ended::SessionEnded, Release::default()),
             State::Released(release) => (Ended::Released, release),
@@ -444,6 +448,9 @@ impl Inner {
 
     /// Let a pass go, ending it as `if_live` if it still worked.
     fn end(&mut self, key: &[u8; 32], if_live: Ended) -> Option<EndedPass> {
+        if matches!(self.grants.get(key)?.state, State::Pending) {
+            return None;
+        }
         self.remove(key).map(|held| held.ended(if_live))
     }
 
@@ -557,13 +564,19 @@ impl PassTable {
     /// Mint a pass for `grant`. A session, or the table, at its bound is
     /// refused busy once the passes past their deadline are gone.
     pub fn mint(&self, grant: PassGrant) -> Result<Pass, MintError> {
-        self.mint_drawn(grant, random_token)
+        self.mint_drawn(grant, State::Live, random_token)
+    }
+
+    /// Hold capacity for a machine admission until its audit is written.
+    pub(crate) fn reserve_machine(&self, grant: PassGrant) -> Result<Pass, MintError> {
+        self.mint_drawn(grant, State::Pending, random_token)
     }
 
     /// [`PassTable::mint`] with the pass's secret drawn by `draw`.
     fn mint_drawn(
         &self,
         grant: PassGrant,
+        state: State,
         draw: impl FnOnce() -> Result<String, registry_platform_crypto::RandomTokenError>,
     ) -> Result<Pass, MintError> {
         let session = grant.session();
@@ -580,7 +593,7 @@ impl PassTable {
         let minted = if inner.full(session, &grant.function, bounds) {
             Err(MintError::Busy)
         } else {
-            Self::insert_drawn(&mut inner, &self.boot, grant, draw)
+            Self::insert_drawn(&mut inner, &self.boot, grant, state, draw)
         };
         drop(inner);
         self.emit(reaped);
@@ -591,6 +604,7 @@ impl PassTable {
         inner: &mut Inner,
         boot: &BootId,
         grant: PassGrant,
+        state: State,
         draw: impl FnOnce() -> Result<String, registry_platform_crypto::RandomTokenError>,
     ) -> Result<Pass, MintError> {
         let session = grant.session();
@@ -611,7 +625,7 @@ impl PassTable {
             key,
             Held {
                 grant: Arc::new(grant),
-                state: State::Live,
+                state,
                 swaps,
                 service_charge: ServiceCharge::new(),
             },
@@ -682,7 +696,7 @@ impl PassTable {
         match &held.state {
             State::Live => Lookup::Live(held.grant.clone()),
             State::SessionEnded => Lookup::SessionEnded,
-            State::Released(_) => Lookup::Ended,
+            State::Pending | State::Released(_) => Lookup::Ended,
         }
     }
 
@@ -757,20 +771,35 @@ impl PassTable {
         self.inner().remove(&digest(pass));
     }
 
-    /// End an audited call whose budget ran out before its pass was sent.
-    pub(crate) fn end_at_deadline(&self, pass: &Pass) {
-        let ended = self.inner().end(&digest(pass.expose()), Ended::Deadline);
+    /// Publish a machine pass after its admission is audited. If there is no
+    /// budget left, end the audited call while still holding the table lock.
+    pub(crate) fn finish_machine_admission(&self, pass: &Pass) -> Option<u128> {
+        let key = digest(pass.expose());
+        let mut inner = self.inner();
+        let held = inner.grants.get_mut(&key)?;
+        let remaining = held
+            .grant
+            .deadline
+            .saturating_duration_since(self.clock.now())
+            .as_millis();
+        held.state = State::Live;
+        if remaining > 0 {
+            return Some(remaining);
+        }
+        let ended = inner.end(&key, Ended::Deadline);
+        drop(inner);
         self.emit(ended.into_iter().collect());
+        None
     }
 
-    /// Let go every pass past its deadline.
+    /// Let go every admitted pass past its deadline.
     pub fn reap(&self) {
         let ended = self.inner().reap(self.clock.now());
         self.emit(ended);
     }
 
-    /// Let go every pass, as the service stops: those still working end as
-    /// stopped. Their ends are returned, not handed to the sink.
+    /// Let go every admitted pass as the service stops. Those still working
+    /// end as stopped. Their ends are returned to the caller.
     #[must_use]
     pub fn end_all(&self) -> Vec<EndedPass> {
         let now = self.clock.now();
@@ -877,6 +906,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pending_machine_pass_holds_capacity_and_can_end_only_after_admission() {
+        let (clock, table) = table(16, 1);
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let captured = ends.clone();
+        table.on_end(Box::new(move |ended| captured.lock().unwrap().push(ended)));
+        let mut pending = grant(&clock, "a", 1);
+        pending.holder = PassHolder::Service {
+            client: "client-pseudonym".to_owned(),
+            role: None,
+            run: None,
+        };
+        let pass = table.reserve_machine(pending).expect("reserved slot");
+        assert_eq!(table.lookup(pass.expose()), Lookup::Ended);
+        clock.advance(Duration::from_secs(1));
+        table.reap();
+        assert!(table.end_all().is_empty());
+        assert!(matches!(
+            table.mint(grant(&clock, "b", 10)),
+            Err(MintError::Busy)
+        ));
+        assert!(ends.lock().unwrap().is_empty());
+
+        assert_eq!(table.finish_machine_admission(&pass), None);
+        assert_eq!(table.live(), 0);
+        let ends = ends.lock().unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].ended, Ended::Deadline);
+    }
+
     /// Two equal draws are refused, and the pass already live keeps its
     /// grant and its place in the session's count.
     #[test]
@@ -884,11 +943,13 @@ mod tests {
         let (clock, table) = table(2, 4096);
         let value = || Ok("A".repeat(TOKEN_LENGTH));
         let first = grant(&clock, "a", 10);
-        let pass = table.mint_drawn(first.clone(), value).expect("minted");
+        let pass = table
+            .mint_drawn(first.clone(), State::Live, value)
+            .expect("minted");
         let mut other = grant(&clock, "b", 10);
         other.function = "other".to_owned();
         assert!(matches!(
-            table.mint_drawn(other, value),
+            table.mint_drawn(other, State::Live, value),
             Err(MintError::Busy)
         ));
         assert_eq!(table.find(pass.expose()), Some(first));

@@ -820,6 +820,7 @@ pub fn write_secret(directory: &Path, name: &str, value: &[u8]) {
 }
 
 type PendingClockAdvance = Option<(Arc<TestClock>, std::time::Duration)>;
+type NextAuditWrite = Box<dyn FnOnce() + Send>;
 
 /// An audit destination a test controls: it keeps every line the service
 /// writes and refuses every write once its budget of accepted writes is spent.
@@ -827,7 +828,7 @@ type PendingClockAdvance = Option<(Arc<TestClock>, std::time::Duration)>;
 pub struct AuditSink {
     lines: Arc<Mutex<Vec<u8>>>,
     budget: Arc<Mutex<Option<u64>>>,
-    advance: Arc<Mutex<PendingClockAdvance>>,
+    next_write: Arc<Mutex<Option<NextAuditWrite>>>,
     written: Arc<tokio::sync::Notify>,
 }
 
@@ -838,7 +839,11 @@ impl AuditSink {
     }
 
     pub fn advance_clock_on_next_write(&self, clock: Arc<TestClock>, by: std::time::Duration) {
-        *self.advance.lock().expect("lock") = Some((clock, by));
+        self.on_next_write(move || clock.advance(by));
+    }
+
+    pub fn on_next_write(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.next_write.lock().expect("lock") = Some(Box::new(hook));
     }
 
     pub async fn wait_for(&self, predicate: impl Fn(&str) -> bool) {
@@ -871,8 +876,8 @@ impl std::io::Write for AuditSink {
             None => {}
         }
         self.lines.lock().expect("lock").extend_from_slice(buffer);
-        if let Some((clock, by)) = self.advance.lock().expect("lock").take() {
-            clock.advance(by);
+        if let Some(hook) = self.next_write.lock().expect("lock").take() {
+            hook();
         }
         self.written.notify_waiters();
         Ok(buffer.len())
