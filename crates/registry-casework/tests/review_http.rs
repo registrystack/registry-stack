@@ -8691,13 +8691,64 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         let recorded = door.received_requests().await.unwrap();
         for read in &recorded[observed_count..] {
             assert_eq!(read.method.as_str(), "GET", "{operation}");
+            let mut authorization = read.headers.get_all("authorization").iter();
             assert!(
-                read.headers
-                    .get("authorization")
-                    .is_some_and(|value| value == bearer),
-                "{operation} must forward the Casework bearer"
+                matches!((authorization.next(), authorization.next()), (Some(value), None) if value == bearer),
+                "{operation} must forward exactly one Casework bearer"
             );
-            observed_reads.insert(read.url.path().to_owned());
+            for header in [
+                SOURCE_AUTHORIZATION_HEADER,
+                SOURCE_PROFILE_HEADER,
+                "cookie",
+                "registry-call-pass",
+            ] {
+                assert!(
+                    !read.headers.contains_key(header),
+                    "{operation} forwarded {header}"
+                );
+            }
+            assert!(
+                read.url
+                    .query()
+                    .is_some_and(|query| query.split('&').all(|pair| pair.contains('='))),
+                "{operation} must send key-value query pairs"
+            );
+            let pairs = read.url.query_pairs().collect::<Vec<_>>();
+            let query = pairs
+                .iter()
+                .map(|(key, value)| (key.as_ref(), value.as_ref()))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                query.len(),
+                pairs.len(),
+                "{operation} sent a duplicate query pair"
+            );
+            let profile = ("accessProfile", "reviewer-source");
+            assert!(
+                query.contains(&profile),
+                "{operation} must send the configured profile"
+            );
+            let path = read.url.path();
+            match path {
+                "/source/v1/registry" => assert_eq!(
+                    query.len(),
+                    1,
+                    "{operation} sent an extra registry query parameter"
+                ),
+                "/source/v1/proposals/review-context" => assert!(
+                    query.len() == 2 && query.contains(&("ids", proposal.as_str())),
+                    "{operation} must send only the profile and proposal IDs for a batch"
+                ),
+                path if path == scalar_path => assert!(
+                    query.iter().all(|pair| matches!(
+                        pair,
+                        ("accessProfile", "reviewer-source") | ("include", "answers" | "messages")
+                    )),
+                    "{operation} sent an unsupported single-context query parameter"
+                ),
+                _ => panic!("{operation} requested an unexpected review source path"),
+            }
+            observed_reads.insert(path.to_owned());
         }
         observed_count = recorded.len();
     }
