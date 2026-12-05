@@ -25,6 +25,27 @@ export default defineFunction(async (_request, permits) => {
 })
 `
 
+// The request headers echo-request reports: those a page, its browser or a gateway may send.
+export const probeHeaders = [
+  'accept', 'authorization', 'content-type', 'cookie', 'idempotency-key', 'if-match', 'origin',
+  'proxy-authorization', 'registry-client', 'sec-fetch-site', 'x-forwarded-for', 'x-page', 'x-registry-preview-function',
+]
+
+// A test-only page function that answers with the probe headers it was given, and with answer
+// headers a browser must not get.
+const echoRequest = `import { defineFunction } from '../../generated/server.js'
+
+const probes = ${JSON.stringify(probeHeaders)}
+
+export default defineFunction(async request => Response.json(
+  Object.fromEntries([...request.headers].filter(([name]) => probes.includes(name))),
+  { headers: {
+    'Set-Cookie': 'session=function', 'X-Function': 'internal', 'Cache-Control': 'public, max-age=60',
+    ETag: '"2"', 'Retry-After': '5', traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+  } },
+))
+`
+
 const bregctl = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then printf 'bregctl %s\\n' "$REFERENCE_FIXTURE_VERSION"; exit; fi
@@ -34,7 +55,7 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
 // permit-review's assess-permit for pages and digest-application for the
-// Coordinator only, plus list-records for pages, as one exported bundle.
+// Coordinator only, plus list-records and echo-request for pages, as one exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -44,8 +65,10 @@ export async function permitReviewBundle(scratch) {
   for (const name of ['assess-permit', 'digest-application']) {
     await cp(new URL('functions/' + name + '/', permitReview), join(project, 'functions', name), { recursive: true })
   }
-  await mkdir(join(project, 'functions', 'list-records'), { recursive: true })
-  await writeFile(join(project, 'functions', 'list-records', 'index.ts'), listRecords)
+  for (const [name, source] of [['list-records', listRecords], ['echo-request', echoRequest]]) {
+    await mkdir(join(project, 'functions', name), { recursive: true })
+    await writeFile(join(project, 'functions', name, 'index.ts'), source)
+  }
   await mkdir(join(project, 'project'))
   await mkdir(join(project, 'web', 'src'), { recursive: true })
   await mkdir(join(project, 'web', 'public'))
@@ -65,7 +88,7 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records']
+  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -73,7 +96,9 @@ export async function permitReviewBundle(scratch) {
     product: { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'permit-applicant' },
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
-    preview: { page: '/', breg: {}, functions: ['assess-permit', 'list-records'], coordinatorFunctions: ['digest-application'] },
+    preview: {
+      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request'], coordinatorFunctions: ['digest-application'],
+    },
   }, built)
 
   const bundle = join(root, 'bundle')

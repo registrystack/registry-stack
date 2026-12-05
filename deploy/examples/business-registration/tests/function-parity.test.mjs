@@ -1,15 +1,17 @@
 // The reference host and the rstack dev function host answer the same calls alike, so the
 // two cannot drift. Both serve one exported bundle against one stub BReg: the dev host
 // through the client package's own startFunctionHost, the way its run.mjs prepares each
-// function, and the reference host through its page and Coordinator listeners.
+// function, and the reference host through its page and Coordinator listeners. A page call
+// also goes through the rstack dev gateway, which a browser reaches in rstack dev, and
+// straight to the reference host's page listener, which Session's relay reaches in Compose.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
-import { clientPackage, permitReviewBundle, stubBreg } from './service-bundle.mjs'
+import { clientPackage, permitReviewBundle, probeHeaders, stubBreg } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
@@ -23,7 +25,6 @@ const cases = [
   ['page', 'assess-permit', json({ activity: 'Fence repair', site: 'Back garden' })],
   ['page', 'assess-permit', json({ activity: 'x'.repeat(161), site: 'Harbour road' })],
   ['page', 'assess-permit', 'not JSON'],
-  ['page', 'assess-permit', json({ padding: 'x'.repeat(40_000) })],
   ['page', 'assess-permit', json({ activity: 'Fence repair' }), null],
   ['page', 'list-records', '{}'],
   ['page', 'digest-application', json(application)],
@@ -41,6 +42,7 @@ let scratch
 let breg
 let reference
 let development
+let gateway
 
 before(async () => {
   if (skip) return
@@ -53,24 +55,33 @@ before(async () => {
     functionsPort: 0, pagesPort: 0, coordinatorPort: 0, hostKeyFile: keyFile, bregOrigin: breg.origin, report: () => {},
   })
 
-  // The rstack dev side, prepared as clients/typescript/preview/run.mjs prepares it.
+  // The rstack dev side, prepared as clients/typescript/preview/run.mjs prepares it, from its
+  // own copy of the bundle, so neither host shares the other's modules.
+  const devBundle = join(scratch, 'development-bundle')
+  await cp(bundle, devBundle, { recursive: true })
   const preview = pathToFileURL(join(clientPackage, 'preview') + '/')
   const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
-  const { previewPolicy } = await import(new URL('gateway.mjs', preview).href)
+  const { previewPolicy, startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
   const products = Object.freeze({ [manifest.product.id]: Object.freeze({ baseUrl: breg.origin }) })
   const handlers = new Map()
   for (const name of manifest.functions) {
-    const { default: createHandler } = await import(pathToFileURL(join(bundle, 'functions', name + '.mjs')).href)
+    const { default: createHandler } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
     handlers.set(name, await createHandler({ products }))
   }
   development = await startFunctionHost(handlers, {
     authorize: functionHostAuthorizer(hostKey),
     coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,
   })
+  gateway = await startPreviewGateway({
+    port: 0, productId: manifest.product.id, profile: manifest.product.profile, breg: breg.origin,
+    authorization: async () => person, application: development.origin, functionKey: hostKey,
+    publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
+  })
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
 })
 
 after(async () => {
+  await gateway?.close()
   await reference?.close()
   await development?.close()
   await breg?.close()
@@ -115,6 +126,98 @@ test('each call answers alike on the rstack dev function host and the reference 
   }
   // The cases reach every answer class both hosts give.
   assert.deepEqual([...seen].sort(), [200, 400, 401, 403, 404])
+})
+
+// Headers the HTTP connection itself sets on any answer.
+const transport = new Set(['connection', 'content-length', 'date', 'keep-alive', 'transfer-encoding'])
+const fullBody = json({ padding: 'x'.repeat(32_768 - '{"padding":""}'.length) })
+const pageHeaders = {
+  'content-type': 'application/json', accept: 'application/json', 'if-match': '"1"',
+  'idempotency-key': '00000000-0000-4000-8000-000000000001', cookie: 'session=browser',
+  'proxy-authorization': 'Basic c3ludGhldGlj', 'x-forwarded-for': '203.0.113.7', 'x-page': 'custom',
+  'registry-client': 'page', 'sec-fetch-site': 'same-origin',
+}
+
+// What the browser sees of one page call: the status, the body, the answer headers and the
+// BReg calls it made.
+async function seen(url, headers, body) {
+  const before = breg.calls.length
+  const response = await fetch(url, { method: 'POST', headers, body })
+  return {
+    status: response.status,
+    body: await response.text(),
+    headers: Object.fromEntries([...response.headers].filter(([name]) => !transport.has(name))),
+    breg: breg.calls.slice(before),
+  }
+}
+
+test('a page call answers alike through the rstack dev gateway and on the reference page listener', { skip }, async () => {
+  const statuses = new Set()
+  for (const [name, body] of [
+    ['echo-request', '{}'],
+    ['assess-permit', json({ activity: 'Night roadworks', site: 'Harbour road' })],
+    ['assess-permit', 'not JSON'],
+    ['list-records', fullBody],
+    ['list-records', json({ padding: 'x'.repeat(40_000) })],
+  ]) {
+    const dev = await seen(gateway.origin + '/api/functions/' + name, { ...pageHeaders, origin: gateway.origin }, body)
+    // Session's relay adds the person's bearer.
+    const ref = await seen(reference.functionsOrigin + '/functions/' + name,
+      { ...pageHeaders, origin: 'https://apply.example', authorization: person }, body)
+    assert.deepEqual(ref, dev, name + ' ' + body.slice(0, 20))
+    statuses.add(dev.status)
+  }
+  assert.deepEqual([...statuses].sort(), [200, 400, 413])
+})
+
+test('a page function sees the same headers on both hosts, and the browser no cookie', { skip }, async () => {
+  const dev = await seen(gateway.origin + '/api/functions/echo-request', { ...pageHeaders, origin: gateway.origin }, '{}')
+  const ref = await seen(reference.functionsOrigin + '/functions/echo-request',
+    { ...pageHeaders, origin: 'https://apply.example', authorization: person }, '{}')
+  const { accept, 'content-type': type, 'if-match': match, 'idempotency-key': key } = pageHeaders
+  for (const answer of [dev, ref]) {
+    assert.deepEqual(JSON.parse(answer.body), { accept, 'content-type': type, 'if-match': match, 'idempotency-key': key })
+    assert.deepEqual(answer.headers, {
+      'cache-control': 'no-store', 'content-type': 'application/json', etag: '"2"', 'retry-after': '5',
+      traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01', 'x-content-type-options': 'nosniff',
+    })
+  }
+  assert.ok(probeHeaders.includes('cookie'))
+})
+
+test('an oversized page body never enters the function on either host', { skip }, async () => {
+  const body = json({ padding: 'x'.repeat(40_000) })
+  const dev = await seen(gateway.origin + '/api/functions/list-records', { ...pageHeaders, origin: gateway.origin }, body)
+  const ref = await seen(reference.functionsOrigin + '/functions/list-records', { ...pageHeaders, authorization: person }, body)
+  for (const answer of [dev, ref]) {
+    assert.equal(answer.status, 413)
+    assert.deepEqual(JSON.parse(answer.body), { message: 'Payload too large' })
+    assert.deepEqual(answer.breg, [])
+  }
+})
+
+// The private listeners differ from the rstack dev function host on purpose in these calls.
+// Each case pins both answers, so a change on either side shows here.
+test('the private listeners differ from rstack dev only where the reference host means to', { skip }, async () => {
+  // A known page function answers another method with 405 and the method it allows.
+  const ref = await fetch(reference.functionsOrigin + '/functions/assess-permit', { headers: { authorization: person } })
+  const dev = await fetch(development.origin + '/functions/assess-permit',
+    { headers: { authorization: person, 'x-registry-preview-function': hostKey } })
+  assert.deepEqual([ref.status, ref.headers.get('allow'), dev.status], [405, 'POST', 404])
+
+  // The reference host's Coordinator listener serves a function path only without a query.
+  const query = '/functions/digest-application?attempt=1'
+  const coordinator = { 'content-type': 'application/json', authorization: 'Bearer ' + hostKey }
+  const queried = await Promise.all([reference.coordinatorOrigin, development.origin].map(origin =>
+    fetch(origin + query, { method: 'POST', headers: coordinator, body: json(application) })))
+  assert.deepEqual(queried.map(response => response.status), [404, 200])
+
+  // The reference host refuses an oversized Coordinator body before the function runs. The
+  // rstack dev function host enters the function, which answers it.
+  const oversized = await both('coordinator', 'list-records', json({ padding: 'x'.repeat(40_000) }))
+  assert.equal(oversized[1].status, 413)
+  assert.equal(oversized[1].body, 'Payload Too Large')
+  assert.notEqual(oversized[0].status, 413)
 })
 
 test('a page call reaches BReg with the person bearer on both hosts', { skip }, async () => {
