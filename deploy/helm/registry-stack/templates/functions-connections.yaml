@@ -32,7 +32,7 @@
 {{- end }}
 {{- $blockedIPv4 := list "0.0.0.0/8" "127.0.0.0/8" "100.100.100.200/32" "168.63.129.16/32" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
 {{- /* A covering prefix excludes mapped addresses without a CIDR that Kubernetes refuses. */}}
-{{- $blockedIPv6 := list "::/128" "::1/128" "::fffe:0:0/95" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
+{{- $blockedIPv6 := list "::/96" "::fffe:0:0/95" "::ffff:0:0:0/96" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
 {{- $config := dict }}
 {{- range $name, $mapping := $mappings }}
 {{- if not (hasKey $declared $name) }}
@@ -51,9 +51,14 @@
 {{- end }}
 {{- $ipv4 := regexMatch "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$" $mapping.host }}
 {{- $ipv6 := contains ":" $mapping.host }}
+{{- $blockedLiteralIPv6 := false }}
+{{- if $ipv6 }}
+{{- $expanded := include "registry-stack.expandConnectionIPv6" $mapping.host }}
+{{- $blockedLiteralIPv6 = regexMatch "^((0000:){6}|(0000:){5}(fffe|ffff):|(0000:){4}ffff:0000:|0064:ff9b:|2002:|fd00:0ec2:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)" $expanded }}
+{{- end }}
 {{- if or (regexMatch "^(0[.]|127[.]|169[.]254[.]|22[4-9][.]|23[0-9][.]|24[0-9][.]|25[0-5][.])" $mapping.host)
           (has $mapping.host (list "100.100.100.200" "168.63.129.16"))
-          (and $ipv6 (regexMatch "^([0:]+1?$|[0:]+ffff:|0*64:ff9b:|2002:|fd00:0*ec2:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)" $mapping.host))
+          $blockedLiteralIPv6
           (regexMatch "(^|[.])localhost$|^metadata[.]|^metadata$" $mapping.host) }}
 {{- fail (printf "functions.connections.%s.host: use a destination outside loopback, link-local and metadata ranges." $name) }}
 {{- end }}

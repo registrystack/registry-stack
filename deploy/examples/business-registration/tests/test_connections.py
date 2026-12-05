@@ -91,7 +91,8 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_metadata_is_not_a_relay_target(self):
-        for host in ("169.254.169.254", "168.63.129.16", "127.0.0.1", "metadata.google.internal"):
+        for host in ("169.254.169.254", "168.63.129.16", "127.0.0.1", "metadata.google.internal",
+                     "::a9fe:a9fe", "::7f00:1", "0:0::0:7f00:1", "::ffff:0:a9fe:a9fe"):
             with self.subTest(host=host):
                 result = self.render(dict(MAPPINGS, **{
                     "unused-tcp": dict(MAPPINGS["unused-tcp"], host=host),

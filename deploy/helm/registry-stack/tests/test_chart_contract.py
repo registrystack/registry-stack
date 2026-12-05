@@ -1102,6 +1102,16 @@ class FunctionsConnectionsTest(ChartTest):
                 self.assertIn(path, result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def test_relay_refuses_ipv4_compatible_and_translated_ipv6_literals(self):
+        for host in ("::a9fe:a9fe", "::7f00:1", "0:0::0:7f00:1", "::ffff:0:a9fe:a9fe",
+                     "0:0:0:0:ffff::a9fe:a9fe"):
+            with self.subTest(host=host):
+                result = helm_template(self.arguments(dict(self.MAPPINGS, **{
+                    "unused-tcp": dict(self.MAPPINGS["unused-tcp"], host=host),
+                })), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("functions.connections.unused-tcp.host", result.stderr)
+
     def test_mapping_names_end_in_a_letter_or_digit(self):
         for name, valid in (("a", True), ("a" + "-" * 28 + "9", True), ("a" + "-" * 29, False)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -1160,6 +1170,8 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertIn("168.63.129.16/32", exclusions["0.0.0.0/0"])
         self.assertIn("fd00:ec2::/32", exclusions["::/0"])
         self.assertIn("::fffe:0:0/95", exclusions["::/0"])
+        self.assertIn("::/96", exclusions["::/0"])
+        self.assertIn("::ffff:0:0:0/96", exclusions["::/0"])
         self.assertEqual(spec["egress"][1]["ports"], [{"protocol": "TCP", "port": 3270}])
         relay = container(named(docs, "Deployment", name), "relay")
         config = relay_config(relay)

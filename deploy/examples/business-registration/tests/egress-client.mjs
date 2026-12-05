@@ -90,7 +90,7 @@ if (process.argv[2] === 'serve') {
     assert.deepEqual(statuses, denied.map(url => [url, 403]))
     for (const target of [
       '172.16.0.1', '192.168.0.1', '100.64.0.1',
-      '[fd00::1]', '[fe80::1]', '[::ffff:172.16.0.1]', '[::ffff:169.254.169.254]',
+      '[fd00::1]', '[fe80::1]', '[::ffff:172.16.0.1]', '[::ffff:169.254.169.254]', '[::ffff:0:a9fe:a9fe]',
       '2130706433', '0x7f000001',
     ]) {
       assert.equal(await literalStatus(target), 403, target)
