@@ -32,7 +32,7 @@ use crate::runtime::RuntimeError;
 /// Clock skew tolerated on an ID token's time claims.
 const ID_TOKEN_LEEWAY: Duration = Duration::from_secs(60);
 /// The asymmetric algorithms an ID token may be signed with.
-const ID_TOKEN_ALGORITHMS: [Algorithm; 5] = [
+pub(crate) const ID_TOKEN_ALGORITHMS: [Algorithm; 5] = [
     Algorithm::EdDSA,
     Algorithm::ES256,
     Algorithm::ES384,
@@ -51,6 +51,7 @@ pub struct HttpIssuer {
     peer_policy: PeerPolicy,
     /// Source reads require access tokens for a single, exact audience.
     source_audiences: HashSet<String>,
+    pub(crate) machine: Option<crate::check::machine_door::MachineVerifier>,
     /// Where refresh tokens the service will not keep go, so no refusal waits
     /// on the issuer to revoke them.
     ended: Option<EndedSessions>,
@@ -125,6 +126,7 @@ impl HttpIssuer {
         Ok(Self {
             kinds,
             peer_policy,
+            machine: crate::check::machine_door::MachineVerifier::new(config, jwks, peer_policy),
             source_audiences: [
                 config.source_pair().map(|(_, pair)| &pair.source_audience),
                 config
@@ -204,7 +206,7 @@ enum AccessTokenCheck {
 
 /// Read the payload of a token from the configured endpoint for refusal
 /// checks. The resource server verifies the access token before using it.
-fn jwt_claims(text: &str) -> Option<Value> {
+pub(crate) fn jwt_claims(text: &str) -> Option<Value> {
     let mut parts = text.split('.');
     let (Some(_), Some(payload), Some(_), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())

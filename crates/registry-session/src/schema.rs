@@ -67,6 +67,17 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     ]);
     runtime["allOf"] = json!([
         {
+            "if": {"required": ["functions"], "properties": {
+                "functions": {"required": ["machineAudience"]}
+            }},
+            "then": {"required": ["machineCheckListener"], "properties": {
+                "gateway": {"properties": {"service": {"required": ["machineCheckPort"]}}}
+            }},
+            "else": {"not": {"required": ["machineCheckListener"]}, "properties": {
+                "gateway": {"properties": {"service": {"not": {"required": ["machineCheckPort"]}}}}
+            }}
+        },
+        {
             "if": {
                 "required": ["modules"],
                 "properties": {"modules": {"contains": {"required": ["sourceReads"]}}}
@@ -142,9 +153,14 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }
         }
     ]);
+    let function =
+        &mut runtime["$defs"]["FunctionsConfig"]["properties"]["entries"]["additionalProperties"];
+    function["allOf"] = json!([{
+        "if": {"properties": {"callers": {"required": ["page"]}}},
+        "then": {"properties": {"timeoutSeconds": {"maximum": 60}}}
+    }]);
     // A function's prefix is its own path, which has no closing /.
-    runtime["$defs"]["FunctionsConfig"]["properties"]["entries"]["additionalProperties"]
-        ["properties"]["prefix"] = json!({
+    function["properties"]["prefix"] = json!({
         "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
         "type": "string",
         "maxLength": 256,

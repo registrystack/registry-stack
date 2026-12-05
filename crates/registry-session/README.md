@@ -337,6 +337,13 @@ Session audits the allow or refusal on an index hit before it answers.
 
 ## Service functions
 
+Declared machine and Coordinator callers enter at `/api/machine/functions/`.
+The gateway checks their bearer on the separate loopback
+`machineCheckListener`, reached at `gateway.service.machineCheckPort`.
+The bearer needs the dedicated `functions.machineAudience` and the scope
+`function:<id>`. Session selects the caller from the addressed function's
+client list and records the admission before forwarding the call.
+
 A service function is the host's own code behind the gateway, reached at
 `/api/functions/<id>` and the paths below it. It acts for the person who
 called it, at the products it declares, and never holds that person's

@@ -62,6 +62,10 @@ pub enum Decision {
     Refused,
     /// 401 `session.expired`.
     Expired,
+    /// A machine bearer failed an admission rule.
+    MachineRefused,
+    /// A function call exceeded its available capacity or service call budget.
+    RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
     Unavailable,
     /// Let a page's call to a service function through with a call pass and
@@ -99,6 +103,7 @@ pub struct CallHeaders {
     timeout_milliseconds: u128,
     /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
     traceparent: String,
+    machine: Option<machine_door::MachineHeaders>,
 }
 
 impl std::fmt::Debug for CallHeaders {
@@ -151,6 +156,20 @@ impl Decision {
             }
             Self::Refused => return problem(ProblemKind::Refused, StatusCode::FORBIDDEN),
             Self::Expired => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
+            Self::MachineRefused => {
+                let mut answer = problem(ProblemKind::Refused, StatusCode::UNAUTHORIZED);
+                answer
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+                return answer;
+            }
+            Self::RateLimited { retry_after } => {
+                let mut answer = problem(ProblemKind::RateLimited, StatusCode::TOO_MANY_REQUESTS);
+                answer
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, header_value(&retry_after.to_string()));
+                return answer;
+            }
             Self::Unavailable => {
                 return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
             }
@@ -178,8 +197,15 @@ impl Decision {
                 // person's token, the browser's bearer or the cookie.
                 headers.insert(
                     HeaderName::from_static("x-envoy-auth-headers-to-remove"),
-                    HeaderValue::from_static("cookie,authorization,registry-source-authorization"),
+                    HeaderValue::from_static(if call.machine.is_some() {
+                        crate::wire::MACHINE_REMOVES
+                    } else {
+                        "cookie,authorization,registry-source-authorization"
+                    }),
                 );
+                if let Some(machine) = &call.machine {
+                    machine.attach(headers);
+                }
                 for (name, value) in [
                     (CALL_PASS_HEADER, header_value(call.pass.expose())),
                     (CALL_ID_HEADER, header_value(&call.call_id)),
@@ -215,6 +241,8 @@ impl Decision {
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::Expired => "expired",
+            Self::MachineRefused => "refused",
+            Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
             Self::Call(_) => "call",
             Self::Busy => "busy",
@@ -606,6 +634,7 @@ impl<G: Grants> Checker<G> {
             caller,
             timeout_milliseconds: lifetime.as_millis(),
             traceparent,
+            machine: None,
         })
     }
 }
@@ -1048,6 +1077,7 @@ pub(crate) fn percent_encode(value: &str) -> String {
 
 pub mod pass_door;
 pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
+pub(crate) mod machine_door;
 mod review_door;
 pub use review_door::{review_router, REVIEW_CHECK_PREFIX, SOURCE_PREFIX};
 #[cfg(test)]
@@ -3902,6 +3932,8 @@ pub(crate) mod tests {
             Decision::SignIn("/session/sign-in".to_owned()),
             Decision::Refused,
             Decision::Expired,
+            Decision::MachineRefused,
+            Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
             Decision::Call(CallHeaders {
                 pass,
@@ -3909,6 +3941,7 @@ pub(crate) mod tests {
                 caller: "e30".to_owned(),
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
+                machine: None,
             }),
             Decision::Busy,
             Decision::CallEnded,
@@ -3927,6 +3960,8 @@ pub(crate) mod tests {
                 Decision::Allow { .. }
                 | Decision::SignIn(_)
                 | Decision::Refused
+                | Decision::MachineRefused
+                | Decision::RateLimited { .. }
                 | Decision::Expired
                 | Decision::Unavailable
                 | Decision::Call(_)

@@ -256,6 +256,9 @@ impl Expected {
         if !config.functions().is_empty() {
             prefixes.push(FUNCTIONS_PREFIX.to_owned());
         }
+        if config.has_machine_door() {
+            prefixes.push(MACHINE_FUNCTIONS_PREFIX.to_owned());
+        }
         let mut protected: Vec<String> = clusters
             .iter()
             .map(|cluster| name_of(cluster).to_owned())
@@ -358,6 +361,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
             Some(service.check_port.get()),
             service.sender_port.map(|port| port.get()),
             service.pass_check_port.map(|port| port.get()),
+            service.machine_check_port.map(|port| port.get()),
             service.review_check_port.map(|port| port.get()),
         ]
         .into_iter()
@@ -371,6 +375,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         Some(config.check_listener.0),
         config.sender_listener.map(|bind| bind.0),
         config.pass_check_listener.map(|bind| bind.0),
+        config.machine_check_listener.map(|bind| bind.0),
         config.review_check_listener.map(|bind| bind.0),
     ]
     .into_iter()
@@ -416,6 +421,10 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .pass_check_port
             .map(|port| port.get())
             .zip(config.pass_check_listener.map(|bind| bind.0)),
+        service
+            .machine_check_port
+            .map(|port| port.get())
+            .zip(config.machine_check_listener.map(|bind| bind.0)),
         service
             .review_check_port
             .map(|port| port.get())
@@ -548,6 +557,7 @@ fn standalone_internal_listener(
         .into_iter()
         .chain(config.sender_listener.map(|bind| bind.0))
         .chain(config.pass_check_listener.map(|bind| bind.0))
+        .chain(config.machine_check_listener.map(|bind| bind.0))
         .chain(config.review_check_listener.map(|bind| bind.0))
         .chain([listen])
         .chain(upstreams.values().copied())
@@ -781,6 +791,7 @@ fn validate_checked_transport(
         .pass_check_port
         .map(|port| SocketAddr::from((host, port.get() as u16)));
     let review = config.review_check_listener.map(|bind| bind.0);
+    let machine = config.machine_check_listener.map(|bind| bind.0);
     // A Unix socket cannot collide with a TCP socket; a socket address is
     // numeric loopback and distinct, as every other one here.
     let mut function_sockets = Vec::new();
@@ -814,6 +825,7 @@ fn validate_checked_transport(
         .into_iter()
         .chain(sender)
         .chain(pass)
+        .chain(machine)
         .chain(review)
         .chain(function_sockets)
         .chain(upstreams)
@@ -832,6 +844,7 @@ fn validate_checked_transport(
         CHECK_CLUSTER,
         SENDER_CLUSTER,
         PASS_CLUSTER,
+        MACHINE_CLUSTER,
         REVIEW_CLUSTER,
         FUNCTIONS_CLUSTER,
     ]);
@@ -2576,7 +2589,13 @@ fn closed_members(value: &Value, place: &str, allowed: &[&str], findings: &mut V
 /// The clusters of the check and sender listeners, which answer a session
 /// cookie with credentials and trust the gateway to hold the generated
 /// routes in front of them.
-const PRIVATE_CLUSTERS: [&str; 4] = [CHECK_CLUSTER, SENDER_CLUSTER, PASS_CLUSTER, REVIEW_CLUSTER];
+const PRIVATE_CLUSTERS: [&str; 5] = [
+    CHECK_CLUSTER,
+    SENDER_CLUSTER,
+    PASS_CLUSTER,
+    REVIEW_CLUSTER,
+    MACHINE_CLUSTER,
+];
 
 /// The packages of the Envoy extensions that run code this check cannot
 /// read, inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules,

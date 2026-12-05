@@ -38,7 +38,7 @@ pub fn random(bytes: usize) -> String {
     registry_platform_crypto::random_base64url(bytes).expect("random")
 }
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after epoch")
@@ -208,6 +208,15 @@ impl FakeIssuer {
 
     pub fn origin(&self) -> &str {
         &self.shared.origin
+    }
+
+    pub fn machine_jwt(&self, typ: &str, claims: Value) -> String {
+        registry_platform_testing::sign_ed25519_compact_jwt_with_key(
+            &self.shared.key,
+            typ,
+            "registry-platform-testing-ed25519-1",
+            claims,
+        )
     }
 
     pub fn authorize_calls(&self) -> u64 {
@@ -797,6 +806,7 @@ pub struct Options {
     pub functions: bool,
     /// A Casework module with a private source read check, without a sender.
     pub source_reads: bool,
+    pub machine: bool,
 }
 
 impl Default for Options {
@@ -810,6 +820,7 @@ impl Default for Options {
             sender_peer: None,
             functions: false,
             source_reads: false,
+            machine: false,
         }
     }
 }
@@ -914,6 +925,7 @@ pub struct Harness {
     pub pass: Option<String>,
     /// The review listener's base URL, when source reads are configured.
     pub review: Option<String>,
+    pub machine: Option<String>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -1013,6 +1025,15 @@ fn with_source_reads(
         .replace("    signIns: [staff]\n", "    signIns: [staff]\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {staff: reviewer}\n      upstream: registry\n")
 }
 
+fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
+    text.replace("passCheckListener:", &format!("machineCheckListener: \"{address}\"\npassCheckListener:"))
+        .replace("functions:\n", "functions:\n  machineAudience: urn:registry:service:permits:functions\n")
+        .replace("          signIns: [citizen, staff]\n", &format!(
+            "          signIns: [citizen, staff]\n        machine:\n          - {{clientId: permits-functions-caller}}\n          - {{clientId: scheduler-client, role: scheduler}}\n          - {{clientId: {CITIZEN_CLIENT}}}\n        coordinator:\n          - {{clientId: coordinator-client}}\n"
+        ))
+        .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\npages:\n")
+}
+
 impl Harness {
     pub async fn start() -> Self {
         Self::start_with(Options::default()).await
@@ -1107,6 +1128,16 @@ impl Harness {
         } else {
             None
         };
+        let machine_check_listener = if options.machine {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_machine(&text, address);
+            Some((listener, address))
+        } else {
+            None
+        };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
             // Validate the production file with HTTPS URLs. The in-process
@@ -1187,6 +1218,18 @@ impl Harness {
             (None, None) => None,
             _ => panic!("the review listener and the review router go together"),
         };
+        let machine = match (machine_check_listener, service.machine) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the machine listener and the machine router go together"),
+        };
         Self {
             issuer,
             store,
@@ -1196,6 +1239,7 @@ impl Harness {
             sender,
             pass,
             review,
+            machine,
             http: browser(),
             directory,
             audit_path,

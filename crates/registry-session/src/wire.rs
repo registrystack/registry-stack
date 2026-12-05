@@ -63,6 +63,20 @@ pub const CALL_TIMEOUT_HEADER: &str = "registry-call-timeout";
 /// "issuer", "signInKind", "claims"}}` for a page's call.
 pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
 
+pub const RUN_HEADERS: [&str; 4] = [
+    "registry-run-id",
+    "registry-run-step",
+    "registry-run-attempt",
+    "registry-run-timeout",
+];
+pub const CALL_RUN_HEADERS: [&str; 3] = [
+    "registry-call-run-id",
+    "registry-call-run-step",
+    "registry-call-run-attempt",
+];
+pub(crate) const MACHINE_REMOVES: &str =
+    "authorization,cookie,registry-source-authorization,registry-run-id,registry-run-step,registry-run-attempt,registry-run-timeout";
+
 /// The W3C trace context the check sets on a function call and on a pass
 /// swap, with the call id as its trace id. It replaces any the caller sent.
 pub const TRACEPARENT_HEADER: &str = "traceparent";
@@ -187,7 +201,7 @@ impl ProblemKind {
     #[must_use]
     pub const fn http_statuses(self) -> &'static [u16] {
         match self {
-            Self::Refused => &[403, 400, 413, 415],
+            Self::Refused => &[403, 400, 401, 413, 415],
             Self::Expired => &[401],
             Self::CallEnded => &[403],
             Self::DeclarationMismatch => &[409],

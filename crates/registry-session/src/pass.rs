@@ -137,6 +137,13 @@ pub enum PassHolder {
         /// names them after their session is gone.
         principal: String,
     },
+    /// A bearer verified for this function's machine door.
+    Service {
+        /// The audit pseudonym of the admitted client.
+        client: String,
+        /// The role named in the function's caller declaration.
+        role: Option<String>,
+    },
 }
 
 /// A product a pass reaches as the caller, and the module that reaches it.
@@ -175,9 +182,10 @@ impl PassGrant {
             .map(|pair| pair.module.as_str())
     }
 
-    fn session(&self) -> SessionKey {
+    fn session(&self) -> Option<SessionKey> {
         match &self.holder {
-            PassHolder::Person { session, .. } => *session,
+            PassHolder::Person { session, .. } => Some(*session),
+            PassHolder::Service { .. } => None,
         }
     }
 }
@@ -220,10 +228,8 @@ pub struct SwapCounts {
 pub struct EndedPass {
     pub function: String,
     pub call_id: String,
-    /// The holder's sign-in kind.
-    pub kind: String,
-    /// The holder's pseudonym.
-    pub principal: String,
+    /// The authenticated holder, identified for the journal.
+    pub holder: PassHolder,
     pub ended: Ended,
     /// Each module the pass reached as the caller, once, in the grant's
     /// order, with its swaps.
@@ -328,9 +334,6 @@ impl Held {
     /// The end record of a pass let go, which ended as `if_live` if it was
     /// still working.
     fn ended(self, if_live: Ended) -> EndedPass {
-        let PassHolder::Person {
-            kind, principal, ..
-        } = self.grant.holder;
         let (ended, release) = match self.state {
             State::Live => (if_live, Release::default()),
             State::SessionEnded => (Ended::SessionEnded, Release::default()),
@@ -349,8 +352,7 @@ impl Held {
         EndedPass {
             function: self.grant.function,
             call_id: self.grant.call_id,
-            kind,
-            principal,
+            holder: self.grant.holder,
             ended,
             swaps,
             status: release.status,
@@ -374,11 +376,12 @@ impl Inner {
         if matches!(held.state, State::Released(_)) {
             self.released -= 1;
         }
-        let session = held.grant.session();
-        if let Some(keys) = self.per_session.get_mut(&session) {
-            keys.retain(|held| held != key);
-            if keys.is_empty() {
-                self.per_session.remove(&session);
+        if let Some(session) = held.grant.session() {
+            if let Some(keys) = self.per_session.get_mut(&session) {
+                keys.retain(|held| held != key);
+                if keys.is_empty() {
+                    self.per_session.remove(&session);
+                }
             }
         }
         Some(held)
@@ -418,10 +421,13 @@ impl Inner {
     /// as it may. A pass whose session ended keeps its slot until its
     /// deadline, as its host may still be running; a pass given back holds
     /// none.
-    fn full(&self, session: SessionKey, function: &str, bounds: [usize; 3]) -> bool {
+    fn full(&self, session: Option<SessionKey>, function: &str, bounds: [usize; 3]) -> bool {
         let [per_session, per_function, live] = bounds;
         self.grants.len() - self.released >= live
-            || self.per_session.get(&session).map_or(0, Vec::len) >= per_session
+            || session
+                .and_then(|session| self.per_session.get(&session))
+                .map_or(0, Vec::len)
+                >= per_session
             || self
                 .grants
                 .values()
@@ -553,7 +559,9 @@ impl PassTable {
                 swaps,
             },
         );
-        inner.per_session.entry(session).or_default().push(key);
+        if let Some(session) = session {
+            inner.per_session.entry(session).or_default().push(key);
+        }
         Ok(Pass(pass))
     }
 
@@ -670,10 +678,12 @@ impl PassTable {
         held.state = State::Released(release);
         let session = held.grant.session();
         inner.released += 1;
-        if let Some(keys) = inner.per_session.get_mut(&session) {
-            keys.retain(|held| *held != key);
-            if keys.is_empty() {
-                inner.per_session.remove(&session);
+        if let Some(session) = session {
+            if let Some(keys) = inner.per_session.get_mut(&session) {
+                keys.retain(|held| *held != key);
+                if keys.is_empty() {
+                    inner.per_session.remove(&session);
+                }
             }
         }
         if inner.released > self.maximum_live {

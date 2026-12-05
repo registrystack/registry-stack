@@ -198,6 +198,30 @@ impl CallFacts {
         Self::call(function, call_id, "cookie").with("via", "page")
     }
 
+    pub(crate) fn machine_admission(
+        function: &str,
+        call_id: &str,
+        via: &str,
+        declaration: &str,
+    ) -> Self {
+        Self::call(function, call_id, "machine")
+            .with("via", via)
+            .with("declarationDigest", declaration)
+    }
+
+    pub(crate) fn run(self, id: &str, step: &str, attempt: u32) -> Self {
+        self.with("runId", id)
+            .with("runStep", step)
+            .with("runAttempt", attempt)
+    }
+
+    pub(crate) fn service_role(self, role: Option<&str>) -> Self {
+        match role {
+            Some(role) => self.with("serviceRole", role),
+            None => self,
+        }
+    }
+
     /// A swap presented at the pass door with a live pass of a person's call.
     #[must_use]
     pub fn swap(function: &str, call_id: &str) -> Self {
@@ -225,7 +249,11 @@ impl CallFacts {
                 )
             })
             .collect();
-        let mut facts = Self::call(&ended.function, &ended.call_id, "cookie")
+        let door = match ended.holder {
+            crate::pass::PassHolder::Person { .. } => "cookie",
+            crate::pass::PassHolder::Service { .. } => "machine",
+        };
+        let mut facts = Self::call(&ended.function, &ended.call_id, door)
             .with("ended", ended.ended.as_str())
             .with("swaps", swaps);
         if let Some(status) = ended.status {
@@ -320,6 +348,10 @@ impl Journal {
     /// The stable pseudonym of one person at `issuer`.
     pub fn person_at(&self, issuer: &str, subject: &str) -> Result<String, PseudonymError> {
         pseudonym(&self.hasher, PRINCIPAL_CLASS, &json!([issuer, subject]))
+    }
+
+    pub(crate) fn client(&self, client: &str) -> Result<String, PseudonymError> {
+        pseudonym(&self.hasher, CLIENT_CLASS, &json!([self.issuer, client]))
     }
 
     /// Record an operation before issuer I/O starts. The terminal response is
@@ -428,15 +460,47 @@ impl Journal {
 
     /// Record the end of a call's pass.
     pub async fn record_end(&self, ended: &EndedPass) -> Result<(), JournalError> {
-        self.record_call(
+        self.record_holder(
             Action::FunctionEnd,
-            &ended.kind,
-            Some(&ended.principal),
+            &ended.holder,
             CallFacts::end(ended),
             Outcome::Ok,
             None,
         )
         .await
+    }
+
+    pub(crate) async fn record_holder(
+        &self,
+        action: Action,
+        holder: &crate::pass::PassHolder,
+        facts: CallFacts,
+        outcome: Outcome,
+        reason: Option<&str>,
+    ) -> Result<(), JournalError> {
+        use crate::pass::PassHolder;
+        match holder {
+            PassHolder::Person {
+                kind, principal, ..
+            } => {
+                self.record_call(action, kind, Some(principal), facts, outcome, reason)
+                    .await
+            }
+            PassHolder::Service { client, role } => {
+                let facts = facts
+                    .with("callerKind", "service")
+                    .with("clientPseudonym", client.as_str());
+                let facts = if facts.0.contains_key("serviceRole") {
+                    facts
+                } else {
+                    facts.service_role(role.as_deref())
+                };
+                self.begin_with(action, None, None, facts.0)
+                    .await?
+                    .respond(outcome, reason, None)
+                    .await
+            }
+        }
     }
 
     /// Reopen the destination through `open` once the writer in use stops,
@@ -847,8 +911,11 @@ mod tests {
             .record_end(&EndedPass {
                 function: "renew".to_owned(),
                 call_id: "call-1".to_owned(),
-                kind: "citizen".to_owned(),
-                principal: "person-pseudonym".to_owned(),
+                holder: crate::pass::PassHolder::Person {
+                    session: crate::store::SessionKey::of_cookie("fixture"),
+                    kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
+                },
                 ended: crate::pass::Ended::Released,
                 swaps: vec![(
                     "breg".to_owned(),

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Session admits declared machine and Coordinator callers on a dedicated
+  function route. It verifies the function audience, scope, client and token
+  claims, then audits the admission before giving the host a call pass.
+
 - Session can use `sourceReads` on a Casework module. A private gateway
   listener checks the person's Casework bearer against live sessions, then
   forwards an allow-listed review read to the configured BReg cluster.

@@ -14,15 +14,22 @@
 //! may call it and how long a call may last. The gateway block says where the
 //! function host is and where its internal door listens.
 
-use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
+use registry_platform_config::{
+    ListenerBind, ListenerNetworkExposure, PrivateListenerConfig, SecretReference,
+};
 use registry_platform_yaml::{BoundedU32, Digest, Identified, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 
-use super::{clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig, SESSION_PREFIX};
+use super::{
+    block_finding, clean_prefix, default_per_person, prefix_holds, ExternalId, Finding,
+    GatewayAddress, RateLimitConfig, ResourceUri, RuntimeConfig, SESSION_PREFIX,
+};
 
 /// The path every function is reached under: `/api/functions/<id>`, the
 /// function's own path and the paths below it.
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
+/// Public ingress for a function called with a service's bearer.
+pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
 
 /// The path on the internal door at which a function host gives back a pass
 /// before its deadline.
@@ -30,7 +37,8 @@ pub const RELEASE_PATH: &str = "/registry-call-pass";
 
 /// The longest a function call may last, in seconds: a pass never lives
 /// longer.
-const MAXIMUM_FUNCTION_SECONDS: u32 = 60;
+const MAXIMUM_PAGE_FUNCTION_SECONDS: u32 = 60;
+const MAXIMUM_FUNCTION_SECONDS: u32 = 900;
 const DEFAULT_FUNCTION_SECONDS: u32 = 10;
 const MAXIMUM_PASSES_PER_SESSION: u32 = 64;
 const DEFAULT_PASSES_PER_SESSION: u32 = 16;
@@ -75,6 +83,19 @@ pub struct FunctionsConfig {
     /// How many call passes may be live at once.
     #[serde(default)]
     pub passes: PassesConfig,
+    /// Dedicated audience for machine and Coordinator callers.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ResourceUri", skip_serializing_if = "Option::is_none")
+    )]
+    pub machine_audience: Option<ResourceUri>,
+    /// A person's function calls charged once on their first service-authority swap.
+    #[serde(default = "default_per_person")]
+    pub service_calls_per_person: RateLimitConfig,
+    /// Operator-provisioned client identity for each service authority role.
+    #[serde(default)]
+    pub service_identities: Vec<ServiceIdentityConfig>,
     /// The functions, keyed by id. Their order carries no meaning: they are
     /// held sorted by id.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
@@ -138,6 +159,16 @@ pub struct FunctionConfig {
     /// when its module admits the caller's sign-in kind.
     #[serde(default)]
     pub as_caller: UniqueList<ProductModule>,
+    /// Products reached with the declared service role.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "ServiceAuthorityConfig",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub as_service: Option<ServiceAuthorityConfig>,
     /// Who may call the function.
     pub callers: FunctionCallersConfig,
     /// How long one call may last: the pass's deadline. The gateway's route
@@ -174,6 +205,50 @@ impl FunctionConfig {
             .as_ref()
             .is_some_and(|page| page.sign_ins.iter().any(|allowed| allowed.as_str() == kind))
     }
+
+    pub(crate) fn has_machine_caller(&self) -> bool {
+        !self.callers.machine.is_empty() || !self.callers.coordinator.is_empty()
+    }
+
+    pub(crate) fn machine_clients(&self) -> impl Iterator<Item = &ExternalId> {
+        self.callers
+            .machine
+            .iter()
+            .map(|entry| &entry.client_id)
+            .chain(
+                self.callers
+                    .coordinator
+                    .iter()
+                    .map(|entry| &entry.client_id),
+            )
+    }
+
+    pub(crate) fn authorities(&self) -> impl Iterator<Item = &ProductModule> {
+        self.as_caller.iter().chain(
+            self.as_service
+                .iter()
+                .flat_map(|service| service.products.iter()),
+        )
+    }
+}
+
+/// A provisioned client whose key Session resolves at startup.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceIdentityConfig {
+    pub role: LocalId,
+    pub client_id: ExternalId,
+    pub signing_key_ref: SecretReference,
+}
+
+/// The role and products a function may reach under service authority.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceAuthorityConfig {
+    pub role: LocalId,
+    pub products: UniqueList<ProductModule>,
 }
 
 /// A product a function reaches, and the module of this file that reaches
@@ -202,6 +277,32 @@ pub struct FunctionCallersConfig {
         schemars(with = "PageCallerConfig", skip_serializing_if = "Option::is_none")
     )]
     pub page: Option<PageCallerConfig>,
+    #[serde(default)]
+    pub machine: Vec<MachineCallerConfig>,
+    #[serde(default)]
+    pub coordinator: Vec<CoordinatorCallerConfig>,
+}
+
+/// A listed bearer client and its role. The default caller uses null.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineCallerConfig {
+    pub client_id: ExternalId,
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
+    )]
+    pub role: Option<LocalId>,
+}
+
+/// A listed Coordinator project client, with no machine role.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoordinatorCallerConfig {
+    pub client_id: ExternalId,
 }
 
 /// A page caller: the sign-in kinds that may call the function.
@@ -292,7 +393,7 @@ impl RuntimeConfig {
         for pair in self
             .functions()
             .iter()
-            .flat_map(|function| function.as_caller.iter())
+            .flat_map(FunctionConfig::authorities)
         {
             if !products.iter().any(|seen| seen.product == pair.product) {
                 products.push(pair);
@@ -321,6 +422,20 @@ impl RuntimeConfig {
             .as_ref()
             .map(|host| &host.address)
     }
+
+    pub(crate) fn machine_audience(&self) -> Option<&str> {
+        self.functions
+            .as_ref()?
+            .machine_audience
+            .as_ref()
+            .map(ResourceUri::as_str)
+    }
+
+    pub(crate) fn has_machine_door(&self) -> bool {
+        self.functions()
+            .iter()
+            .any(FunctionConfig::has_machine_caller)
+    }
 }
 
 /// Every refusal and warning about the functions, their listener and their
@@ -331,6 +446,17 @@ pub(super) fn function_findings(
     findings: &mut Vec<Finding>,
 ) {
     let any = !config.functions().is_empty();
+    if let Some(block) = &config.functions {
+        service_identities_findings(config, block, findings);
+        machine_findings(config, defers, findings);
+    } else if config.machine_check_listener.is_some()
+        || config
+            .gateway
+            .as_ref()
+            .is_some_and(|gateway| gateway.service.machine_check_port.is_some())
+    {
+        machine_findings(config, defers, findings);
+    }
     for (index, module) in config.modules.iter().enumerate() {
         let pointer = format!("/modules/{index}/prefix");
         reserved_prefix(&pointer, &module.prefix, findings);
@@ -362,21 +488,36 @@ pub(super) fn function_findings(
     for function in config.functions() {
         let base = entry_pointer(function.id.as_str());
         one_function(config, function, &base, findings);
-        let earlier = routed.len();
-        for (position, pair) in function.as_caller.iter().enumerate() {
-            if routed[..earlier]
-                .iter()
-                .any(|seen| seen.product == pair.product && seen.module != pair.module)
+        for (authority, products) in [
+            ("asCaller", Some(&function.as_caller)),
+            (
+                "asService/products",
+                function
+                    .as_service
+                    .as_ref()
+                    .map(|service| &service.products),
+            ),
+        ] {
+            let earlier = routed.len();
+            for (position, pair) in products
+                .into_iter()
+                .flat_map(|products| products.iter())
+                .enumerate()
             {
-                findings.push(Finding::new(
-                    "platform.session-runtime.function-product-two-modules",
-                    &format!("{base}/asCaller/{position}/module"),
-                    "another function reaches this product through another module, but the \
+                if routed[..earlier]
+                    .iter()
+                    .any(|seen| seen.product == pair.product && seen.module != pair.module)
+                {
+                    findings.push(Finding::new(
+                        "platform.session-runtime.function-product-two-modules",
+                        &format!("{base}/{authority}/{position}/module"),
+                        "another function reaches this product through another module, but the \
                      internal door has one route per product",
-                    "Reach the product through the same module in every function.",
-                ));
+                        "Reach the product through the same module in every function.",
+                    ));
+                }
+                routed.push(pair);
             }
-            routed.push(pair);
         }
     }
     pass_check_listener_findings(config, any, defers, findings);
@@ -519,6 +660,16 @@ fn one_function(
     base: &str,
     findings: &mut Vec<Finding>,
 ) {
+    if function.callers.page.is_some()
+        && function.timeout_seconds.get() > MAXIMUM_PAGE_FUNCTION_SECONDS
+    {
+        findings.push(Finding::new(
+            "config.out-of-range",
+            &format!("{base}/timeoutSeconds"),
+            "a function with a page caller has a timeout of at most 60 seconds",
+            "Set timeoutSeconds to an integer from 1 to 60.",
+        ));
+    }
     if !function.prefix_is_its_own() {
         findings.push(Finding::new(
             "platform.session-runtime.function-prefix-not-its-own",
@@ -526,6 +677,49 @@ fn one_function(
             "a function's prefix is /api/functions/ followed by its id, with no closing /",
             "Write the function's prefix as /api/functions/<id>.",
         ));
+    }
+    let mut clients = std::collections::HashSet::new();
+    if function
+        .machine_clients()
+        .any(|client| !clients.insert(client.as_str()))
+    {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-client-repeated", &format!("{base}/callers"),
+            "a clientId is listed more than once among the function's machine and Coordinator callers",
+            "Name each clientId exactly once.",
+        ));
+    }
+    if let Some(service) = &function.as_service {
+        let role_is_declared = config.functions.as_ref().is_some_and(|block| {
+            block
+                .service_identities
+                .iter()
+                .any(|identity| identity.role == service.role)
+        });
+        if !role_is_declared {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-service-role-unknown",
+                &format!("{base}/asService/role"),
+                "asService names a role that has no serviceIdentities entry",
+                "Declare the service identity for the role.",
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        for (index, pair) in service.products.iter().enumerate() {
+            let valid = names.insert(pair.product.as_str())
+                && config
+                    .modules
+                    .iter()
+                    .any(|module| module.id == pair.module && module.product.is_some());
+            if !valid {
+                findings.push(Finding::new(
+                    "platform.session-runtime.function-service-product",
+                    &format!("{base}/asService/products/{index}"),
+                    "asService products must be distinct and resolve to declared product modules",
+                    "Name each product once and choose its declared module.",
+                ));
+            }
+        }
     }
     let mut products: Vec<&LocalId> = Vec::new();
     let sign_ins = function.callers.page.as_ref().map(|page| &page.sign_ins);
@@ -579,10 +773,13 @@ fn one_function(
         }
     }
     let Some(page) = &function.callers.page else {
+        if function.has_machine_caller() && function.as_caller.is_empty() {
+            return;
+        }
         findings.push(Finding::new(
             "platform.session-runtime.function-without-caller",
             &format!("{base}/callers"),
-            "the function names no caller, so nothing may call it",
+            "the function needs callers and asCaller needs a page caller",
             "Name the callers that may call the function, such as page.",
         ));
         return;
@@ -603,6 +800,168 @@ fn one_function(
                 "the function names a sign-in kind that signIns does not declare",
                 "Declare the kind under signIns, or name a declared kind.",
             ));
+        }
+    }
+}
+
+fn service_identities_findings(
+    config: &RuntimeConfig,
+    block: &FunctionsConfig,
+    findings: &mut Vec<Finding>,
+) {
+    let mut roles = std::collections::HashSet::new();
+    for (index, identity) in block.service_identities.iter().enumerate() {
+        let client_id_matches = block.service_id.as_ref().is_some_and(|service| {
+            identity.client_id.as_str()
+                == format!("{}-functions-{}", service.as_str(), identity.role.as_str())
+        });
+        if !roles.insert(identity.role.as_str()) || !client_id_matches {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-service-identity", &format!("/functions/serviceIdentities/{index}"),
+                "each service identity requires a distinct role and a clientId derived from the serviceId and role",
+                "Use the generated service identity for the role.",
+            ));
+        }
+        if let Err(error) = config.secret_providers.check_reference(
+            &format!("functions.serviceIdentities.{index}.signingKeyRef"),
+            identity.signing_key_ref.as_str(),
+        ) {
+            findings.push(block_finding(&error));
+        }
+    }
+}
+
+fn machine_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    const CHECK: &str = "/machineCheckListener";
+    const AUDIENCE: &str = "/functions/machineAudience";
+    let enabled = config.has_machine_door();
+    let check = config.machine_check_listener;
+    let audience = config.machine_audience();
+    if audience.is_some() != enabled {
+        findings.push(Finding::new(
+            "platform.session-runtime.machine-audience-required", AUDIENCE,
+            "machineAudience and a machine or Coordinator caller must be configured together",
+            "Generate a dedicated machineAudience for functions with machine or Coordinator callers.",
+        ));
+    }
+    if let Some(audience) = audience.filter(|_| !defers(AUDIENCE)) {
+        let person = config
+            .person_audience
+            .as_ref()
+            .is_some_and(|person| !defers("/personAudience") && person.as_str() == audience);
+        let module = config.modules.iter().enumerate().any(|(index, module)| {
+            module
+                .audiences()
+                .enumerate()
+                .any(|(position, product_audience)| {
+                    let member = match (position, module.source_pair.is_some()) {
+                        (0, _) => "audience",
+                        (1, true) => "sourcePair/sourceAudience",
+                        _ => "sourceReads/sourceAudience",
+                    };
+                    !defers(&format!("/modules/{index}/{member}"))
+                        && config.audience_of(product_audience) == Some(audience)
+                })
+        });
+        if person || module {
+            findings.push(Finding::new(
+                "platform.session-runtime.machine-audience-shared",
+                AUDIENCE,
+                "machineAudience cannot be the person audience or an audience obtained at sign-in",
+                "Use the functions resource audience and keep it out of all product modules.",
+            ));
+        }
+    }
+    if check.is_some() != enabled {
+        findings.push(Finding::new(
+            "platform.session-runtime.machine-check-listener-required", CHECK,
+            "machineCheckListener is required exactly when functions admit machine or Coordinator callers",
+            "Configure the machine check listener only with machine or Coordinator callers.",
+        ));
+    }
+    if let Some(check) = check.filter(|_| !defers(CHECK)) {
+        let socket = check.socket_addr();
+        let occupied = [
+            (Some(config.listener.bind), "/listener/bind"),
+            (Some(config.check_listener), "/checkListener"),
+            (config.sender_listener, "/senderListener"),
+            (config.pass_check_listener, "/passCheckListener"),
+            (config.review_check_listener, "/reviewCheckListener"),
+        ]
+        .iter()
+        .any(|(other, pointer)| *other == Some(check) && !defers(pointer))
+            || [
+                (config.internal_door(), "/gateway/internalDoors/functions"),
+                (config.review_door(), "/gateway/internalDoors/review"),
+                (config.function_host(), "/gateway/functionHost/address"),
+            ]
+            .iter()
+            .any(|(address, pointer)| {
+                !defers(pointer) && address.and_then(GatewayAddress::socket_addr) == Some(socket)
+            });
+        if !check.ip().is_loopback() || occupied {
+            findings.push(Finding::new(
+                "platform.session-runtime.machine-check-listener-private",
+                CHECK,
+                "the machine check listener needs its own loopback address",
+                "Bind a distinct loopback address in the gateway's shared network namespace.",
+            ));
+        }
+    }
+    if let Some(gateway) = &config.gateway {
+        let service = &gateway.service;
+        let port = service.machine_check_port;
+        if port.is_some() != enabled
+            || port.is_some_and(|port| {
+                port == service.public_port
+                    || port == service.check_port
+                    || [
+                        service.pass_check_port,
+                        service.review_check_port,
+                        service.sender_port,
+                    ]
+                    .contains(&Some(port))
+                    || check.is_some_and(|check| {
+                        !defers(CHECK) && u32::from(check.socket_addr().port()) != port.get()
+                    })
+            })
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.machine-check-port", "/gateway/service/machineCheckPort",
+                "machineCheckPort is required for machine callers and must match the distinct machineCheckListener port",
+                "Use the machine check listener's port.",
+            ));
+        }
+    }
+    if enabled {
+        let paths =
+            config
+                .modules
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (format!("/modules/{index}/prefix"), item.prefix.as_str()))
+                .chain(
+                    config.pages.iter().enumerate().map(|(index, item)| {
+                        (format!("/pages/{index}/prefix"), item.prefix.as_str())
+                    }),
+                );
+        let prefix = MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/');
+        for (pointer, other) in paths {
+            let other = other.trim_end_matches('/');
+            if !defers(&pointer)
+                && (other.is_empty() || prefix_holds(prefix, other) || prefix_holds(other, prefix))
+            {
+                findings.push(Finding::new(
+                    "platform.session-runtime.machine-function-prefix-overlap",
+                    &pointer,
+                    "the prefix overlaps the machine function routes",
+                    "Give the module or page a prefix outside the machine function routes.",
+                ));
+            }
         }
     }
 }
@@ -745,6 +1104,24 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::config::tests::{code, document, findings_of, found, load, refused};
+
+    #[test]
+    fn machine_audience_must_be_distinct_from_every_sign_in_grant() {
+        let fixture = include_str!("../../tests/gateway/runtime-machine.yaml");
+        assert!(load(fixture).is_ok());
+        for audience in [
+            "https://api.example/person",
+            "https://casework.example/api",
+            "https://functions.example/api",
+        ] {
+            let changed = fixture.replace("urn:registry:service:permits:functions", audience);
+            found(
+                &changed,
+                &code("machine-audience-shared"),
+                "/functions/machineAudience",
+            );
+        }
+    }
 
     /// [`document`] with one function the citizen may call from a page,
     /// reaching the `permits` product through the BReg module and the

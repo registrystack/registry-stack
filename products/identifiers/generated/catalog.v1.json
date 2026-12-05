@@ -4640,7 +4640,7 @@
       "description": "The function's answer exceeds its size limit.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.answer-too-large",
@@ -4659,7 +4659,7 @@
       "description": "The request body exceeds the function's limit.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.body-too-large",
@@ -4678,7 +4678,7 @@
       "description": "The session service or a product is temporarily unavailable.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.busy",
@@ -4697,7 +4697,7 @@
       "description": "The function could not complete the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.failed",
@@ -4716,7 +4716,7 @@
       "description": "The function host could not start the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.not-started",
@@ -4735,7 +4735,7 @@
       "description": "The product refused the call because a precondition failed.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.precondition-failed",
@@ -4754,7 +4754,7 @@
       "description": "The product refused the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.product-refused",
@@ -4776,7 +4776,7 @@
       "description": "The person's service-authority call limit was reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.rate-limited",
@@ -4796,7 +4796,7 @@
       "description": "The person's session ended. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.sign-in-expired",
@@ -4815,7 +4815,7 @@
       "description": "The call's deadline passed.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.timeout",
@@ -4835,7 +4835,7 @@
       "description": "The function host or a product call failed or timed out.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "function.upstream-failed",
@@ -4875,7 +4875,7 @@
       "description": "The session service has no capacity for another sign-in or send. Retry after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.busy",
@@ -4894,7 +4894,7 @@
       "description": "The call pass is unknown, was given back, or is past its deadline. The call is over.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.call-ended",
@@ -4913,7 +4913,7 @@
       "description": "The function was built from another declaration of the service than the session service holds. Deploy the function and the session service's configuration from one build.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.declaration-mismatch",
@@ -4932,7 +4932,7 @@
       "description": "The session is absent, expired, or no longer valid. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.expired",
@@ -4951,7 +4951,7 @@
       "description": "The session service cannot complete the request.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.internal",
@@ -4970,7 +4970,7 @@
       "description": "The session route does not accept this HTTP method.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.method-not-allowed",
@@ -4989,7 +4989,7 @@
       "description": "The requested session route does not exist.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.not-found",
@@ -5008,7 +5008,7 @@
       "description": "The session service's request limit has been reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.rate-limited",
@@ -5027,13 +5027,14 @@
       "description": "The request is not permitted by the session's route or origin rules.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.refused",
         "httpStatuses": [
           403,
           400,
+          401,
           413,
           415
         ]
@@ -5049,7 +5050,7 @@
       "description": "The request body did not arrive in time.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.request-timeout",
@@ -5068,7 +5069,7 @@
       "description": "The call pass is from before the session service restarted. Retry the call after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.restarted",
@@ -5087,7 +5088,7 @@
       "description": "The return path is not an allowed local page route.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.return-refused",
@@ -5106,7 +5107,7 @@
       "description": "The session check cannot complete. Retry later.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.unavailable",
@@ -5125,7 +5126,7 @@
       "description": "The product the session service sends the call to did not answer in time.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.upstream-timeout",
@@ -5144,7 +5145,7 @@
       "description": "The session service could not get a usable answer from the product it sends the call to.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "6104bb09c17b649b57638036236460ea3c2df24dcf2f80c9ce353e32b4496568"
+        "sha256": "8949cbe0816bbfa0f1abb4d1219703bcb2566a3c3e08dbd86ac30afa658b7406"
       },
       "problem": {
         "code": "session.upstream-unavailable",
@@ -7413,7 +7414,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "c770cbd211b09cbdc270bd8a15318d6ed415d0a8cb2be1541ef1c53be1d8ad98"
+        "sha256": "c1534739047c24bb24ced9e7ac6c74156caf84de77700d9a2dd99b45cbbea464"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -7431,11 +7432,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "c770cbd211b09cbdc270bd8a15318d6ed415d0a8cb2be1541ef1c53be1d8ad98"
+        "sha256": "c1534739047c24bb24ced9e7ac6c74156caf84de77700d9a2dd99b45cbbea464"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "22063d529ae23ff6ce2096bc672b7d2ad9d0393b46ba92c54b81d933eda42a61",
+        "sha256": "75ae3ab3608433bc6dd32ae2f1546b33220fdeb456759262877d50756b59c797",
         "mediaType": "application/schema+json"
       }
     },

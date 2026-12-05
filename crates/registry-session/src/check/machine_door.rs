@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Admission for the gateway's separate bearer-authenticated function check.
+
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    extract::{Request, State},
+    http::{header, HeaderMap},
+    response::Response,
+    routing::get,
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use registry_platform_httputil::PeerPolicy;
+use registry_platform_oidc::{Audience, JwksFetcher, TokenVerifier, TokenVerifierConfig};
+use serde_json::json;
+use tokio::time::{timeout_at, Instant};
+
+use super::{
+    clean_path, header_value, healthy, random_hex, readiness, single_header, CallHeaders, Checker,
+    Decision, MintedPass,
+};
+use crate::config::{FunctionConfig, RuntimeConfig, MACHINE_FUNCTIONS_PREFIX};
+use crate::grants::Grants;
+use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
+use crate::journal::{Action, CallFacts, Outcome};
+use crate::pass::{MintError, PassGrant, PassHolder};
+use crate::wire::{CALL_RUN_HEADERS, RUN_HEADERS};
+
+pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
+
+#[derive(Clone)]
+pub(crate) struct MachineVerifier {
+    verifier: TokenVerifier,
+    peer: PeerPolicy,
+}
+
+impl MachineVerifier {
+    pub(crate) fn new(
+        config: &RuntimeConfig,
+        jwks: Arc<JwksFetcher>,
+        peer: PeerPolicy,
+    ) -> Option<Self> {
+        let audience = config.machine_audience()?;
+        let clients = config
+            .functions()
+            .iter()
+            .flat_map(FunctionConfig::machine_clients)
+            .map(|client| client.as_str().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        Some(Self {
+            verifier: TokenVerifier::new(
+                TokenVerifierConfig::access_token_profile(
+                    config.issuer.id.as_str(),
+                    vec![audience.to_owned()],
+                    ID_TOKEN_ALGORITHMS.to_vec(),
+                    vec!["at+jwt".to_owned()],
+                )
+                .with_allowed_clients(clients.into_iter().collect())
+                .with_max_token_lifetime(Some(Duration::from_secs(330)))
+                .with_leeway(Duration::from_secs(30)),
+                jwks,
+            ),
+            peer,
+        })
+    }
+
+    async fn caller<'a>(
+        &self,
+        config: &RuntimeConfig,
+        function: &'a FunctionConfig,
+        token: &str,
+    ) -> Option<Caller<'a>> {
+        // The shared access-token profile also accepts the registered media
+        // type spelling. The machine door requires K6's explicit typ.
+        if jsonwebtoken::decode_header(token).ok()?.typ.as_deref()? != "at+jwt" {
+            return None;
+        }
+        let verified = self
+            .verifier
+            .verify_with_peer_policy(token, self.peer)
+            .await
+            .ok()?;
+        let claims = &verified.claims;
+        let expected = config.machine_audience()?;
+        let audience_matches = match claims.aud.as_ref()? {
+            Audience::One(audience) => audience == expected,
+            Audience::Many(audiences) => {
+                matches!(audiences.as_slice(), [audience] if audience == expected)
+            }
+        };
+        let client = verified.matched_client_id().ok()??;
+        let raw = jwt_claims(token)?;
+        if !audience_matches
+            || raw.get("azp").is_some_and(serde_json::Value::is_null)
+            || raw.get("client_id").is_some_and(serde_json::Value::is_null)
+            || claims
+                .azp
+                .as_ref()
+                .zip(claims.client_id.as_ref())
+                .is_some_and(|(azp, id)| azp != id)
+            || claims
+                .extra
+                .get("registry_actor_kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("service")
+            || config
+                .sign_ins
+                .iter()
+                .any(|kind| kind.client_id.as_str() == client)
+            || !verified
+                .scopes
+                .iter()
+                .any(|scope| scope == &format!("function:{}", function.id.as_str()))
+            || claims
+                .extra
+                .keys()
+                .any(|key| key == "act" || key == "may_act" || key.starts_with("registry_grant_"))
+        {
+            return None;
+        }
+        if let Some(entry) = function
+            .callers
+            .machine
+            .iter()
+            .find(|entry| entry.client_id.as_str() == client)
+        {
+            return Some(Caller {
+                client: entry.client_id.as_str(),
+                role: entry.role.as_ref().map(|role| role.as_str()),
+                via: "machine",
+            });
+        }
+        function
+            .callers
+            .coordinator
+            .iter()
+            .find(|entry| entry.client_id.as_str() == client)
+            .map(|entry| Caller {
+                client: entry.client_id.as_str(),
+                role: None,
+                via: "coordinator",
+            })
+    }
+}
+
+struct Caller<'a> {
+    client: &'a str,
+    role: Option<&'a str>,
+    via: &'static str,
+}
+
+pub(super) enum MachineHeaders {
+    Caller,
+    Coordinator(RunHeaders),
+}
+
+pub(super) struct RunHeaders {
+    id: String,
+    step: String,
+    attempt: u32,
+    milliseconds: u64,
+}
+
+impl RunHeaders {
+    fn read(headers: &HeaderMap) -> Option<Self> {
+        let value = |name| single_header(headers, name).ok().flatten();
+        let identifier = |name| {
+            value(name).filter(|text| {
+                (1..=128).contains(&text.len())
+                    && text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            })
+        };
+        let number =
+            |name| value(name).filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()));
+        let id = identifier(RUN_HEADERS[0])?.to_owned();
+        let step = identifier(RUN_HEADERS[1])?.to_owned();
+        let attempt = number(RUN_HEADERS[2])?
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)?;
+        let milliseconds = number(RUN_HEADERS[3])?
+            .parse::<u64>()
+            .ok()?
+            .checked_sub(200)
+            .filter(|value| *value > 0)?;
+        Some(Self {
+            id,
+            step,
+            attempt,
+            milliseconds,
+        })
+    }
+}
+
+impl MachineHeaders {
+    pub(super) fn attach(&self, headers: &mut HeaderMap) {
+        if let Self::Coordinator(run) = self {
+            for (name, value) in CALL_RUN_HEADERS.into_iter().zip([
+                run.id.as_str(),
+                run.step.as_str(),
+                &run.attempt.to_string(),
+            ]) {
+                headers.insert(name, header_value(value));
+            }
+        }
+    }
+}
+
+impl<G: Grants> Checker<G> {
+    async fn machine_admission(
+        &self,
+        function: &FunctionConfig,
+        caller: Caller<'_>,
+        machine: MachineHeaders,
+        started: std::time::Instant,
+    ) -> Decision {
+        let destination = &self.inner;
+        let Some(journal) = &destination.journal else {
+            tracing::error!("machine admission has no audit journal");
+            return Decision::Unavailable;
+        };
+        let (Ok(call_id), Ok(span), Ok(client)) =
+            (random_hex(16), random_hex(8), journal.client(caller.client))
+        else {
+            tracing::error!("machine admission could not derive its audit identifiers");
+            return Decision::Unavailable;
+        };
+        let holder = PassHolder::Service {
+            client,
+            role: caller.role.map(str::to_owned),
+        };
+        let Some(declaration) = destination.config.declaration_digest() else {
+            return Decision::Unavailable;
+        };
+        let mut facts =
+            CallFacts::machine_admission(function.id.as_str(), &call_id, caller.via, declaration);
+        let mut lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        if let MachineHeaders::Coordinator(run) = &machine {
+            lifetime = lifetime.min(Duration::from_millis(run.milliseconds));
+            facts = facts.run(&run.id, &run.step, run.attempt);
+        }
+        let deadline = started + lifetime;
+        if deadline <= destination.passes.now() {
+            return Decision::MachineRefused;
+        }
+        let pass = destination.passes.mint(PassGrant {
+            holder: holder.clone(),
+            function: function.id.as_str().to_owned(),
+            as_caller: vec![],
+            call_id: call_id.clone(),
+            deadline,
+        });
+        let (pass, outcome, reason) = match pass {
+            Ok(pass) => (
+                Some(MintedPass {
+                    table: &destination.passes,
+                    pass: Some(pass),
+                }),
+                Outcome::Ok,
+                None,
+            ),
+            Err(MintError::Busy) => (None, Outcome::Busy, Some("rate-limited")),
+            Err(MintError::Random(_)) => {
+                tracing::error!("the operating system random source failed");
+                return Decision::Unavailable;
+            }
+        };
+        if let Err(error) = journal
+            .record_holder(Action::FunctionAdmit, &holder, facts, outcome, reason)
+            .await
+        {
+            tracing::error!(%error, "machine admission could not be audited");
+            return Decision::Unavailable;
+        }
+        let Some(pass) = pass else {
+            return Decision::CallRefused {
+                call_id,
+                answer: Box::new(Decision::RateLimited { retry_after: 1 }),
+            };
+        };
+        let remaining = deadline
+            .saturating_duration_since(destination.passes.now())
+            .as_millis();
+        if remaining == 0 {
+            return Decision::Unavailable;
+        }
+        Decision::Call(CallHeaders {
+            pass: pass.keep(),
+            traceparent: format!("00-{call_id}-{span}-01"),
+            call_id,
+            caller: URL_SAFE_NO_PAD.encode(
+                json!({"kind": "service", "via": caller.via, "role": caller.role}).to_string(),
+            ),
+            timeout_milliseconds: remaining,
+            machine: Some(machine),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Door<G: Grants> {
+    checker: Checker<G>,
+    verifier: MachineVerifier,
+}
+
+impl<G: Grants> Door<G> {
+    async fn decide(&self, path: &str, headers: &HeaderMap) -> Decision {
+        let config = &self.checker.inner.config;
+        let started = self.checker.inner.passes.now();
+        let verify_deadline = Instant::now() + config.check_timeout();
+        let Some(path) = path
+            .strip_prefix(MACHINE_CHECK_PREFIX)
+            .filter(|path| clean_path(path))
+        else {
+            return Decision::MachineRefused;
+        };
+        let Some(function) = path.strip_prefix(MACHINE_FUNCTIONS_PREFIX) else {
+            return Decision::MachineRefused;
+        };
+        let id = function.split('/').next().unwrap_or("");
+        let Some(function) = config.function(id) else {
+            return Decision::NotFound;
+        };
+        let token = single_header(headers, header::AUTHORIZATION.as_str())
+            .ok()
+            .flatten()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| {
+                !token.is_empty()
+                    && token.len() <= 8192
+                    && token
+                        .bytes()
+                        .all(|byte| byte.is_ascii_graphic() && byte != b',')
+            });
+        let Some(token) = token else {
+            return Decision::MachineRefused;
+        };
+        // The gateway omits cookies. Refuse a direct call carrying one as well.
+        if headers.contains_key(header::COOKIE) {
+            return Decision::MachineRefused;
+        }
+        let Ok(Some(caller)) = timeout_at(
+            verify_deadline,
+            self.verifier.caller(config, function, token),
+        )
+        .await
+        else {
+            return Decision::MachineRefused;
+        };
+        let machine = if caller.via == "coordinator" {
+            let Some(run) = RunHeaders::read(headers) else {
+                return Decision::MachineRefused;
+            };
+            MachineHeaders::Coordinator(run)
+        } else {
+            MachineHeaders::Caller
+        };
+        self.checker
+            .machine_admission(function, caller, machine, started)
+            .await
+    }
+}
+
+async fn check<G: Grants + Clone>(State(door): State<Door<G>>, request: Request) -> Response {
+    let (request, _) = request.into_parts();
+    let decision = door.decide(request.uri.path(), &request.headers).await;
+    tracing::info!(outcome = decision.outcome(), "machine check");
+    decision.into_response()
+}
+
+pub(crate) fn machine_router<G: Grants + Clone>(
+    checker: Checker<G>,
+    verifier: MachineVerifier,
+) -> Router {
+    Router::new()
+        .route("/healthz", get(healthy))
+        .route("/readyz", get(readiness::<G>).with_state(checker.clone()))
+        .fallback(check::<G>)
+        .with_state(Door { checker, verifier })
+}

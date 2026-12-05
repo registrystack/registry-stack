@@ -129,6 +129,19 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
+    "CoordinatorCallerConfig": {
+      "additionalProperties": false,
+      "description": "A listed Coordinator project client, with no machine role.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "type": "object"
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -178,6 +191,18 @@
       "additionalProperties": false,
       "description": "The callers a function admits. Each kind of caller is named once.",
       "properties": {
+        "coordinator": {
+          "items": {
+            "$ref": "#/$defs/CoordinatorCallerConfig"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "items": {
+            "$ref": "#/$defs/MachineCallerConfig"
+          },
+          "type": "array"
+        },
         "page": {
           "$ref": "#/$defs/PageCallerConfig",
           "description": "A page of the service, with the person's session cookie."
@@ -210,6 +235,26 @@
         "entries": {
           "additionalProperties": {
             "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "callers": {
+                      "required": [
+                        "page"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "timeoutSeconds": {
+                      "maximum": 60
+                    }
+                  }
+                }
+              }
+            ],
             "description": "One service function.",
             "properties": {
               "asCaller": {
@@ -220,6 +265,10 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "asService": {
+                "$ref": "#/$defs/ServiceAuthorityConfig",
+                "description": "Products reached with the declared service role."
               },
               "callers": {
                 "$ref": "#/$defs/FunctionCallersConfig",
@@ -235,7 +284,7 @@
                 "default": 10,
                 "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
                 "format": "uint32",
-                "maximum": 60,
+                "maximum": 900,
                 "minimum": 1,
                 "type": "integer"
               }
@@ -254,13 +303,28 @@
           },
           "type": "object"
         },
+        "machineAudience": {
+          "$ref": "#/$defs/ResourceUri",
+          "description": "Dedicated audience for machine and Coordinator callers."
+        },
         "passes": {
           "$ref": "#/$defs/PassesConfig",
           "description": "How many call passes may be live at once."
         },
+        "serviceCallsPerPerson": {
+          "$ref": "#/$defs/RateLimitConfig",
+          "description": "A person's function calls charged once on their first service-authority swap."
+        },
         "serviceId": {
           "$ref": "#/$defs/LocalId",
           "description": "The id of the service the functions belong to."
+        },
+        "serviceIdentities": {
+          "description": "Operator-provisioned client identity for each service authority role.",
+          "items": {
+            "$ref": "#/$defs/ServiceIdentityConfig"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -332,6 +396,13 @@
         "host": {
           "$ref": "#/$defs/HostName",
           "description": "The service's host name or address."
+        },
+        "machineCheckPort": {
+          "description": "The port of the machine check listener.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
         },
         "passCheckPort": {
           "description": "The port of the service's pass check listener. Required when the\nfile declares a function, refused otherwise.",
@@ -464,6 +535,22 @@
         "info"
       ],
       "type": "string"
+    },
+    "MachineCallerConfig": {
+      "additionalProperties": false,
+      "description": "A listed bearer client and its role. The default caller uses null.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "type": "object"
     },
     "ModuleAudience": {
       "anyOf": [
@@ -901,6 +988,48 @@
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
     },
+    "ServiceAuthorityConfig": {
+      "additionalProperties": false,
+      "description": "The role and products a function may reach under service authority.",
+      "properties": {
+        "products": {
+          "items": {
+            "$ref": "#/$defs/ProductModule"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "products"
+      ],
+      "type": "object"
+    },
+    "ServiceIdentityConfig": {
+      "additionalProperties": false,
+      "description": "A provisioned client whose key Session resolves at startup.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
+        "role",
+        "clientId",
+        "signingKeyRef"
+      ],
+      "type": "object"
+    },
     "SessionConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1145,6 +1274,56 @@
       "else": {
         "not": {
           "required": [
+            "machineCheckListener"
+          ]
+        },
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "not": {
+                  "required": [
+                    "machineCheckPort"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "functions": {
+            "required": [
+              "machineAudience"
+            ]
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "required": [
+                  "machineCheckPort"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "machineCheckListener"
+        ]
+      }
+    },
+    {
+      "else": {
+        "not": {
+          "required": [
             "reviewCheckListener"
           ]
         },
@@ -1370,6 +1549,10 @@
       "$ref": "#/$defs/LogLevel",
       "default": "info",
       "description": "Operational log level. Defaults to `info`; accepted values are\n`error`, `warn`, and `info`."
+    },
+    "machineCheckListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "Loopback check for bearer-authenticated function calls."
     },
     "me": {
       "$ref": "#/$defs/WhoAmIConfig"

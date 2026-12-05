@@ -21,7 +21,8 @@ use crate::{
     config::{
         clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress,
         ModuleConfig, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE,
-        FUNCTIONS_PREFIX, RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE, SESSION_PREFIX,
+        FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE,
+        SESSION_PREFIX,
     },
     sender::shapes::{Shape, SHAPES},
     wire::{
@@ -138,6 +139,7 @@ pub(crate) const FUNCTIONS_CLUSTER: &str = "registry-session-functions";
 pub(crate) const INTERNAL_LISTENER: &str = "registry-session.internal";
 pub(crate) const REVIEW_LISTENER: &str = "registry-session.review";
 pub(crate) const REVIEW_CLUSTER: &str = "registry-session-review";
+pub(crate) const MACHINE_CLUSTER: &str = "registry-session-machine";
 
 /// The name of the generated route that sends a path under the functions'
 /// prefix that no function holds to the check.
@@ -169,6 +171,7 @@ const SOURCE_STRIP_FILTER: &str = "registry-session.strip-source-authorization";
 const CHECK_FILTER: &str = "registry-session.check";
 const STRIP_FILTER: &str = "registry-session.strip-cookies";
 const PASS_FILTER: &str = "registry-session.pass";
+const MACHINE_FILTER: &str = "registry-session.machine";
 
 /// The prefix of the names of the routes the service generates, and of its
 /// filters. A host's own route or filter never carries it.
@@ -224,6 +227,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
                 gateway.check_timeout_milliseconds.get(),
                 internal.is_some(),
                 review.is_some(),
+                config.has_machine_door(),
             ),
         },
         GeneratedFile {
@@ -236,7 +240,11 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         },
         GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(sender.as_ref(), internal.is_some()),
+            content: local_reply(
+                sender.as_ref(),
+                internal.is_some(),
+                config.has_machine_door(),
+            ),
         },
     ];
     if sender.is_some() {
@@ -248,7 +256,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     if let Some(internal) = &internal {
         files.push(GeneratedFile {
             name: "access-log.yaml",
-            content: public_access_log(),
+            content: public_access_log(config.has_machine_door()),
         });
         files.push(GeneratedFile {
             name: "internal-listener.yaml",
@@ -771,7 +779,12 @@ fn lua_lines(out: &mut String, source: &str) {
     }
 }
 
-fn http_filters(check_timeout_milliseconds: u64, functions: bool, review: bool) -> String {
+fn http_filters(
+    check_timeout_milliseconds: u64,
+    functions: bool,
+    review: bool,
+    machine: bool,
+) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
@@ -843,6 +856,9 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool, review: bool) 
         "    disallowed_headers:\n      patterns:\n        - exact: {}\n",
         quoted(AUTHORIZATION_HEADER)
     ));
+    if machine {
+        machine_filter(&mut out, check_timeout_milliseconds);
+    }
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -856,6 +872,38 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool, review: bool) 
     out
 }
 
+fn machine_filter(out: &mut String, timeout: u64) {
+    use crate::wire::{CALL_RUN_HEADERS, RUN_HEADERS};
+    out.push_str(&format!(
+        "- name: {name}\n  disabled: true\n  typed_config:\n    \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n    failure_mode_allow: false\n    status_on_error:\n      code: ServiceUnavailable\n    http_service:\n      server_uri:\n        uri: {uri}\n        cluster: {cluster}\n        timeout: {timeout}\n      path_prefix: {prefix}\n      authorization_response:\n        allowed_upstream_headers:\n          patterns:\n",
+        name = quoted(MACHINE_FILTER),
+        uri = quoted(&format!("http://{MACHINE_CLUSTER}")),
+        cluster = quoted(MACHINE_CLUSTER),
+        timeout = quoted(&duration_milliseconds(timeout)),
+        prefix = quoted(crate::check::machine_door::MACHINE_CHECK_PREFIX),
+    ));
+    for name in CALL_HEADERS.into_iter().chain(CALL_RUN_HEADERS) {
+        out.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    out.push_str("        allowed_client_headers:\n          patterns:\n");
+    for name in [
+        "content-type",
+        "cache-control",
+        "retry-after",
+        "www-authenticate",
+        ANSWER_MARKER_HEADER,
+        SESSION_STATUS_HEADER,
+        CALL_ID_HEADER,
+    ] {
+        out.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    out.push_str("    allowed_headers:\n      patterns:\n");
+    for name in [AUTHORIZATION_HEADER].into_iter().chain(RUN_HEADERS) {
+        out.push_str(&format!("        - exact: {}\n", quoted(name)));
+    }
+    out.push_str("    disallowed_headers:\n      patterns:\n        - exact: \"cookie\"\n");
+}
+
 /// What a guarded route leads to.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Guarded {
@@ -865,10 +913,19 @@ enum Guarded {
     Page,
     /// A service function: the check attaches a call pass and no token.
     Function,
+    /// Function reached by a bearer on the separate machine check.
+    Machine,
     /// A path under the functions' prefix that no function holds: the check
     /// answers it, 404 `session.not-found`, so the route's own action, a
     /// direct 404, is never reached.
     UnknownFunction,
+    UnknownMachine,
+}
+
+impl Guarded {
+    fn is_machine(self) -> bool {
+        matches!(self, Self::Machine | Self::UnknownMachine)
+    }
 }
 
 /// A route to a host cluster: a module, a page or a function.
@@ -967,10 +1024,38 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         source_pair: false,
         log_module: None,
     });
+    let machine = config
+        .functions()
+        .iter()
+        .filter(|function| function.has_machine_caller())
+        .map(|function| GuardedRoute {
+            name: format!("machine-function-{}", function.id.as_str()),
+            prefix: format!("{MACHINE_FUNCTIONS_PREFIX}{}", function.id.as_str()),
+            kind: Guarded::Machine,
+            cluster: FUNCTIONS_CLUSTER,
+            prefix_rewrite: Some(function.prefix.as_str()),
+            timeout_seconds: function.timeout_seconds.get(),
+            keep_host_filters: Vec::new(),
+            source_pair: false,
+            log_module: None,
+        });
+    let unknown_machine = config.has_machine_door().then(|| GuardedRoute {
+        name: "registry-session.unknown-machine-function".to_owned(),
+        prefix: MACHINE_FUNCTIONS_PREFIX.to_owned(),
+        kind: Guarded::UnknownMachine,
+        cluster: "",
+        prefix_rewrite: None,
+        timeout_seconds: 0,
+        keep_host_filters: Vec::new(),
+        source_pair: false,
+        log_module: None,
+    });
     let mut routes: Vec<GuardedRoute<'_>> = modules
         .chain(pages)
         .chain(functions)
         .chain(unknown)
+        .chain(machine)
+        .chain(unknown_machine)
         .collect();
     routes.sort_by(|left, right| {
         right
@@ -1167,12 +1252,12 @@ fn csrf_on(out: &mut String) {
     ));
 }
 
-fn check_on(out: &mut String) {
+fn check_on(out: &mut String, filter: &str) {
     out.push_str(&format!(
         "    {}:\n\
          \x20     \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n\
          \x20     check_settings: {{}}\n",
-        quoted(CHECK_FILTER)
+        quoted(filter)
     ));
 }
 
@@ -1291,7 +1376,9 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
         };
         match_lines(&mut out, &format!("{kind}: {}", quoted(&route.prefix)));
         match route.kind {
-            Guarded::UnknownFunction => out.push_str("  direct_response:\n    status: 404\n"),
+            Guarded::UnknownFunction | Guarded::UnknownMachine => {
+                out.push_str("  direct_response:\n    status: 404\n")
+            }
             kind => {
                 out.push_str(&format!(
                     "  route:\n    cluster: {}\n",
@@ -1300,7 +1387,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
                 if let Some(rewrite) = route.prefix_rewrite {
                     out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
                 }
-                if kind == Guarded::Function {
+                if matches!(kind, Guarded::Function | Guarded::Machine) {
                     // Two seconds past the host's own deadline, so the host's
                     // timeout answer is the one the page reads. A function
                     // call may act, so it is never sent twice.
@@ -1324,11 +1411,16 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
             out.push_str(&format!("    - {}\n", quoted(AUTHORIZATION_HEADER)));
         }
         out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
+        if route.kind.is_machine() {
+            for name in crate::wire::RUN_HEADERS {
+                out.push_str(&format!("    - {}\n", quoted(name)));
+            }
+        }
         match route.kind {
             Guarded::Page => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
-            Guarded::Function => {
+            Guarded::Function | Guarded::Machine => {
                 response_header_lines(&mut out, "x-content-type-options", "nosniff");
                 out.push_str(&format!(
                     "\x20   - header:\n\
@@ -1339,14 +1431,18 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
                     quoted("private, no-store")
                 ));
             }
-            Guarded::Module | Guarded::UnknownFunction => {}
+            Guarded::Module | Guarded::UnknownFunction | Guarded::UnknownMachine => {}
         }
         // A function's own cookies pass; the strip filter removes only the
         // service's.
         marker_removal_lines(&mut out);
         out.push_str("  typed_per_filter_config:\n");
-        csrf_on(&mut out);
-        check_on(&mut out);
+        if route.kind.is_machine() {
+            check_on(&mut out, MACHINE_FILTER);
+        } else {
+            csrf_on(&mut out);
+            check_on(&mut out, CHECK_FILTER);
+        }
         for filter in &host_filters {
             if !route.keep_host_filters.contains(filter) {
                 switch_off(&mut out, filter);
@@ -1467,6 +1563,17 @@ fn clusters(
                 review.check_port,
             );
         }
+        if let Some((listen, port)) = config
+            .machine_check_listener
+            .zip(service.machine_check_port)
+        {
+            cluster(
+                &mut out,
+                MACHINE_CLUSTER,
+                &listen.ip().to_string(),
+                port.get(),
+            );
+        }
     }
     out
 }
@@ -1531,12 +1638,19 @@ const INTERNAL_DOOR: &str = "pass";
 /// the functions' prefix. With a function, no module or page holds it, so
 /// these are the function routes and the route for a function that does not
 /// exist.
-fn public_access_log() -> String {
+fn public_access_log(machine: bool) -> String {
     let mut out = header(
         "access log, to add to the access_log of the host's HTTP connection manager that \
          holds the generated routes",
     );
     out.push_str(&access_log(PUBLIC_DOOR, Some(FUNCTIONS_PREFIX), false));
+    if machine {
+        out.push_str(&access_log(
+            "machine",
+            Some(MACHINE_FUNCTIONS_PREFIX),
+            false,
+        ));
+    }
     out
 }
 
@@ -2063,7 +2177,7 @@ const FUNCTION_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
 /// malformed, carries neither. The sender routes' timeouts outlast the
 /// sender's deadline, so the timeout answers come only from a gateway or
 /// sender fault.
-fn local_reply(sender: Option<&Sender>, functions: bool) -> String {
+fn local_reply(sender: Option<&Sender>, functions: bool, machine: bool) -> String {
     let mut order = "local reply configuration, to splice into the host's HTTP connection manager \
                      as its first mappers, in this order: the check's own 503 given back, then the \
                      answer when the check itself fails, then the answer when the service's own \
@@ -2097,7 +2211,10 @@ fn local_reply(sender: Option<&Sender>, functions: bool) -> String {
         &[],
     );
     if functions {
-        function_mappers(&mut out);
+        function_mappers(&mut out, FUNCTIONS_PREFIX);
+    }
+    if machine {
+        function_mappers(&mut out, MACHINE_FUNCTIONS_PREFIX);
     }
     if let Some(sender) = sender {
         let filter = sender_filter(sender);
@@ -2150,8 +2267,8 @@ fn local_reply(sender: Option<&Sender>, functions: bool) -> String {
 /// a function call or the check's 404 for a function that does not exist.
 /// The call id the check set reaches the body from the strip's metadata, and
 /// the answer header from the head filter, as on every answer to a call.
-fn function_mappers(out: &mut String) {
-    let filter = path_prefix_filter(FUNCTIONS_PREFIX);
+fn function_mappers(out: &mut String, prefix: &str) {
+    let filter = path_prefix_filter(prefix);
     for (problem, status, flags) in [
         (FunctionProblem::NotStarted, 503, &FUNCTION_UNSENT_FLAGS[..]),
         (
@@ -3534,6 +3651,39 @@ end
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden-functions"),
             &functions_fixture(),
         );
+    }
+
+    #[test]
+    fn the_machine_gateway_routes_to_its_own_check_and_rewrites_the_function_path() {
+        let config =
+            crate::config::tests::load(include_str!("../tests/gateway/runtime-machine.yaml"))
+                .expect("the machine fixture loads");
+        let generated = files(&config);
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let route = routes
+            .iter()
+            .find(|route| route["match"]["path_separated_prefix"] == "/api/machine/functions/renew")
+            .expect("a machine function route");
+        assert_eq!(route["route"]["prefix_rewrite"], "/api/functions/renew");
+        assert_eq!(route["route"]["cluster"], FUNCTIONS_CLUSTER);
+        assert_eq!(
+            route["typed_per_filter_config"]["registry-session.machine"]["check_settings"],
+            json!({})
+        );
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let filter = filters
+            .iter()
+            .find(|f| f["name"] == "registry-session.machine")
+            .expect("a machine check");
+        assert_eq!(
+            filter["typed_config"]["http_service"]["path_prefix"],
+            "/machine"
+        );
+        assert_eq!(
+            filter["typed_config"]["disallowed_headers"]["patterns"],
+            json!([{"exact": "cookie"}])
+        );
+        assert!(file(&generated, "clusters.yaml").contains("registry-session-machine"));
     }
 
     #[test]

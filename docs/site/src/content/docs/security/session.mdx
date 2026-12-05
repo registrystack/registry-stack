@@ -154,6 +154,15 @@ The Casework module selects one of `sourceReads` and `sourcePair`.
 
 A runtime file with `functions` changes the boundary for calls under `/api/functions/<id>`.
 
+Declared machine and Coordinator clients use the dedicated machine audience and HTTP route.
+Session verifies the bearer and checks the addressed function's scope and client list.
+The declaration supplies the role. Session sets the deadline and forwards verified run metadata for a Coordinator call.
+Session records the admission before returning a call pass, and the gateway removes the bearer before forwarding to the function host.
+
+{/* Evidence: crates/registry-session/src/check/machine_door.rs MachineVerifier, machine_admission;
+    crates/registry-session/src/gateway.rs machine_filter;
+    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller. */}
+
 - The check never attaches a token to a function call.
   It removes the cookie, any `Authorization` and `Registry-Source-Authorization`.
   It sets a call pass and the call's facts in `registry-call-*` headers instead.

@@ -355,7 +355,9 @@ impl<G: Grants> Checker<G> {
         if crate::sender::reaches_a_sender_operation(config, method.as_str(), &public) {
             return self.refuse_swap(grant, facts, refused).await;
         }
-        let PassHolder::Person { session, kind, .. } = &grant.holder;
+        let PassHolder::Person { session, kind, .. } = &grant.holder else {
+            return self.refuse_swap(grant, facts, refused).await;
+        };
         if !module.admits(kind) {
             return self.refuse_swap(grant, facts, refused).await;
         }
@@ -454,22 +456,12 @@ impl<G: Grants> Checker<G> {
         outcome: Outcome,
         reason: Option<&str>,
     ) -> Result<(), ()> {
-        let PassHolder::Person {
-            kind, principal, ..
-        } = &grant.holder;
         let Some(journal) = &self.inner.journal else {
             tracing::error!("a pass swap was refused: the service has no audit journal");
             return Err(());
         };
         journal
-            .record_call(
-                Action::FunctionSwap,
-                kind,
-                Some(principal),
-                facts,
-                outcome,
-                reason,
-            )
+            .record_holder(Action::FunctionSwap, &grant.holder, facts, outcome, reason)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "a pass swap was refused: it could not be audited");
@@ -1774,6 +1766,7 @@ mod tests {
             caller: "caller-canary".to_owned(),
             timeout_milliseconds: 7,
             traceparent: "trace-shown".to_owned(),
+            machine: None,
         };
         let printed = format!("{headers:?}");
         assert!(printed.contains("call-id-shown"), "{printed}");

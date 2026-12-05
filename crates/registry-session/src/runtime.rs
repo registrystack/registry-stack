@@ -18,6 +18,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::call_ends::LiveCalls;
+use crate::check::machine_door::machine_router;
 use crate::check::{carry_server_error, check_router, pass_router, review_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
@@ -55,6 +56,7 @@ pub struct Service {
     pub sender: Option<Router>,
     pub pass: Option<Router>,
     pub review: Option<Router>,
+    pub machine: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
     /// The function calls' passes, ended when the service stops.
@@ -195,6 +197,11 @@ impl Service {
                 .layer(map_response(carry_server_error))
                 .layer(posture_mark(posture))
         });
+        let machine = issuer.machine.clone().map(|verifier| {
+            machine_router(checker.clone(), verifier)
+                .layer(map_response(carry_server_error))
+                .layer(posture_mark(posture))
+        });
         let calls = checker.live_calls();
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
@@ -212,6 +219,7 @@ impl Service {
             sender,
             pass,
             review,
+            machine,
             store,
             calls,
         })
@@ -276,6 +284,7 @@ pub async fn serve(
     sender: Option<tokio::net::TcpListener>,
     pass: Option<tokio::net::TcpListener>,
     review: Option<tokio::net::TcpListener>,
+    machine: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
     let sender = match (sender, service.sender) {
@@ -302,6 +311,15 @@ pub async fn serve(
         _ => {
             return Err(std::io::Error::other(
                 "the review check listener and sourceReads must be configured together",
+            ))
+        }
+    };
+    let machine = match (machine, service.machine) {
+        (Some(listener), Some(router)) => Some((listener, router)),
+        (None, None) => None,
+        _ => {
+            return Err(std::io::Error::other(
+                "the machine check listener and machine callers must be configured together",
             ))
         }
     };
@@ -338,12 +356,13 @@ pub async fn serve(
             }
         }
     };
-    let (public_result, check_result, sender_result, pass_result, review_result) = tokio::join!(
+    let (public_result, check_result, sender_result, pass_result, review_result, machine_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
         serve_until(check, service.check, until(stopped.clone())),
         optional(sender),
         optional(pass),
         optional(review),
+        optional(machine),
     );
     service.calls.end_all(CALL_ENDS_GRACE).await;
     public_result?;
@@ -351,6 +370,7 @@ pub async fn serve(
     sender_result?;
     pass_result?;
     review_result?;
+    machine_result?;
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),

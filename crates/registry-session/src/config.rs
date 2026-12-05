@@ -175,6 +175,13 @@ pub struct RuntimeConfig {
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
     pub pass_check_listener: Option<ListenerBind>,
+    /// Loopback check for bearer-authenticated function calls.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub machine_check_listener: Option<ListenerBind>,
     /// The gateway's loopback check for Casework source reads.
     #[serde(default)]
     #[cfg_attr(
@@ -519,6 +526,13 @@ pub struct GatewayServiceConfig {
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
     pub pass_check_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the machine check listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub machine_check_port: Option<BoundedU32<1, 65535>>,
     /// The port of the service's review check listener.
     #[serde(default)]
     #[cfg_attr(
@@ -1004,6 +1018,7 @@ mod source_reads;
 pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
+pub(crate) use functions::MACHINE_FUNCTIONS_PREFIX;
 pub use functions::{
     FunctionCallersConfig, FunctionConfig, FunctionHostConfig, FunctionsConfig,
     InternalDoorsConfig, PageCallerConfig, PassesConfig, ProductModule, FUNCTIONS_PREFIX,
@@ -2099,6 +2114,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/checkListener" => "127.0.0.1:8081",
         "/senderListener" => "127.0.0.1:8082",
         "/passCheckListener" => "127.0.0.1:8083",
+        "/machineCheckListener" => "127.0.0.1:8086",
+        "/functions/machineAudience" => "urn:deferred:machine",
         "/gateway/internalDoors/functions" => "127.0.0.1:8084",
         "/gateway/functionHost/address" => "127.0.0.1:8085",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
