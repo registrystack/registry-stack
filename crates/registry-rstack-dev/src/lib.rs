@@ -1752,6 +1752,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
         }
+        products.ensure_active()?;
         let issuer = Arc::new(Issuer::create(root)?);
         let connected = if input.needs_database() {
             let (admin, ca) = if input.managed_database {
@@ -1779,6 +1780,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 }
                 engine.require_free_volume(key)?;
                 let volume_exists = engine.has_project_volume(key)?;
+                products.ensure_active()?;
                 retained_volume = !input.clean && volume_exists;
                 if input.clean {
                     engine.remove_project_volume(key)?;

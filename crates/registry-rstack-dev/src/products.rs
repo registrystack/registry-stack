@@ -63,6 +63,7 @@ pub(super) const FIELD_KEY: &str = "field-key";
 
 /// The largest tool report the runner reads or retains.
 const MAX_TOOL_REPORT: u64 = 4 * 1024 * 1024;
+const TOOL_REPORT_WAIT: Duration = Duration::from_secs(30);
 
 /// The format of the file `bregctl test --credentials` reads. The published
 /// schema is `products/breg/generated/tools/schema-test-credentials.v1.schema.json`.
@@ -590,6 +591,7 @@ impl<'a> ProductRunner<'a> {
         if !self.input.automatic_review || !has_run_source(plan) {
             return Ok(());
         }
+        self.ensure_active()?;
         let project = product_root(&self.input.project, plan, Product::Casework)?
             .context("missing Casework project for automatic review")?;
         let bound = SelectedProduct {
@@ -597,13 +599,58 @@ impl<'a> ProductRunner<'a> {
             root: self.root.join("casework-bound"),
         };
         bind_casework_run_issuer(plan, &project.root, &bound.root)?;
-        check_projected_casework(
-            &self.input.binaries[&Product::Casework].tool,
-            &bound,
-            self.terminate,
-        )?;
+        let report = self.projected_casework_report(&bound.root);
+        check_projected_casework(&bound, report, stopping(self.root, self.terminate))?;
         self.bound_casework_project = Some(bound.root);
         Ok(())
+    }
+
+    fn projected_casework_report(&self, project: &Path) -> Result<(ExitStatus, Value)> {
+        self.ensure_active()?;
+        // Drain the report while polling the guard so a blocked pipe cannot
+        // delay the supervisor's response to a stop request.
+        let (report, stdout) = std::io::pipe()?;
+        let flags = rustix::fs::fcntl_getfl(&report)?;
+        rustix::fs::fcntl_setfl(&report, flags | rustix::fs::OFlags::NONBLOCK)?;
+        let mut report = report.take(MAX_TOOL_REPORT + 1);
+        let mut bytes = Vec::new();
+        let mut read_report = || -> Result<()> {
+            match report.read_to_end(&mut bytes) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+            ensure!(
+                bytes.len() as u64 <= MAX_TOOL_REPORT,
+                "the caseworkctl check report exceeds the size limit"
+            );
+            Ok(())
+        };
+        let mut child = spawn_guarded_tool(
+            &self.input.binaries[&Product::Casework].tool,
+            &[
+                "--format".as_ref(),
+                "json".as_ref(),
+                "check".as_ref(),
+                project.as_os_str(),
+            ],
+            self.root,
+            ("caseworkctl", "check"),
+            stdout.into(),
+            Stdio::null(),
+        )?;
+        let deadline = Instant::now() + TOOL_REPORT_WAIT;
+        let status = wait_for_guarded_tool(&mut child, || {
+            self.ensure_active()?;
+            ensure!(Instant::now() < deadline, "caseworkctl check timed out");
+            read_report()
+        })?;
+        self.ensure_active()?;
+        read_report()?;
+        Ok((
+            status,
+            parse_tool_report(&bytes, "caseworkctl", "check", true)?,
+        ))
     }
 
     /// Where each Messaging provider's sent messages can be read, by provider
@@ -2410,15 +2457,14 @@ fn run_logged_tool(
 ) -> Result<()> {
     let name = format!("{product}-{stage}");
     let mut output = tempfile::tempfile_in(root)?;
-    let mut command = guard::Command::new(root, &format!("tool-{product}-{stage}"), binary)
-        .map_err(operational)?;
-    let mut child = command
-        .args(args)
-        .stdout(output.try_clone()?)
-        .stderr(open_log(root, &name)?)
-        .spawn()
-        .with_context(|| format!("cannot start {product} {stage}"))
-        .map_err(operational)?;
+    let mut child = spawn_guarded_tool(
+        binary,
+        args,
+        root,
+        (product, stage),
+        output.try_clone()?.into(),
+        open_log(root, &name)?.into(),
+    )?;
     let status = wait_for_guarded_tool(&mut child, active)?;
     if stage == "apply" && !status.success() {
         let unchanged = match product {
@@ -2445,6 +2491,24 @@ fn run_logged_tool(
         retain_tool_receipt(&mut output, root, product, stage)?;
     }
     Ok(())
+}
+
+fn spawn_guarded_tool(
+    binary: &Path,
+    args: &[&std::ffi::OsStr],
+    root: &Path,
+    (product, stage): (&str, &str),
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<guard::Child> {
+    guard::Command::new(root, &format!("tool-{product}-{stage}"), binary)
+        .map_err(operational)?
+        .args(args)
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .with_context(|| format!("cannot start {product} {stage}"))
+        .map_err(operational)
 }
 
 fn retain_tool_receipt(
@@ -2881,6 +2945,15 @@ pub(super) fn inspection_failed(
     if terminate.load(Ordering::Relaxed) {
         return error;
     }
+    inspection_unavailable(product, field, action, error)
+}
+
+fn inspection_unavailable(
+    product: Product,
+    field: &str,
+    action: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
     let (tool, variable) = super::product_tool_info(product);
     InspectionUnavailable::new(
         field,
@@ -3358,7 +3431,7 @@ fn casework_principals(
             };
             let issuer = casework_projection_issuer(&document)?;
             write_bound_casework_project(plan, &project.root, &bound.root, document, &issuer)?;
-            check_projected_casework(&tool, &bound, terminate)?;
+            inspect_projected_casework(&tool, &bound, terminate)?;
         }
     }
     if let Some(coordinator) = product_root(root, plan, Product::Coordinator)? {
@@ -3499,7 +3572,7 @@ fn read_tool_report(
         stdout.take(MAX_TOOL_REPORT + 1).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + TOOL_REPORT_WAIT;
     let status = wait_for_tool(&mut child, || {
         ensure!(
             !terminate.load(Ordering::Relaxed),
@@ -3515,13 +3588,16 @@ fn read_tool_report(
         bytes.len() as u64 <= MAX_TOOL_REPORT,
         "the {name} {command} report exceeds the size limit"
     );
+    Ok((status, parse_tool_report(&bytes, name, command, strict)?))
+}
+
+fn parse_tool_report(bytes: &[u8], name: &str, command: &str, strict: bool) -> Result<Value> {
     let malformed = || anyhow::anyhow!("{name} {command} did not emit a JSON report");
-    let report = if strict {
-        registry_platform_crypto::parse_json_strict(&bytes).map_err(|_| malformed())?
+    if strict {
+        registry_platform_crypto::parse_json_strict(bytes).map_err(|_| malformed())
     } else {
-        serde_json::from_slice(&bytes).map_err(|_| malformed())?
-    };
-    Ok((status, report))
+        serde_json::from_slice(bytes).map_err(|_| malformed())
+    }
 }
 
 fn casework_domain_refusal(report: &Value, command: &str) -> bool {
@@ -3996,7 +4072,7 @@ pub(super) fn wait_for_tool(
 
 fn wait_for_guarded_tool(
     child: &mut guard::Child,
-    active: impl Fn() -> Result<()>,
+    mut active: impl FnMut() -> Result<()>,
 ) -> Result<ExitStatus> {
     loop {
         if let Err(error) = active() {
@@ -4423,30 +4499,40 @@ fn casework_projection_issuer(policy: &Value) -> Result<String> {
         .context("no unused stand-in issuer for Casework review inspection")
 }
 
-/// Reuse Casework's project authority checks after rebinding. Report the
-/// native refusal class at its plan field without carrying producer values.
-fn check_projected_casework(
+fn inspect_projected_casework(
     tool: &Path,
     project: &SelectedProduct,
     terminate: &AtomicBool,
 ) -> Result<()> {
-    let unavailable = |error| {
-        inspection_failed(
-            Product::Casework,
-            &project.field,
-            "check the Casework project with the run issuer",
-            error,
-            terminate,
-        )
-    };
-    let (status, report) = strict_tool_report(
+    let report = strict_tool_report(
         tool,
         "caseworkctl",
         "check",
         &[project.root.as_os_str()],
         terminate,
-    )
-    .map_err(unavailable)?;
+    );
+    check_projected_casework(project, report, terminate.load(Ordering::Relaxed))
+}
+
+/// Reuse Casework's project authority checks after rebinding. Report the
+/// native refusal class at its plan field without carrying producer values.
+fn check_projected_casework(
+    project: &SelectedProduct,
+    report: Result<(ExitStatus, Value)>,
+    interrupted: bool,
+) -> Result<()> {
+    let unavailable = |error| {
+        if interrupted {
+            return error;
+        }
+        inspection_unavailable(
+            Product::Casework,
+            &project.field,
+            "check the Casework project with the run issuer",
+            error,
+        )
+    };
+    let (status, report) = report.map_err(unavailable)?;
     if status.success()
         && report["apiVersion"] == CASEWORK_REPORT_API_VERSION
         && report["kind"] == "CaseworkReport"
@@ -6946,25 +7032,15 @@ cat <<'EOF'
 EOF
 exit 1
 "#).unwrap();
-        let mut input = breg_input(false);
-        input.project = root.clone();
-        input.plan = plan;
-        input.automatic_review = true;
-        input.binaries.insert(
-            Product::Casework,
-            crate::Binaries {
-                tool: tool.clone(),
-                runtime: tool,
-            },
-        );
-        let captured = serde_json::to_vec(&input).unwrap();
-        let input = Arc::new(serde_json::from_slice(&captured).unwrap());
         let run = root.join("run");
         private_directory(&run).unwrap();
+        let bound = SelectedProduct {
+            field: "/products/1/project".to_owned(),
+            root: run.join("casework-bound"),
+        };
+        bind_casework_run_issuer(&plan, &project, &bound.root).unwrap();
         let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(input, &run, &terminate).unwrap();
-        let error = runner
-            .prepare_casework_run_issuer()
+        let error = inspect_projected_casework(&tool, &bound, &terminate)
             .unwrap_err()
             .to_string();
         assert!(

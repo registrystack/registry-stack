@@ -4817,12 +4817,209 @@ fn casework_run_issuer_binding_needs_no_run_source_command() {
         !calls.contains("run-source"),
         "the runner must not call generate run-source: {calls}\n{report}"
     );
+    let state = run.state.canonicalize().unwrap_or(run.state);
     assert!(
         calls
             .lines()
-            .any(|line| line.starts_with("check ") && line.contains("casework-bound")),
+            .any(|line| line.starts_with("--format json check ")
+                && line.contains(utf8(&state))
+                && line.ends_with("/casework-bound")),
         "the runner checks the bound copy with the public check: {calls}\n{report}"
     );
+}
+
+#[test]
+fn refused_supervisor_startup_preserves_managed_project_state() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::DirBuilderExt;
+
+    for (stop_at, clean, has_volume) in [
+        ("casework", true, true),
+        ("docker", true, true),
+        ("docker", false, false),
+        ("refusal", true, true),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = scratch.path().canonicalize().unwrap();
+        let state = fixture.join("state");
+        let root = state.join(RUN_ID);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&root)
+            .unwrap();
+        let project = fixture.join("project");
+        fs::create_dir_all(project.join("casework")).unwrap();
+        fs::write(
+            project.join("casework/casework.yaml"),
+            r#"
+accessProfiles:
+  requester: {requiredScopes: [review.write]}
+trustedProducers:
+  registry: {issuer: https://issuer.example.invalid, profile: requester, subject: producer}
+"#,
+        )
+        .unwrap();
+
+        let mut hash = Sha256::new();
+        hash.update(project.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(state.as_os_str().as_encoded_bytes());
+        let key = hex::encode(&hash.finalize()[..16]);
+        let retained = state.join(format!("development-project-{key}"));
+        fs::DirBuilder::new().mode(0o700).create(&retained).unwrap();
+        let marker = retained.join("generation");
+        fs::write(&marker, "fixture-generation").unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        let fake_docker = fixture.join("docker-state");
+        fs::create_dir_all(fake_docker.join("volumes")).unwrap();
+        let volume = fake_docker.join(format!("volumes/rstack-development-project-{key}"));
+        let labels = format!("org.registrystack.rstack.development-project={key}\norg.registrystack.rstack.generation=fixture-generation\n");
+        if has_volume {
+            fs::write(&volume, &labels).unwrap();
+        }
+
+        let casework = fixture.join("caseworkctl");
+        fs::write(
+            &casework,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1 $2 $3" == '--format json check' && "$4" == */casework-bound ]]; then
+	: >"$FIXTURE/casework-started"
+	if [[ "$STOP_AT" == casework ]]; then
+		: >"$RUN_ROOT/stop"
+		sleep 5
+		: >"$FIXTURE/casework-finished"
+	fi
+	if [[ "$STOP_AT" == refusal ]]; then
+		printf 'stderr-canary\n' >&2
+		printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"domain-refusal","ok":false,"diagnostics":[{"severity":"error","code":"casework.review-producer.duplicate-principal","path":"/trustedProducers/other-producer","message":"diagnostic-canary","suggestedAction":"Correct it."}]}'
+		exit 1
+	fi
+	printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"complete","ok":true}'
+fi
+"#,
+        )
+        .unwrap();
+        let docker = fixture.join("docker");
+        fs::write(
+            &docker,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == run ]]; then
+	printf 'unexpected managed database start\n' >&2
+	exit 1
+fi
+"$DOCKER_FIXTURE" "$@"
+if [[ "$STOP_AT" == docker && "$1 ${2:-}" == 'volume ls' ]]; then
+	: >"$RUN_ROOT/stop"
+fi
+"#,
+        )
+        .unwrap();
+        for tool in [&casework, &docker] {
+            fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let input = serde_json::json!({
+            "run_id": RUN_ID, "project": project, "ttl_seconds": 60,
+            "plan": {
+                "issuer": "run", "journeyFile": "dev-journeys.yaml",
+                "products": [
+                    {"product": "breg", "project": ".", "audience": "registry"},
+                    {"product": "casework", "project": "casework", "audience": "review"}
+                ],
+                "people": {"producer": {"subject": "producer", "client": "producer-client",
+                    "grants": {"casework": {"profile": "requester", "scopes": ["review.write"]}}}},
+                "bindings": {"bregReviewAuthority": {"id": "casework", "producer": "registry",
+                    "identity": "producer", "runIssuerBinding": {"producer": {
+                        "expectedIssuer": "https://issuer.example.invalid",
+                        "expectedProfile": "requester", "expectedSubject": "producer"
+                    }}}}
+            },
+            "automatic_review": true, "managed_database": true, "project_key": key, "clean": clean,
+            "schema_people": [], "breg_authority": null, "casework_principals": {},
+            "binaries": {
+                "breg": {"tool": system_binary("true"), "runtime": system_binary("false")},
+                "casework": {"tool": casework, "runtime": system_binary("false")}
+            }
+        });
+        fs::write(root.join("input.json"), input.to_string()).unwrap();
+
+        let fake_path = fake_docker_path();
+        let docker_fixture = std::env::split_paths(&fake_path)
+            .next()
+            .unwrap()
+            .join("docker");
+        let path = std::env::join_paths(
+            std::iter::once(fixture.clone()).chain(std::env::split_paths(&fake_path)),
+        )
+        .unwrap();
+        let output = Command::new(host("bregctl"))
+            .args(["rstack-dev", "supervisor"])
+            .arg(&root)
+            .env("RSTACK_DEV_STATE_DIR", &state)
+            .env("REGISTRY_STACK_POSTURE", "development")
+            .env("FAKE_DOCKER_STATE", &fake_docker)
+            .env("DOCKER_FIXTURE", docker_fixture)
+            .env("PATH", path)
+            .env("RUN_ROOT", &root)
+            .env("FIXTURE", &fixture)
+            .env("STOP_AT", stop_at)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "failed", "{report}");
+        assert_eq!(report["operational"], false, "{report}");
+        if stop_at == "refusal" {
+            let error = report["error"].as_str().unwrap();
+            assert!(
+                error.contains("/bindings/bregReviewAuthority/runIssuerBinding"),
+                "{error}"
+            );
+            assert!(
+                error.contains("same profile, issuer and subject"),
+                "{error}"
+            );
+            assert!(!error.contains("diagnostic-canary"), "{error}");
+            assert!(
+                !state.join("failed").exists(),
+                "the projected stderr should be discarded"
+            );
+        } else {
+            assert_eq!(report["error"], "development run was stopped", "{report}");
+        }
+        assert!(fixture.join("casework-started").exists());
+        assert!(!fixture.join("casework-finished").exists());
+        assert!(!root.exists(), "the stopped supervisor did not clean up");
+        assert_eq!(fs::read_to_string(marker).unwrap(), "fixture-generation");
+        if has_volume {
+            assert_eq!(fs::read_to_string(volume).unwrap(), labels);
+        } else {
+            assert!(!volume.exists());
+        }
+        let calls = fake_docker.join("argv.log");
+        if stop_at != "docker" {
+            assert!(
+                !calls.exists(),
+                "Docker was called after the refused preflight"
+            );
+        } else {
+            let calls = fs::read_to_string(calls).unwrap();
+            assert!(
+                calls.lines().any(|line| line.starts_with("volume ls ")),
+                "{calls}"
+            );
+            assert!(
+                !calls.lines().any(|line| line.starts_with("volume rm ")),
+                "{calls}"
+            );
+        }
+    }
 }
 
 #[test]
