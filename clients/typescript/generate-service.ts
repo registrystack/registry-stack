@@ -383,204 +383,473 @@ export function generatePreviewRoutes(functions: readonly string[]): string {
   ].join('\n')
 }
 
+/** One function the preview binding serves. */
+export interface PreviewFunction {
+  /** Whether a person's page calls the function. Only such a function acts as its caller. */
+  page: boolean
+  /** The products the function acts on as its caller: each product reference, with its kind. */
+  products: Readonly<Record<string, string>>
+}
+
 export interface PreviewBindingSettings {
   /** The products the server client installs besides the register: `casework`, `coordinator` or both. */
   products?: readonly string[]
+  /** The functions the binding serves, by name. */
+  functions?: Readonly<Record<string, PreviewFunction>>
 }
 
+const functionIdPattern = /^[a-z][a-z0-9_-]{0,63}$/u
+
+// The part of the function binding that is the same for every service. The generator puts the
+// service's own tables and product clients in front of it.
+const functionBindingRuntime = String.raw`
+/** The person who called, as the platform names them from what it verified, never from a credential. */
+export type FunctionPerson = {
+  readonly subject: string
+  readonly issuer: string
+  readonly signInKind: string
+  /** The sign-in claims the platform keeps for the person. */
+  readonly claims: Readonly<Record<string, unknown>>
+}
+/** Who called: a person on a page, or a service. Later releases add callers, so treat both unions as open. */
+export type Caller =
+  | { readonly kind: "person"; readonly via: "page"; readonly person: FunctionPerson }
+  | { readonly kind: "service"; readonly via: "machine" | "coordinator"; readonly role: string | null }
+export type FunctionLog = (message: string) => void
+type CallContext = {
+  /** Who called. */
+  readonly caller: Caller
+  /** This function's own secrets, and no other function's. */
+  readonly secrets: Readonly<Record<string, string>>
+  /** Aborts shortly before the deadline. Every product call the clients make stops then too. */
+  readonly signal: AbortSignal
+  /** When the call ends. */
+  readonly deadline: Date
+  /** The milliseconds left before the deadline, never negative. */
+  timeLeft(): number
+  /** Work that goes on after the answer, until it settles or the deadline passes. */
+  afterResponse(work: Promise<unknown>): void
+  /** The call's ID: 32 lower-case hex, also its trace ID. */
+  readonly callId: string
+  /** Each writes every line of a message to the host's log, with the function's name and the call ID. */
+  readonly log: { readonly debug: FunctionLog; readonly info: FunctionLog; readonly warn: FunctionLog; readonly error: FunctionLog }
+  /** The path the function serves: /api/functions/<name>. */
+  readonly basePath: string
+  /** The first 12 characters of the bundle digest, or empty when the host names none. */
+  readonly version: string
+}
+/**
+ * What a handler gets beside the request. A function a person's page calls also gets
+ * asCaller: one client per product it declares, acting as the person who called.
+ */
+export type FunctionContext<N extends FunctionName> = CallContext
+  & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
+
+/** What the host gives the binding for each call. */
+export type HostCall = {
+  /** Where the function reaches its products: <host>:<port>, or unix: and an absolute socket path. */
+  readonly productsUrl: string
+  /** Only the secrets this function declares. */
+  readonly secrets: Readonly<Record<string, string>>
+  readonly bundleDigest: string
+  readonly declarationDigest: string
+  readonly serviceId: string
+  readonly limits: { readonly timeoutSeconds: number; readonly bodyBytes: number }
+  log(line: Record<string, unknown>): void
+  /** Set by rstack dev only: a failure's answer then names the error. */
+  readonly dev?: { readonly showErrors: true }
+}
+/** What defineFunction returns: the default export of a function's module, which its host loads. */
+export type FunctionModule = {
+  readonly name: string
+  /** Serves one call as the platform sent it, and answers by the call's deadline. */
+  handle(request: Request, host: HostCall): Promise<Response>
+  /** The answer for a call the host will not start. */
+  notStarted(request: Request): Response
+}
+
+type Handler = (request: Request, ctx: CallContext & { readonly asCaller?: unknown }) => Response | Promise<Response>
+type Door = { readonly base: string; readonly fetch: typeof fetch }
+
+const callIdPattern = /^[0-9a-f]{32}$/u
+const passPattern = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
+const timeLeftPattern = /^[0-9]{1,7}$/u
+const problemType = "https://id.registrystack.org/problems/registry-platform/function/"
+// The connection's own headers, which never pass a hop.
+const hopByHop: readonly string[] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+  "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"]
+const utf8 = new TextDecoder("utf-8", { fatal: true })
+const isFact = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= 1024
+  && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+const exactly = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const inner of Object.values(value)) deepFreeze(inner)
+    Object.freeze(value)
+  }
+  return value
+}
+
+function failureText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+// The caller as the platform sends it: base64url, without padding, of the caller's JSON. Undefined
+// when the value is missing or names no caller this binding knows.
+function readCaller(value: string | null): Caller | undefined {
+  if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
+  let caller: unknown
+  try {
+    const bytes = Uint8Array.from(atob(value.replace(/-/gu, "+").replace(/_/gu, "/")), character => character.charCodeAt(0))
+    caller = JSON.parse(utf8.decode(bytes))
+  } catch {
+    return undefined
+  }
+  if (!plainObject(caller)) return undefined
+  if (caller.kind === "person" && caller.via === "page" && exactly(caller, ["kind", "via", "person"])) {
+    const { person } = caller
+    if (!plainObject(person) || !exactly(person, ["subject", "issuer", "signInKind", "claims"]) || !isFact(person.subject)
+      || !isFact(person.issuer) || !isFact(person.signInKind) || !plainObject(person.claims)) return undefined
+    return deepFreeze({ kind: "person", via: "page", person: {
+      subject: person.subject, issuer: person.issuer, signInKind: person.signInKind, claims: person.claims,
+    } })
+  }
+  if (caller.kind === "service" && (caller.via === "machine" || caller.via === "coordinator")
+    && exactly(caller, ["kind", "via", "role"]) && (caller.role === null || isFact(caller.role))) {
+    return Object.freeze({ kind: "service", via: caller.via, role: caller.role })
+  }
+  return undefined
+}
+
+// The names a Connection header lists, which are the connection's own too.
+function connectionNames(headers: Headers): string[] {
+  return (headers.get("connection") ?? "").split(",").map(name => name.trim().toLowerCase()).filter(Boolean)
+}
+
+// The handler never sees a credential, a cookie, the platform's or the edge proxy's headers, or
+// the connection's own. Everything else reaches it.
+function handlerHeaders(headers: Headers): Headers {
+  const connection = connectionNames(headers)
+  const kept = new Headers()
+  for (const [name, value] of headers) {
+    if (name === "cookie" || name === "authorization" || name.startsWith("registry-") || name.startsWith("x-envoy-")
+      || hopByHop.includes(name) || connection.includes(name)) continue
+    kept.append(name, value)
+  }
+  return kept
+}
+
+// The answer's headers as its caller gets them: none of the platform's or the connection's own,
+// the call ID, and private and nosniff unless the function set its own. Cookies pass.
+function answerHeaders(headers: Headers, callId: string | undefined): Headers {
+  const connection = connectionNames(headers)
+  const kept = new Headers()
+  for (const [name, value] of headers) {
+    if (!name.startsWith("registry-") && !hopByHop.includes(name) && !connection.includes(name)) kept.append(name, value)
+  }
+  if (callId !== undefined) kept.set(functionCallHeaders.id, callId)
+  if (!kept.has("cache-control")) kept.set("cache-control", "private, no-store")
+  if (!kept.has("x-content-type-options")) kept.set("x-content-type-options", "nosniff")
+  return kept
+}
+
+function problem(status: number, suffix: string, title: string, detail: string, callId: string | undefined,
+  outcomeUnknown: boolean, headers: Record<string, string> = {}, extra: Record<string, unknown> = {}): Response {
+  const body = { type: problemType + suffix, title, status, code: "function." + suffix, detail,
+    ...(callId === undefined ? {} : { traceId: callId }), outcomeUnknown, ...extra }
+  return new Response(JSON.stringify(body), {
+    status, headers: answerHeaders(new Headers({ ...headers, "content-type": "application/problem+json" }), callId),
+  })
+}
+
+function hostLog(host: HostCall, name: string, callId: string | undefined): CallContext["log"] {
+  const write = (level: string): FunctionLog => message => {
+    for (const line of String(message).split(/\r?\n/u)) host.log({ level, function: name, callId, message: line })
+  }
+  return Object.freeze({ debug: write("debug"), info: write("info"), warn: write("warn"), error: write("error") })
+}
+
+type NodeAnswer = {
+  readonly statusCode?: number
+  readonly rawHeaders: readonly string[]
+  on(event: "data", listener: (chunk: Uint8Array) => void): unknown
+  on(event: "end", listener: () => void): unknown
+  on(event: "error", listener: (error: Error) => void): unknown
+  resume(): unknown
+  destroy(): unknown
+}
+type NodeHttp = {
+  request(options: { socketPath: string; method: string; path: string; headers: Record<string, string>; signal: AbortSignal },
+    answer: (answer: NodeAnswer) => void): { on(event: "error", listener: (error: Error) => void): unknown; end(body?: Uint8Array): unknown }
+}
+
+// A fetch over a Unix socket, which Node.js's own fetch cannot reach.
+function socketFetch(socketPath: string): typeof fetch {
+  const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
+  const http = node?.getBuiltinModule?.("node:http") as NodeHttp | undefined
+  if (http === undefined) throw new TypeError("A unix: productsUrl needs Node.js 22.3 or later.")
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init)
+    const url = new URL(request.url)
+    const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer())
+    request.signal.throwIfAborted()
+    return await new Promise<Response>((resolve, reject) => {
+      const outgoing = http.request({
+        socketPath, method: request.method, path: url.pathname + url.search, headers: Object.fromEntries(request.headers),
+        signal: request.signal,
+      }, answer => {
+        const headers = new Headers()
+        for (let index = 0; index + 1 < answer.rawHeaders.length; index += 2) {
+          headers.append(answer.rawHeaders[index]!, answer.rawHeaders[index + 1]!)
+        }
+        const status = answer.statusCode ?? 502
+        if (request.method === "HEAD" || status === 204 || status === 304) {
+          answer.resume()
+          resolve(new Response(null, { status, headers }))
+          return
+        }
+        let open = true
+        resolve(new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            answer.on("data", chunk => { if (open) controller.enqueue(new Uint8Array(chunk)) })
+            answer.on("end", () => { if (open) controller.close() })
+            answer.on("error", error => { if (open) controller.error(error) })
+          },
+          cancel() {
+            open = false
+            answer.destroy()
+          },
+        }), { status, headers }))
+      })
+      outgoing.on("error", reject)
+      outgoing.end(body)
+    })
+  }) as typeof fetch
+}
+
+// The internal door the function reaches its products through, as the host names it.
+function doorAt(address: string): Door {
+  if (/^unix:\/[^\u0000]*$/u.test(address)) return { base: "http://localhost", fetch: socketFetch(address.slice(5)) }
+  if (/^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$/u.test(address)) {
+    return { base: "http://" + address, fetch: (input, init) => globalThis.fetch(input, init) }
+  }
+  throw new TypeError("The host's productsUrl must be <host>:<port>, or unix: and an absolute path.")
+}
+
+function notStarted(request: Request): Response {
+  const id = request.headers.get(functionCallHeaders.id)
+  return problem(503, "not-started", "Function not started", "The function did not start this call. Try again.",
+    id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
+}
+
+async function serveCall(name: string, declared: DeclaredFunction, handler: Handler, request: Request, host: HostCall): Promise<Response> {
+  const read = (header: string) => request.headers.get(header)
+  const id = read(functionCallHeaders.id)
+  const callId = id !== null && callIdPattern.test(id) ? id : undefined
+  const log = hostLog(host, name, callId)
+  const timeout = read(functionCallHeaders.timeout)
+  const caller = readCaller(read(functionCallHeaders.caller))
+  const pass = read(functionCallHeaders.pass)
+  let door: Door
+  try {
+    door = doorAt(host.productsUrl)
+  } catch (error) {
+    log.error(failureText(error))
+    return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
+  }
+  // A person's call always comes with the credential its clients act with. A service's call may not.
+  if (callId === undefined || timeout === null || !timeLeftPattern.test(timeout) || caller === undefined
+    || (pass !== null && !passPattern.test(pass)) || (caller.kind === "person" && pass === null)) {
+    log.error("The call came without the platform's call headers, so the function did not run.")
+    return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
+  }
+  const timeLeft = Number(timeout)
+  const deadline = new Date(Date.now() + timeLeft)
+  // The signal aborts a margin before the deadline, so the answer still reaches the caller in time.
+  const margin = Math.min(250, Math.floor(host.limits.timeoutSeconds * 100))
+  const early = new AbortController()
+  const timers = [setTimeout(() => early.abort(new DOMException("The call's deadline is near.", "TimeoutError")),
+    Math.max(0, timeLeft - margin))]
+  const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, timeLeft, "ended")) })
+  const signal = early.signal
+  const doorFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers)
+    headers.set(functionDoorHeaders.authority, "caller")
+    headers.set(functionDoorHeaders.declarationDigest, host.declarationDigest)
+    headers.set(functionDoorHeaders.bundleDigest, host.bundleDigest)
+    return door.fetch(input, { ...init, headers, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
+  }) as typeof fetch
+  const asCaller: Record<string, unknown> = {}
+  for (const [product, kind] of Object.entries(declared.products)) {
+    const member = productMembers[kind]!
+    if (pass === null) {
+      Object.defineProperty(asCaller, member, {
+        enumerable: true,
+        get() { throw new TypeError("A " + caller.via + " call has no person for asCaller to act as.") },
+      })
+    } else {
+      const baseUrl = door.base + "/products/" + product
+      asCaller[member] = callerClient(kind, new Transport({ baseUrl, token: () => pass, fetch: doorFetch }), baseUrl)
+    }
+  }
+  const work: Promise<unknown>[] = []
+  const digest = /^(?:sha256:)?([0-9a-f]{64})$/u.exec(host.bundleDigest)?.[1]
+  const ctx = Object.freeze({
+    ...(declared.page ? { asCaller: Object.freeze(asCaller) } : {}),
+    caller,
+    secrets: Object.freeze({ ...host.secrets }),
+    signal,
+    deadline,
+    timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
+    afterResponse: (pending: Promise<unknown>) => {
+      work.push(Promise.resolve(pending).catch(error => log.error("Work passed to afterResponse failed: " + failureText(error))))
+    },
+    callId,
+    log,
+    basePath: "/api/functions/" + name,
+    version: digest === undefined ? "" : digest.slice(0, 12),
+  })
+  // The handler gets a fresh request: none of the call's credentials or the platform's headers,
+  // and none of a host's own request object.
+  const copy = new Request(request.url, {
+    method: request.method, headers: handlerHeaders(request.headers), body: request.body, duplex: "half", signal: request.signal,
+  } as RequestInit)
+  let answer: Response
+  try {
+    const result = await Promise.race([Promise.resolve().then(() => handler(copy, ctx)), ended])
+    if (result === "ended") {
+      log.error("The function did not answer by the call's deadline.")
+      answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, true)
+    } else {
+      if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
+      answer = new Response(result.body, { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+    }
+  } catch (error) {
+    log.error("The function failed: " + failureText(error))
+    const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
+    answer = problem(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
+      callId, true, {}, shown)
+  }
+  // The call ends after the answer's last byte and the work passed to afterResponse, or at the deadline.
+  let sent!: () => void
+  const answerSent = new Promise<void>(resolve => { sent = resolve })
+  const body = answer.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ flush: () => sent() })) ?? null
+  if (body === null) sent()
+  const final = new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers })
+  const settled = (async () => {
+    await answerSent
+    // Work may pass more work to afterResponse while it runs.
+    for (let done = 0; done < work.length;) {
+      const batch = work.slice(done)
+      done = work.length
+      await Promise.all(batch)
+    }
+  })()
+  void Promise.race([settled, ended]).then(async () => {
+    for (const timer of timers) clearTimeout(timer)
+    early.abort(new DOMException("The call has ended.", "AbortError"))
+    if (pass === null) return
+    try {
+      const ending = await door.fetch(door.base + "/registry-call-pass", {
+        method: "DELETE",
+        headers: {
+          authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
+          [functionDoorHeaders.status]: String(final.status),
+        },
+        signal: AbortSignal.timeout(2_000),
+      })
+      await ending.body?.cancel()
+      if (ending.status !== 204) log.warn("The platform did not confirm the end of the call (" + ending.status + ").")
+    } catch (error) {
+      log.warn("The platform did not confirm the end of the call: " + failureText(error))
+    }
+  })
+  return final
+}
+
+/**
+ * Defines the function service.yaml declares under this name. The handler gets the request as
+ * its caller sent it, without credentials, and a context; it answers with a Response.
+ */
+export function defineFunction<N extends FunctionName>(
+  name: N,
+  handler: (request: Request, ctx: FunctionContext<N>) => Response | Promise<Response>,
+): FunctionModule {
+  const declared = (declaredFunctions as Readonly<Record<string, DeclaredFunction>>)[name]
+  if (typeof name !== "string" || !Object.hasOwn(declaredFunctions, name) || declared === undefined) {
+    throw new TypeError("service.yaml declares no function " + JSON.stringify(name) + ".")
+  }
+  const serve = handler as unknown as Handler
+  return Object.freeze({
+    name,
+    handle: (request: Request, host: HostCall) => serveCall(name, declared, serve, request, host),
+    notStarted,
+  })
+}
+`
+
 export function generatePreviewFunctionBinding(productId: string, member: string, settings: PreviewBindingSettings = {}): string {
-  const key = JSON.stringify(member)
   const products = [...(settings.products ?? [])]
   if (products.some(product => product !== 'casework' && product !== 'coordinator')
     || new Set(products).size !== products.length) {
     throw new Error('A preview function binding takes only the casework and coordinator products.')
   }
   const kinds = ['breg', ...products]
+  const members: Record<string, string> = { breg: member, casework: 'casework', coordinator: 'coordinator' }
+  const functions = Object.entries(settings.functions ?? {})
+  // One product of each kind, named the same way by every function.
+  const references = new Map<string, string>([['breg', productId]])
+  for (const [name, { page, products: declared }] of functions) {
+    if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
+    const entries = Object.entries(declared)
+    if (!page && entries.length > 0) {
+      throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
+    }
+    for (const [reference, kind] of entries) {
+      if (!functionIdPattern.test(reference)) throw new Error('Invalid product reference ' + JSON.stringify(reference) + '.')
+      if (!kinds.includes(kind)) {
+        throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
+      }
+      if (references.has(kind) && references.get(kind) !== reference) {
+        throw new Error('The preview binding serves one ' + kind + ' product, ' + references.get(kind) + ', not ' + reference + '.')
+      }
+      references.set(kind, reference)
+    }
+    if (new Set(entries.map(([, kind]) => kind)).size !== entries.length) {
+      throw new Error('Function ' + name + ' declares one product of each kind.')
+    }
+  }
+  const table = functions.map(([name, { page, products: declared }]) => '  ' + JSON.stringify(name) + ': { page: ' + page
+    + ', products: ' + JSON.stringify(declared) + ' },')
   return [
-    'import { functionCallHeaders } from ' + JSON.stringify(packageName + '/core'),
+    'import { functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
     '',
-    'export type FunctionCallerKind = "page" | "coordinator" | "webhook" | "machine"',
-    'export type FunctionProductKind = "breg" | "casework" | "coordinator"',
-    '/** One product a function declares, on the gateway\'s internal listener. */',
-    'export type PreparedFunctionProduct = { readonly id: string; readonly kind: FunctionProductKind; readonly baseUrl: string }',
-    '/**',
-    ' * What the run prepares for one function: its name, the products it declares, where the host',
-    ' * releases a call\'s pass once the call\'s work is done, and the function\'s own secrets.',
-    ' */',
-    'export type PreparedFunction = {',
-    '  readonly name: string',
-    '  readonly products: readonly PreparedFunctionProduct[]',
-    '  readonly release?: string',
-    '  readonly secrets: Readonly<Record<string, string>>',
-    '}',
-    '/** The person who called, as the gateway names them from what it verified, never from a credential. */',
-    'export type FunctionPerson = { readonly subject: string; readonly issuer: string; readonly signInKind: string }',
-    'type CallContext = {',
-    '  /** This function\'s own secrets, and no other function\'s. */',
-    '  readonly secrets: Readonly<Record<string, string>>',
-    '  /** Aborts at the call\'s deadline. Every product call the clients make stops then too. */',
-    '  readonly signal: AbortSignal',
-    '  /** The call\'s deadline, in Unix milliseconds. */',
-    '  readonly deadline: number',
-    '  /** Work that continues after the answer, until it settles or the deadline passes. */',
-    '  readonly waitUntil: (work: Promise<unknown>) => void',
-    '  /** Writes each line of a message, stamped with the function\'s name and the call ID. */',
-    '  readonly log: (message: string) => void',
-    '}',
-    '/** A call from a person\'s page. The person is named when the gateway can name them. */',
-    'export type PersonCallContext = CallContext & { readonly caller: "page"; readonly person?: FunctionPerson }',
-    '/** A call from Coordinator, a webhook or a machine client: no person, and so no clients. */',
-    'export type ServiceCallContext = CallContext & { readonly caller: Exclude<FunctionCallerKind, "page">; readonly person?: undefined }',
-    'export type FunctionContext = PersonCallContext | ServiceCallContext',
-    '/** One client per product the server client offers, acting as the person. An undeclared product throws on use. */',
-    'export type FunctionClients = RegistryServerClient',
-    '/** A handler gets `clients` only for a person\'s page call, and undefined for any other caller. */',
-    'type FunctionHandler = (request: Request, clients: FunctionClients | undefined, context: FunctionContext) => Response | Promise<Response>',
-    '',
-    'const callerKinds: readonly string[] = ["page", "coordinator", "webhook", "machine"]',
-    'const installedKinds: readonly string[] = ' + JSON.stringify(kinds),
-    '// An opaque bearer value (RFC 6750), a bounded call ID, and a bounded fact about the person.',
-    'const passPattern = /^[A-Za-z0-9._~+/-]{1,512}=*$/u',
-    'const callIdPattern = /^[A-Za-z0-9._:-]{1,128}$/u',
-    'const isFact = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= 1024',
-    '  && !/[\\u0000-\\u001f\\u007f-\\u009f]/u.test(value)',
-    'const utf8 = new TextDecoder("utf-8", { fatal: true })',
-    '// The handler never sees a credential, nor the call\'s own headers, which reach it in `context`.',
-    'const hiddenHeaders = ["authorization", "cookie", "proxy-authorization", ...Object.values(functionCallHeaders)]',
-    '',
-    'function attach<K extends keyof FunctionClients>(',
-    '  clients: FunctionClients, field: K, kind: FunctionProductKind, product: PreparedFunctionProduct | undefined,',
-    '  create: (product: PreparedFunctionProduct) => FunctionClients[K],',
-    ') {',
-    '  Object.defineProperty(clients, field, product === undefined',
-    '    ? { enumerable: true, get() { throw new TypeError("This function does not declare the " + kind + " product.") } }',
-    '    : { enumerable: true, value: create(product) })',
+    '// The functions service.yaml declares: whether a person\'s page calls each, and the products it',
+    '// acts on as its caller, each named as service.yaml names it, with its kind.',
+    'const declaredFunctions = {',
+    ...table,
+    '} as const',
+    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, string>> }',
+    'export type FunctionName = keyof typeof declaredFunctions',
+    'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
+    '// The client member each product kind has on asCaller.',
+    'const productMembers: Readonly<Record<string, string>> = ' + JSON.stringify(Object.fromEntries(kinds.map(kind => [kind, members[kind]]))),
+    'type ProductMembers = ' + JSON.stringify(Object.fromEntries(kinds.map(kind => [kind, members[kind]]))),
+    'type MemberOf<K> = ProductMembers[K & keyof ProductMembers] & keyof RegistryServerClient',
+    '/** One client per product the function declares, acting as the person who called. */',
+    'export type CallerClients<N extends FunctionName> = {',
+    '  readonly [P in keyof Declared<N>["products"] as MemberOf<Declared<N>["products"][P]>]: RegistryServerClient[MemberOf<Declared<N>["products"][P]>]',
     '}',
     '',
-    '// Product calls that also stop at the call\'s deadline.',
-    'function untilDeadline(signal: AbortSignal): typeof fetch {',
-    '  return ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, {',
-    '    ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,',
-    '  })) as typeof fetch',
+    'function callerClient(kind: string, transport: Transport, baseUrl: string): unknown {',
+    '  if (kind === "breg") return registerMembers(transport, { baseUrl })[' + JSON.stringify(member) + ']',
+    ...products.map(kind => '  if (kind === ' + JSON.stringify(kind) + ') return serverProducts(transport).' + kind),
+    '  throw new TypeError("The generated client has no " + kind + " client.")',
     '}',
-    '',
-    '// The person\'s facts as the gateway sends them: base64url, without padding, of the JSON object',
-    '// `{"iss", "sub", "signIn"}`. Undefined when the call names no person, and null when the facts cannot be read.',
-    'function readPerson(value: string): FunctionPerson | undefined | null {',
-    '  if (value === "") return undefined',
-    '  if (!/^[A-Za-z0-9_-]{1,4096}$/u.test(value)) return null',
-    '  let facts: unknown',
-    '  try {',
-    '    const bytes = Uint8Array.from(atob(value.replace(/-/gu, "+").replace(/_/gu, "/")), character => character.charCodeAt(0))',
-    '    facts = JSON.parse(utf8.decode(bytes))',
-    '  } catch {',
-    '    return null',
-    '  }',
-    '  if (typeof facts !== "object" || facts === null || Array.isArray(facts)) return null',
-    '  const { iss, sub, signIn, ...other } = facts as Record<string, unknown>',
-    '  if (Object.keys(other).length > 0 || !isFact(iss) || !isFact(sub) || !isFact(signIn)) return null',
-    '  return Object.freeze({ subject: sub, issuer: iss, signInKind: signIn })',
-    '}',
-    '',
-    'function failureText(error: unknown): string {',
-    '  return error instanceof Error ? error.message : String(error)',
-    '}',
-    '',
-    '// Ends a call\'s pass before its deadline. A pass already past its deadline is gone, which the',
-    '// release answers as no pass.',
-    'async function releasePass(url: string, pass: string, log: (message: string) => void): Promise<void> {',
-    '  try {',
-    '    const answer = await globalThis.fetch(url, {',
-    '      method: "DELETE", headers: { authorization: "Bearer " + pass }, signal: AbortSignal.timeout(2_000),',
-    '    })',
-    '    await answer.body?.cancel()',
-    '    if (answer.status !== 204 && answer.status !== 401) log("The call\'s pass was not released (" + answer.status + ").")',
-    '  } catch (error) {',
-    '    log("The call\'s pass was not released: " + failureText(error))',
-    '  }',
-    '}',
-    '',
-    'export const defineFunction = (handle: FunctionHandler) => ({ name, products, release, secrets }: PreparedFunction) => {',
-    '  const bregProduct = ' + JSON.stringify(productId),
-    '  const declared = new Map<FunctionProductKind, PreparedFunctionProduct>()',
-    '  for (const product of products) {',
-    '    if (!installedKinds.includes(product.kind)) {',
-    '      throw new Error("The generated client has no " + product.kind + " client. Generate it with that product.")',
-    '    }',
-    '    if (product.kind === "breg" && product.id !== bregProduct) {',
-    '      throw new Error("The generated client serves the BReg product " + bregProduct + ", not " + product.id + ".")',
-    '    }',
-    '    if (declared.has(product.kind)) throw new Error("A function declares one " + product.kind + " product.")',
-    '    declared.set(product.kind, product)',
-    '  }',
-    '  const ownSecrets = Object.freeze({ ...secrets })',
-    '  // Every client of one call sends that call\'s pass, and stops at its deadline.',
-    '  const clientsFor = (pass: string, signal: AbortSignal): FunctionClients => {',
-    '    const transport = (product: PreparedFunctionProduct) =>',
-    '      new Transport({ baseUrl: product.baseUrl, token: () => pass, fetch: untilDeadline(signal) })',
-    '    const clients = {} as FunctionClients',
-    '    attach(clients, ' + key + ', "breg", declared.get("breg"), product =>',
-    '      registerMembers(transport(product), { baseUrl: product.baseUrl })[' + key + '])',
-    ...(products.includes('casework') ? [
-      '    attach(clients, "casework", "casework", declared.get("casework"), product => serverProducts(transport(product)).casework)',
-    ] : []),
-    ...(products.includes('coordinator') ? [
-      '    attach(clients, "coordinator", "coordinator", declared.get("coordinator"), product => serverProducts(transport(product)).coordinator)',
-    ] : []),
-    '    return clients',
-    '  }',
-    '  return async (request: Request): Promise<Response> => {',
-    '    const header = (name: string) => request.headers.get(name) ?? ""',
-    '    const caller = header(functionCallHeaders.caller)',
-    '    const callId = header(functionCallHeaders.id)',
-    '    const pass = header(functionCallHeaders.pass)',
-    '    const deadline = Number(header(functionCallHeaders.deadline) || Number.NaN)',
-    '    const person = caller === "page" ? readPerson(header(functionCallHeaders.person)) : undefined',
-    '    // A person\'s page call needs a pass. Coordinator, a webhook and a machine client act as no person.',
-    '    if (!callerKinds.includes(caller) || !callIdPattern.test(callId) || !Number.isSafeInteger(deadline) || deadline <= 0',
-    '      || (caller === "page" && !passPattern.test(pass)) || person === null) {',
-    '      return Response.json({ message: "Sign in to continue." }, {',
-    '        status: 401, headers: { "Cache-Control": "no-store" },',
-    '      })',
-    '    }',
-    '    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))',
-    '    const stamp = "Function " + name + " call " + callId + ": "',
-    '    const log = (message: string) => {',
-    '      for (const line of String(message).split(/\\r?\\n/u)) console.error(stamp + line)',
-    '    }',
-    '    const work: Promise<unknown>[] = []',
-    '    const waitUntil = (pending: Promise<unknown>) => { work.push(Promise.resolve(pending)) }',
-    '    // Once the handler has answered, wait for its work until the deadline, then release the pass.',
-    '    const finish = async () => {',
-    '      if (work.length > 0) {',
-    '        let timer: ReturnType<typeof setTimeout> | undefined',
-    '        const settled = Promise.allSettled(work).then(results => {',
-    '          for (const result of results) {',
-    '            if (result.status === "rejected") log("Work passed to waitUntil failed: " + failureText(result.reason))',
-    '          }',
-    '        })',
-    '        await Promise.race([settled, new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())) })])',
-    '        clearTimeout(timer)',
-    '      }',
-    '      if (caller === "page" && release !== undefined) await releasePass(release, pass, log)',
-    '    }',
-    '    // The clients carry the pass, so the handler gets a copy without it or any credential.',
-    '    // A fresh native request also leaves out a host\'s own request object and its raw headers.',
-    '    const headers = new Headers(request.headers)',
-    '    for (const hidden of hiddenHeaders) headers.delete(hidden)',
-    '    const copy = new Request(request.url, {',
-    '      method: request.method, headers, body: request.body, duplex: "half", signal: request.signal,',
-    '    } as RequestInit)',
-    '    const context = { secrets: ownSecrets, signal, deadline, waitUntil, log }',
-    '    try {',
-    '      return caller === "page"',
-    '        ? await handle(copy, clientsFor(pass, signal), Object.freeze({ ...context, caller, person }))',
-    '        : await handle(copy, undefined, Object.freeze({ ...context, caller: caller as ServiceCallContext["caller"], person: undefined }))',
-    '    } finally {',
-    '      void finish()',
-    '    }',
-    '  }',
-    '}',
-    '',
+    functionBindingRuntime,
   ].join('\n')
 }

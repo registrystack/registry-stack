@@ -10,24 +10,40 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 export const registryClientHeader = { name: 'Registry-Client', value: 'page' } as const
 
 /**
- * The headers the gateway sets on a call it admits to a service function: the call pass, the call
- * ID, the caller kind, the call's deadline in Unix milliseconds, and the person who called, if the
- * gateway knows them. The person header is base64url, without padding, of the JSON object
- * `{"iss", "sub", "signIn"}`: the issuer, subject and sign-in kind the gateway itself holds about
- * the person, never read from a credential. A pass is `rcp_` and 43 base64url characters, and the
- * function host gives it back with `DELETE /registry-call-pass`. The pass is the only credential
- * a function holds.
+ * The headers the session service's check sets on a call it admits to a service function: the
+ * call pass, the call ID (32 lower-case hex, also the call's trace ID), the time left in
+ * milliseconds, and the caller. The caller header is base64url, without padding, of the JSON of
+ * the caller: `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind",
+ * "claims"}}` for a person's page call, or `{"kind": "service", "via", "role"}` for a service.
+ * The check names the caller from what it verified, never from a credential the function sees.
+ * A pass is `rsp1_`, an 8-character boot ID, `_` and 43 base64url characters, and the function host
+ * gives it back with `DELETE /registry-call-pass`. The pass is the only credential a function holds.
  * Its generated clients send it as their bearer credential to the gateway's internal listener, which
- * swaps it for the caller's own credential for each product the function declares. The function's
- * binding reads these headers and removes them from the request its handler gets. The names live
- * here. The local preview keeps a copy its tests hold equal to this one.
+ * swaps it for the caller's own credential for each product the function declares. Only a check
+ * sets a header whose name starts with `registry-call-`: the gateway removes every such header from
+ * every request and answer it relays. The function's binding reads these headers and removes them
+ * from the request its handler gets. The names live here. The local preview keeps a copy its tests
+ * hold equal to this one.
  */
 export const functionCallHeaders = Object.freeze({
   pass: 'registry-call-pass',
   id: 'registry-call-id',
+  timeout: 'registry-call-timeout',
   caller: 'registry-call-caller',
-  deadline: 'registry-call-deadline',
-  person: 'registry-call-person',
+} as const)
+
+/**
+ * The headers a function's binding sends to the gateway's internal listener beside the pass: the
+ * authority a product call acts with (`caller` or `service`), the digest of the declaration and of
+ * the bundle the function was built from, and, on the release call, the status the function
+ * answered. A caller sends these to a check, so their names cannot start with `registry-call-`. The
+ * local preview keeps a copy its tests hold equal to this one.
+ */
+export const functionDoorHeaders = Object.freeze({
+  authority: 'registry-function-authority',
+  declarationDigest: 'registry-declaration-digest',
+  bundleDigest: 'registry-bundle-digest',
+  status: 'registry-function-status',
 } as const)
 
 export interface ClientOptions {
@@ -1013,8 +1029,8 @@ const invokerHeaders = ['authorization', 'cookie', 'idempotency-key', registryCl
 const functionPathPattern = /^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u
 const functionCallTimeoutMs = 65_000
 const readMethods = ['GET', 'HEAD']
-// A call ID as the session service or the preview gateway writes one: a bounded token, or none.
-const callIdPattern = /^[A-Za-z0-9._:-]{1,128}$/u
+// A call ID as the session service or the preview gateway writes one: 32 lower-case hex, or none.
+const callIdPattern = /^[0-9a-f]{32}$/u
 const answerCallId = (headers: Headers | undefined): string | undefined => {
   const value = headers?.get(functionCallHeaders.id)
   return value != null && callIdPattern.test(value) ? value : undefined

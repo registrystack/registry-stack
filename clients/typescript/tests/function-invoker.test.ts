@@ -185,23 +185,24 @@ test('the invoker refuses a call it could not send as a page call', async t => {
 })
 
 test('an answer and a failure name the call by the id the service gave it, so a page can show a reference', async t => {
-  const id = 'Kq3v9Zr0xYb1Wc2Vd3Ue4Tf5Sg6Rh7Qi8Pj9Ok0Nl1M'
+  // A call ID is 32 lower-case hex, the call's trace ID.
+  const ids = ['0af7651916cd43dd8448eb211c80319c', '4bf92f3577b34da6a3ce929d0e0e4736', 'b7ad6b7169203331b7ad6b7169203331'] as const
   const { functions } = invoker(t, [
-    () => Response.json({ recordId: 'r-1' }, { headers: { 'registry-call-id': id } }),
+    () => Response.json({ recordId: 'r-1' }, { headers: { 'registry-call-id': ids[0] } }),
     () => {
       const answer = sessionAnswer('busy', 503)
-      answer.headers.set('registry-call-id', 'busy-' + id)
+      answer.headers.set('registry-call-id', ids[1])
       return answer
     },
     () => new Response(JSON.stringify({ code: 'function.failed', status: 500 }),
-      { status: 500, headers: { 'content-type': 'application/problem+json', 'registry-call-id': 'failed-' + id } }),
-    () => new Response(null, { status: 204, headers: { 'registry-call-id': 'not a call id' } }),
+      { status: 500, headers: { 'content-type': 'application/problem+json', 'registry-call-id': ids[2] } }),
+    () => new Response(null, { status: 204, headers: { 'registry-call-id': ids[0].toUpperCase() } }),
     () => new Response(null, { status: 204 }),
   ])
-  assert.equal((await functions.invoke('renew')).callId, id)
+  assert.equal((await functions.invoke('renew')).callId, ids[0])
   // A busy answer without Retry-After is not tried again.
-  assert.equal((await failure(functions.invoke('renew'))).callId, 'busy-' + id)
-  assert.equal((await failure(functions.invoke('renew'))).callId, 'failed-' + id)
+  assert.equal((await failure(functions.invoke('renew'))).callId, ids[1])
+  assert.equal((await failure(functions.invoke('renew'))).callId, ids[2])
   // A value that cannot be a call id, or none, names no call.
   assert.equal((await functions.invoke('renew')).callId, undefined)
   assert.equal((await functions.invoke('renew')).callId, undefined)

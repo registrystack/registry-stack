@@ -1,12 +1,19 @@
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { createCallPasses, releasePath, startCallListener } from './call-pass.mjs'
+import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts,
-  machineFunctions, productKinds, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
+  machineFunctions, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
-import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
+import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from './host.mjs'
+
+// One line of a function's log, as rstack dev shows it. A line never shows a
+// call's credential.
+function functionLogLine({ level, function: name, callId, message }) {
+  return ('Function ' + name + ' call ' + (callId ?? 'without an ID') + ' [' + level + ']: ' + message)
+    .replace(/rsp1_[A-Za-z0-9_-]*/gu, 'rsp1_[removed]')
+}
 
 async function run() {
   const configFile = process.env[configEnvironment]
@@ -34,28 +41,39 @@ async function run() {
       const internal = await startCallListener({ passes })
       listeners.push(internal)
       const declared = functionProducts(artifact)
-      const kinds = productKinds(artifact)
+      const seconds = functionTimeouts(artifact)
       const handlers = new Map()
       for (const name of artifact.functions) {
-        const prepared = Object.freeze({
-          name,
-          products: Object.freeze(declared[name].map(id =>
-            Object.freeze({ id, kind: kinds.get(id), baseUrl: internal.origin + '/registry/' + id }))),
-          release: internal.origin + releasePath,
-          secrets: await readFunctionSecrets(config.preview, name),
+        // What a host gives the binding: the internal listener, the function's
+        // own secrets and limits, and the digests the build names. A preview
+        // build has no bundle digest, and its plan names no service ID.
+        const hostCall = Object.freeze({
+          productsUrl: new URL(internal.origin).host,
+          secrets: Object.freeze(await readFunctionSecrets(config.preview, name)),
+          bundleDigest: '',
+          declarationDigest: artifact.declarationDigest,
+          serviceId: '',
+          limits: Object.freeze({ timeoutSeconds: seconds[name], bodyBytes: maxRequestBodySize }),
+          log: line => console.error(functionLogLine(line)),
+          dev: Object.freeze({ showErrors: true }),
         })
+        let module
         try {
-          const { default: createHandler } = await import(new URL('./functions/' + name + '.mjs', import.meta.url))
-          const handler = await createHandler(prepared)
-          if (typeof handler !== 'function') throw new TypeError('Expected a request handler.')
-          handlers.set(name, handler)
+          ({ default: module } = await import(new URL('./functions/' + name + '.mjs', import.meta.url)))
         } catch {
-          throw new Error('Cannot initialize preview function ' + name + '. Export the generated defineFunction binding.')
+          throw new Error('Cannot initialize preview function ' + name + '. Check functions/' + name + '/index.ts.')
         }
+        if (typeof module?.handle !== 'function' || typeof module.notStarted !== 'function') {
+          throw new Error('functions/' + name + '/index.ts must export default defineFunction(' + JSON.stringify(name) + ', handler).')
+        }
+        if (module.name !== name) {
+          throw new Error('functions/' + name + '/index.ts defines ' + JSON.stringify(module.name)
+            + '. The name given to defineFunction must be its folder name.')
+        }
+        handlers.set(name, request => module.handle(request, hostCall))
       }
       const functionKey = await readHostKey(host.keyFile)
-      const timeouts = Object.fromEntries(Object.entries(functionTimeouts(artifact))
-        .map(([name, seconds]) => [name, seconds * 1000]))
+      const timeouts = Object.fromEntries(Object.entries(seconds).map(([name, value]) => [name, value * 1000]))
       const privateHost = await startFunctionHost(handlers, {
         authorize: functionHostAuthorizer(functionKey),
         coordinatorOnly: coordinatorFunctions,

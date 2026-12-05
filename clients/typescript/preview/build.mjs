@@ -45,20 +45,29 @@ async function copySource(path, target, exclude) {
 // An actors preview names no Proposal author: each actor's gateway pins its own
 // BReg profile, so no single author profile fits every actor's page. The
 // function binding gets a typed client for each product kind a function
-// declares besides BReg.
+// declares besides BReg, and names each function's products with their kinds.
 export function generatorArguments(plan, staged) {
   const { id, member, profile } = plan.product
   const project = plan.sourceProject ?? plan.product.project
   const kinds = productKinds(plan)
-  const declared = new Set(Object.values(functionProducts(plan)).flat().map(product => kinds.get(product)))
-  const products = ['casework', 'coordinator'].filter(kind => declared.has(kind))
+  const declared = functionProducts(plan)
+  const used = new Set(Object.values(declared).flat().map(product => kinds.get(product)))
+  const products = ['casework', 'coordinator'].filter(kind => used.has(kind))
+  for (const name of plan.preview.coordinatorFunctions ?? []) {
+    if (declared[name].length > 0) {
+      throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
+    }
+  }
+  const pageFunction = name => declared[name].length === 0
+    ? name : name + '=' + declared[name].map(product => product + ':' + kinds.get(product)).join(',')
   return [
     join(clientPackage, 'registry-generate.js'),
     '--register', member + '=' + project,
     '--route-prefix', member + '=/registry/' + id,
     ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
     ...(products.length ? ['--products', products.join(',')] : []),
-    '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
+    '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
+    ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
 }

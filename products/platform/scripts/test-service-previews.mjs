@@ -368,7 +368,9 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     const officerCall = await actorCall(officerUrl, '/api/functions/whoami', { method: 'POST' })
     assert.equal(officerCall.status, 200)
     assert.deepEqual(officerCall.body, {
-      caller: 'page', person: { subject: 'officer', issuer: report.issuer, signInKind: 'officer' },
+      caller: {
+        kind: 'person', via: 'page', person: { subject: 'officer', issuer: report.issuer, signInKind: 'officer', claims: {} },
+      },
     })
     for (const origin of [applicantUrl, neighbourUrl]) {
       const other = await actorCall(origin, '/api/functions/whoami', { method: 'POST' })
@@ -862,7 +864,7 @@ async function main() {
       if (!managed) {
         const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
         await replaceIn(digest, 'async (request) => handleDigest(request)',
-          'async (request, _clients, context) => context.caller === "coordinator" && context.person === undefined'
+          'async (request, ctx) => ctx.caller.kind === "service" && ctx.caller.via === "coordinator"'
             + ' && !request.headers.has("authorization") ? handleDigest(request) : new Response(null, { status: 403 })')
         // A page function beside the two Coordinator functions, open to officers.
         await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
@@ -871,8 +873,7 @@ async function main() {
         await writeFile(join(permitProject, 'functions', 'whoami', 'index.ts'), [
           "import { defineFunction } from '../../generated/server.js'",
           '',
-          'export default defineFunction(async (_request, _clients, context) =>',
-          '  Response.json({ caller: context.caller, person: context.person }))',
+          "export default defineFunction('whoami', async (_request, ctx) => Response.json({ caller: ctx.caller }))",
           '',
         ].join('\n'))
       }

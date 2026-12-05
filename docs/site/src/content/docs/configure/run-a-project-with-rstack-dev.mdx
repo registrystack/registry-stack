@@ -49,7 +49,7 @@ and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and
 `issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
-Each `functions/<id>/index.ts` exports its handler through the generated server binding.
+Each `functions/<id>/index.ts` exports its handler through `defineFunction` from the generated server binding.
 Start again after changing a page or function to build from the updated source.
 
 If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
@@ -177,107 +177,204 @@ retry. The function's own refusal fails with `status` and keeps its problem. Whe
 
 When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
 function host with no credential. The pass is bound to one call. It has the session service's
-form, `rcp_` and 43 random base64url characters, so a secret scanner can recognise one. It names
-the function, the products the function declares, the actor's gateway and the call's deadline.
-The function's typed clients send the pass to a private loopback listener of the run. For a
-declared product, the listener swaps the pass for the actor's own credential and pinned profile,
-then relays the call.
-The listener answers 401 to a call without a live pass, and 403 to a product the function does
-not declare. It also answers 403 to a path a product's own client would not send. Such a path
-has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `%`.
+form, `rsp1_`, the run's 8-character boot ID, `_` and 43 random base64url characters, so a secret
+scanner can recognise one. It names the function, the products the function declares, the actor's
+gateway and the call's deadline.
+The function's typed clients send the pass to a private loopback listener of the run. Each call's
+path is `/products/PRODUCT/` and the product's own path. `PRODUCT` names the product as
+`service.yaml` does. For a declared product, the listener swaps the pass for the actor's own
+credential and pinned profile. It then relays the call with the call's `traceparent`.
+The listener answers as the session service's pass check does, with a marked problem:
+
+- `session.call-ended`, 403: the pass has ended, at its deadline or when the binding ended the call.
+- `session.restarted`, 503 with `Retry-After: 1`: the pass is from an earlier run.
+- `session.refused`, 403: anything else. That includes a call without a pass or with two
+  `Authorization` values, and a product the function does not declare. It also includes a `Cookie`
+  or `Registry-Source-Profile` header, and a path a product's own client would not send. Such a
+  path has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `%`.
 
 The call's deadline is the function's `limits.timeoutSeconds`, 10 seconds by default, from the
-call's arrival at the gateway. The pass ends at the deadline, or earlier when the binding releases it: once the
-handler has answered and the work passed to `context.waitUntil` has settled. The binding sends
-`DELETE /registry-call-pass` with the pass as its bearer to the listener, which answers 204, or
-401 when the pass is not live. Each actor's gateway
+call's arrival at the gateway. The pass ends at the deadline, or earlier when the binding ends the
+call: after the answer's last byte and the work passed to `ctx.afterResponse`. The binding sends
+`DELETE /registry-call-pass` with the pass as its bearer to the listener, which answers 204 for any
+pass of the right form. Each actor's gateway
 holds at most 16 live passes. Above that, a page call gets 503 with the session service's
 `session.busy` problem and `Retry-After: 1`.
 On a Casework project bound as a context provider, a pass covers the ordinary Casework calls
 only. A function's call to a review route that takes the reviewer's BReg credential gets 403.
 
-The handler receives `(request, clients, context)`:
+Only the gateway sets a `Registry-Call-*` header. It removes every one, in any letter case, from
+the page's request and from the function's answer. On the call to the function host it sets:
 
-- `request`: the call with any method, path below the function, query and body up to 1 MiB,
-  without `Authorization`, `Cookie`, `Proxy-Authorization` and the `Registry-Call-*` headers.
-- `clients`: a typed client for each product the function declares, or `undefined` for a
-  Coordinator call. Using a client for a product the function does not declare throws.
-- `context.caller`: `page` or `coordinator`.
-- `context.person`: for a page call, the person the run signs in as that actor. It holds their
-  `subject`, their `issuer` and their `signInKind`, which is the actor's name.
-  The gateway takes these from the run, never from a credential, and sends them as the session
-  service does. `person` is `undefined` when the run names no person for the actor.
-- `context.secrets`: the function's own secrets by name, and no other function's.
-- `context.deadline` and `context.signal`: the deadline in Unix milliseconds, and a signal that
-  aborts then. Every client call stops at the deadline too.
-- `context.waitUntil(promise)`: work that continues after the answer, until it settles or the
+- `Registry-Call-Pass`: the call's pass.
+- `Registry-Call-Id`: the call ID, 32 lowercase hex characters. It is also the trace ID of the
+  `traceparent` the gateway sets, in place of the page's.
+- `Registry-Call-Timeout`: the milliseconds left before the deadline.
+- `Registry-Call-Caller`: the caller, as base64url JSON. For a page call this is the person the
+  run signs in as that actor: their `subject`, their `issuer` and their `signInKind`, which is
+  the actor's name. The gateway takes these from the run, never from a credential. The run keeps
+  no sign-in claims, so `claims` is empty.
+
+A page function acts for that person, so a preview with page functions names `preview.actor` or
+`preview.actors`.
+
+Each function's `functions/NAME/index.ts` exports the function as `defineFunction` returns it, from
+`generated/server.ts`. The first argument is the function's name, which is also its folder name:
+
+```ts
+import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('renew', async (request, ctx) => {
+  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
+  const { licences } = ctx.asCaller
+  // Read and change the person's licence with the licences client.
+  return Response.json({ renewed: true })
+})
+```
+
+The handler receives `(request, ctx)`:
+
+- `request`: the call at its public URL under `/api/functions/NAME`, with any method, query and a
+  body up to 1 MiB. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
+  `Registry-*`, `X-Envoy-*` and connection headers. Every other header reaches it.
+- `ctx.asCaller`: for a function a page calls, a typed client for each product it declares, acting
+  as the person who called. A Coordinator call has no person, so using one throws.
+- `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a page call, or
+  `{ kind: 'service', via: 'coordinator', role: null }`. Later releases add callers, so treat
+  both lists of values as open.
+- `ctx.secrets`: the function's own secrets by name, and no other function's.
+- `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
+- `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
+  250 milliseconds. Every client call stops then too.
+- `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
   deadline passes.
-- `context.log(message)`: writes each line to standard error, stamped with the function name and
-  the call ID.
+- `ctx.callId` and `ctx.basePath`: the call ID, and `/api/functions/NAME`.
+- `ctx.version`: the first 12 characters of the bundle digest. It is empty under `rstack dev`,
+  which builds no bundle digest.
+- `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
+  error, with its level, the function name and the call ID.
 
-The gateway removes any `Set-Cookie` that names one of the session service's cookies from the
-function's answer, and adds `X-Content-Type-Options: nosniff`.
-Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID that stamps
+The binding passes on the function's own answer headers and cookies. It removes any `Registry-*`
+and connection header, adds the call's `Registry-Call-Id`, and adds
+`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` unless the function set
+them. The gateway removes any `Set-Cookie` that names one of the session service's cookies, so a
+function cannot sign a browser in or out. A function may set a cookie of its own. Scope it with
+`Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`, and never start its name with
+`registry-`. The binding still removes `Cookie` from the request the handler gets.
+
+When the handler throws, the binding answers 500 with the `function.failed` problem. Under
+`rstack dev` the problem names the error and holds its stack. When the handler has not answered
+by the deadline, the binding answers 504 with `function.timeout`. Each problem carries the call ID
+as `traceId`, and `outcomeUnknown` is true, because the function may have written before it
+stopped.
+
+Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID in
 the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
-The gateway removes any `Registry-Call-Id` the function's answer sets. An answer the gateway gives
-before it routes the call to a function carries none. Examples are a refused entry check or an
-unknown function.
+An answer the gateway gives before it routes the call to a function carries none. Examples are a
+refused entry check or an unknown function.
 
-A Coordinator `service-function` connection calls a preview function directly. Coordinator stands
-in for every machine caller, so it may call only a function with a `machine` caller.
+A Coordinator `service-function` connection calls a preview function directly. Coordinator plays
+every machine and Coordinator caller, so it may call only a function with a `machine` or
+`coordinator` caller.
 The run reserves a loopback port and writes an owner-only host key.
 Coordinator presents that key as its bearer. The host checks it and removes it from the Web
-Request headers. It then sets the call headers itself: caller `coordinator`, a new call ID and the
-function's deadline. A Coordinator call gets no pass and no clients, so it has no registry authority.
-These protections apply to the binding's handler arguments. A custom handler that bypasses
-`defineFunction` receives the call headers, the pass included, and the raw Node request can still
-contain the run host key.
+Request headers. It then sets the call headers itself: the Coordinator caller, a new call ID with
+its `traceparent`, and the function's timeout. A Coordinator call gets no pass, so `ctx.asCaller`
+has nobody to act as and the call has no registry authority.
+These protections apply to the binding. A custom handler that bypasses `defineFunction` receives
+the call headers, the pass included, and the raw Node request can still contain the run host key.
 
 ### Declare who may call a function
 
-Declare each function in `service.yaml` with the products it reaches as the person who calls it and
-its callers:
+Declare each function in `service.yaml` under `functions`, a map from the function's ID to its
+declaration. The ID is also its folder, `functions/ID/index.ts`. A service with functions names
+itself in `service.publicService`.
 
 ```yaml
+service:
+  publicService: review-a-permit
 functions:
   assess-permit:
-    products: [permits]
+    asCaller: [permits]
     callers:
       page:
         roles: [officer]
-      machine:
-        roles: [coordinator-service]
     secrets: [scoring-key]
     limits:
       timeoutSeconds: 20
+  digest-application:
+    callers:
+      coordinator: {}
 ```
 
-- `callers.page`: people of the listed human `roles` may call the function from a page. Without
-  `roles`, any signed-in person of the service may. A function without `callers` has a page caller
-  with no `roles`.
-- `callers.machine`: machine clients of the listed service `roles` may call the function.
-- `products`: the service products the function reaches as the person who calls it. Omit it for a
-  function that reaches no product.
-- `secrets`: the secret names the function receives in `context.secrets`.
-- `limits.timeoutSeconds`: how long one call may run, 10 seconds by default, at most 60 for a
-  function with a page caller and at most 900 for any other.
+- `asCaller`: the service products the function reaches as the person who calls it. Each one
+  becomes a client on `ctx.asCaller`.
+- `asService`: a service `role` and the `products` the function reaches as the service, under
+  that role's access profile. The role needs `actorKind: service` and an access profile for the
+  kind of each product. A function that declares `asService` must name its `callers`.
+- `secrets`: the secret names the function receives in `ctx.secrets`.
+- `callers.page`: people may call the function from a page. With `roles`, only people who hold
+  one of those human roles may. Without `roles`, any signed-in person of the service may.
+- `callers.machine`: machine clients may call the function. `roles` names the service roles
+  admitted beside the service's own generated caller client.
+- `callers.coordinator: {}`: every Coordinator project of the service may call the function.
+- `limits.timeoutSeconds`: how long one call may run, 10 seconds by default. It is 1 to 60 for a
+  function with a page caller and 1 to 900 for any other.
 
-The preview serves every function with a page or machine caller. The gateway routes only functions
-with a page caller from the page, and the function host refuses a gateway handoff for any other.
-`rstack dev` does not serve a function with a `principal` or with only a `webhook` caller yet, and
-refuses such a function.
+A function without `callers` and without `asService` has a page caller with no `roles`, so any
+signed-in person of the service may call it. A function may declare neither `asCaller` nor
+`asService`. It then uses only its secrets and its outbound calls. A list that is present must
+not be empty: leave the key out instead.
+
+Name each product in `asCaller` and `asService.products` as the service's generated client
+does. The member on `ctx.asCaller` follows the same name:
+
+| The service declares | Write | Member |
+| --- | --- | --- |
+| A BReg project, such as `civil-register` | The project ID, `civil-register` | Its camelCase, `civilRegister` |
+| Casework, Documents, Messaging or Scheduling | `casework`, `documents`, `messaging` or `scheduling` | The same name |
+| Render or the Adapter project | `render` or `adapter` | The same name |
+| A Coordinator or Evidence project, such as `permit-flow` | The project ID, `permit-flow` | `coordinator` or `evidence` when the service has one such project, otherwise the project ID's camelCase |
+
+A function cannot call Discovery.
+
+The keys `callers.webhook`, `schedule`, `store`, `limits.stream`, `limits.rounds` and
+`limits.serviceCallsPerMinute` are reserved. Each is refused with
+`rstack.service.function-not-available`.
+
+`rstack service check` reports every finding at once, each with a JSON pointer, a message and a
+next step:
+
+| Code | Refuses |
+| --- | --- |
+| `rstack.service.function-list-form` | `functions` written as a list. The next step shows the same IDs as a map. |
+| `rstack.service.function-file-missing` | A function without `functions/ID/index.ts`. |
+| `rstack.service.function-unknown-product` | A product that is not a product of the service. |
+| `rstack.service.function-product-not-callable` | A product a function cannot call in this release. |
+| `rstack.service.function-unknown-role` | A role that is not a role of the service. |
+| `rstack.service.function-role-kind` | A service role under `callers.page`, or a human role under `callers.machine` or `asService`. |
+| `rstack.service.function-role-no-access-profile` | An `asService` product whose kind the role has no access profile for. |
+| `rstack.service.function-empty-list` | An empty list. |
+| `rstack.service.function-callers-required` | A function with `asService` that names no `callers`, or a `callers` that names no caller. |
+| `rstack.service.function-no-coordinator` | `callers.coordinator` in a service without a Coordinator project. |
+| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page caller. |
+| `rstack.service.function-not-available` | A reserved key. |
+
+The preview serves every function with a page, machine or Coordinator caller. The gateway routes
+only functions with a page caller from the page, and only for the actors who hold one of their
+page roles. The function host refuses a gateway handoff for any other function. The preview's
+Coordinator plays every machine and Coordinator caller. `rstack dev` refuses a function with
+`asService` with `rstack.dev.preview-function-as-service`, because it does not serve a function
+that acts as a service yet. It refuses the removed `dev.yaml` key `preview.functions` and names
+`callers` in `service.yaml` instead. It refuses the removed `preview.coordinatorFunctions` too.
 
 In `dev.yaml`, `preview.secrets` maps each secret name a served function declares to a
 `secret:file/<file>` reference to an owner-only file in `fixture/` beside `dev.yaml`. The run
 copies each value into an owner-only run file that only the functions declaring that secret read.
 
-`rstack dev` removed the `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions`. Declare
-the function's `callers` in `service.yaml` instead: a page function gets a `page` caller, and a
-function only Coordinator called gets a `machine` caller alone.
-
 The function runs with the function host process's permissions. Its code can read
 the run host key and the actor credential files. The run key admits Coordinator
-to every function with a machine caller.
+to every function with a machine or Coordinator caller.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
@@ -317,7 +414,7 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/run.mjs, defineFunction;
     clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
-    clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, callPersonHeader;
+    clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, pageCaller, callerHeader;
     clients/typescript/preview/config.mjs, functionPerson, functionTimeouts, functionProducts, machineFunctions;
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;

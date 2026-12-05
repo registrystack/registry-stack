@@ -1,6 +1,8 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
-import { functionCallHeaders, functionTimeoutFor } from './call-pass.mjs'
+import {
+  callTraceparent, callerHeader, coordinatorCaller, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId,
+} from './call-pass.mjs'
 
 export const maxRequestBodySize = 1024 * 1024
 
@@ -46,6 +48,13 @@ async function answerInTime(answer, timeoutMs, onLate) {
   }
 }
 
+// The origin a page called the gateway on, which the gateway names in its own
+// header, or undefined.
+function publicOrigin(value) {
+  const url = value === null ? null : URL.parse(value)
+  return url !== null && ['http:', 'https:'].includes(url.protocol) && url.origin === value ? value : undefined
+}
+
 // The gateway reaches every function but those in `coordinatorOnly`, which no
 // page calls. Coordinator reaches only those in `machineFunctions`, which
 // declare a machine caller.
@@ -83,19 +92,30 @@ export async function startFunctionHost(handlers, {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request
+      const origin = caller === 'gateway' ? publicOrigin(headers.get('x-registry-preview-origin')) : undefined
       headers.delete('x-registry-preview-function')
+      headers.delete('x-registry-preview-origin')
       headers.delete('authorization')
       // Coordinator reaches the host directly with the run key, not through a
       // gateway, so it carries no pass. Its call headers are the host's own.
       if (caller === 'coordinator') {
-        for (const header of Object.values(functionCallHeaders)) headers.delete(header)
-        headers.set(functionCallHeaders.caller, 'coordinator')
-        headers.set(functionCallHeaders.id, randomUUID())
-        headers.set(functionCallHeaders.deadline, String(Date.now() + timeoutFor(name)))
+        for (const header of [...headers.keys()]) if (isCallHeader(header)) headers.delete(header)
+        const id = newCallId()
+        headers.set(functionCallHeaders.caller, callerHeader(coordinatorCaller))
+        headers.set(functionCallHeaders.id, id)
+        headers.set('traceparent', callTraceparent(id))
+        headers.set(functionCallHeaders.timeout, String(timeoutFor(name)))
       }
+      // The handler sees the call's public URL: the page's origin, when the
+      // gateway names it, and the function's public path.
+      const url = new URL(request.url)
+      const below = url.pathname.slice(('/functions/' + name).length)
+      const publicRequest = new Request((origin ?? url.origin) + '/api/functions/' + name + below + url.search, {
+        method: request.method, headers, body: request.body, duplex: 'half', signal: request.signal,
+      })
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
       try {
-        return await answerInTime(Promise.resolve().then(() => handler(request)), timeoutFor(name),
+        return await answerInTime(Promise.resolve().then(() => handler(publicRequest)), timeoutFor(name),
           () => log(call + ' did not answer in time.'))
       } catch {
         log(call + ' failed.')

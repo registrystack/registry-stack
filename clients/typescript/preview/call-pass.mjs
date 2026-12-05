@@ -9,29 +9,54 @@ import { defaultFunctionTimeoutSeconds, localId, maxFunctionTimeoutSeconds } fro
 export const functionCallHeaders = Object.freeze({
   pass: 'registry-call-pass',
   id: 'registry-call-id',
+  timeout: 'registry-call-timeout',
   caller: 'registry-call-caller',
-  deadline: 'registry-call-deadline',
-  person: 'registry-call-person',
 })
+
+// The headers a function's binding sends to the internal listener beside the
+// pass. A copy of `functionDoorHeaders` in core.ts, held equal by the tests.
+export const functionDoorHeaders = Object.freeze({
+  authority: 'registry-function-authority',
+  declarationDigest: 'registry-declaration-digest',
+  bundleDigest: 'registry-bundle-digest',
+  status: 'registry-function-status',
+})
+
+// Only the session service's check sets a header whose name starts with this
+// prefix, so the gateway removes every such header, in any letter case, from
+// every request it receives and every answer it relays.
+export const isCallHeader = name => name.toLowerCase().startsWith('registry-call-')
+
+// A call's ID: 32 lower-case hex, which is also the call's W3C trace ID.
+export const newCallId = () => randomBytes(16).toString('hex')
+
+// The trace context a call's requests carry, in place of any other.
+export const callTraceparent = callId => '00-' + callId + '-' + randomBytes(8).toString('hex') + '-01'
 
 // One fact about a person: text of 1 to 1024 characters with no control
 // character, as a function's binding reads it back.
 const personFact = value => typeof value === 'string' && value.length >= 1 && value.length <= 1024
   && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
 
-// The person header's value, as the session service sends it: base64url,
-// without padding, of the JSON object `{"iss", "sub", "signIn"}` naming the
-// issuer, the subject and the sign-in kind of the person behind the gateway.
-// It refuses facts a function could not read back.
-export function callPersonHeader(person) {
+// The caller of a person's page call, as the session service names them: the
+// run's subject and issuer for the actor, and the actor as the sign-in kind.
+// The preview stores no sign-in claims. It refuses facts a function could not
+// read back.
+export function pageCaller(person) {
   const keys = typeof person === 'object' && person !== null && !Array.isArray(person) ? Object.keys(person) : undefined
   if (keys === undefined || keys.some(key => !['subject', 'issuer', 'signInKind'].includes(key))
     || !personFact(person.subject) || !personFact(person.issuer) || !personFact(person.signInKind)) {
     throw new Error('The preview person needs a subject, an issuer and a sign-in kind.')
   }
-  return Buffer.from(JSON.stringify({ iss: person.issuer, sub: person.subject, signIn: person.signInKind }))
-    .toString('base64url')
+  const { subject, issuer, signInKind } = person
+  return { kind: 'person', via: 'page', person: { subject, issuer, signInKind, claims: {} } }
 }
+
+// The caller of a call Coordinator makes on the function host.
+export const coordinatorCaller = Object.freeze({ kind: 'service', via: 'coordinator', role: null })
+
+// The caller header's value: base64url, without padding, of the caller's JSON.
+export const callerHeader = caller => Buffer.from(JSON.stringify(caller)).toString('base64url')
 
 // A function call's deadline, from its arrival at the gateway, when the
 // function declares no timeout.
@@ -48,10 +73,20 @@ export function functionTimeoutFor(functionTimeouts = {}) {
   return name => Object.hasOwn(functionTimeouts, name) ? functionTimeouts[name] : functionTimeoutMs
 }
 
-// A pass, as the session service mints one: `rcp_` and 32 random bytes in
-// base64url, so a scanner recognises one that leaked.
-const passPrefix = 'rcp_'
-const passPattern = /^Bearer (rcp_[A-Za-z0-9_-]{43})$/u
+// A pass, as the session service mints one: `rsp1_`, the boot ID of the run
+// that minted it, `_`, and 32 random bytes in base64url, so a scanner
+// recognises one that leaked and a pass from an earlier run is told apart.
+const passPattern = /^Bearer (rsp1_([a-z2-7]{8})_[A-Za-z0-9_-]{43})$/u
+
+// 8 characters of lower-case base32: 40 random bits.
+function newBootId() {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567'
+  let bits = 0n
+  for (const byte of randomBytes(5)) bits = (bits << 8n) | BigInt(byte)
+  let id = ''
+  for (let shift = 35n; shift >= 0n; shift -= 5n) id += alphabet[Number((bits >> shift) & 31n)]
+  return id
+}
 
 // Where a function host gives a pass back, as on the session service.
 export const releasePath = '/registry-call-pass'
@@ -71,12 +106,16 @@ export const livePassLimit = 16
 // the function host releases it, so work the function does after answering
 // can still use it.
 export function createCallPasses({ limit = livePassLimit } = {}) {
+  const bootId = newBootId()
+  const passPrefix = 'rsp1_' + bootId + '_'
   const live = new Map()
   const forgetExpired = () => {
     const now = performance.now()
     for (const [key, entry] of live) if (now >= entry.deadline) live.delete(key)
   }
   return {
+    // The boot ID every pass of this run carries.
+    bootId,
     // A new pass, or undefined when its owner already holds its limit.
     mint({ owner, functionName, callId, products, deadline, forward }) {
       if (typeof forward !== 'function') throw new TypeError('A call pass needs the gateway that forwards its calls.')
@@ -123,46 +162,69 @@ function plainSegment(part) {
   return decoded !== '.' && decoded !== '..' && !/[/\\]/u.test(decoded)
 }
 
-function refuse(response, status) {
-  response.writeHead(status, { 'cache-control': 'no-store', connection: 'close', 'content-length': '0' }).end()
-}
+const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 
-// The run's internal listener, on loopback and its own port. A function's
-// clients send their product calls here as
-// `/registry/<product>/<product path>` with `Authorization: Bearer <pass>`.
+// A refusal as the session service's pass check answers it: a marked problem
+// with its code and no detail.
+function refuse(response, status, kind, title, headers = {}) {
+  response.writeHead(status, {
+    ...headers, 'cache-control': 'no-store', connection: 'close', 'content-type': 'application/problem+json',
+    'registry-session-answer': '1', 'x-content-type-options': 'nosniff',
+  }).end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
+}
+const refused = response => refuse(response, 403, 'refused', 'Forbidden')
+
+// The run's internal listener, on loopback and its own port, as the session
+// service's pass door. A function's clients send their product calls here as
+// `/products/<product>/<product path>` with `Authorization: Bearer <pass>`.
 // It accepts a live pass, before its deadline, for one of the products its
 // function declares, and the gateway that admitted the call forwards it with
 // the actor's own credential for that product. `DELETE /registry-call-pass`
-// with the pass releases it before its deadline. It refuses anything else with a plain 401
-// (no live pass) or 403, and no detail.
+// with a pass ends it before its deadline, and answers 204 for any pass of the
+// right shape, live or not. It answers a pass of the right shape that has
+// ended `session.call-ended`, a pass of another run `session.restarted`, and
+// anything else `session.refused`.
 export async function startCallListener({ passes, port = 0, log = message => console.error(message) }) {
   let host
   const server = createServer((request, response) => {
     const { headers, headersDistinct, url: rawTarget } = request
     const authorization = headersDistinct.authorization
-    const pass = authorization?.length === 1 ? passPattern.exec(authorization[0])?.[1] : undefined
-    const call = pass === undefined ? undefined : passes.find(pass)
+    const [, pass, bootId] = (authorization?.length === 1 && passPattern.exec(authorization[0])) || []
+    if (pass === undefined || headers.host !== host || headersDistinct.host?.length !== 1) {
+      refused(response)
+      return
+    }
+    if (rawTarget === releasePath || rawTarget.startsWith(releasePath + '?')) {
+      if (request.method !== 'DELETE' || rawTarget !== releasePath) {
+        refused(response)
+        return
+      }
+      if (bootId === passes.bootId) passes.end(pass)
+      response.writeHead(204, { 'cache-control': 'no-store', connection: 'close', 'registry-session-answer': '1' }).end()
+      return
+    }
+    if (bootId !== passes.bootId) {
+      refuse(response, 503, 'restarted', 'Session restarted', { 'retry-after': '1' })
+      return
+    }
+    const call = passes.find(pass)
     if (call === undefined) {
-      refuse(response, 401)
+      refuse(response, 403, 'call-ended', 'Call ended')
       return
     }
     const [rawPath, ...search] = rawTarget.split('?')
-    if (rawTarget === releasePath && request.method === 'DELETE' && headers.host === host) {
-      passes.end(pass)
-      response.writeHead(204, { 'cache-control': 'no-store', connection: 'close' }).end()
-      return
-    }
     const [empty, prefix, product, ...rest] = rawPath.split('/')
-    if (headers.host !== host || headersDistinct.host?.length !== 1 || empty !== '' || prefix !== 'registry'
-      || !call.products.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
+    // A function host holds no cookie and selects no source profile.
+    if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
+      || prefix !== 'products' || !call.products.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call'
-        + (prefix === 'registry' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
-      refuse(response, 403)
+        + (prefix === 'products' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
+      refused(response)
       return
     }
     call.forward(request, response, product, '/' + rest.join('/'), search.join('?')).catch(() => {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call to ' + product + ' could not complete.')
-      if (!response.headersSent) refuse(response, 502)
+      if (!response.headersSent) refuse(response, 502, 'upstream-unavailable', 'Upstream unavailable')
       else response.destroy()
     })
   })

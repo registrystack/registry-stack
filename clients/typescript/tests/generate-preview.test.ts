@@ -58,6 +58,27 @@ function runScript(script: string, ...args: string[]) {
   assert.equal(run.stderr, '')
 }
 
+// The call as the platform sends it to the function host, and what the host gives the binding.
+const callFixtures = String.raw`
+const callId = '0af7651916cd43dd8448eb211c80319c'
+const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
+const encode = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
+const person = { kind: 'person', via: 'page', person: {
+  subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: { locale: 'en' },
+} }
+const coordinator = { kind: 'service', via: 'coordinator', role: null }
+const logs = []
+const hostCall = (overrides = {}) => ({
+  productsUrl: '127.0.0.1:54321', secrets: {}, bundleDigest: 'b'.repeat(64), declarationDigest: 'd'.repeat(64),
+  serviceId: 'licensing', limits: { timeoutSeconds: 10, bodyBytes: 1048576 }, log: line => logs.push(line), ...overrides,
+})
+const platformHeaders = (overrides = {}) => Object.fromEntries(Object.entries({
+  'registry-call-pass': pass, 'registry-call-id': callId, 'registry-call-timeout': '10000',
+  'registry-call-caller': encode(person), ...overrides,
+}).filter(([, value]) => value !== undefined))
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+`
+
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
   const { generated, generateFrom, generate, compile } = previewProject(t)
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
@@ -70,42 +91,63 @@ test('preview generation splits page and function bindings and keeps request cre
   const unnamed = generateFrom(facility)
   assert.equal(unnamed.status, 1)
   assert.match(unnamed.stderr, /has Proposals, so the service description needs authorProfiles/u)
-  const duplicate = generate('--preview-function', 'renew', '--preview-function', 'renew')
-  assert.equal(duplicate.status, 1)
-  assert.match(duplicate.stderr, /duplicate preview function/iu)
-  const unsupported = generate('--products', 'documents')
-  assert.equal(unsupported.status, 1)
-  assert.match(unsupported.stderr, /Preview generation requires/u)
-  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew', '--preview-function', 'register-business')
+  for (const [flags, message] of [
+    [['--preview-function', 'renew', '--preview-function', 'renew'], /duplicate preview function/iu],
+    [['--preview-function', 'renew', '--preview-machine-function', 'renew'], /duplicate preview function/iu],
+    [['--products', 'documents'], /Preview generation requires/u],
+    [['--preview-function', 'renew=licence-registry'], /Write id=product:kind/u],
+    [['--preview-function', 'renew=licence-registry:breg,licence-registry:breg'], /Write id=product:kind/u],
+    [['--preview-machine-function', 'digest=licence-registry:breg'], /Invalid preview function ID/u],
+    [['--preview-function', 'renew=other:breg'], /serves one breg product, licence-registry, not other/u],
+    [['--preview-function', 'renew=review:casework'], /declares a casework product. Generate the binding with that product/u],
+    [['--products', 'casework', '--preview-function', 'a=review:casework', '--preview-function', 'b=queue:casework'],
+      /serves one casework product, review, not queue/u],
+  ] as const) {
+    const result = generate(...flags)
+    assert.equal(result.status, 1, flags.join(' '))
+    assert.match(result.stderr, message)
+  }
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew=licence-registry:breg',
+    '--preview-function', 'register-business', '--preview-machine-function', 'digest')
   assert.equal(result.status, 0, result.stderr)
   const page = readFileSync(join(generated, 'service.ts'), 'utf8')
   assert.doesNotMatch(page, /server\.js|import .*node:|export function createRegistryServerClient/u)
   const server = readFileSync(join(generated, 'server.ts'), 'utf8')
   assert.doesNotMatch(server, /\/registry\/licence-registry/u)
-  assert.match(server, /export const defineFunction/u)
+  assert.match(server, /export function defineFunction/u)
   assert.doesNotMatch(server, /products\/casework/u)
   const paths = readFileSync(join(generated, 'routes.ts'), 'utf8')
   assert.match(paths, /"renew": "\/api\/functions\/renew"/u)
   assert.match(paths, /"register-business": "\/api\/functions\/register-business"/u)
+  assert.doesNotMatch(paths, /digest/u)
   assert.match(paths, /export const functions = createFunctionInvoker\(functionPaths\)/u)
 
-  // The handler's clients are there only for a person's page call, so the handler checks for them.
+  // The handler's context offers a client per product the function declares, and asCaller only
+  // to a function a person's page calls.
   const typed = join(generated, 'typed-handler.ts')
   writeFileSync(typed, [
-    "import { defineFunction } from './server.js'",
-    'export const typed = defineFunction(async (_request, clients, context) => {',
-    '  if (clients !== undefined) {',
-    "    await clients.licences.list('licence', { accessProfile: 'licence-officer' })",
-    '    return Response.json({ caller: context.caller, subject: context.person?.subject ?? null })',
-    '  }',
-    '  // @ts-expect-error A caller that is not a person gets no clients.',
-    '  clients.licences',
-    '  return new Response(null, { status: 403 })',
+    "import { defineFunction, type FunctionModule } from './server.js'",
+    "export const typed: FunctionModule = defineFunction('renew', async (_request, ctx) => {",
+    "  await ctx.asCaller.licences.list('licence', { accessProfile: 'licence-officer' })",
+    "  if (ctx.caller.kind === 'person') return Response.json({ subject: ctx.caller.person.subject, at: ctx.deadline.toISOString() })",
+    '  return Response.json({ role: ctx.caller.role, left: ctx.timeLeft() })',
     '})',
+    "export const plain = defineFunction('register-business', async (_request, ctx) => {",
+    '  // @ts-expect-error A function that declares no products has no product clients.',
+    '  void ctx.asCaller.licences',
+    '  return new Response(null, { status: 204 })',
+    '})',
+    "export const machine = defineFunction('digest', async (_request, ctx) => {",
+    '  // @ts-expect-error A function only machines call does not act as its caller.',
+    '  void ctx.asCaller',
+    '  return Response.json({ version: ctx.version, basePath: ctx.basePath })',
+    '})',
+    '// @ts-expect-error service.yaml declares no such function.',
+    "export const unknown = () => defineFunction('missing', async () => new Response(null))",
     '',
   ].join('\n'))
   const compiled = compile(typed)
-  runScript(`
+  runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
@@ -113,203 +155,202 @@ const { functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL
 globalThis.location = { origin: 'http://127.0.0.1:12345' }
 const calls = []
 const networkFetch = globalThis.fetch
-globalThis.fetch = async (url, init) => {
+globalThis.fetch = async (url, init = {}) => {
   calls.push([String(url), new Headers(init.headers), init.method ?? 'GET'])
   if (init.method === 'DELETE') return new Response(null, { status: 204 })
   return Response.json({ items: [], pageInfo: { nextCursor: null } })
 }
 const { createRegistryClient } = await import(new URL('service.js', generated))
 const { defineFunction } = await import(new URL('server.js', generated))
-const callHeaders = {
-  pass: 'registry-call-pass', id: 'registry-call-id', caller: 'registry-call-caller', deadline: 'registry-call-deadline',
-  person: 'registry-call-person',
-}
-const hidden = ['authorization', 'cookie', 'proxy-authorization', ...Object.values(callHeaders)]
-const options = { accessProfile: 'licence-holder', where: { holderId: '00000000-0000-4000-8000-000000000001' } }
-await createRegistryClient().licences.list('licence', options)
+const holderList = { accessProfile: 'licence-holder', where: { holderId: '00000000-0000-4000-8000-000000000001' } }
+await createRegistryClient().licences.list('licence', holderList)
 assert.equal(new URL(calls[0][0]).pathname, '/registry/licence-registry/v1/records/licences')
 assert.equal(calls[0][1].get('authorization'), null)
 assert.equal(calls[0][1].get('registry-client'), 'page')
-// The run prepares each function with its declared products on the internal listener, and where
-// the host releases a call's pass.
-const prepared = port => ({
-  name: 'renew', secrets: {}, release: 'http://127.0.0.1:' + port + '/registry-call-pass',
-  products: [{ id: 'licence-registry', kind: 'breg', baseUrl: 'http://127.0.0.1:' + port + '/registry/licence-registry' }],
+assert.throws(() => defineFunction('missing', () => new Response(null)), /service.yaml declares no function "missing"/u)
+
+// The handler gets the public request without credentials, cookies or the platform's headers, and
+// a context the platform's headers and the host fill.
+const seen = []
+const renew = defineFunction('renew', async (request, ctx) => {
+  seen.push({ request, ctx, body: await request.json() })
+  await ctx.asCaller.licences.list('licence', holderList)
+  ctx.log.info('first line\nsecond line')
+  return Response.json({ ok: true }, { headers: {
+    'registry-call-id': 'f'.repeat(32), 'registry-session-answer': '1', 'keep-alive': 'timeout=5', connection: 'x-hop',
+    'x-hop': 'gone', 'set-cookie': 'renew=1; Path=/api/functions/renew; HttpOnly; Secure; SameSite=Strict',
+  } })
 })
-const product = port => 'http://127.0.0.1:' + port + '/registry/licence-registry/v1/records/licences'
-const sent = from => calls.slice(from).filter(([, , method]) => method === 'GET').map(([url, headers]) => {
-  const target = new URL(url)
-  return [target.origin + target.pathname, target.searchParams.get('accessProfile'), headers.get('authorization')]
-}).sort()
-const released = from => calls.slice(from).filter(([, , method]) => method === 'DELETE')
-  .map(([url, headers]) => [url, headers.get('authorization')]).sort()
-const settle = () => new Promise(resolve => setImmediate(resolve))
-const deadline = String(Date.now() + 10_000)
-const handled = new Map()
-let completeAdmission
-const bothAdmitted = new Promise(resolve => { completeAdmission = resolve })
-const bind = defineFunction(async (request, clients, context) => {
-  const profile = new URL(request.url).searchParams.get('profile')
-  for (const header of hidden) assert.equal(request.headers.get(header), null, header + ' reached the handler')
-  assert.equal(request.method, 'POST')
-  assert.equal(request.headers.get('content-type'), 'application/json')
-  assert.deepEqual(await request.json(), { profile })
-  assert.deepEqual([context.caller, context.person, context.deadline], ['page', undefined, Number(deadline)])
-  handled.set(profile, request.signal)
-  if (handled.size === 2) completeAdmission()
-  await bothAdmitted
-  await clients.licences.list('licence', profile === 'licence-holder' ? options : { accessProfile: 'licence-officer' })
+assert.equal(renew.name, 'renew')
+const started = Date.now()
+const answer = await renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew/sub?profile=x', {
+  method: 'POST', body: '{"licenceId":"l-1"}',
+  headers: {
+    ...platformHeaders(), 'content-type': 'application/json', 'user-agent': 'synthetic-agent', cookie: 'session=browser',
+    authorization: 'Bearer browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=', 'x-envoy-original-path': '/x',
+    'registry-source-profile': 'forged', 'Registry-Call-Run-Id': 'forged', te: 'trailers', connection: 'x-hop', 'x-hop': 'gone',
+    'idempotency-key': 'page-key', traceparent: '00-' + callId + '-00f067aa0ba902b7-01',
+  },
+}), hostCall({ secrets: { 'sms-key': 'renew-secret' } }))
+const [{ request, ctx, body }] = seen
+assert.equal(request.url, 'http://127.0.0.1:8080/api/functions/renew/sub?profile=x')
+assert.deepEqual(body, { licenceId: 'l-1' })
+assert.deepEqual([...request.headers.keys()].sort(), ['content-type', 'idempotency-key', 'traceparent', 'user-agent'])
+assert.equal(request.headers.get('user-agent'), 'synthetic-agent')
+assert.equal(request.headers.get('idempotency-key'), 'page-key')
+assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'deadline', 'log',
+  'secrets', 'signal', 'timeLeft', 'version'])
+assert.deepEqual(ctx.caller, person)
+assert.ok(Object.isFrozen(ctx) && Object.isFrozen(ctx.caller) && Object.isFrozen(ctx.caller.person.claims))
+assert.deepEqual(ctx.secrets, { 'sms-key': 'renew-secret' })
+assert.ok(ctx.deadline instanceof Date && Math.abs(ctx.deadline.getTime() - started - 10_000) < 1_000)
+assert.ok(ctx.timeLeft() > 8_000 && ctx.timeLeft() <= 10_000)
+assert.deepEqual([ctx.callId, ctx.basePath, ctx.version], [callId, '/api/functions/renew', 'bbbbbbbbbbbb'])
+// The answer keeps the function's own headers and cookies, and gets the call's ID and safe defaults.
+assert.equal(answer.status, 200)
+assert.deepEqual([...answer.headers].sort(), [
+  ['cache-control', 'private, no-store'], ['content-type', 'application/json'], ['registry-call-id', callId],
+  ['set-cookie', 'renew=1; Path=/api/functions/renew; HttpOnly; Secure; SameSite=Strict'],
+  ['x-content-type-options', 'nosniff'],
+])
+assert.deepEqual(await answer.json(), { ok: true })
+await settle()
+// Each product call goes to the internal door with the call's credential and the binding's door
+// headers, and the call ends once its answer is sent.
+const [[productUrl, productHeaders], [releaseUrl, releaseHeaders, releaseMethod]] = calls.slice(1)
+assert.equal(new URL(productUrl).origin + new URL(productUrl).pathname,
+  'http://127.0.0.1:54321/products/licence-registry/v1/records/licences')
+assert.equal(new URL(productUrl).searchParams.get('accessProfile'), 'licence-holder')
+assert.deepEqual(['authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest']
+  .map(name => productHeaders.get(name)), ['Bearer ' + pass, 'caller', 'd'.repeat(64), 'b'.repeat(64)])
+assert.deepEqual([releaseMethod, releaseUrl, releaseHeaders.get('authorization'), releaseHeaders.get('registry-bundle-digest'),
+  releaseHeaders.get('registry-function-status')], ['DELETE', 'http://127.0.0.1:54321/registry-call-pass', 'Bearer ' + pass,
+  'b'.repeat(64), '200'])
+assert.equal(calls.length, 3)
+assert.deepEqual(logs, [
+  { level: 'info', function: 'renew', callId, message: 'first line' },
+  { level: 'info', function: 'renew', callId, message: 'second line' },
+])
+logs.length = 0
+
+// A function's own cache policy stands.
+const cached = defineFunction('register-business', () => new Response('x', { headers: { 'cache-control': 'max-age=60' } }))
+const cachedAnswer = await cached.handle(new Request('http://127.0.0.1:8080/api/functions/register-business', {
+  headers: platformHeaders(),
+}), hostCall())
+assert.equal(cachedAnswer.headers.get('cache-control'), 'max-age=60')
+assert.equal(await cachedAnswer.text(), 'x')
+await settle()
+const beforeRefusals = calls.length
+
+// The binding runs nothing without the platform's call headers, and answers a problem.
+const untouched = defineFunction('renew', () => { throw new Error('ran') })
+for (const headers of [
+  { 'registry-call-id': undefined }, { 'registry-call-id': 'call-1' }, { 'registry-call-id': callId.toUpperCase() },
+  { 'registry-call-timeout': undefined }, { 'registry-call-timeout': 'soon' }, { 'registry-call-timeout': '-1' },
+  { 'registry-call-caller': undefined }, { 'registry-call-caller': 'page' }, { 'registry-call-caller': encode('not json') },
+  { 'registry-call-caller': encode({ ...person, roles: ['holder'] }) },
+  { 'registry-call-caller': encode({ ...person, person: { ...person.person, claims: [] } }) },
+  { 'registry-call-caller': encode({ ...person, person: { ...person.person, subject: 'a\nb' } }) },
+  { 'registry-call-caller': encode({ ...coordinator, via: 'robot' }) },
+  { 'registry-call-caller': encode({ kind: 'person', via: 'page', person: { subject: 's', issuer: 'i', signInKind: 'k' } }) },
+  { 'registry-call-pass': undefined }, { 'registry-call-pass': 'a,b' }, { 'registry-call-pass': 'rcp_' + 'A'.repeat(43) },
+]) {
+  const refused = await untouched.handle(new Request('http://127.0.0.1:8080/api/functions/renew', {
+    headers: platformHeaders(headers),
+  }), hostCall())
+  assert.equal(refused.status, 500, JSON.stringify(headers))
+  assert.equal(refused.headers.get('content-type'), 'application/problem+json')
+  const problem = await refused.json()
+  assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.failed', false])
+  const sentId = 'registry-call-id' in headers ? headers['registry-call-id'] : callId
+  assert.equal(problem.traceId, /^[0-9a-f]{32}$/u.test(sentId ?? '') ? sentId : undefined)
+}
+assert.equal(logs.length, 17)
+assert.ok(logs.every(line => line.level === 'error' && /call headers/u.test(line.message)))
+logs.length = 0
+assert.equal(calls.length, beforeRefusals)
+
+// A host that will not start a call answers for the binding.
+const notStarted = renew.notStarted(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }))
+assert.deepEqual([notStarted.status, notStarted.headers.get('retry-after'), notStarted.headers.get('registry-call-id')],
+  [503, '1', callId])
+assert.deepEqual(await notStarted.json(), {
+  type: 'https://id.registrystack.org/problems/registry-platform/function/not-started', title: 'Function not started',
+  status: 503, code: 'function.not-started', detail: 'The function did not start this call. Try again.', traceId: callId,
+  outcomeUnknown: false,
+})
+
+// A handler that fails answers 500, naming the error only under rstack dev.
+const failing = defineFunction('renew', () => { throw new Error('synthetic failure') })
+const failed = await (await failing.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
+  hostCall())).json()
+assert.deepEqual([failed.code, failed.detail, failed.stack, failed.outcomeUnknown], ['function.failed', 'The function failed.', undefined, true])
+const shown = await (await failing.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
+  hostCall({ dev: { showErrors: true } }))).json()
+assert.equal(shown.detail, 'synthetic failure')
+assert.match(shown.stack, /synthetic failure/u)
+assert.deepEqual(logs.map(line => line.message), ['The function failed: synthetic failure', 'The function failed: synthetic failure'])
+logs.length = 0
+const badDoor = await renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
+  hostCall({ productsUrl: 'http://127.0.0.1:54321' }))
+assert.equal(badDoor.status, 500)
+assert.match(logs[0].message, /productsUrl must be/u)
+logs.length = 0
+
+// A service's call has no person, so asCaller has nobody to act as, and nothing is released.
+await settle()
+const before = calls.length
+const served = []
+const asService = defineFunction('renew', (_request, ctx) => {
+  served.push(ctx.caller)
+  assert.throws(() => ctx.asCaller.licences, /A coordinator call has no person for asCaller to act as/u)
   return new Response(null, { status: 204 })
 })
-assert.throws(() => bind({ ...prepared(54321), products: [{ id: 'licences', kind: 'breg', baseUrl: 'http://127.0.0.1:54321/registry/licences' }] }),
-  /serves the BReg product licence-registry/)
-assert.throws(() => bind({ ...prepared(54321), products: [{ id: 'review', kind: 'casework', baseUrl: 'http://127.0.0.1:54321/registry/review' }] }),
-  /has no casework client/)
-const handler = bind(prepared(54321))
-const request = (profile, call, signal) => {
-  const headers = { 'content-type': 'application/json', cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
-    authorization: 'Bearer browser-token' }
-  for (const [key, value] of Object.entries(call)) headers[callHeaders[key]] = value
-  return new Request('http://127.0.0.1:6789/?profile=' + profile, { headers, method: 'POST', body: JSON.stringify({ profile }), signal })
-}
-// Without a pass, a caller kind, a call ID and a deadline there is no caller.
-for (const call of [
-  { id: 'call-1', caller: 'page', deadline }, { pass: 'a,b', id: 'call-1', caller: 'page', deadline },
-  { pass: 'synthetic-pass', id: 'call-1', deadline }, { pass: 'synthetic-pass', caller: 'page', deadline },
-  { pass: 'synthetic-pass', id: 'call-1', caller: 'robot', deadline }, { pass: 'synthetic-pass', id: 'call-1', caller: 'page' },
-  { pass: 'synthetic-pass', id: 'call-1', caller: 'page', deadline: 'soon' },
-]) {
-  const answer = await handler(request('licence-holder', call))
-  assert.equal(answer.status, 401, JSON.stringify(call))
-  assert.deepEqual(await answer.json(), { message: 'Sign in to continue.' })
-}
-assert.equal(calls.length, 1)
-const holder = new AbortController()
-const officer = new AbortController()
-const holderRequest = request('licence-holder', { pass: 'pass-holder', id: 'call-licence-holder', caller: 'page', deadline }, holder.signal)
-const officerRequest = request('licence-officer', { pass: 'pass-officer', id: 'call-licence-officer', caller: 'page', deadline }, officer.signal)
-await Promise.all([handler(holderRequest), handler(officerRequest)])
+assert.equal((await asService.handle(new Request('http://127.0.0.1:8080/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator) }),
+}), hostCall())).status, 204)
 await settle()
-assert.ok(holderRequest.headers.has(callHeaders.pass) && officerRequest.headers.has(callHeaders.pass))
-holder.abort()
-assert.ok(handled.get('licence-holder').aborted)
-assert.ok(!handled.get('licence-officer').aborted)
-// Each product call carries that call's pass, never the browser's credential, and the binding
-// releases each pass once its handler has answered.
-assert.deepEqual(sent(1), [
-  [product(54321), 'licence-holder', 'Bearer pass-holder'],
-  [product(54321), 'licence-officer', 'Bearer pass-officer'],
-])
-assert.deepEqual(released(1), [
-  ['http://127.0.0.1:54321/registry-call-pass', 'Bearer pass-holder'],
-  ['http://127.0.0.1:54321/registry-call-pass', 'Bearer pass-officer'],
-])
+assert.deepEqual(served, [coordinator])
+assert.equal(calls.length, before)
+const machine = defineFunction('digest', (_request, ctx) => Response.json(Object.keys(ctx).includes('asCaller')))
+assert.equal(await (await machine.handle(new Request('http://127.0.0.1:8080/api/functions/digest', {
+  headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator) }),
+}), hostCall())).json(), false)
 
-// The same binding behind the real private function host, as a preview runs it.
+// The same binding behind the preview's private function host.
 const hostKey = 'synthetic-run-function-host-key-0123456789'
 const hostLogs = []
 const hosted = []
-let hostedAdmission
-const bothHosted = new Promise(resolve => { hostedAdmission = resolve })
-const hostedHandler = defineFunction(async (request, clients) => {
-  const profile = new URL(request.url).searchParams.get('profile')
-  hosted.push([profile, request.method, hidden.filter(header => request.headers.has(header)), request.runtime,
-    request.headers.get('content-type'), request.headers.get('idempotency-key'), await request.json()])
-  if (hosted.length === 2) hostedAdmission()
-  await bothHosted
-  await clients.licences.list('licence', profile === 'licence-holder' ? options : { accessProfile: 'licence-officer' })
+const hostedRenew = defineFunction('renew', async (request, ctx) => {
+  hosted.push([request.url, request.method, ctx.caller.kind, request.headers.get('x-registry-preview-function')])
   return new Response(null, { status: 204 })
-})(prepared(54322))
-const server = await startFunctionHost(new Map([['renew', hostedHandler]]), {
-  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(),
-  log: message => hostLogs.push(message),
 })
-const beforeHosted = calls.length
-try {
-  const post = profile => networkFetch(server.origin + '/functions/renew?profile=' + profile, {
-    method: 'POST', body: JSON.stringify({ profile }),
-    headers: {
-      'x-registry-preview-function': hostKey, [callHeaders.pass]: 'hosted-' + profile, [callHeaders.id]: 'call-' + profile,
-      [callHeaders.caller]: 'page', [callHeaders.deadline]: deadline, 'content-type': 'application/json',
-      'idempotency-key': 'key-' + profile, cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
-    },
-  })
-  const statuses = await Promise.all([post('licence-holder'), post('licence-officer')])
-  assert.deepEqual(statuses.map(response => response.status), [204, 204])
-} finally {
-  await server.close()
-}
-await settle()
-assert.deepEqual(hosted.sort(), [
-  ['licence-holder', 'POST', [], undefined, 'application/json', 'key-licence-holder', { profile: 'licence-holder' }],
-  ['licence-officer', 'POST', [], undefined, 'application/json', 'key-licence-officer', { profile: 'licence-officer' }],
-])
-assert.deepEqual(sent(beforeHosted), [
-  [product(54322), 'licence-holder', 'Bearer hosted-licence-holder'],
-  [product(54322), 'licence-officer', 'Bearer hosted-licence-officer'],
-])
-assert.deepEqual(released(beforeHosted).map(([, authorization]) => authorization),
-  ['Bearer hosted-licence-holder', 'Bearer hosted-licence-officer'])
-
-// A Coordinator call through the function host has no pass and no person, so it gets no clients.
-const observed = []
-const sharedHandler = defineFunction(async (request, clients, context) => {
-  observed.push([context.caller, clients === undefined, context.person, hidden.filter(header => request.headers.has(header)),
-    request.headers.get('idempotency-key')])
-  if (clients !== undefined) await clients.licences.list('licence', { accessProfile: 'licence-officer' })
-  return new Response(null, { status: 204 })
-})(prepared(54323))
-const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler]]), {
+const server = await startFunctionHost(new Map([['renew', request => hostedRenew.handle(request, hostCall())]]), {
   authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
   log: message => hostLogs.push(message),
 })
-const before = calls.length
 try {
-  const post = headers => networkFetch(sharedHost.origin + '/functions/renew', {
-    method: 'POST', body: '{}',
-    headers: {
-      'content-type': 'application/json', 'idempotency-key': 'frozen-key',
-      cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
-      ...headers,
-    },
+  const gateway = await networkFetch(server.origin + '/functions/renew/sub?x=1', {
+    method: 'PUT', body: '{}',
+    headers: { ...platformHeaders(), 'x-registry-preview-function': hostKey, 'x-registry-preview-origin': 'http://127.0.0.1:12345' },
   })
-  const coordinator = await post({
-    authorization: 'Bearer ' + hostKey, [callHeaders.caller]: 'page', [callHeaders.pass]: 'forged-pass', [callHeaders.id]: 'forged',
-    [callHeaders.person]: Buffer.from(JSON.stringify({ iss: 'https://forged.example', sub: 'forged', signIn: 'forged' })).toString('base64url'),
+  assert.deepEqual([gateway.status, gateway.headers.get('registry-call-id')], [204, callId])
+  const coordinatorCall = await networkFetch(server.origin + '/functions/renew', {
+    method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + hostKey, ...platformHeaders() },
   })
-  assert.equal(coordinator.status, 204)
-  await settle()
-  assert.equal(calls.length, before, 'a Coordinator call sends nothing and releases nothing')
-  const page = await post({
-    'x-registry-preview-function': hostKey, [callHeaders.pass]: 'synthetic-page-pass', [callHeaders.id]: 'call-page',
-    [callHeaders.caller]: 'page', [callHeaders.deadline]: deadline,
-  })
-  assert.equal(page.status, 204)
-  await settle()
-  assert.deepEqual(calls.slice(before).map(([, headers, method]) => [method, headers.get('authorization')]), [
-    ['GET', 'Bearer synthetic-page-pass'], ['DELETE', 'Bearer synthetic-page-pass'],
-  ])
+  assert.equal(coordinatorCall.status, 204)
+  assert.match(coordinatorCall.headers.get('registry-call-id'), /^[0-9a-f]{32}$/u)
+  assert.notEqual(coordinatorCall.headers.get('registry-call-id'), callId)
 } finally {
-  await sharedHost.close()
+  await server.close()
 }
-assert.deepEqual(observed, [
-  ['coordinator', true, undefined, [], 'frozen-key'],
-  ['page', false, undefined, [], 'frozen-key'],
+assert.deepEqual(hosted.map(([url, method, kind, key]) => [new URL(url).origin === 'http://127.0.0.1:12345' ? 'public' : new URL(url).origin,
+  new URL(url).pathname + new URL(url).search, method, kind, key]), [
+  ['public', '/api/functions/renew/sub?x=1', 'PUT', 'person', null],
+  [server.origin, '/api/functions/renew', 'POST', 'service', null],
 ])
 assert.deepEqual(hostLogs, [])
-
-// Exercise the generated binding independently of the host's header handling: a caller that is
-// not a person gets no clients, whatever bearer or pass it brings.
-const beforeDirect = calls.length
-const direct = await sharedHandler(new Request('http://127.0.0.1:54323/functions/renew', {
-  method: 'POST',
-  headers: { authorization: 'Bearer unexpected-page-token', [callHeaders.pass]: 'unexpected-pass',
-    [callHeaders.caller]: 'coordinator', [callHeaders.id]: 'call-direct', [callHeaders.deadline]: deadline },
-}))
-await settle()
-assert.equal(direct.status, 204)
-assert.equal(calls.length, beforeDirect, 'an unexpected bearer or pass must never reach a product for Coordinator')
-assert.deepEqual(observed.at(-1), ['coordinator', true, undefined, [], null])
 
 // The page calls a function through the generated invoker, on its own origin, with the page header
 // and a key for the call.
@@ -324,142 +365,112 @@ await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
 })
 
-test('a function gets a typed client per declared product, a context with its own secrets, and a pass that outlives its answer for waitUntil work', t => {
+test('a function gets a typed client per declared product and its own secrets, and its call ends after its afterResponse work', t => {
   const { generated, generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'casework', '--preview-function', 'review-queue')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'casework',
+    '--preview-function', 'review-queue=licence-registry:breg,review:casework', '--preview-function', 'other=review:casework')
   assert.equal(result.status, 0, result.stderr)
   // The page entry stays on the register alone. Only the function binding gains Casework.
   assert.doesNotMatch(readFileSync(join(generated, 'service.ts'), 'utf8'), /products\/casework/u)
   assert.match(readFileSync(join(generated, 'server.ts'), 'utf8'), /products\/casework/u)
   const compiled = compile()
-  runScript(`
+  const socketDirectory = mkdtempSync(join(tmpdir(), 'registry-door-'))
+  t.after(() => rmSync(socketDirectory, { recursive: true, force: true }))
+  runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
 const { defineFunction } = await import(new URL('server.js', generated))
-const callHeaders = {
-  pass: 'registry-call-pass', id: 'registry-call-id', caller: 'registry-call-caller', deadline: 'registry-call-deadline',
-  person: 'registry-call-person',
-}
-const listener = 'http://127.0.0.1:54400'
 const calls = []
-globalThis.fetch = async (url, init) => {
+globalThis.fetch = async (url, init = {}) => {
   const target = new URL(String(url))
   calls.push([init.method ?? 'GET', target.pathname + target.search, new Headers(init.headers).get('authorization')])
   if (init.method === 'DELETE') return new Response(null, { status: 204 })
   if (target.searchParams.get('hold') === 'yes') {
     await new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
   }
-  if (target.pathname.startsWith('/registry/licence-registry/')) return Response.json({ items: [], pageInfo: { nextCursor: null } })
+  if (target.pathname.startsWith('/products/licence-registry/')) return Response.json({ items: [], pageInfo: { nextCursor: null } })
   return Response.json({ items: [], nextCursor: null })
 }
-const lines = []
-console.error = line => { lines.push(line) }
-const products = [
-  { id: 'licence-registry', kind: 'breg', baseUrl: listener + '/registry/licence-registry' },
-  { id: 'review', kind: 'casework', baseUrl: listener + '/registry/review' },
-]
+const request = (name, overrides = {}) => new Request('http://127.0.0.1:8080/api/functions/' + name, {
+  method: 'POST', body: '{}', headers: platformHeaders(overrides),
+})
 let backgroundDone
 const background = new Promise(resolve => { backgroundDone = resolve })
-const seen = []
-const queue = defineFunction(async (request, clients, context) => {
-  seen.push([[...request.headers.keys()].filter(header => header.startsWith('registry-call') || header === 'authorization'), context])
-  await clients.casework.call('listReviewResults', { query: { accessProfile: 'permit-officer' } })
-  // Work that continues after the answer still reaches the products with the call's pass.
-  context.waitUntil((async () => {
+const queue = defineFunction('review-queue', async (_request, ctx) => {
+  await ctx.asCaller.casework.call('listReviewResults', { query: { accessProfile: 'permit-officer' } })
+  // Work that goes on after the answer still reaches the products as the caller.
+  ctx.afterResponse((async () => {
     await new Promise(resolve => setTimeout(resolve, 50))
-    await clients.licences.list('licence', { accessProfile: 'licence-officer' })
+    await ctx.asCaller.licences.list('licence', { accessProfile: 'licence-officer' })
     backgroundDone()
   })())
-  context.waitUntil(Promise.reject(new Error('synthetic background failure')))
-  context.log('first line\\nsecond line')
+  ctx.afterResponse(Promise.reject(new Error('synthetic background failure')))
   return Response.json({ ok: true })
-})({ name: 'review-queue', products, release: listener + '/registry-call-pass', secrets: { apiKey: 'queue-secret' } })
-const deadline = Date.now() + 10_000
-const facts = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
-// The person facts as the session service sends them.
-const officer = { iss: 'https://issuer.example', sub: 'officer-subject', signIn: 'officer' }
-const call = (handler, pass, extra = {}) => handler(new Request('http://127.0.0.1:6789/functions/x', {
-  method: 'POST', body: '{}',
-  headers: {
-    [callHeaders.pass]: pass, [callHeaders.id]: 'call-7', [callHeaders.caller]: 'page', [callHeaders.deadline]: String(deadline),
-    [callHeaders.person]: facts(officer), authorization: 'Bearer browser-token', ...extra,
-  },
-}))
-const answer = await call(queue, 'queue-pass')
+})
+const answer = await queue.handle(request('review-queue'), hostCall())
 assert.equal(answer.status, 200, await answer.clone().text())
-// The answer comes before the waitUntil work, and the pass is released only once that work settles.
+await answer.arrayBuffer()
+// The answer comes before the afterResponse work, and the call ends only once that work settles.
 assert.ok(!calls.some(([method]) => method === 'DELETE'))
 await background
-await new Promise(resolve => setTimeout(resolve, 20))
+await settle()
 assert.deepEqual(calls, [
-  ['GET', '/registry/review/v1/review-results?accessProfile=permit-officer', 'Bearer queue-pass'],
-  ['GET', '/registry/licence-registry/v1/records/licences?accessProfile=licence-officer', 'Bearer queue-pass'],
-  ['DELETE', '/registry-call-pass', 'Bearer queue-pass'],
+  ['GET', '/products/review/v1/review-results?accessProfile=permit-officer', 'Bearer ' + pass],
+  ['GET', '/products/licence-registry/v1/records/licences?accessProfile=licence-officer', 'Bearer ' + pass],
+  ['DELETE', '/registry-call-pass', 'Bearer ' + pass],
 ])
-const [[headers, context]] = seen
-assert.deepEqual(headers, [])
-assert.deepEqual(Object.keys(context).sort(), ['caller', 'deadline', 'log', 'person', 'secrets', 'signal', 'waitUntil'])
-assert.equal(context.caller, 'page')
-assert.deepEqual(context.person, { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
-assert.equal(context.deadline, deadline)
-assert.deepEqual(context.secrets, { apiKey: 'queue-secret' })
-assert.ok(Object.isFrozen(context) && Object.isFrozen(context.person) && Object.isFrozen(context.secrets))
-assert.ok(!context.signal.aborted)
-assert.deepEqual(lines, [
-  'Function review-queue call call-7: first line',
-  'Function review-queue call call-7: second line',
-  'Function review-queue call call-7: Work passed to waitUntil failed: synthetic background failure',
-])
+assert.deepEqual(logs, [{ level: 'error', function: 'review-queue', callId,
+  message: 'Work passed to afterResponse failed: synthetic background failure' }])
+logs.length = 0
 
-// The person comes from the gateway's one header of facts. Without it the call names no person, and
-// facts the binding cannot read, a missing issuer included, refuse the call before the handler runs.
-const people = []
-const who = defineFunction(async (_request, _clients, context) => {
-  people.push(context.person)
-  return new Response(null, { status: 204 })
-})({ name: 'who', products, secrets: {} })
-const whoCall = person => who(new Request('http://127.0.0.1:6789/functions/who', {
-  method: 'POST',
-  headers: {
-    [callHeaders.pass]: 'who-pass', [callHeaders.id]: 'call-8', [callHeaders.caller]: 'page', [callHeaders.deadline]: String(deadline),
-    ...(person === undefined ? {} : { [callHeaders.person]: person }),
-  },
-}))
-assert.equal((await whoCall(undefined)).status, 204)
-assert.equal((await whoCall(facts({ ...officer, sub: 'caf\u00e9-subject' }))).status, 204)
-assert.deepEqual(people, [undefined, { subject: 'caf\u00e9-subject', issuer: 'https://issuer.example', signInKind: 'officer' }])
-assert.ok(Object.isFrozen(people[1]))
-const { iss: _iss, ...withoutIssuer } = officer
-for (const person of [
-  'not base64url!', facts('not json'), facts([officer]), facts(withoutIssuer), facts({ ...officer, signIn: undefined }),
-  facts({ ...officer, sub: '' }), facts({ ...officer, sub: 'officer\\nsubject' }), facts({ ...officer, iss: 7 }),
-  facts({ ...officer, iss: null }), facts({ ...officer, iss: '' }),
-  facts({ ...officer, roles: ['officer'] }), facts({ subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }),
-  facts({ ...officer, sub: 'x'.repeat(1025) }), Buffer.from([0x7b, 0xff, 0x7d]).toString('base64url'), 'a'.repeat(4097),
-]) {
-  const answer = await whoCall(person)
-  assert.equal(answer.status, 401, person)
-  assert.deepEqual(await answer.json(), { message: 'Sign in to continue.' })
-}
-assert.equal(people.length, 2)
+// Each function has only the clients of its own products and only its own secrets.
+const other = defineFunction('other', (_request, ctx) => Response.json({ members: Object.keys(ctx.asCaller), secrets: ctx.secrets }))
+assert.deepEqual(await (await other.handle(request('other'), hostCall({ secrets: { token: 'other-secret' } }))).json(),
+  { members: ['casework'], secrets: { token: 'other-secret' } })
 
-// The context's signal aborts at the call's deadline, and so does every product call still running.
-const slow = defineFunction(async (_request, clients, context) => {
-  await assert.rejects(clients.casework.call('listReviewResults', { query: { accessProfile: 'permit-officer', hold: 'yes' } }))
-  assert.ok(context.signal.aborted)
-  return new Response(null, { status: 204 })
-})({ name: 'slow', products, secrets: {} })
+// The signal aborts a margin before the deadline, every product call still running stops then, and
+// a handler that has not answered by the deadline gets a 504 in its place.
+let aborted
+const slow = defineFunction('review-queue', async (_request, ctx) => {
+  await assert.rejects(ctx.asCaller.casework.call('listReviewResults', { query: { accessProfile: 'permit-officer', hold: 'yes' } }))
+  aborted = ctx.timeLeft()
+  return new Promise(() => {})
+})
 const startedAt = performance.now()
-const short = await call(slow, 'slow-pass', { [callHeaders.deadline]: String(Date.now() + 150) })
-assert.equal(short.status, 204)
-assert.ok(performance.now() - startedAt < 5_000)
+const late = await slow.handle(request('review-queue', { 'registry-call-timeout': '300' }), hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 1 } }))
+assert.ok(performance.now() - startedAt >= 290 && performance.now() - startedAt < 5_000)
+assert.ok(aborted > 0 && aborted <= 110, String(aborted))
+assert.equal(late.status, 504)
+const timedOut = await late.json()
+assert.deepEqual([timedOut.code, timedOut.traceId, timedOut.outcomeUnknown], ['function.timeout', callId, true])
+assert.deepEqual(logs.map(line => line.message), ["The function did not answer by the call's deadline."])
+logs.length = 0
 
-// Each function's context holds only its own secrets, and an undeclared product has no client.
-const other = defineFunction(async (_request, clients, context) => {
-  assert.throws(() => clients.licences, /does not declare the breg product/)
-  return Response.json({ secrets: context.secrets })
-})({ name: 'other', products: [products[1]], secrets: { token: 'other-secret' } })
-assert.deepEqual(await (await call(other, 'other-pass')).json(), { secrets: { token: 'other-secret' } })
-`, compiled)
+// The internal door may be a Unix socket.
+const socket = join(process.argv[3], 'door.sock')
+const reached = []
+const door = createServer((incoming, outgoing) => {
+  reached.push([incoming.method, incoming.url, incoming.headers.authorization, incoming.headers['registry-function-authority']])
+  if (incoming.method === 'DELETE') return outgoing.writeHead(204).end()
+  outgoing.writeHead(200, { 'content-type': 'application/json' }).end('{"items":[],"nextCursor":null}')
+})
+await new Promise(resolve => door.listen(socket, resolve))
+try {
+  const viaSocket = defineFunction('other', async (_request, ctx) => {
+    await ctx.asCaller.casework.call('listReviewResults', { query: { accessProfile: 'permit-officer' } })
+    return new Response(null, { status: 204 })
+  })
+  assert.equal((await viaSocket.handle(request('other'), hostCall({ productsUrl: 'unix:' + socket }))).status, 204)
+  await settle()
+} finally {
+  await new Promise(resolve => door.close(resolve))
+}
+assert.deepEqual(reached, [
+  ['GET', '/products/review/v1/review-results?accessProfile=permit-officer', 'Bearer ' + pass, 'caller'],
+  ['DELETE', '/registry-call-pass', 'Bearer ' + pass, undefined],
+])
+`, compiled, socketDirectory)
 })

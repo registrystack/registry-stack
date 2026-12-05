@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { extname, join } from 'node:path'
-import { callPersonHeader, createCallPasses, functionCallHeaders, functionTimeoutFor } from './call-pass.mjs'
+import {
+  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
+} from './call-pass.mjs'
 import {
   functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
@@ -434,23 +435,24 @@ function decodedJsonEscapes(text) {
 }
 
 // The page's headers a function call passes on: all but credentials, the
-// connection's own, and the call headers, which only the gateway sets.
+// connection's own, the page's trace context, which the call's replaces, and
+// the call headers, which only the gateway sets.
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
-  'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'x-registry-preview-function',
-  ...sourceHeaders, ...Object.values(functionCallHeaders)])
+  'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
+  'x-registry-preview-function', 'x-registry-preview-origin', ...sourceHeaders])
 // A function's answer passes on its own headers and cookies, except the
 // connection's own headers, the encoding the relay already undid, the session
-// service's answer marker and the call ID, which only the gateway may send, and
-// any cookie of the session service's, so a function cannot sign a browser in
-// or out. Every answer gets nosniff.
+// service's answer marker and the call headers, which only the gateway may
+// send, and any cookie of the session service's, so a function cannot sign a
+// browser in or out. Every answer gets nosniff.
 const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
-  'registry-session-answer', functionCallHeaders.id, 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+  'registry-session-answer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
 const cookieName = cookie => (cookie.includes('=') ? cookie.slice(0, cookie.indexOf('=')) : cookie).trim().toLowerCase()
 
 function functionAnswerHeaders(headers) {
   const result = {}
-  for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name)) result[name] = value
+  for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name) && !isCallHeader(name)) result[name] = value
   const cookies = headers.getSetCookie().filter(cookie => !sessionCookies.has(cookieName(cookie)))
   if (cookies.length) result['set-cookie'] = cookies
   result['x-content-type-options'] = 'nosniff'
@@ -462,12 +464,10 @@ function functionRequestHeaders(request) {
   const raw = request.rawHeaders
   for (let index = 0; index < raw.length; index += 2) {
     const name = raw[index].toLowerCase()
-    if (!unrelayedHeaders.has(name)) headers.append(name, raw[index + 1])
+    if (!unrelayedHeaders.has(name) && !isCallHeader(name)) headers.append(name, raw[index + 1])
   }
   return headers
 }
-
-const passRefusalHeaders = { 'cache-control': 'no-store', connection: 'close', 'content-length': '0' }
 
 // The products one gateway reaches, keyed by service product ID. Each carries
 // its loopback origin, the access profile the gateway pins (or null for a
@@ -508,14 +508,12 @@ export async function startPreviewGateway({
   functionProducts = {},
   // Each function's timeout in milliseconds, by function name.
   functionTimeouts,
-  // The person behind this gateway as the run names them: a subject, the
-  // sign-in kind and, when known, the issuer. Without one, a call names no
-  // person.
+  // The person behind this gateway as the run names them: a subject, an
+  // issuer and the sign-in kind. A gateway that serves a page function needs one.
   person = null,
   sourcePairDeadlineMs = sourcePairDeadline,
   log = message => console.error(message),
 }) {
-  const personHeader = person === null ? undefined : callPersonHeader(person)
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
@@ -527,18 +525,26 @@ export async function startPreviewGateway({
     throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
   }
   const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
+  // A page function runs for the person the gateway signs in as.
+  if (applicationOrigin && policy.functions.size && person === null) {
+    throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
+  }
+  const caller = applicationOrigin && policy.functions.size ? callerHeader(pageCaller(person)) : undefined
   const files = await collectStaticFiles(publicDirectory)
   if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
 
-  async function relay(request, response, target, authorization, { bodyLimit = maxProductBodySize, timeoutMs = timeout } = {}) {
+  async function relay(request, response, target, authorization, {
+    bodyLimit = maxProductBodySize, timeoutMs = timeout, traceparent,
+  } = {}) {
     const headers = new Headers({ authorization: await authorization() })
     for (const name of ['accept', 'content-type', 'if-match', 'idempotency-key']) {
       const value = request.headers[name]
       if (typeof value === 'string') headers.set(name, value)
     }
+    if (traceparent !== undefined) headers.set('traceparent', traceparent)
     const upstream = await fetch(target, {
       method: request.method,
       body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readRequestBody(request, bodyLimit) : undefined,
@@ -664,8 +670,8 @@ export async function startPreviewGateway({
   }
 
   // Relays one function call to the function host. The gateway mints a pass
-  // for the call and sends it in place of any credential, with the call ID,
-  // the caller kind, the call's deadline and the person. The function's
+  // for the call and sends it in place of any credential, with the call ID and
+  // its trace context, the time left and the caller. The function's
   // clients bring the pass back on the internal listener for the products it
   // declares. The pass lives until its deadline or until the function host
   // releases it, so the gateway holds a bounded number and answers busy above
@@ -684,11 +690,12 @@ export async function startPreviewGateway({
     }
     const headers = functionRequestHeaders(request)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
+    headers.set('x-registry-preview-origin', origin)
     headers.set(functionCallHeaders.pass, pass)
     headers.set(functionCallHeaders.id, callId)
-    headers.set(functionCallHeaders.caller, 'page')
-    headers.set(functionCallHeaders.deadline, String(Math.floor(Date.now() + deadline - performance.now())))
-    if (personHeader !== undefined) headers.set(functionCallHeaders.person, personHeader)
+    headers.set('traceparent', callTraceparent(callId))
+    headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
+    headers.set(functionCallHeaders.caller, caller)
     let upstream
     let answer
     try {
@@ -710,9 +717,10 @@ export async function startPreviewGateway({
   // the access profile the gateway pins. A pass covers a product's ordinary
   // calls only: on a paired Casework product, the review calls the session
   // service's sender sends with both of the reviewer's credentials, and every
-  // other spelling of them, are refused. Refusals are plain, with no detail.
+  // other spelling of them, are refused. Each call carries the call's trace
+  // context, in place of the function's. Refusals are marked, with no detail.
   async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery) {
-    const plain = status => response.writeHead(status, passRefusalHeaders).end()
+    const plain = status => sendSessionProblem(response, status)
     const refuse = () => {
       log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
       plain(403)
@@ -736,6 +744,7 @@ export async function startPreviewGateway({
       }
       await relay(request, response, product.origin + path + url.search, product.authorization, {
         bodyLimit: maxFunctionBodySize, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        traceparent: callTraceparent(callId),
       })
     } catch (error) {
       if (error instanceof RequestError) {
@@ -780,10 +789,10 @@ export async function startPreviewGateway({
       throw new RequestError(403, 'Use the local preview address')
     }
     // Only the gateway sets a call header, on a call it admits to a function,
-    // so a pass works only on the internal listener.
-    if (Object.values(functionCallHeaders).some(name => Object.hasOwn(headers, name))) {
-      throw new RequestError(403, 'A page cannot send a call header')
-    }
+    // so it removes every one a page sends, and a pass works only on the
+    // internal listener.
+    for (const name of Object.keys(headers)) if (isCallHeader(name)) delete headers[name]
+    for (const name of Object.keys(request.headersDistinct)) if (isCallHeader(name)) delete request.headersDistinct[name]
     if (method === 'GET' && rawTarget === healthPath) {
       response.writeHead(204, responseSecurity).end()
       return
@@ -844,7 +853,7 @@ export async function startPreviewGateway({
       // Every answer to the call names it, its refusals and failures included,
       // as the session service names each function call it decides on, so a
       // page can report the call.
-      const callId = randomUUID()
+      const callId = newCallId()
       response.setHeader(functionCallHeaders.id, callId)
       // A function the plan names actors for admits only those, as the session
       // service admits only the page caller roles a function declares, and

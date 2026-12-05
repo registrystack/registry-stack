@@ -282,13 +282,15 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
       id, { baseUrl: origin, profile: kind === 'breg' ? actor : null, authorizationFile },
     ])),
   }])[0]
+  // The person a gateway signs in as, whom its page functions act for.
+  const person = actor => ({ subject: actor + '-subject', issuer: 'https://issuer.example', signInKind: actor })
   const routes = []
   for (const [actor, products] of Object.entries(preview.actors ?? { [preview.actor]: { breg: preview.breg } })) {
     const options = preview.actors ? actorOptions(actor) : {
       port: 0, productId: ids.breg, profile: actor, breg: origin, authorization: async () => 'Bearer synthetic',
     }
     const gateway = await startPreviewGateway({
-      ...options, application: origin, publicDirectory, preview,
+      ...options, application: origin, publicDirectory, preview, person: person(actor),
     })
     t.after(() => gateway.close())
     const headers = { origin: gateway.origin, 'registry-client': 'page' }
@@ -345,6 +347,7 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     const probing = { ...preview, actors: { [prober]: { casework } } }
     const gateway = await startPreviewGateway({
       ...actorOptions(prober, { ...artifact, preview: probing }), application: origin, publicDirectory, preview: probing,
+      person: person(prober),
     })
     t.after(() => gateway.close())
     const headers = { origin: gateway.origin, 'registry-client': 'page' }

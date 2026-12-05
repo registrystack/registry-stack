@@ -170,20 +170,27 @@ from `generated/service.ts` and `functions` from `generated/routes.ts` in your p
 calls its products. It gives each call that may write a new idempotency key and keeps that key
 on its one retry of a busy answer. Its answer and its `RegistryError` carry the call's `callId`,
 which the page can show as a reference. An answer that names no call, such as a refused entry
-check, leaves it undefined. `functionPaths` holds the same paths, relative to the preview origin. A function entry imports
-`defineFunction` from `generated/server.ts`. Its default export is `defineFunction(handler)`.
-Keep the server entry in the function's import graph. The handler receives three arguments.
+check, leaves it undefined. `functionPaths` holds the same paths, relative to the preview origin.
 
-- `request`: a copy of the call without its `Authorization`, `Cookie`, `Proxy-Authorization` and
-  `Registry-Call-*` headers.
-- `clients`: one typed client for each product the function declares. Each client sends the
-  call's pass, never a credential. It is `undefined` when the caller is not a person, as for a
-  Coordinator call.
-- `context`: the caller kind, the person when the gateway names one, the function's own
-  secrets, the call's deadline and abort signal, `waitUntil` and `log`.
+A function's entry imports `defineFunction` from `generated/server.ts` and exports
+`defineFunction(name, handler)` as its default. The name is the function's ID in `service.yaml`
+and its folder name. The type of `name` admits only the functions the service declares. Keep
+the server entry in the function's import graph.
+
+`defineFunction` returns the function's module, which holds its `name`. The module's
+`handle(request, host)` serves one call as the platform sent it. Its `notStarted(request)` gives
+the 503 `function.not-started` answer for a call the host will not start.
+The handler receives two arguments.
+
+- `request`: the call at its public URL, without its credentials, cookies and the platform's
+  `Registry-*` headers.
+- `ctx`: the caller, the function's own secrets, the deadline with `timeLeft()` and an abort
+  signal, `afterResponse`, the call ID, `log`, `basePath` and `version`. A function a page calls
+  also gets `ctx.asCaller`: one typed client for each product it declares, which sends the call's
+  pass to the platform's internal door, never a credential.
 
 [Preview a browser service](../../configure/run-a-project-with-rstack-dev/#call-a-function-from-the-page)
-describes the invoker's options and errors, the pass and each `context` field.
+describes the invoker's options and errors, the pass and each `ctx` field.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     clients/typescript/generate-project.ts;

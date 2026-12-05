@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { functionCallHeaders as clientCallHeaders, createFunctionInvoker } from '../../core.ts'
-import { createCallPasses, functionCallHeaders, startCallListener } from '../call-pass.mjs'
+import {
+  functionCallHeaders as clientCallHeaders, functionDoorHeaders as clientDoorHeaders, createFunctionInvoker,
+} from '../../core.ts'
+import { createCallPasses, functionCallHeaders, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
 
@@ -20,14 +22,20 @@ const hostKey = 'synthetic-function-host-key-0123456789abcdefghij'
 // A credential shaped as a token that names someone. The gateway never reads a person from it.
 const officerToken = 'Bearer ' + [{ alg: 'none' }, { sub: 'credential-subject', iss: 'https://credential.example' }, 'signature']
   .map(part => typeof part === 'string' ? part : Buffer.from(JSON.stringify(part)).toString('base64url')).join('.')
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
-// The person the run names for the officer gateway, and the facts the gateway sends about them, as
-// the session service does.
+// A call ID is 32 lower-case hex, the call's W3C trace ID.
+const callIdShape = /^[0-9a-f]{32}$/u
+// The person the run names for the officer gateway, and the caller the gateway sends for them, as
+// the session service does. The preview stores no sign-in claims.
 const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
-const officerFacts = { iss: 'https://issuer.example', sub: 'officer-subject', signIn: 'officer' }
-const passShape = /^rcp_[A-Za-z0-9_-]{43}$/u
-const personFacts = value => value === undefined ? undefined : JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
-const permitsPath = '/registry/permits/v1/records/permit-applications'
+const officerCaller = {
+  kind: 'person', via: 'page',
+  person: { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {} },
+}
+const passShape = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
+const callerOf = value => value === undefined ? undefined : JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+const permitsPath = '/products/permits/v1/records/permit-applications'
+// The status, the session service's answer marker and the problem code of a refusal.
+const refusal = async answer => [answer.status, answer.headers.get('registry-session-answer'), (await answer.json()).code]
 
 async function listen(t, handle) {
   const server = createServer(handle)
@@ -73,13 +81,13 @@ async function functionRun(t, {
     actor: 'officer', products, passes, functionProducts, functionTimeouts, person, log,
   })
   t.after(() => gateway.close())
-  const page = (path, { method = 'POST', headers = {}, body } = {}) => fetch(gateway.origin + path, {
-    method, body, headers: { origin: gateway.origin, 'registry-client': 'page', ...headers },
+  const page = (path, { method = 'POST', headers = {}, body, redirect } = {}) => fetch(gateway.origin + path, {
+    method, body, redirect, headers: { origin: gateway.origin, 'registry-client': 'page', ...headers },
   })
   const internalCall = (pass, path, init = {}) => fetch(internal.origin + path, {
     ...init, headers: { ...(pass === undefined ? {} : { authorization: 'Bearer ' + pass }), ...init.headers },
   })
-  const release = pass => internalCall(pass, '/registry-call-pass', { method: 'DELETE' })
+  const release = (pass, headers = {}) => internalCall(pass, '/registry-call-pass', { method: 'DELETE', headers })
   return { gateway, internal, host, page, internalCall, release, logs }
 }
 
@@ -91,7 +99,14 @@ const officerProducts = (bregOrigin, caseworkOrigin, extra = {}) => ({
 
 test('the preview names the call headers as the client package does', () => {
   assert.deepEqual({ ...functionCallHeaders }, { ...clientCallHeaders })
-  assert.equal(functionCallHeaders.pass, 'registry-call-pass')
+  assert.deepEqual({ ...functionCallHeaders }, {
+    pass: 'registry-call-pass', id: 'registry-call-id', timeout: 'registry-call-timeout', caller: 'registry-call-caller',
+  })
+  assert.deepEqual({ ...functionDoorHeaders }, { ...clientDoorHeaders })
+  assert.deepEqual({ ...functionDoorHeaders }, {
+    authority: 'registry-function-authority', declarationDigest: 'registry-declaration-digest',
+    bundleDigest: 'registry-bundle-digest', status: 'registry-function-status',
+  })
 })
 
 test('a function declaring two products calls both through its pass', async t => {
@@ -103,8 +118,15 @@ test('a function declaring two products calls both through its pass', async t =>
       'list-queue': async request => {
         received.push(Object.fromEntries(request.headers))
         const pass = request.headers.get(functionCallHeaders.pass)
-        const call = path => fetch(internal.origin + path, { headers: { authorization: 'Bearer ' + pass } })
-        const answers = await Promise.all([call(permitsPath), call('/registry/casework/v1/review-results?limit=5')])
+        // The binding's own headers toward the pass door, and a trace context of the function's own.
+        const call = path => fetch(internal.origin + path, {
+          headers: {
+            authorization: 'Bearer ' + pass, [functionDoorHeaders.authority]: 'caller',
+            [functionDoorHeaders.declarationDigest]: 'a'.repeat(64), [functionDoorHeaders.bundleDigest]: 'b'.repeat(64),
+            traceparent: '00-' + 'c'.repeat(32) + '-' + 'd'.repeat(16) + '-01',
+          },
+        })
+        const answers = await Promise.all([call(permitsPath), call('/products/casework/v1/review-results?limit=5')])
         return Response.json({ statuses: answers.map(answer => answer.status), bodies: await Promise.all(answers.map(a => a.json())) })
       },
     },
@@ -112,7 +134,10 @@ test('a function declaring two products calls both through its pass', async t =>
     functionProducts: { 'list-queue': ['permits', 'casework'] },
   })
   const sentAt = Date.now()
-  const answer = await page('/api/functions/list-queue', { headers: { cookie: 'session=browser', authorization: 'Bearer browser.value' } })
+  const answer = await page('/api/functions/list-queue', {
+    headers: { cookie: 'session=browser', authorization: 'Bearer browser.value', traceparent: '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01' },
+  })
+  const receivedAt = Date.now()
   assert.equal(answer.status, 200)
   assert.deepEqual(await answer.json(), { statuses: [200, 200], bodies: [{ items: [] }, { items: [], nextCursor: null }] })
   // Each product saw the actor's own credential and pinned profile, never the pass.
@@ -122,42 +147,56 @@ test('a function declaring two products calls both through its pass', async t =>
   assert.deepEqual(casework.seen.map(call => [call.url, call.headers.authorization]), [
     ['/v1/review-results?limit=5&accessProfile=permit-officer', 'Bearer officer.casework'],
   ])
-  // The function host got the pass, the call's own headers and the person, and no credential.
+  // The function host got the pass, the call's own headers and the caller, and no credential.
   const [headers] = received
+  const id = headers[functionCallHeaders.id]
   assert.match(headers[functionCallHeaders.pass], passShape)
-  assert.match(headers[functionCallHeaders.id], uuid)
-  assert.equal(headers[functionCallHeaders.caller], 'page')
-  const deadline = Number(headers[functionCallHeaders.deadline])
-  assert.ok(Number.isSafeInteger(deadline) && deadline >= sentAt + 9_000 && deadline <= Date.now() + 10_000, String(deadline))
+  assert.match(id, callIdShape)
+  // The call ID is the trace ID: the gateway replaces the page's trace context with the call's.
+  assert.match(headers.traceparent, new RegExp('^00-' + id + '-[0-9a-f]{16}-01$', 'u'))
+  // The time left, in milliseconds, which the host reads on its own clock.
+  const timeLeft = Number(headers[functionCallHeaders.timeout])
+  assert.ok(Number.isSafeInteger(timeLeft) && timeLeft > 9_000 - (receivedAt - sentAt) && timeLeft <= 10_000, String(timeLeft))
   // The person is the one the run names, never the subject of the actor's credential.
-  assert.deepEqual(personFacts(headers[functionCallHeaders.person]), officerFacts)
+  assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), officerCaller)
   assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-call-')).sort(),
     Object.values(functionCallHeaders).sort())
   for (const name of ['authorization', 'cookie', 'x-registry-preview-function']) assert.equal(headers[name], undefined, name)
+  // Each product got the call's trace context, never the function's, and none of the binding's own headers.
+  for (const call of [...breg.seen, ...casework.seen]) {
+    assert.match(call.headers.traceparent, new RegExp('^00-' + id + '-[0-9a-f]{16}-01$', 'u'))
+    assert.deepEqual(Object.keys(call.headers).filter(name => name.startsWith('registry-')), [])
+  }
   assert.deepEqual(logs, [])
 })
 
-test('a page call names only the person the run names, whatever the credential says', async t => {
+test('a page call names only the person the run names, and a page cannot send a call header', async t => {
   const breg = await product(t)
-  for (const [person, expected] of [[null, undefined], [officer, officerFacts]]) {
-    const received = []
-    const { page } = await functionRun(t, {
-      handlers: { who: request => { received.push(request.headers.get(functionCallHeaders.person) ?? undefined); return new Response(null, { status: 204 }) } },
-      products: officerProducts(breg.origin, 'http://127.0.0.1:9'),
-      functionProducts: { who: ['permits'] },
-      person,
-    })
-    const answer = await page('/api/functions/who', { headers: { [functionCallHeaders.person]: 'forged' } })
-    assert.equal(answer.status, 403, 'a page may not send call headers')
-    assert.equal((await page('/api/functions/who')).status, 204)
-    assert.deepEqual(received.map(personFacts), [expected])
-  }
+  const received = []
+  const { page } = await functionRun(t, {
+    handlers: {
+      who: request => {
+        received.push([request.headers.get(functionCallHeaders.caller), request.headers.get(functionCallHeaders.pass)])
+        return new Response(null, { status: 204 })
+      },
+    },
+    products: officerProducts(breg.origin, 'http://127.0.0.1:9'),
+    functionProducts: { who: ['permits'] },
+  })
+  // The gateway removes every call header a page sends, in any letter case, and sets its own.
+  const forged = Buffer.from(JSON.stringify({ kind: 'service', via: 'machine', role: null })).toString('base64url')
+  const answer = await page('/api/functions/who', {
+    headers: { 'Registry-Call-Caller': forged, 'registry-call-pass': 'rsp1_forged', 'REGISTRY-CALL-ROUND': '2' },
+  })
+  assert.equal(answer.status, 204)
+  assert.equal(received.length, 1)
+  assert.deepEqual(callerOf(received[0][0]), officerCaller)
+  assert.match(received[0][1], passShape)
 })
 
 test('every answer to a page function call carries its call id, which the function cannot set', async t => {
   const breg = await product(t)
   const callId = answer => answer.headers.get(functionCallHeaders.id)
-  const dev = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
   const run = options => functionRun(t, {
     products: officerProducts(breg.origin, 'http://127.0.0.1:9'), functionProducts: { who: ['permits'] }, ...options,
   })
@@ -166,15 +205,21 @@ test('every answer to a page function call carries its call id, which the functi
     handlers: {
       who: request => {
         received.push(request.headers.get(functionCallHeaders.id))
-        return new Response(null, { status: 204, headers: { [functionCallHeaders.id]: 'forged' } })
+        return new Response(null, {
+          status: 204, headers: { [functionCallHeaders.id]: 'forged', 'Registry-Call-Pass': 'forged', 'registry-call-round': '2' },
+        })
       },
     },
   })
   const answers = [await page('/api/functions/who'), await page('/api/functions/who')]
   assert.deepEqual(answers.map(answer => answer.status), [204, 204])
-  // The answer names the call the function was given, never the id the function wrote.
+  // The answer names the call the function was given, never the id the function wrote, and
+  // carries no other call header.
   assert.deepEqual(answers.map(callId), received)
-  assert.ok(received.every(id => dev.test(id)) && received[0] !== received[1], JSON.stringify(received))
+  assert.ok(received.every(id => callIdShape.test(id)) && received[0] !== received[1], JSON.stringify(received))
+  for (const answer of answers) {
+    assert.deepEqual([...answer.headers.keys()].filter(name => name.startsWith('registry-call-')), [functionCallHeaders.id])
+  }
 
   // The function's own failure, the gateway's refusals and its timeout name the call too.
   const failing = await run({ handlers: { who: () => { throw new Error('synthetic failure') } } })
@@ -185,7 +230,7 @@ test('every answer to a page function call carries its call id, which the functi
   for (const [{ page: call }, status] of [[failing, 500], [refusing, 403], [busy, 503], [slow, 504]]) {
     const answer = await call('/api/functions/who')
     assert.equal(answer.status, status)
-    assert.match(callId(answer) ?? '', dev, String(status))
+    assert.match(callId(answer) ?? '', callIdShape, String(status))
   }
 
   // An answer the gateway gives before it routes a call to a function names none.
@@ -212,6 +257,14 @@ test('the gateway refuses to start with person facts it could not send', async t
       products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
     }), /The preview person needs a subject, an issuer and a sign-in kind\./u, JSON.stringify(person))
   }
+  // A page function acts for a person, so a gateway that serves one needs a person.
+  for (const person of [null, undefined]) {
+    await assert.rejects(startPreviewGateway({
+      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
+      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
+      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
+    }), /A page function acts for the person the preview signs in as\. Name preview\.actor in dev\.yaml\./u)
+  }
 })
 
 test('a pass is refused once released, past its deadline, for an undeclared product and on the public listener', async t => {
@@ -221,6 +274,7 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
   const outcomes = []
   let lateDone
   const late = new Promise(resolve => { lateDone = resolve })
+  const publicPermits = '/registry/permits/v1/records/permit-applications'
   const run = await functionRun(t, {
     handlers: {
       probe: async request => {
@@ -230,11 +284,15 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
         const bearer = { authorization: 'Bearer ' + pass }
         outcomes.push(
           ['declared', await status(run.internal.origin + permitsPath, bearer)],
-          ['undeclared', await status(run.internal.origin + '/registry/casework/v1/review-results', bearer)],
-          ['unknown product', await status(run.internal.origin + '/registry/elsewhere/v1/records', bearer)],
-          ['outside the products', await status(run.internal.origin + '/v1/records/permit-applications', bearer)],
-          ['public as bearer', await status(run.gateway.origin + permitsPath, bearer)],
-          ['public as call header', await status(run.gateway.origin + permitsPath, {
+          ['undeclared', await status(run.internal.origin + '/products/casework/v1/review-results', bearer)],
+          ['unknown product', await status(run.internal.origin + '/products/elsewhere/v1/records', bearer)],
+          ['outside the products', await status(run.internal.origin + '/registry/permits/v1/records/permit-applications', bearer)],
+          ['with a cookie', await status(run.internal.origin + permitsPath, { ...bearer, cookie: 'theme=dark' })],
+          ['with a source profile', await status(run.internal.origin + permitsPath, { ...bearer, 'registry-source-profile': 'permit-reader' })],
+          ['public as bearer', await status(run.gateway.origin + publicPermits, bearer)],
+          // The gateway removes a call header from a page's request, so a pass sent
+          // there admits nothing: this actor has no such public route.
+          ['public as call header', await status(run.gateway.origin + publicPermits, {
             'registry-client': 'page', [functionCallHeaders.pass]: pass,
           })],
         )
@@ -244,8 +302,7 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
         const pass = request.headers.get(functionCallHeaders.pass)
         passes.push(pass)
         await delay(450)
-        const answer = await fetch(run.internal.origin + permitsPath, { headers: { authorization: 'Bearer ' + pass } })
-        lateDone([answer.status, await answer.text()])
+        lateDone(await refusal(await fetch(run.internal.origin + permitsPath, { headers: { authorization: 'Bearer ' + pass } })))
         return new Response(null, { status: 204 })
       },
     },
@@ -256,34 +313,73 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
   assert.equal((await run.page('/api/functions/probe')).status, 204)
   assert.deepEqual(outcomes, [
     ['declared', 200], ['undeclared', 403], ['unknown product', 403], ['outside the products', 403],
-    ['public as bearer', 403], ['public as call header', 403],
+    ['with a cookie', 403], ['with a source profile', 403], ['public as bearer', 403], ['public as call header', 404],
   ])
   // The pass outlives the answer, for work the function keeps doing, until the
   // function host releases it.
   assert.equal((await run.internalCall(passes[0], permitsPath)).status, 200)
-  // Only the session service's release path gives a pass back.
-  assert.equal((await run.internalCall(passes[0], '/pass', { method: 'DELETE' })).status, 403)
-  assert.equal((await run.internalCall(passes[0], '/registry-call-pass')).status, 403)
-  const released = await run.release(passes[0])
-  assert.deepEqual([released.status, await released.text()], [204, ''])
-  const ended = await run.internalCall(passes[0], permitsPath)
-  assert.deepEqual([ended.status, await ended.text()], [401, ''])
-  assert.equal((await run.release(passes[0])).status, 401)
-  for (const authorization of [undefined, 'Bearer', 'Bearer ' + passes[0] + 'x', 'Basic ' + passes[0]]) {
-    const answer = await fetch(run.internal.origin + permitsPath, { headers: authorization === undefined ? {} : { authorization } })
-    assert.equal(answer.status, 401, String(authorization))
+  // Only the release path gives a pass back, and only with DELETE.
+  assert.deepEqual(await refusal(await run.internalCall(passes[0], '/pass', { method: 'DELETE' })), [403, '1', 'session.refused'])
+  assert.deepEqual(await refusal(await run.internalCall(passes[0], '/registry-call-pass')), [403, '1', 'session.refused'])
+  const released = await run.release(passes[0], { [functionDoorHeaders.bundleDigest]: 'b'.repeat(64), [functionDoorHeaders.status]: '204' })
+  assert.deepEqual([released.status, released.headers.get('registry-session-answer'), await released.text()], [204, '1', ''])
+  // An ended pass is refused as ended, and releasing it again is still a success.
+  assert.deepEqual(await refusal(await run.internalCall(passes[0], permitsPath)), [403, '1', 'session.call-ended'])
+  assert.equal((await run.release(passes[0])).status, 204)
+  // A pass of this shape that the run never minted has ended too. One of another run restarted.
+  const unknown = 'rsp1_' + passes[0].slice(5, 13) + '_' + 'A'.repeat(43)
+  const otherBoot = 'rsp1_' + (passes[0].slice(5, 13) === 'aaaaaaaa' ? 'bbbbbbbb' : 'aaaaaaaa') + '_' + 'A'.repeat(43)
+  assert.deepEqual(await refusal(await run.internalCall(unknown, permitsPath)), [403, '1', 'session.call-ended'])
+  const restarted = await run.internalCall(otherBoot, permitsPath)
+  assert.equal(restarted.headers.get('retry-after'), '1')
+  assert.deepEqual(await refusal(restarted), [503, '1', 'session.restarted'])
+  assert.equal((await run.release(unknown)).status, 204)
+  assert.equal((await run.release(otherBoot)).status, 204)
+  // A bearer that is not a pass, none, or two, is refused, on a product call and on release alike.
+  for (const authorization of [undefined, 'Bearer', 'Bearer ' + passes[0] + 'x', 'Basic ' + passes[0], 'Bearer rcp_' + 'A'.repeat(43),
+    ['Bearer ' + passes[1], 'Bearer ' + passes[1]]]) {
+    const headers = [authorization].flat().filter(value => value !== undefined).map(value => ['authorization', value])
+    for (const [path, method] of [[permitsPath, 'GET'], ['/registry-call-pass', 'DELETE']]) {
+      const answer = await rawRequest(run.internal.origin, path, method, headers)
+      assert.deepEqual(answer, [403, '1', 'session.refused'], JSON.stringify(authorization) + ' ' + method)
+    }
   }
   // Past its deadline the call answers as timed out, and the pass no longer works.
   const timedOut = await run.page('/api/functions/slow')
   assert.equal(timedOut.status, 504)
-  assert.deepEqual(await late, [401, ''])
-  assert.equal(breg.seen.length, 2, 'only the declared calls while the pass lived reached the product')
+  assert.deepEqual(await late, [403, '1', 'session.call-ended'])
+  // Only the declared calls while the pass lived reached the product, with the actor's credential.
+  assert.equal(breg.seen.length, 2)
+  for (const call of breg.seen) {
+    assert.equal(call.headers.authorization, officerToken)
+    assert.deepEqual(Object.keys(call.headers).filter(name => name.startsWith('registry-call-')), [])
+  }
   assert.equal(casework.seen.length, 0)
   // Logs name the function and its call, and never a pass.
-  assert.ok(run.logs.some(line => /^Function probe call [0-9a-f-]{36}: a call to casework was refused\.$/u.test(line)), run.logs.join('\n'))
-  assert.ok(run.logs.some(line => /^Function slow call [0-9a-f-]{36} did not answer in time\.$/u.test(line)), run.logs.join('\n'))
+  assert.ok(run.logs.some(line => /^Function probe call [0-9a-f]{32}: a call to casework was refused\.$/u.test(line)), run.logs.join('\n'))
+  assert.ok(run.logs.some(line => /^Function slow call [0-9a-f]{32} did not answer in time\.$/u.test(line)), run.logs.join('\n'))
   for (const pass of passes) assert.ok(!run.logs.some(line => line.includes(pass)))
 })
+
+// Sends one request with the header pairs exactly as given, repeated ones
+// included, and answers the status, the answer marker and the problem code.
+function rawRequest(origin, path, method, headers) {
+  return new Promise((resolve, reject) => {
+    // A header list given as pairs gets no Host header of its own.
+    const raw = ['host', new URL(origin).host]
+    for (const [name, value] of headers) raw.push(name, value)
+    const sent = httpRequest(origin + '/', { path, method, headers: raw }, answer => {
+      const chunks = []
+      answer.on('data', chunk => chunks.push(chunk))
+      answer.once('end', () => {
+        const body = Buffer.concat(chunks).toString()
+        resolve([answer.statusCode, answer.headers['registry-session-answer'] ?? null, body ? JSON.parse(body).code : null])
+      })
+    })
+    sent.once('error', reject)
+    sent.end()
+  })
+}
 
 // Sends a path exactly as written, which fetch would normalise first.
 function rawCall(origin, path, pass) {
@@ -305,20 +401,20 @@ test('the internal listener refuses a product path the product could read as ano
       paths: async request => {
         const pass = request.headers.get(functionCallHeaders.pass)
         for (const path of [
-          '/registry/permits/v1/records/permit-applications',
-          '/registry/permits/v1/records/./permit-applications',
-          '/registry/permits/v1/records/../records/permit-applications',
-          '/registry/permits/../casework/v1/review-results',
-          '/registry/permits/v1//records/permit-applications',
-          '/registry/permits/v1/records/permit-applications/',
-          '/registry/permits/v1/records%2Fpermit-applications',
-          '/registry/permits/v1/records%2fpermit-applications',
-          '/registry/permits/v1/records%5Cpermit-applications',
-          '/registry/permits/v1/records/%2E%2E/permit-applications',
-          '/registry/permits/v1/records/%2e/permit-applications',
-          '/registry/permits/v1/records/%252Fpermit-applications',
-          '/registry/permits/v1\\records/permit-applications',
-          '/registry/permits/v1/records/%C0%AFpermit-applications',
+          '/products/permits/v1/records/permit-applications',
+          '/products/permits/v1/records/./permit-applications',
+          '/products/permits/v1/records/../records/permit-applications',
+          '/products/permits/../casework/v1/review-results',
+          '/products/permits/v1//records/permit-applications',
+          '/products/permits/v1/records/permit-applications/',
+          '/products/permits/v1/records%2Fpermit-applications',
+          '/products/permits/v1/records%2fpermit-applications',
+          '/products/permits/v1/records%5Cpermit-applications',
+          '/products/permits/v1/records/%2E%2E/permit-applications',
+          '/products/permits/v1/records/%2e/permit-applications',
+          '/products/permits/v1/records/%252Fpermit-applications',
+          '/products/permits/v1\\records/permit-applications',
+          '/products/permits/v1/records/%C0%AFpermit-applications',
         ]) outcomes.push([path, await rawCall(run.internal.origin, path, pass)])
         return new Response(null, { status: 204 })
       },
@@ -328,7 +424,7 @@ test('the internal listener refuses a product path the product could read as ano
   })
   assert.equal((await run.page('/api/functions/paths')).status, 204)
   const [allowed, ...refused] = outcomes
-  assert.deepEqual(allowed, ['/registry/permits/v1/records/permit-applications', 200])
+  assert.deepEqual(allowed, ['/products/permits/v1/records/permit-applications', 200])
   for (const [path, status] of refused) assert.equal(status, 403, path)
   assert.deepEqual(breg.seen.map(call => call.url), ['/v1/records/permit-applications?accessProfile=permit-reader'])
 })
@@ -347,30 +443,32 @@ test('the internal listener itself forwards only a path whose segments mean what
     },
   })
   const refused = [
-    '/registry/permits/v1/records/./permit-applications', '/registry/permits/v1/records/../permit-applications',
-    '/registry/permits/v1//records', '/registry/permits/v1/records/', '/registry/permits//v1/records',
-    '/registry/permits/v1/records%2Fpermit-applications', '/registry/permits/v1/records%2fpermit-applications',
-    '/registry/permits/v1/records%5Cpermit-applications', '/registry/permits/v1/records%5cpermit-applications',
-    '/registry/permits/v1/records/%2E%2E/permit-applications', '/registry/permits/v1/records/%2e',
-    '/registry/permits/v1/records/%25', '/registry/permits/v1/records/%252F', '/registry/permits/v1\\records',
-    '/registry/permits/v1/records/%C0%AF', '/registry/permits/v1/records/%E2%88', '/registry/permits/v1/records/%G0',
+    '/products/permits/v1/records/./permit-applications', '/products/permits/v1/records/../permit-applications',
+    '/products/permits/v1//records', '/products/permits/v1/records/', '/products/permits//v1/records',
+    '/products/permits/v1/records%2Fpermit-applications', '/products/permits/v1/records%2fpermit-applications',
+    '/products/permits/v1/records%5Cpermit-applications', '/products/permits/v1/records%5cpermit-applications',
+    '/products/permits/v1/records/%2E%2E/permit-applications', '/products/permits/v1/records/%2e',
+    '/products/permits/v1/records/%25', '/products/permits/v1/records/%252F', '/products/permits/v1\\records',
+    '/products/permits/v1/records/%C0%AF', '/products/permits/v1/records/%E2%88', '/products/permits/v1/records/%G0',
   ]
   for (const path of refused) assert.equal(await rawCall(internal.origin, path, pass), 403, path)
   assert.deepEqual(forwarded, [])
   assert.equal(logs.length, refused.length)
   for (const line of logs) assert.equal(line, 'Function paths call call-1: a call to permits was refused.')
   // Ordinary percent-encoded bytes in a segment still pass, as written, with the query.
-  assert.equal(await rawCall(internal.origin, '/registry/permits/v1/records/permit%20applications?limit=5', pass), 204)
+  assert.equal(await rawCall(internal.origin, '/products/permits/v1/records/permit%20applications?limit=5', pass), 204)
   assert.deepEqual(forwarded, [['permits', '/v1/records/permit%20applications', 'limit=5']])
 })
 
 test('a function call takes any method, subpaths and queries, with bodies up to 1 MiB', async t => {
   const seen = []
-  const { page } = await functionRun(t, {
+  const origins = new Set()
+  const { gateway, page } = await functionRun(t, {
     handlers: {
       echo: async request => {
         const url = new URL(request.url)
         const body = new Uint8Array(await request.arrayBuffer())
+        origins.add(url.origin)
         seen.push([request.method, url.pathname, url.search, body.length])
         return Response.json({ method: request.method }, { status: 201, headers: { location: '/items/42' } })
       },
@@ -390,11 +488,33 @@ test('a function call takes any method, subpaths and queries, with bodies up to 
   assert.equal((await page('/api/functions/echo', { body: 'a'.repeat(maxRequestBodySize + 1) })).status, 413)
   assert.equal((await page('/api/functions/other')).status, 404)
   assert.deepEqual(seen, [
-    ['PUT', '/functions/echo/items/42', '?draft=true', maxRequestBodySize],
-    ['GET', '/functions/echo', '?view=summary', 0],
-    ['DELETE', '/functions/echo', '?view=summary', 0],
-    ['PATCH', '/functions/echo', '?view=summary', 2],
+    ['PUT', '/api/functions/echo/items/42', '?draft=true', maxRequestBodySize],
+    ['GET', '/api/functions/echo', '?view=summary', 0],
+    ['DELETE', '/api/functions/echo', '?view=summary', 0],
+    ['PATCH', '/api/functions/echo', '?view=summary', 2],
   ])
+  // The handler sees the URL the page called.
+  assert.deepEqual([...origins], [gateway.origin])
+})
+
+test('a function answer that redirects reaches the page as the function gave it', async t => {
+  const { page } = await functionRun(t, {
+    handlers: {
+      moved: request => new Response('See the record', {
+        status: Number(new URL(request.url).searchParams.get('status')),
+        headers: { location: '/records/7', 'content-type': 'text/plain' },
+      }),
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+  })
+  for (const status of [301, 302, 303, 307, 308]) {
+    const answer = await page('/api/functions/moved?status=' + status, { redirect: 'manual' })
+    assert.equal(answer.status, status)
+    assert.equal(answer.headers.get('location'), '/records/7')
+    assert.match(answer.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+    assert.equal(await answer.text(), 'See the record')
+  }
 })
 
 test('a function answer keeps its own headers and cookies, but cannot set a session cookie or speak for the session service', async t => {
@@ -429,11 +549,11 @@ test('a pass covers a paired Casework product\'s ordinary calls, and never the r
       reviews: async request => {
         const pass = request.headers.get(functionCallHeaders.pass)
         for (const [method, path] of [
-          ['GET', '/registry/casework/v1/review-results?accessProfile=permit-officer'],
-          ['GET', '/registry/casework/v1/review-tasks?accessProfile=permit-officer'],
-          ['HEAD', '/registry/casework/v1/review-tasks'],
-          ['GET', '/registry/casework/v1/review-tasks/7E1A8F1C-0000-4000-8000-000000000001/context'],
-          ['POST', '/registry/casework/v1/review-tasks/7e1a8f1c-0000-4000-8000-000000000001/claim'],
+          ['GET', '/products/casework/v1/review-results?accessProfile=permit-officer'],
+          ['GET', '/products/casework/v1/review-tasks?accessProfile=permit-officer'],
+          ['HEAD', '/products/casework/v1/review-tasks'],
+          ['GET', '/products/casework/v1/review-tasks/7E1A8F1C-0000-4000-8000-000000000001/context'],
+          ['POST', '/products/casework/v1/review-tasks/7e1a8f1c-0000-4000-8000-000000000001/claim'],
         ]) {
           statuses.push([method, path, (await run.internalCall(pass, path, { method })).status])
         }
@@ -452,7 +572,7 @@ test('a pass covers a paired Casework product\'s ordinary calls, and never the r
     call.headers['registry-source-authorization']]), [
     ['GET', '/v1/review-results?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
   ])
-  assert.equal(run.logs.filter(line => /^Function reviews call [0-9a-f-]{36}: a call to casework was refused\.$/u.test(line)).length, 4)
+  assert.equal(run.logs.filter(line => /^Function reviews call [0-9a-f]{32}: a call to casework was refused\.$/u.test(line)).length, 4)
 })
 
 test('a gateway holds at most 16 live passes, and answers busy above that until one is released', async t => {
@@ -486,7 +606,7 @@ test('the page invoker calls a function through the gateway, and tries a busy ca
       keep: request => {
         passes.push(request.headers.get(functionCallHeaders.pass))
         keys.push(request.headers.get('idempotency-key'))
-        return Response.json({ caller: request.headers.get(functionCallHeaders.caller) })
+        return Response.json({ caller: callerOf(request.headers.get(functionCallHeaders.caller)).kind })
       },
     },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
@@ -505,7 +625,7 @@ test('the page invoker calls a function through the gateway, and tries a busy ca
     },
   })
   for (let index = 0; index < 16; index += 1) {
-    assert.deepEqual((await functions.invoke('keep', { body: { index } })).data, { caller: 'page' })
+    assert.deepEqual((await functions.invoke('keep', { body: { index } })).data, { caller: 'person' })
   }
   assert.equal(new Set(keys).size, 16)
   // The gateway holds 16 live passes, so it answers the next call busy. One pass is released
@@ -514,14 +634,14 @@ test('the page invoker calls a function through the gateway, and tries a busy ca
   const released = delay(200).then(() => run.release(passes[0]))
   const answer = await functions.invoke('keep', { body: {} })
   assert.equal((await released).status, 204)
-  assert.deepEqual(answer.data, { caller: 'page' })
+  assert.deepEqual(answer.data, { caller: 'person' })
   assert.deepEqual(sent.map(([status]) => status), [503, 200])
   assert.equal(sent[1][1], sent[0][1])
   assert.equal(keys.at(-1), sent[0][1])
   assert.equal(answer.idempotencyKey, sent[0][1])
 })
 
-test('a Coordinator call to the function host carries no pass and names its own caller and deadline', async t => {
+test('a Coordinator call to the function host carries no pass and names its own caller and time left', async t => {
   const seen = []
   const host = await startFunctionHost(new Map([['publish', request => {
     seen.push(Object.fromEntries(request.headers))
@@ -530,21 +650,19 @@ test('a Coordinator call to the function host carries no pass and names its own 
     authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']), log: () => {},
   })
   t.after(() => host.close())
-  const forged = Object.fromEntries(Object.values(functionCallHeaders).map(name => [name, 'forged']))
-  const sentAt = Date.now()
+  const forged = Object.fromEntries([...Object.values(functionCallHeaders), 'Registry-Call-Round'].map(name => [name, 'forged']))
   const answer = await fetch(host.origin + '/functions/publish/sub', {
     method: 'DELETE', headers: { ...forged, authorization: 'Bearer ' + hostKey },
   })
   assert.equal(answer.status, 204)
   const [headers] = seen
   assert.equal(headers.authorization, undefined)
-  for (const name of ['pass', 'person']) {
-    assert.equal(headers[functionCallHeaders[name]], undefined, name)
-  }
-  assert.equal(headers[functionCallHeaders.caller], 'coordinator')
-  assert.match(headers[functionCallHeaders.id], uuid)
-  const deadline = Number(headers[functionCallHeaders.deadline])
-  assert.ok(deadline >= sentAt + 9_000 && deadline <= Date.now() + 10_000, String(deadline))
+  assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-')).sort(),
+    [functionCallHeaders.caller, functionCallHeaders.id, functionCallHeaders.timeout].sort())
+  assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), { kind: 'service', via: 'coordinator', role: null })
+  assert.match(headers[functionCallHeaders.id], callIdShape)
+  assert.match(headers.traceparent, new RegExp('^00-' + headers[functionCallHeaders.id] + '-[0-9a-f]{16}-01$', 'u'))
+  assert.equal(headers[functionCallHeaders.timeout], '10000')
 })
 
 test('the function host compares its key by fixed-size digests, whatever length is presented', t => {
@@ -587,8 +705,8 @@ test('the function host answers a handler that fails or runs past its deadline, 
   // Each function has its own timeout, and one without a declared timeout has the default.
   assert.equal(await (await call('patient')).text(), 'in time')
   assert.equal(logs.length, 2)
-  assert.match(logs[0], /^Function broken call [0-9a-f-]{36} failed\.$/u)
-  assert.match(logs[1], /^Function slow call [0-9a-f-]{36} did not answer in time\.$/u)
+  assert.match(logs[0], /^Function broken call [0-9a-f]{32} failed\.$/u)
+  assert.match(logs[1], /^Function slow call [0-9a-f]{32} did not answer in time\.$/u)
 })
 
 test('a page function admits only the actors the plan names for it, and refuses others before minting a pass', async t => {
@@ -625,7 +743,7 @@ test('the gateway and the host refuse a function timeout they would not run at',
   const gateway = functionTimeouts => startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
     preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
-    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts, person: officer,
   })
   for (const functionTimeouts of [{ who: 0 }, { who: 1.5 }, { who: '300' }, { who: 900_001 }, []]) {
     const message = /Expected each function's timeout as whole milliseconds up to 900 seconds\./u
@@ -645,7 +763,7 @@ test('an actor without a credential for a declared product is refused that produ
     handlers: {
       both: async request => {
         const pass = request.headers.get(functionCallHeaders.pass)
-        for (const path of [permitsPath, '/registry/casework/v1/review-results']) {
+        for (const path of [permitsPath, '/products/casework/v1/review-results']) {
           statuses.push((await run.internalCall(pass, path)).status)
         }
         return new Response(null, { status: 204 })
@@ -658,7 +776,7 @@ test('an actor without a credential for a declared product is refused that produ
   assert.equal((await run.page('/api/functions/both')).status, 204)
   assert.deepEqual(statuses, [403, 200])
   assert.equal(casework.seen.length, 1)
-  assert.ok(run.logs.some(line => /^Function both call [0-9a-f-]{36}: a call to permits was refused\.$/u.test(line)), run.logs.join('\n'))
+  assert.ok(run.logs.some(line => /^Function both call [0-9a-f]{32}: a call to permits was refused\.$/u.test(line)), run.logs.join('\n'))
 })
 
 test('the pass store forgets a pass at its end or its deadline, and bounds the live passes of each owner', () => {

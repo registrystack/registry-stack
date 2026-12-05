@@ -4,25 +4,30 @@
 
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
-  `rstack.service.functions-list`, which shows the mapping. A declaration
-  names `products`, the service products the function reaches as the person
+  `rstack.service.function-list-form`, which shows the mapping. A declaration
+  names `asCaller`, the service products the function reaches as the person
   who calls it, and `callers`: `page`, with optional human `roles`,
-  `machine`, with service `roles`, and `webhook`, with its `scheme`. Without
-  `callers`, any signed-in person may call the function from a page. It may
-  also name a `principal`, a service `role` and the `products` the function
-  reaches as itself, and a function with a principal must declare its
-  callers. `secrets` lists the secret names it receives, and
-  `limits.timeoutSeconds` bounds one call: 10 seconds by default, at most 60
-  with a page caller and 900 otherwise. Every product and role resolves in
-  the same file, and `rstack service plan` reports every finding at once.
+  `machine`, with optional service `roles`, and `coordinator: {}`, which
+  admits every Coordinator project of the service. Without `callers`, any
+  signed-in person may call the function from a page. It may also name
+  `asService`, a service `role` and the `products` the function reaches as
+  the service. The role needs an access profile for each product's kind, and
+  a function with `asService` must declare its callers. `secrets` lists the
+  secret names it receives, and `limits.timeoutSeconds` bounds one call: 10
+  seconds by default, at most 60 with a page caller and 900 otherwise. Every
+  product and role resolves in the same file, an empty list is refused, and
+  `rstack service plan` reports every finding at once under a
+  `rstack.service.function-*` code. `callers.webhook`, `schedule`, `store`,
+  `limits.stream`, `limits.rounds` and `limits.serviceCallsPerMinute` are
+  reserved and refused with `rstack.service.function-not-available`.
 - BREAKING: `preview.functions` and `preview.coordinatorFunctions` are
-  removed from `dev.yaml`. The preview serves every function with a page or
-  machine caller. A function with a page caller is the page's, and only the
-  actors holding one of its page roles may call it. Coordinator may call only
-  a function with a machine caller, and stands in for every machine caller
-  under `rstack dev`. A call stops at the function's declared timeout.
-  `rstack dev` does not serve a function with a `principal` or with only a
-  webhook caller yet, and refuses it in `service.yaml`. It also refuses a
+  removed from `dev.yaml`. The preview serves every function with a page,
+  machine or Coordinator caller. A function with a page caller is the
+  page's, and only the actors holding one of its page roles may call it.
+  Coordinator may call only a function with a machine or Coordinator caller,
+  and plays every such caller under `rstack dev`. A call stops at the
+  function's declared timeout. `rstack dev` does not serve a function with
+  `asService` yet, and refuses it in `service.yaml`. It also refuses a
   function that reaches a product the preview does not route, naming the
   product: Messaging, Scheduling, a second BReg, or Casework and Coordinator
   outside an actors preview. `preview.secrets` maps each secret name a served
@@ -32,36 +37,50 @@
   value refuses the preview, naming the function and the secret.
 
 - BREAKING: under `rstack dev`, a function call gets a call pass instead of
-  the person's credential. A generated `defineFunction` handler is
-  `(request, clients, context)`, replacing `(request, client, caller)`.
-  `clients` holds one typed client per product the function declares, acting
-  as the person, and is undefined when the caller is not a person. Each
-  client sends its calls with the pass to the preview's internal listener,
-  which swaps the pass for the person's credential for that product.
-  `context` holds the caller kind (`page`, `coordinator`, `webhook` or
-  `machine`), the `person` on a page call, the function's own `secrets`
-  under their declared names, the call's `deadline` and a `signal`
-  that aborts at it, `waitUntil` for work after the answer, and `log`, which
-  stamps each line with the function's name and call ID. A pass works only
-  on the internal listener, only for the function's declared products, and
-  until its deadline or until the function host releases it once the
-  `waitUntil` work settles. Anything else gets a plain 401 or 403, as does a
-  product path with an empty, `.` or `..` segment, a backslash, or an
-  encoded `/`, `\`, `.` or `%`. A pass does not cover the Casework review
-  calls the session sender sends, which stay page-only. Each actor holds at
-  most 16 live passes, and the preview answers busy above that. The handler
-  never sees the pass or a credential. Function calls take any method, subpaths under
-  `/api/functions/<name>/` and queries, with bodies up to 1 MiB. A function's
-  answer keeps its own headers and cookies, except the session service's
-  cookies, and gets `nosniff`.
-- Under `rstack dev`, `context.person` names the person the run signs in as
-  the actor (subject, issuer and sign-in kind). The gateway sends these facts
-  in one `Registry-Call-Person` header from the run's own records, as base64url
-  JSON `{"iss", "sub", "signIn"}`, and never reads them from a credential.
-  Without them, a page call names no person.
-- Under `rstack dev`, a call pass has the session service's form, `rcp_` and
-  43 base64url characters, and the function host releases it with
-  `DELETE /registry-call-pass` on the internal listener.
+  the person's credential. A function's `index.ts` exports
+  `defineFunction(name, handler)` from `generated/server.ts`, replacing
+  `defineFunction(handler)`. The name is the function's folder name, and the
+  run refuses a module that names another function. `defineFunction`
+  returns the function's module, with `handle(request, host)` and
+  `notStarted(request)`. The handler is `(request, ctx)`. For a function a
+  page calls, `ctx.asCaller` holds one typed client per product it declares,
+  acting as the person. Each client sends its calls with the pass to the
+  preview's internal listener at `/products/<product>/`, which swaps the pass
+  for the person's credential for that product. `ctx` also holds the
+  `caller`, the function's own `secrets` under their declared names, the
+  call's `deadline` as a `Date` with `timeLeft()`, a `signal` that aborts
+  shortly before the deadline, `afterResponse` for work after the answer,
+  the `callId`, `log` with `debug`, `info`, `warn` and `error`, `basePath`
+  and `version`. A pass works only on the internal listener, only for the
+  function's declared products, and until its deadline or until the binding
+  ends the call after the answer and its `afterResponse` work. The listener
+  answers as the session service's pass check does, with a marked
+  `session.call-ended`, `session.restarted` or `session.refused` problem.
+  It refuses a `Cookie` or `Registry-Source-Profile` header and a product
+  path with an empty, `.` or `..` segment, a backslash, or an encoded `/`,
+  `\`, `.` or `%`. A pass does not cover the Casework review calls the
+  session sender sends, which stay page-only. Each actor holds at most 16
+  live passes, and the preview answers busy above that. The handler never
+  sees the pass or a credential, nor a `Registry-*` or `X-Envoy-*` header.
+  Function calls take any method, subpaths under `/api/functions/<name>/`
+  and queries, with bodies up to 1 MiB, and the handler sees that public
+  URL. A function's answer keeps its own headers and cookies, except the
+  session service's cookies and any `Registry-*` header. It gets the call's
+  `Registry-Call-Id` and, unless it sets its own, `Cache-Control: private,
+  no-store` and `nosniff`. A handler that throws gets 500 `function.failed`,
+  and one that has not answered by the deadline gets 504 `function.timeout`.
+- Under `rstack dev`, the gateway removes every `Registry-Call-*` header a
+  page sends or a function answers, and sets the call's own: the pass, a
+  call ID of 32 lowercase hex characters that is also the trace ID of the
+  call's `traceparent`, `Registry-Call-Timeout` with the milliseconds left,
+  and `Registry-Call-Caller` with the caller as base64url JSON. For a page
+  call that is the person the run signs in as the actor: subject, issuer and
+  sign-in kind, with no claims, from the run's own records and never from a
+  credential. A preview with page functions names its actor.
+- Under `rstack dev`, a call pass has the session service's form, `rsp1_`,
+  the run's boot ID, `_` and 43 base64url characters. The binding ends it
+  with `DELETE /registry-call-pass` on the internal listener, which answers
+  204 for any pass of that form.
 - A preview's `generated/routes.ts` exports `functions`, whose
   `invoke(name, options)` calls a function from the page with the page header
   and same-origin cookies. It reads the session service's answers as the page
