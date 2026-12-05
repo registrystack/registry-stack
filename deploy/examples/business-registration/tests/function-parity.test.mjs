@@ -85,10 +85,10 @@ before(async () => {
   const passes = createCallPasses()
   devSession = await startSession({ manifest, breg: breg.origin, credential, person: signedIn, passes })
   const handlers = new Map()
-  for (const name of manifest.functions) {
+  for (const { id: name } of manifest.functions) {
     const hostCall = Object.freeze({
       productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: '',
-      declarationDigest: manifest.declarationDigest, serviceId: '',
+      declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
       limits: Object.freeze({ timeoutSeconds: manifest.functionTimeouts[name], bodyBytes: maxRequestBodySize }),
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
     })

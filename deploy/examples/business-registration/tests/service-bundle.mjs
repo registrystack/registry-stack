@@ -213,15 +213,19 @@ export async function permitReviewBundle(scratch) {
     functionProducts: Object.fromEntries(functions.map(name => [name, name === 'list-records' ? ['permits'] : []])),
     functionTimeouts: Object.fromEntries(deadlineFunctions.map(name => [name, 1])),
     machineFunctions: ['digest-application', 'list-records'],
+    // The service and each function's manifest item, as rstack dev's plan names them.
+    serviceId: 'review-a-permit',
+    manifestFunctions: functions.map(id => ({
+      id, entry: `functions/${id}.mjs`, secrets: [], timeoutSeconds: deadlineFunctions.includes(id) ? 1 : 10,
+      bodyBytes: 1_048_576, concurrency: { perCaller: 8, total: 32 },
+    })),
   }, built)
 
   const bundle = join(root, 'bundle')
   const manifest = JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8'))
   await mkdir(join(bundle, 'functions'), { recursive: true })
   await copyFile(join(built, 'manifest.json'), join(bundle, 'manifest.json'))
-  for (const name of manifest.functions) {
-    await copyFile(join(built, 'functions', name + '.mjs'), join(bundle, 'functions', name + '.mjs'))
-  }
+  for (const { entry } of manifest.functions) await copyFile(join(built, entry), join(bundle, entry))
   await mkdir(dirname(join(bundle, manifest.staticOutput)), { recursive: true })
   await cp(join(built, manifest.staticOutput), join(bundle, manifest.staticOutput), { recursive: true })
   return { root, bundle, manifest }
