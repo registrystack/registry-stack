@@ -943,8 +943,6 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   // and none of a host's own request object.
   let answer: Response
   let started = false
-  const abandoned = () => problem(499, "failed", "Function call cancelled",
-    "The caller cancelled the upload before the function started.", callId, false)
   try {
     const invoke = async () => {
       const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended, request.signal)
@@ -962,7 +960,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       log.error("The function did not answer by the call's deadline.")
       answer = timeoutAnswer()
     } else if (result === "aborted") {
-      answer = abandoned()
+      answer = notStarted(request)
     } else if (result === "body-too-large") {
       answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
     } else if (failedSwap !== undefined) {
@@ -985,7 +983,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     }
   } catch (error) {
     if (!started && request.signal.aborted) {
-      answer = abandoned()
+      answer = notStarted(request)
     } else if (failedSwap !== undefined) {
       answer = swapAnswer(failedSwap)
     } else if (error instanceof FunctionProblem) {
