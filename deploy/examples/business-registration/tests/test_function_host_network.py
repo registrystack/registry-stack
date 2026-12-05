@@ -1358,17 +1358,17 @@ class FunctionHostDoors(unittest.TestCase):
         for name, c in self.review_compositions.items():
             with self.subTest(composition=name):
                 services = c["services"]
-                self.assertEqual(services["casework"].get("network_mode"), "service:upstreams")
+                self.assertEqual(services["casework"].get("network_mode"), "service:casework-relay")
                 self.assertEqual(services["session"].get("network_mode"), "service:edge")
                 self.assertEqual(services["gateway"].get("network_mode"), "service:edge")
                 self.assertEqual(c["session"]["reviewCheckListener"], "127.0.0.1:8125")
                 self.assert_edge_reaches_no_check(c["session"], c["edge"])
                 self.assertEqual(c["session"]["gateway"]["internalDoors"], {"review": f"unix:{DOORS}/review.sock"})
                 [source] = [mount[0] for mount in mounts(services["gateway"]) if mount[1] == DOORS]
-                self.assertIn((source, DOORS, True), mounts(services["upstreams"]))
+                self.assertIn((source, DOORS, True), mounts(services["casework-relay"]))
                 holders = {key for key, service in services.items()
                            if any(mount[0] == source for mount in mounts(service))}
-                self.assertEqual(holders, {"upstreams", "gateway"})
+                self.assertEqual(holders, {"casework-relay", "gateway"})
                 self.assertEqual(FunctionHostRouteHelper.routes({"desk": c["relay"]["static_resources"]}),
                                  {"desk": {"routes": []}})
 

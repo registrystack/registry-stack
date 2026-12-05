@@ -78,24 +78,26 @@ test('reviewed-source inputs send human BReg reads only through the review door'
 
   const edge = yaml('casework/edge.yaml').static_resources
   const upstreams = yaml('casework/upstreams.yaml').static_resources
+  const caseworkRelay = yaml('casework/isolated-review-relay.yaml').static_resources
   const functionRelay = yaml('casework/function-relay.yaml').static_resources
   assert.deepEqual(edge.listeners.map(item => item.name).sort(), ['admin-pages', 'app_tcp', 'issuer_https',
     'operator-pages', 'review-admin', 'review-tasks', 'to_pages', 'to_registry'])
   const peer = edge.listeners.find(item => item.name === 'review-tasks').address
   assert.deepEqual(peer, { socket_address: { address: '127.0.0.1', port_value: 8500 } })
-  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_registry', 'review-door', 'review-tasks'])
+  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_registry', 'review-tasks', 'to_casework'])
   // The desk reaches only BReg from the function host's namespace.
   assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages'])
   assert.deepEqual(functionHostRoutes(functionRelay), [])
   assert.deepEqual(socketRoutes(upstreams, gatewayRegistrySocket), allowedGatewayRegistryRoutes)
-  for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
+  for (const listener of [...upstreams.listeners, ...functionRelay.listeners, ...caseworkRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }
 
-  const relay = upstreams.listeners.find(item => item.name === 'review-door')
+  assert.deepEqual(caseworkRelay.listeners.map(item => item.name).sort(), ['casework-api', 'casework-to-registry', 'review-door'])
+  const relay = caseworkRelay.listeners.find(item => item.name === 'review-door')
   assert.deepEqual(relay.address, { socket_address: { address: '127.0.0.1', port_value: 8601 } })
   const clusterName = relay.filter_chains[0].filters[0].typed_config.cluster
-  const cluster = upstreams.clusters.find(item => item.name === clusterName)
+  const cluster = caseworkRelay.clusters.find(item => item.name === clusterName)
   const targets = cluster.load_assignment.endpoints.flatMap(item =>
     item.lb_endpoints.map(endpoint => endpoint.endpoint.address))
   assert.deepEqual(targets, [{ pipe: { path: '/run/registry/doors/review.sock' } }])

@@ -63,7 +63,13 @@ class ReviewedSourceOverlay(unittest.TestCase):
     def test_adopter_code_runs_outside_the_products_namespace(self):
         services = self.render(COMPOSE_PROFILES="setup")
         members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
-        self.assertEqual(members, {*PRODUCTS, "issuer-ready"})
+        self.assertEqual(members, {"breg", "issuer-ready"})
+        members = {name for name, service in services.items() if service.get("network_mode") == "service:casework-relay"}
+        self.assertEqual(members, {"casework"})
+        holders = {name for name, service in services.items()
+                   if any(mount["source"] == "/reference/config/review-door" for mount in service.get("volumes", []))}
+        self.assertEqual(holders, {"gateway", "casework-relay"})
+        self.assertEqual(set(services["casework-relay"]["networks"]), {"database", "issuer"})
         self.assertEqual(services["desk"]["network_mode"], "service:function-relay")
         relay = services["function-relay"]
         self.assertEqual(relay["network_mode"], "none")

@@ -180,7 +180,12 @@ addRelay(edge, 'admin-pages', loopback(8501), { pipe: { path: relay('admin-pages
 addRelay(edge, 'operator-pages', loopback(8502), { pipe: { path: relay('pages') } })
 addRelay(edge, 'review-admin', loopback(8503), { pipe: { path: relay('review-tasks') } })
 addRelay(functionRelay, 'admin-pages', { pipe: { path: relay('admin-pages'), mode: 0o600 } }, loopback(8501))
-addRelay(upstreams, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review.sock' } })
+const caseworkRelay = { static_resources: { listeners: [], clusters: [] } }
+const caseworkAddress = { pipe: { path: '/run/products-relay/casework.sock' } }
+addRelay(caseworkRelay, 'casework-api', { pipe: { ...caseworkAddress.pipe, mode: 0o600 } }, loopback(8500))
+addRelay(caseworkRelay, 'casework-to-registry', loopback(8100), { pipe: { path: '/run/products-relay/registry.sock' } })
+addRelay(caseworkRelay, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review.sock' } })
+addRelay(upstreams, 'to_casework', loopback(8500), caseworkAddress)
 // The Casework relay logs only the presence of authorization headers.
 upstreams.static_resources.listeners.push({
   name: 'review-tasks', address: { pipe: { path: relay('review-tasks'), mode: 0o600 } },
@@ -209,7 +214,8 @@ upstreams.static_resources.listeners.push({
     },
   }] }],
 })
-upstreams.static_resources.clusters.push(cluster('review-tasks', loopback(8500)))
+upstreams.static_resources.clusters.push(cluster('review-tasks', caseworkAddress))
 await yaml('casework/edge.yaml', edge)
 await yaml('casework/upstreams.yaml', upstreams)
 await yaml('casework/function-relay.yaml', functionRelay)
+await yaml('casework/isolated-review-relay.yaml', caseworkRelay)

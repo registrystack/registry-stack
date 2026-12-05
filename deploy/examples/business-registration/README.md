@@ -189,6 +189,11 @@ function host's. That relay reaches Casework, or BReg and Coordinator for
 `intake`, only through its own owner-only sockets, and never the function
 host.
 
+In the reviewed-source overlay, Casework and its relay have their own
+network namespace. Casework's loopback relay is the only route from a
+product to Session's review socket. BReg and the issuer readiness helper
+can reach the Casework API through a different private socket.
+
 Every process in the products' namespace (`upstreams`) can bind or read the
 loopback hops that carry reviewers' tokens, and only platform processes and
 products run there: the `upstreams` Envoy, `breg`, `issuer-ready` and, with
