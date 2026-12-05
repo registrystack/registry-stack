@@ -171,6 +171,18 @@ for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) 
   assert.equal((await failed.json()).code, 'function.failed')
 }
 assert.equal(calls, 4)
+const inspected = defineFunction('assess', (_request, ctx) => {
+  assert.deepEqual(Object.keys(ctx.connections), ['ledger', 'mainframe'])
+  return new Response(null, { status: 429 })
+})
+assert.equal((await inspected.handle(request(), host)).status, 429)
+const maybeWritten = defineFunction('assess', (_request, ctx) => {
+  assert.deepEqual(ctx.connections.mainframe, endpoint)
+  return new Response(null, { status: 429 })
+})
+const limited = await maybeWritten.handle(request(), host)
+assert.equal(limited.status, 503)
+assert.equal((await limited.json()).outcomeUnknown, true)
 const failure = defineFunction('assess', (_request, ctx) => {
   ctx.log.warn(multilineSecret)
   throw new Error('Cannot open ' + ctx.connections.ledger + ' as ' + user + ' (' + canaries.slice(1).join(', ') + ')')
@@ -180,6 +192,7 @@ const problem = await (await failure.handle(request(), hostCall({ ...diagnostics
 assert.equal(canaries.some(value => JSON.stringify({ logs, problem }).includes(value)), false)
 assert.equal(problem.detail, 'Cannot open [redacted] as ' + user + ' (' + canaries.slice(1).map(() => '[redacted]').join(', ') + ')')
 assert.deepEqual(logs.filter(entry => entry.level === 'warn').slice(-2).map(entry => entry.message), ['[redacted]', '[redacted]'])
+assert.equal(problem.outcomeUnknown, true)
 const driverAuthority = ['fixture-adapter', 'fixture-user-info'].join('@')
 const driverFailure = defineFunction('assess', () => {
   throw new Error('Cannot open postgresql://' + driverAuthority + '@ledger.example/db')
@@ -200,7 +213,7 @@ for (const showErrors of [false, true]) {
   assert.equal(body.detail, 'Cannot open [redacted]')
   assert.equal(body.title, 'Ledger refused ' + user)
   assert.deepEqual(body.metadata, [{ values: canaries.map(() => '[redacted]'), [credential]: 'field', kept: 'useful' }])
-  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['application.ledger-refused', callId, false])
+  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['application.ledger-refused', callId, true])
 }
 `, compiled)
 })

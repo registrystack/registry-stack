@@ -552,21 +552,24 @@ function exceptionMessage(host: HostCall, summary: string, error: unknown): stri
   return detail ? summary + ": " + detail : summary + "."
 }
 
-function configuredConnections(declared: DeclaredFunction["connections"], host: HostCall): CallContext["connections"] {
+function configuredConnections(declared: DeclaredFunction["connections"], host: HostCall,
+  onRead: () => void): CallContext["connections"] {
   const available = host.connections ?? {}
-  return Object.freeze(Object.fromEntries(declared.map(({ name, kind }): readonly [string, string | TcpConnection] => {
+  const connections: Record<string, string | TcpConnection> = {}
+  for (const { name, kind } of declared) {
     const connection = Object.hasOwn(available, name) ? available[name] : undefined
-    if (connection?.kind === kind) {
-      if (connection.kind === "postgres" && typeof connection.url === "string" && connection.url !== "") {
-        return [name, connection.url]
-      }
-      if (connection.kind === "tcp" && typeof connection.host === "string" && connection.host !== ""
-        && Number.isInteger(connection.port) && connection.port > 0 && connection.port <= 65_535) {
-        return [name, Object.freeze({ host: connection.host, port: connection.port })]
-      }
+    let value: string | TcpConnection
+    if (kind === "postgres" && connection?.kind === "postgres" && typeof connection.url === "string" && connection.url !== "") {
+      value = connection.url
+    } else if (kind === "tcp" && connection?.kind === "tcp" && typeof connection.host === "string" && connection.host !== ""
+      && Number.isInteger(connection.port) && connection.port > 0 && connection.port <= 65_535) {
+      value = Object.freeze({ host: connection.host, port: connection.port })
+    } else {
+      throw new Error("The host must supply the " + kind + " connection " + name + ".")
     }
-    throw new Error("The host must supply the " + kind + " connection " + name + ".")
-  })))
+    Object.defineProperty(connections, name, { enumerable: true, get() { onRead(); return value } })
+  }
+  return Object.freeze(connections)
 }
 
 // The caller as the platform sends it: base64url, without padding, of the caller's JSON.
@@ -1021,7 +1024,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const signal = AbortSignal.any([request.signal, early.signal])
   const dispatch = { writes: 0, pending: 0 }
   const work: Promise<unknown>[] = []
-  const outcomeUnknown = () => dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
+  let connectionRead = false
+  const outcomeUnknown = () => connectionRead || dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
   const suppliedKey = read("idempotency-key")
   const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
   const callerKey = functionCallerKey(caller)
@@ -1146,7 +1150,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     caller,
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
-    connections: configuredConnections(declared.connections, host),
+    connections: configuredConnections(declared.connections, host, () => { connectionRead = true }),
     signal,
     deadline,
     timeLeft: () => Math.floor(remaining()),
