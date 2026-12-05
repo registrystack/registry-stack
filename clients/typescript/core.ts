@@ -1130,7 +1130,8 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
     response = await abortable(fetcher(url, {
       method, headers, body, redirect: 'manual', credentials: 'same-origin', signal,
     }), signal)
-    markedUnknown = response.headers.get(functionOutcomeHeader) === 'unknown'
+    markedUnknown = response.headers.get(functionOutcomeHeader)?.split(',')
+      .some(value => value.trim().toLowerCase() === 'unknown') ?? false
     const { status } = response
     const answeredUrl = response.url ? new URL(response.url) : undefined
     if (response.redirected || (answeredUrl && (

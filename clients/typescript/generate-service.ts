@@ -687,7 +687,12 @@ type NodeHttp = {
     answer: (answer: NodeAnswer) => void): { on(event: "error", listener: (error: Error) => void): unknown; end(body?: Uint8Array): unknown }
 }
 
-type Dispatch = { writes: number; pending: number }
+type Dispatch = { writes: number; writeStarts: number; pending: number }
+
+function countWrite(dispatch: Dispatch): void {
+  dispatch.writes++
+  dispatch.writeStarts++
+}
 type DispatchContext = {
   getStore(): Dispatch | undefined
   run<T>(dispatch: Dispatch, invoke: () => T): T
@@ -779,7 +784,7 @@ function installOutboundTracking(): OutboundTracking | undefined {
     const write = owner === undefined && isWriteMethod(request.method)
     for (const dispatch of dispatches) {
       dispatch.pending++
-      if (write) dispatch.writes++
+      if (write) countWrite(dispatch)
     }
     request.once?.("close", () => finish({ request }))
   }
@@ -798,7 +803,7 @@ function installOutboundTracking(): OutboundTracking | undefined {
     trackedFetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
       const current = context.getStore()
       if (current === undefined) return Reflect.apply(original, this, args)
-      if (fetchMayWrite(...args)) current.writes++
+      if (fetchMayWrite(...args)) countWrite(current)
       const response = Reflect.apply(original, this, args)
       current.pending++
       return response.finally(() => { current.pending-- })
@@ -1023,10 +1028,11 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     Math.ceil(Math.max(0, remaining() - margin)))]
   const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, Math.ceil(remaining()), "ended")) })
   const signal = AbortSignal.any([request.signal, early.signal])
-  const dispatch = { writes: 0, pending: 0 }
+  const dispatch = { writes: 0, writeStarts: 0, pending: 0 }
   const work: Promise<unknown>[] = []
-  let connectionRead = false
-  const outcomeUnknown = () => connectionRead || dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
+  let connectionReads = 0
+  const outcomeUnknown = () => connectionReads > 0 || dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
+  const writeActivity = () => connectionReads + dispatch.writeStarts + work.length
   const suppliedKey = read("idempotency-key")
   const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
   const callerKey = functionCallerKey(caller)
@@ -1090,7 +1096,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     const requestSignal = init?.signal ? AbortSignal.any([init.signal, signal]) : signal
     requestSignal.throwIfAborted()
     const write = operation?.mutating === true
-    if (write) dispatch.writes++
+    if (write) countWrite(dispatch)
     dispatch.pending++
     const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal }, dispatch)
       .finally(() => { dispatch.pending-- })
@@ -1151,7 +1157,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     caller,
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
-    connections: configuredConnections(declared.connections, host, () => { connectionRead = true }),
+    connections: configuredConnections(declared.connections, host, () => { connectionReads++ }),
     signal,
     deadline,
     timeLeft: () => Math.floor(remaining()),
@@ -1198,11 +1204,13 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       const length = result.headers.get("content-length")
       const oversized = length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes
-      if (result.status === 429) {
-        // A retryable response must finish running its author code before we commit its status.
+      const rateLimited = result.status === 429
+      if (rateLimited || result.status >= 400 && result.body !== null) {
+        // An error stream can start more work before its body ends.
         const stream = result.body
+        const activity = writeActivity()
         let body: Blob | null | undefined
-        if (oversized || outcomeUnknown()) {
+        if (oversized || rateLimited && outcomeUnknown()) {
           void stream?.cancel().catch(() => undefined)
         } else if (stream === null) {
           body = null
@@ -1211,14 +1219,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
             .catch(() => undefined)
           if (buffered instanceof Blob && !signal.aborted && remaining() > 0) body = buffered
         }
-        if (body === undefined || outcomeUnknown()) {
-          log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
+        if (body === undefined || writeActivity() !== activity || rateLimited && outcomeUnknown()) {
+          log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
           answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
             { "retry-after": result.headers.get("retry-after") ?? "1" })
         } else {
           answerDeadline = ended
           answer = new Response(body,
-            { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+            { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId, outcomeUnknown()) })
         }
       } else if (oversized) {
         void result.body?.cancel().catch(() => undefined)

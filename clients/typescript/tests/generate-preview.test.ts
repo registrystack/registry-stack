@@ -1050,7 +1050,7 @@ assert.deepEqual(await (await call(coordinator, cookies)).json(), { cookie: null
 `, compile())
 })
 
-test('a 429 body is retryable only if it fits, completes and does not write', t => {
+test('error response streams settle before the status and outcome are sent', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
     '--preview-machine-function', 'renew', '--preview-service-function', 'renew=notifications:messaging')
@@ -1115,6 +1115,43 @@ assert.equal(answer.status, 503, JSON.stringify([payload, writes]))
 assert.equal(answer.headers.get('retry-after'), '7')
 assert.equal(JSON.parse(payload).outcomeUnknown, true)
 assert.deepEqual(writes, ['POST'])
+const encoder = new TextEncoder()
+const write = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-late-write', body: {
+  senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+} })
+for (const status of [422, 500]) {
+  for (const writeFirst of [false, true]) {
+    const streamed = defineFunction('renew', async (_request, ctx) => {
+      if (writeFirst) await write(ctx)
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          await write(ctx)
+          controller.enqueue(encoder.encode('Refused'))
+          controller.close()
+        },
+      }, { highWaterMark: 0 }), { status, headers: retry })
+    })
+    const reply = await streamed.handle(request(), hostCall())
+    assert.equal(reply.status, 503)
+    assert.equal(reply.headers.get('registry-function-outcome'), 'unknown')
+    assert.equal((await reply.json()).outcomeUnknown, true)
+  }
+  const quiet = await defineFunction('renew', () => new Response('Refused', { status })).handle(request(), small)
+  assert.equal(quiet.status, status)
+  assert.equal(quiet.headers.get('registry-function-outcome'), null)
+  assert.equal(await quiet.text(), 'Refused')
+  for (const [body, headers] of [
+    [new Uint8Array(9), {}],
+    [new Uint8Array(9), { 'content-length': '9' }],
+    [new ReadableStream({ pull() { throw new Error('fixture read failure') } }), {}],
+    [new ReadableStream(), {}],
+  ]) {
+    const reply = await defineFunction('renew', () => new Response(body, { status, headers })).handle(request('400'), small)
+    assert.equal(reply.status, 503)
+    assert.equal(reply.headers.get('registry-function-outcome'), 'unknown')
+    assert.equal((await reply.json()).outcomeUnknown, true)
+  }
+}
 `, compile())
 })
 

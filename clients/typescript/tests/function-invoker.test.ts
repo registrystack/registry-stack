@@ -431,6 +431,26 @@ test('a problem cannot claim a known outcome when the binding marks the answer u
   }
 })
 
+test('either function caller honours a mixed-case unknown outcome among repeated header values', async t => {
+  for (const [values, unknown] of [
+    [['other, \tUnKnOwN , next'], true],
+    [['other', ' UNKNOWN '], true],
+    [['unknown-ish', 'known'], false],
+  ] as const) {
+    const response = () => {
+      const headers = new Headers()
+      for (const value of values) headers.append('rEgIsTrY-fUnCtIoN-oUtCoMe', value)
+      return new Response('Try again.', { status: 422, headers })
+    }
+    const { functions, seen } = invoker(t, [response, response, () => new Response(null, { status: 204 })])
+    assert.equal((await failure(functions.invoke('renew'))).outcomeUnknown, unknown)
+    const renew = functions.attempt('renew')
+    assert.equal((await renew()).outcomeUnknown, unknown)
+    assert.equal((await renew()).ok, true)
+    assert.equal(seen[1]!.headers.get('idempotency-key') === seen[2]!.headers.get('idempotency-key'), unknown)
+  }
+})
+
 test('an uncertain function problem never probes whether the person signed out', async t => {
   for (const marked of [false, true]) {
     const { functions, seen } = invoker(t, [() => {
