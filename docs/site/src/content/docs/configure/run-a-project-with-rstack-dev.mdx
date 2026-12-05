@@ -87,6 +87,11 @@ projects through their declared references.
 An actor may call a function with a page caller when the actor's person holds one of its page
 `roles`. Every actor may call one that names no roles. Each call reaches the function's declared
 products with that actor's own credentials.
+Preview sign-ins represent individual development people. Run `rstack service session-functions --check` with your deployment files to see `rstack.service.function-role-shares-sign-in` when a sign-in kind admits roles beyond the function's page roles.
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs serve_functions;
+    crates/registry-rstack/src/session_functions.rs session_functions_block. */}
+
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
 and it answers only the page: a request without `Registry-Client: page`, or with a foreign
