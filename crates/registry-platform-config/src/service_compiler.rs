@@ -512,17 +512,33 @@ fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 #[cfg(feature = "schema")]
-fn connections_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn connection_name_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
     let mut name = generator.subschema_for::<LocalId>();
     name.insert(
         "pattern".to_owned(),
-        format!("^[a-z][a-z0-9-]{{0,{}}}$", CONNECTION_NAME_MAXIMUM - 1).into(),
+        format!(
+            "^[a-z](?:[a-z0-9-]{{0,{}}}[a-z0-9])?$",
+            CONNECTION_NAME_MAXIMUM - 2
+        )
+        .into(),
     );
+    name
+}
+
+#[cfg(feature = "schema")]
+fn connections_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
-        "propertyNames": name,
+        "propertyNames": connection_name_schema(generator),
         "additionalProperties": generator.subschema_for::<ConnectionDeclaration>(),
     })
+}
+
+pub(crate) fn valid_connection_name(name: &LocalId) -> bool {
+    let name = name.as_str();
+    name.len() <= CONNECTION_NAME_MAXIMUM && !name.contains('_') && !name.ends_with('-')
 }
 
 #[cfg(feature = "schema")]
@@ -1387,14 +1403,12 @@ fn resolve_connections(
     let mut compiled = BTreeMap::new();
     for (name, declaration) in declarations {
         let at = format!("/connections/{name}");
-        // LocalId checks the first character and the shared bounds. The
-        // derived PostgreSQL names also need hyphens rather than underscores.
-        if name.as_str().len() > CONNECTION_NAME_MAXIMUM || name.as_str().contains('_') {
+        if !valid_connection_name(&name) {
             findings.add(
                 &at,
                 "rstack.service.connection-name",
-                "This is not a valid connection name.",
-                "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter.",
+                "A connection name must be a DNS label.",
+                "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit.",
             );
         }
         findings.reserved(

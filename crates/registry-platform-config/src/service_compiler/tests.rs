@@ -484,6 +484,34 @@ fn compiled<'a>(plan: &'a ServicePlan, name: &str) -> &'a CompiledFunction {
 }
 
 #[test]
+fn a_connection_name_is_a_dns_label_of_at_most_thirty_characters() {
+    for ending in ['a', '9'] {
+        let name = format!("a{}{ending}", "-".repeat(28));
+        assert!(
+            function_plan(&format!("connections: {{{name}: {{kind: tcp}}}}\n")).is_ok(),
+            "{name}"
+        );
+    }
+
+    let report = function_plan("connections: {ledger-: {kind: postgres}}\n")
+        .err()
+        .expect("a DNS label cannot end in a hyphen");
+    let finding = report
+        .diagnostics()
+        .iter()
+        .find(|finding| finding.code == "rstack.service.connection-name")
+        .unwrap();
+    assert_eq!(finding.path, "/connections/ledger-");
+    assert!(finding.message.contains("DNS label"), "{finding:?}");
+    assert!(
+        finding
+            .suggested_action
+            .contains("ending with a letter or digit"),
+        "{finding:?}"
+    );
+}
+
+#[test]
 fn fd11_connections_validate_names_and_kinds() {
     for name in ["ledger_db".to_owned(), "a".repeat(31)] {
         let report = function_plan(&format!("connections:\n  {name}: {{kind: postgres}}\n"))

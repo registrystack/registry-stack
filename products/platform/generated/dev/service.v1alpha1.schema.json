@@ -380,7 +380,7 @@
       "description": "Private connections by name. The deployment supplies locations and credentials.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId",
-        "pattern": "^[a-z][a-z0-9-]{0,29}$"
+        "pattern": "^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$"
       },
       "type": "object"
     },

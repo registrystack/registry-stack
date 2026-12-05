@@ -368,8 +368,9 @@ can still use its declared secrets and connections and make outbound calls. Omit
 has no items.
 
 Declare each connection as a name mapped to `{kind: postgres}` or `{kind: tcp}`.
-Use 1 to 30 characters for the name. Start with a lowercase letter and use only lowercase
-letters, digits and hyphens. The deployment supplies the destination address and any credentials.
+Use a DNS label of 1 to 30 characters. Start with a lowercase letter and end with a lowercase
+letter or digit. Use only lowercase letters, digits and hyphens. The deployment supplies the
+destination address and any credentials.
 `rstack service check` refuses an undeclared name and warns about a connection that no function
 lists. Functions in a service share a process and network. Each function's list controls which
 connections it receives in `ctx.connections`. The `functionAccess` section of

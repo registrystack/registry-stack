@@ -7411,11 +7411,11 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "308d319623bddb80db26992f94a744ef2c5f820bf64cb139cab93883c47c1340"
+        "sha256": "f60044eb0d95de6de706a67b0fbaae9afe70ed3bf9e259f4e9a083265fb16fd5"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "33e6da7fc51364cb58997549b6d732e6443eed97392ffb7370cfc20039e6a523",
+        "sha256": "9adede0f4bf2fd92782578076472870bcb15fab170b51f89ee4f7dc7dc2d37a2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7429,7 +7429,7 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "308d319623bddb80db26992f94a744ef2c5f820bf64cb139cab93883c47c1340"
+        "sha256": "f60044eb0d95de6de706a67b0fbaae9afe70ed3bf9e259f4e9a083265fb16fd5"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
@@ -7541,7 +7541,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "0731d20bd927065d02113fde69a7a21c3fdbfffceb13d3eea06f6f6719807464",
+        "sha256": "a9fd06a926bfbc9062923c967ae341233be8cd9bff340067e03c6a6ad639d0a7",
         "mediaType": "application/schema+json"
       }
     },
@@ -7595,7 +7595,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "0931fb640f3810b7acbd53627d4ff9929462b79f69e1ab6f481a116be486d0e5",
+        "sha256": "5a231fe1b863673d6eec406fdcd11380ed356b19abafdd193991665c8a016d84",
         "mediaType": "application/schema+json"
       }
     },
