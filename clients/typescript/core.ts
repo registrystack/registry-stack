@@ -1069,8 +1069,10 @@ export interface FunctionAttemptOptions extends Omit<FunctionCallOptions, 'idemp
 
 /** A request is still unresolved for this method and target. */
 export class UnresolvedFunctionAttemptError extends RegistryError {
-  constructor() {
-    const detail = 'The earlier attempt may have gone through. Retry unchanged or send a new request.'
+  constructor(inFlight = false) {
+    const detail = inFlight
+      ? 'The earlier request is still in progress. Wait for it to finish.'
+      : 'The earlier attempt may have gone through. Retry unchanged or send a new request.'
     super({ kind: 'unexpected', reason: 'input', raisedByClient: true, outcomeUnknown: true,
       problem: { code: 'client.unresolved-function-attempt', detail } })
     this.name = 'UnresolvedFunctionAttemptError'
@@ -1392,7 +1394,7 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         const previous = attempts.get(identity)
         const abandon = call.abandonUnresolved === true
         if (previous && (abandon ? previous.active > 0 : previous.bodyHash !== bodyHash)) {
-          throw new UnresolvedFunctionAttemptError()
+          throw new UnresolvedFunctionAttemptError(previous.active > 0)
         }
         const state = (abandon ? undefined : previous) ?? {
           key: crypto.randomUUID(), bodyHash, active: 0, unresolved: false, uncertain: false, succeeded: false,

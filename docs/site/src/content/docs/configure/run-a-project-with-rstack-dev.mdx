@@ -156,6 +156,9 @@ const renew = functions.attempt("renew")
 const answer = await renew({ body: { licenceId } })
 ```
 
+Keep the function that `functions.attempt` returns. Use it for one logical request per method and URL at a time.
+To send different writes in parallel, use `functions.invoke` with a separate `idempotencyKey` for each write.
+
 After an uncertain outcome, call the same `renew` again with the same inputs.
 It keeps its `Idempotency-Key` until that request succeeds. Other methods and URLs use separate keys.
 The page client refuses a changed body while the earlier request is unresolved.
@@ -600,7 +603,7 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
-    clients/typescript/core.ts, createFunctionInvoker, sessionFailure, onceMoreWhenBusy;
+    clients/typescript/core.ts, createFunctionInvoker, UnresolvedFunctionAttemptError, sessionFailure, onceMoreWhenBusy;
     clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;

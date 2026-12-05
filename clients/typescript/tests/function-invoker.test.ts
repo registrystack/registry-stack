@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { RegistryError, createFunctionInvoker, describeError, type FunctionInvokerOptions } from '../core.ts'
+import { RegistryError, UnresolvedFunctionAttemptError, createFunctionInvoker, describeError, type FunctionInvokerOptions } from '../core.ts'
 
 // A page calls its service's functions on its own origin, through the session service, which answers
 // some calls itself with its marked problems.
@@ -138,6 +138,35 @@ test('replay keys use the serialized function target', async t => {
   assert.notEqual(seen[2]!.headers.get('idempotency-key'), seen[3]!.headers.get('idempotency-key'))
 })
 
+test('a changed body waits for an in-flight request to finish', async t => {
+  let started!: () => void
+  const inFlight = new Promise<void>(resolve => { started = resolve })
+  let finish!: (response: Response) => void
+  const answer = new Promise<Response>(resolve => { finish = resolve })
+  const { functions, seen } = invoker(t, [
+    () => { started(); return answer },
+    () => new Response(null, { status: 204 }),
+  ])
+  const renew = functions.attempt('renew')
+  const pending = renew({ body: { name: 'Original' } })
+  try {
+    await inFlight
+    for (const abandonUnresolved of [false, true]) {
+      await assert.rejects(renew({ body: { name: 'Other' }, abandonUnresolved }), {
+        name: 'UnresolvedFunctionAttemptError',
+        code: 'client.unresolved-function-attempt',
+        message: 'The earlier request is still in progress. Wait for it to finish.',
+        detail: 'The earlier request is still in progress. Wait for it to finish.',
+      })
+    }
+    assert.equal(seen.length, 1)
+  } finally {
+    finish(new Response(null, { status: 204 }))
+    assert.equal((await pending).ok, true)
+  }
+  assert.equal((await renew({ body: { name: 'Other' } })).ok, true)
+})
+
 test('a changed body cannot settle an unresolved request without an explicit abandonment', async t => {
   for (const abandon of [false, true]) {
     const { functions, seen } = invoker(t, [
@@ -148,7 +177,7 @@ test('a changed body cannot settle an unresolved request without an explicit aba
     const original = { body: { name: 'Original' } }
     const changed = { body: { name: 'Corrected' } }
     assert.equal((await renew(original)).outcomeUnknown, true)
-    await assert.rejects(renew(changed), error => error instanceof RegistryError
+    await assert.rejects(renew(changed), error => error instanceof UnresolvedFunctionAttemptError
       && error.code === 'client.unresolved-function-attempt'
       && error.outcomeUnknown && /earlier attempt may have gone through/u.test(error.message))
     await assert.rejects(renew({ ...changed, abandonUnresolved: 'false' as unknown as boolean }),
