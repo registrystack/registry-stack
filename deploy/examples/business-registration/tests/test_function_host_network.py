@@ -4,7 +4,8 @@ Function code is adopter code. Its namespace holds no network: the relay that
 owns it joins none, and only the host or its stand-in shares it. The host
 reaches products only through that relay's listeners, whose routes the Node
 relay tests check against function-host-routes.mjs, and mounts nothing but its
-own read-only inputs, so it cannot reach the relay sockets directly.
+own read-only inputs, so it cannot reach the relay sockets directly. Each relay
+config holds static resources only, so those listeners are all there is.
 """
 
 import copy
@@ -24,8 +25,9 @@ CANDIDATE = REPO / "release" / "scripts"
 DOCKER = shutil.which("docker")
 NODE = shutil.which("node")
 BASH = shutil.which("bash")
-# Without Docker Compose or Node.js the check skips. The reference-host CI job
-# sets REFERENCE_COMPOSE_REQUIRED, and then a missing tool fails it instead.
+# Without Docker Compose, Node.js or the yaml package the check skips. The
+# reference-host CI job sets REFERENCE_COMPOSE_REQUIRED, and then a missing tool
+# fails it instead.
 REQUIRED = bool(os.environ.get("REFERENCE_COMPOSE_REQUIRED"))
 
 BASE = RECIPE / "compose.yaml"
@@ -58,6 +60,19 @@ BUNDLE = ("/reference/bundle", "/run/bundle", True)
 HOST_KEY = ("/reference/config/coordinator/function-host", "/run/function-host", True)
 HOST_CODE = ("/reference/host", "/app", True)
 DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs", True)
+
+# The yaml package the recipe's Node scripts read. The reference-host CI job
+# installs it with the TypeScript client.
+YAML_MODULE = Path(os.environ.get("REFERENCE_YAML_MODULE")
+                   or REPO / "clients" / "typescript" / "node_modules" / "yaml" / "dist" / "index.js")
+# A relay config's only top-level key. With no dynamic_resources and no admin
+# listener, Envoy serves exactly the static listeners the route check reads.
+RELAY_CONFIG_KEYS = ["static_resources"]
+# The folders the Casework profile's generator writes into, as its input test
+# stages them.
+STAGED = ("app-tls", "issuer-tls", "postgres/schema", "trust", "browser-passwords", "session/secrets",
+          "session/audit", "breg/audit", "breg/runtime", "casework/audit", "casework/runtime", "casework/project",
+          "thunderid/bootstrap-secrets", "thunderid/secrets", "gateway", "gateway-checked", "relay")
 
 
 @dataclass(frozen=True)
@@ -127,6 +142,38 @@ def runner_files(script, profile, candidate):
     if listed.returncode:
         raise AssertionError(listed.stderr)
     return tuple(Path(line) for line in listed.stdout.splitlines())
+
+
+def relay_generator(runner, profile, root):
+    """The script a runner runs to write its relay config, and its arguments.
+
+    Each writes casework/function-relay.yaml under REFERENCE_CONFIG, here root.
+    """
+    if runner == "run-reference.sh":
+        preview = REPO / "products" / "platform" / "examples" / "service-previews" / "business-registration"
+        return "tests/prepare-inputs.mjs", [profile, root, YAML_MODULE, preview / "project"]
+    overlay, service = {
+        "run-reviewed-notice.sh": ("reviewed-notice", REPO / "products" / "coordinator" / "examples"
+                                   / "reviewed-notice-service"),
+        "run-reviewed-source.sh": ("reviewed-source", REPO / "products" / "breg" / "acceptance"
+                                   / "reviewed-evidence-journey"),
+    }[runner]
+    return f"{overlay}/prepare-inputs.mjs", [root, YAML_MODULE, service]
+
+
+def parse_yaml(paths):
+    """Each file parsed by the yaml package, as one JSON round trip."""
+    program = """
+import { readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const { parse } = await import(pathToFileURL(process.argv[1]))
+console.log(JSON.stringify(process.argv.slice(2).map(path => parse(readFileSync(path, 'utf8')))))
+"""
+    parsed = subprocess.run([NODE, "--input-type=module", "-e", program, str(YAML_MODULE), *map(str, paths)],
+                            capture_output=True, text=True)
+    if parsed.returncode:
+        raise AssertionError(parsed.stderr)
+    return json.loads(parsed.stdout)
 
 
 def mounts(service):
@@ -337,6 +384,90 @@ services:
         ):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self.assert_runner_order(COMPOSITIONS["casework"], changed)
+
+
+class FunctionRelayConfig(unittest.TestCase):
+    """Each relay config the compositions mount holds static resources only."""
+
+    @classmethod
+    def setUpClass(cls):
+        missing = None
+        if not NODE:
+            missing = "Node.js is needed to read the relay configs"
+        elif not YAML_MODULE.is_file():
+            missing = "The yaml package is needed to read the relay configs: set REFERENCE_YAML_MODULE"
+        if missing and REQUIRED:
+            raise AssertionError(missing + ", and REFERENCE_COMPOSE_REQUIRED is set")
+        if missing:
+            raise unittest.SkipTest(missing)
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.scratch = Path(scratch.name)
+        # A runner's local and candidate compositions mount the same generated file.
+        generated = {}
+        sources = {}
+        for name, composition in COMPOSITIONS.items():
+            if composition.relay_config == BASE_RELAY:
+                sources[name] = Path(BASE_RELAY)
+                continue
+            runner = composition.runner[:2]
+            if runner not in generated:
+                generated[runner] = cls.generate(*runner)
+            sources[name] = generated[runner]
+        cls.relays = dict(zip(sources, parse_yaml(sources.values())))
+
+    @classmethod
+    def generate(cls, runner, profile):
+        """Write a runner's relay config as it does, from the inputs its input test stages."""
+        root = cls.scratch / f"{runner}-{profile}"
+        for folder in STAGED if runner == "run-reference.sh" else ("trust",):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / "trust" / "postgres-ca.pem").write_text("synthetic CA\n")
+        script, args = relay_generator(runner, profile, root)
+        generated = subprocess.run([NODE, RECIPE / script, *map(str, args)], capture_output=True, text=True)
+        if generated.returncode:
+            raise AssertionError(generated.stderr)
+        return root / GENERATED_RELAY.removeprefix("/reference/config/")
+
+    def assert_relay_keys(self, config):
+        self.assertIsInstance(config, dict)
+        self.assertEqual(sorted(config), RELAY_CONFIG_KEYS)
+
+    def test_each_runner_writes_its_relay_config_with_the_checked_generator(self):
+        for name, composition in COMPOSITIONS.items():
+            if composition.relay_config == BASE_RELAY:
+                continue
+            with self.subTest(composition=name):
+                script = (RECIPE / "tests" / composition.runner[0]).read_text()
+                generator, _ = relay_generator(*composition.runner[:2], self.scratch)
+                self.assertIn(f'"$recipe/{generator}"', script)
+
+    def test_each_mounted_relay_config_holds_only_static_resources(self):
+        for name, config in self.relays.items():
+            with self.subTest(composition=name):
+                self.assert_relay_keys(config)
+
+    def test_the_key_check_refuses_resources_beyond_the_static_ones(self):
+        fixtures = {
+            "dynamic listeners": """
+static_resources: {listeners: [], clusters: []}
+dynamic_resources:
+  lds_config: {path_config_source: {path: /run/relay/listeners.yaml}}
+""",
+            "an admin listener": """
+static_resources: {listeners: [], clusters: []}
+admin:
+  address: {socket_address: {address: 127.0.0.1, port_value: 9901}}
+""",
+            "flow style dynamic clusters": "{static_resources: {}, dynamic_resources: {cds_config: {}}}\n",
+        }
+        paths = []
+        for index, text in enumerate(fixtures.values()):
+            paths.append(self.scratch / f"fixture-{index}.yaml")
+            paths[-1].write_text(text)
+        for label, config in zip(fixtures, parse_yaml(paths)):
+            with self.subTest(label), self.assertRaises(AssertionError):
+                self.assert_relay_keys(config)
 
 
 def tcp(name, cluster):
