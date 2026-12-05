@@ -391,10 +391,13 @@ class Installation:
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
             operation["operatorReference"] = reference
-        # The chart renders an operation Job only while BReg does not serve.
+        # The chart renders an operation Job only while BReg does not serve,
+        # and refuses a serving front whose upstream BReg does not serve.
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
-        values = {**self.target, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
+        values = without_front(
+            {**self.target, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
+        )
         manifest = command_output([
             *self.helm, "template", self.args.release, str(self.chart), "-f", "-",
             "--show-only", "templates/breg-operation-job.yaml",

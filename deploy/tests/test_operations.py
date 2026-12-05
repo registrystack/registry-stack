@@ -575,6 +575,17 @@ class RenderJobTest(unittest.TestCase):
                 self.assertNotIn("--set", command)
                 self.assertNotIn("--set-string", command)
 
+    def test_operation_jobs_render_with_the_front_not_serving(self):
+        # Session routes to BReg, and the chart refuses a serving front whose
+        # upstream BReg does not serve, as it never does for a Job render.
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.args.values.write_text(json.dumps(self.target))
+        _, values = self.render("plan")
+        self.assertIs(values["session"]["serve"], False)
+        self.assertIs(values["application"]["serve"], False)
+        self.assertTrue(values["appKit"]["serve"])
+
     def test_only_package_activations_carry_the_operator_reference(self):
         candidate = {"existingClaim": "candidate", "expectedDigest": OTHER_DIGEST}
         overrides = {"breg": {"package": {"existingClaim": "previous", "expectedDigest": DIGEST}, "operation": {"candidate": candidate}}}
