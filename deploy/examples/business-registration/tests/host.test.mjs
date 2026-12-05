@@ -774,6 +774,42 @@ test('a function imports only Node builtins, however it names a bundle file', as
   assert.equal(await call('builtin'), 'loaded')
 })
 
+// A CommonJS loader whose parent lies outside the bundle, given a bundle file by its own path
+// or through a link outside the bundle that points to it. Unlike the letter-case check above,
+// this holds on every file system.
+test('a loader with a parent outside the bundle cannot load a bundle file, named or linked', async t => {
+  const root = await realpath(await fixture(t))
+  const outside = await realpath(await mkdtemp(join(tmpdir(), 'reference-host-outside-')))
+  t.after(() => rm(outside, { recursive: true }))
+  await writeFile(join(root, 'functions/helper.cjs'), 'globalThis.referenceOutside = true\n')
+  await writeFile(join(root, 'functions/addon.node'), 'not a native addon')
+  await symlink(join(root, 'functions/helper.cjs'), join(outside, 'helper.cjs'))
+  await symlink(join(root, 'functions/addon.node'), join(outside, 'addon.node'))
+  const module = `
+    import { createRequire } from 'node:module'
+    const load = createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.cjs')).href)})
+    export default () => async request => {
+      try {
+        load(await request.text())
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
+  const { host } = await start(t, root)
+  const call = async body => (await post(host.functionsOrigin, { body })).json()
+  delete globalThis.referenceOutside
+  for (const path of [
+    join(root, 'functions/helper.cjs'), join(root, 'functions/addon.node'),
+    join(outside, 'helper.cjs'), join(outside, 'addon.node'),
+  ]) {
+    assert.equal(await call(path), 'A function imports a bundle file the host did not check.', path)
+  }
+  assert.equal(globalThis.referenceOutside, undefined)
+})
+
 // The functions of one host share the query of their entry URLs, so a function can name
 // another's exact entry URL, itself or through a loader whose parent lies outside the bundle.
 test('a function imports no other function, even by its exact entry URL', async t => {

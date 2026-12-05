@@ -678,8 +678,14 @@ class CandidateHostSmokeTest(TestCase):
         self.assertLess(steps[run]["run"].index('"${stage}/coordinatorctl" --version'),
                         steps[run]["run"].index("candidate-host-smoke.sh"))
         # The runner checks the staged workflow once it has staged the yaml package. The step
-        # runs no Coordinator suite of its own, which would skip that check.
+        # runs no Coordinator suite of its own, which would skip that check, and nor does the
+        # local replay the operations guide gives.
         self.assertNotIn("coordinator.test.mjs", steps[run]["run"])
+        operations = (ROOT / "release/OPERATIONS.md").read_text(encoding="utf-8")
+        replay = operations[operations.index("### Replay the candidate reference host locally"):]
+        replay = replay[:replay.index("\n### ", 1)]
+        self.assertNotIn("node --test", replay)
+        self.assertIn("runs `coordinator.test.mjs` against the staged `yaml` package", " ".join(replay.split()))
         self.assertLess(steps[run]["run"].index('sha256sum "${stage}/inputs.json"'),
                         steps[run]["run"].index('"${stage}/coordinatorctl" --version'))
         self.assertLess(steps[run]["run"].index(".assets.coordinatorctl.sha256"),

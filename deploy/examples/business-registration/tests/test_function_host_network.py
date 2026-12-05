@@ -805,6 +805,45 @@ console.log(JSON.stringify(results))
         def missing_cluster(relay, listener):
             listener["filter_chains"][0]["filters"][0]["typed_config"]["cluster"] = "nowhere"
 
+        # A pipe the host's namespace can reach: an abstract socket belongs to the network
+        # namespace the host shares, and a path outside the relay directory is not the relay's.
+        def pipe_listener(path):
+            def edit(relay, listener):
+                relay["listeners"].append({"name": "to_casework", "address": pipe(path),
+                                           "filter_chains": [{"filters": [tcp("to_casework", "casework")]}]})
+            return edit
+
+        def endpoint_additional_address(relay, listener):
+            endpoint = relay["clusters"][1]["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+            endpoint["additional_addresses"] = [{"address": CASEWORK_SOCKET}]
+
+        def extension_cluster(relay, listener):
+            del relay["clusters"][1]["type"]
+            relay["clusters"][1]["cluster_type"] = {"name": "envoy.clusters.dynamic_forward_proxy", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig"}}
+
+        def http_manager(relay, listener, route, http_filters):
+            listener["filter_chains"][0]["filters"] = [{
+                "name": "envoy.filters.network.http_connection_manager", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3"
+                             ".HttpConnectionManager",
+                    "stat_prefix": "to_registry", "http_filters": http_filters,
+                    "route_config": {"virtual_hosts": [{"name": "all", "domains": ["*"],
+                                                        "routes": [{"match": {"prefix": "/"}, "route": route}]}]}}}]
+
+        router = {"name": "envoy.filters.http.router", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}
+
+        def mirrored(relay, listener):
+            http_manager(relay, listener, {"cluster": "registry_socket",
+                                           "request_mirror_policies": [{"cluster": "casework"}]}, [router])
+
+        def authorized_by_casework(relay, listener):
+            ext_authz = {"name": "envoy.filters.http.ext_authz", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                "grpc_service": {"envoy_grpc": {"cluster_name": "casework"}}}}
+            http_manager(relay, listener, {"cluster": "registry_socket"}, [ext_authz, router])
+
         bad = {label: change(edit) for label, edit in (
             ("a second filter chain", second_chain),
             ("a default filter chain", default_chain),
@@ -818,6 +857,14 @@ console.log(JSON.stringify(results))
             ("an unknown filter", unknown_filter),
             ("a route chosen by header", header_route),
             ("a missing cluster", missing_cluster),
+            ("an abstract socket", pipe_listener("@casework")),
+            ("an abstract socket named with a null byte", pipe_listener("\0casework")),
+            ("a pipe outside the relay directory", pipe_listener("/tmp/casework.sock")),
+            ("a pipe that climbs out of the relay directory", pipe_listener("/run/relay/../casework.sock")),
+            ("an endpoint's additional address", endpoint_additional_address),
+            ("an extension cluster type", extension_cluster),
+            ("a mirrored HTTP route", mirrored),
+            ("an HTTP filter beside the router", authorized_by_casework),
         )}
         for label, result in self.routes(bad).items():
             with self.subTest(label):
