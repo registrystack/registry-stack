@@ -146,32 +146,34 @@ fn find_preview_under(
     project: &Path,
     base: &Path,
 ) -> anyhow::Result<(PathBuf, super::RunInput, serde_json::Value)> {
+    let runs = super::live_run_ids(base)?;
     let mut found = None;
-    let mut lookup_error = None;
-    for id in super::live_run_ids(base)? {
+    let mut lookup_error = runs.error;
+    for id in runs.ids {
         let root = base.join(&id);
         let Ok(input) = super::captured_input(&root) else {
-            lookup_error = Some(CallError::Operational(
-                "cannot read the captured development plan of a live run",
-            ));
+            lookup_error = Some(
+                CallError::Operational("cannot read the captured development plan of a live run")
+                    .into(),
+            );
             continue;
         };
         if input.preview.is_none() || !project.starts_with(&input.project) {
             continue;
         }
-        let Ok(report) = super::status(&id) else {
-            lookup_error = Some(CallError::Operational(
-                "cannot read the running preview's status",
-            ));
+        let Ok(report) = super::status_at(&root, &id) else {
+            lookup_error =
+                Some(CallError::Operational("cannot read the running preview's status").into());
             continue;
         };
         if matches!(report["status"].as_str(), Some("stopping" | "stopped")) {
             continue;
         }
         if report["status"] != "ready" || report["application"].as_str().is_none() {
-            lookup_error = Some(CallError::Operational(
-                "the development preview for this directory is not ready",
-            ));
+            lookup_error = Some(
+                CallError::Operational("the development preview for this directory is not ready")
+                    .into(),
+            );
             continue;
         }
         if found.is_some() {
@@ -182,7 +184,7 @@ fn find_preview_under(
         }
         found = Some((root, input, report));
     }
-    found.ok_or_else(|| lookup_error.unwrap_or(NO_CALLER).into())
+    found.ok_or_else(|| lookup_error.unwrap_or_else(|| NO_CALLER.into()))
 }
 
 fn invoke_preview(
@@ -413,6 +415,58 @@ mod preview_lookup_tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("allows group or other access"));
+    }
+
+    #[test]
+    fn finds_a_healthy_matching_preview_beside_a_broken_run() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path();
+        let project = base.join("project");
+        let broken = base.join("a".repeat(32));
+        let id = "b".repeat(32);
+        let healthy = base.join(&id);
+        crate::private_directory(&broken).unwrap();
+        symlink("worker.lock", broken.join("worker.lock")).unwrap();
+        crate::private_directory(&healthy).unwrap();
+        let lock = fs::File::create(healthy.join("worker.lock")).unwrap();
+        crate::flock(&lock, crate::FlockOperation::NonBlockingLockExclusive).unwrap();
+
+        let snapshot = serde_json::json!({
+            "run_id": id, "project": project, "ttl_seconds": 60,
+            "plan": {
+                "issuer": "https://issuer.example.test",
+                "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+                "people": {},
+                "journeyFile": "dev-journeys.yaml"
+            },
+            "preview": {
+                "helper": "preview.mjs",
+                "plan": {
+                    "file": "service.yaml", "workspaceRoot": ".", "ui": {"project": "web", "output": "dist"},
+                    "functions": {}, "functionProducts": {}, "preview": {}, "machineFunctions": [],
+                    "product": {"id": "registry", "member": "records", "project": ".", "audience": "registry", "profile": "reader"},
+                    "declarationDigest": "fixture-digest"
+                }
+            },
+            "schema_people": [], "breg_authority": null, "casework_principals": {}, "binaries": {}
+        });
+        crate::write_private(&healthy.join("input.json"), snapshot.to_string().as_bytes()).unwrap();
+        crate::write_private(
+            &healthy.join("report.json"),
+            br#"{"status":"ready","application":"http://127.0.0.1:4200"}"#,
+        )
+        .unwrap();
+
+        let (root, _, _) = find_preview_under(&project, base).unwrap();
+        assert_eq!(root, healthy);
+        let error = find_preview_under(&base.join("missing-project"), base)
+            .err()
+            .unwrap();
+        assert!(error
+            .to_string()
+            .contains("run supervisor lock is not a regular file"));
     }
 
     #[test]
