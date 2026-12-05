@@ -118,7 +118,8 @@ def source_origins(source):
 def plain(raw):
     """Whether raw is empty, a one-line scalar or a one-line flow list of scalars.
 
-    An unquoted value holding a mapping separator would be read as a mapping.
+    An unquoted value holding a mapping separator before any inline comment
+    would be read as a mapping.
     """
     if raw[:1] in ("&", "*", "!", "|", ">", "{", "%", "@", "`"):
         return False
@@ -128,7 +129,7 @@ def plain(raw):
             all(plain(item.strip()) for item in inner.split(","))
     if raw[:1] in ("'", '"'):
         return len(raw) >= 2 and raw[-1] == raw[0] and raw[0] not in raw[1:-1] and "\\" not in raw
-    return not re.search(r":([ \t]|$)", raw)
+    return not re.search(r":([ \t]|$)", re.split(r"[ \t]#", raw, maxsplit=1)[0])
 
 
 def walk(lines):

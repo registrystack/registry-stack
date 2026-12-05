@@ -279,6 +279,23 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("        issuer:  https://id.example.org\n",
                       (self.scratch / "out" / "breg-runtime.yaml").read_text())
 
+    def test_a_colon_in_an_inline_comment_is_not_a_mapping(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text().replace(
+            "audience: urn:example:business-register\n", "audience: urn:example:business-register # bound to: BReg\n"))
+        result = self.generate("--breg-runtime", str(breg), "--issuer-origin", "https://id.example.org",
+                               target=self.scratch / "commented")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "commented" / "breg-runtime.yaml").read_text()
+        self.assertIn("        issuer: https://id.example.org\n", written)
+        self.assertIn("audience: urn:example:business-register # bound to: BReg\n", written)
+        # A line holding an origin still takes no inline comment.
+        identity = COMPOSE_IDENTITY.read_text().replace(
+            "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.1:8443 # note: loopback\n")
+        line = 1 + identity.split("\n").index("    origin: https://127.0.0.1:8443 # note: loopback")
+        self.refused("--identity-deployment", identity,
+                     f"line {line}, write sessionApps.origin without an inline comment.")
+
     def test_an_old_origin_closing_a_flow_mapping_elsewhere_is_refused(self):
         identity = self.scratch / "identity.yaml"
         identity.write_text(COMPOSE_IDENTITY.read_text() + "x-note: {seen: https://127.0.0.1:8443}\n")
