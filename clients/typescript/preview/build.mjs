@@ -186,18 +186,24 @@ async function stagePreview(plan, directory) {
 }
 
 // The bundle manifest. It leaves out the BReg project's absolute path, so the
-// bytes do not depend on where the project was built.
+// bytes do not depend on where the project was built. Each built function is
+// the item the plan lists for it: its module, secrets and limits.
 export function previewManifest(plan, functions, staticOutput) {
   const { project: _project, ...product } = plan.product
   const declared = functionProducts(plan)
   const timeouts = functionTimeouts(plan)
+  const items = plan.manifestFunctions ?? []
+  if (items.length !== functions.length || items.some((item, index) => item?.id !== functions[index])) {
+    throw new Error('The plan lists other manifest functions than the preview builds.')
+  }
   return JSON.stringify({
     version: versionLine,
     declarationDigest: plan.declarationDigest,
+    serviceId: plan.serviceId,
     product,
     routeProducts: plan.routeProducts ?? [],
     preview: plan.preview,
-    functions,
+    functions: items,
     functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
     functionTimeouts: Object.fromEntries(functions.map(name => [name, timeouts[name]])),
     machineFunctions: machineFunctions(plan),

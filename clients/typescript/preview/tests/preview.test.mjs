@@ -19,6 +19,10 @@ import { createHash } from 'node:crypto'
 // The person a gateway names for a page function call, and the caller kind of a call's caller header.
 const pagePerson = { subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder' }
 const callerVia = value => value == null ? value : JSON.parse(Buffer.from(value, 'base64url').toString('utf8')).via
+// A function as the plan lists it for the bundle manifest, with the default limits.
+const manifestItem = id => ({
+  id, entry: 'functions/' + id + '.mjs', secrets: [], timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
+})
 
 test('preview policy matches both Record revision parameters without expanding methods or routes', () => {
   const recordId = '00000000-0000-0000-0000-000000000001'
@@ -40,14 +44,21 @@ test('preview policy matches both Record revision parameters without expanding m
 
 test('the preview manifest leaves out the BReg project path', () => {
   const product = { id: 'businesses', member: 'businesses', project: '/home/builder/service/project', audience: 'urn:example:businesses', profile: 'registrar' }
+  const register = { ...manifestItem('register'), secrets: ['registry-key'], bodyBytes: 2048 }
   const plan = {
-    declarationDigest: 'a'.repeat(64), product, preview: { page: '/', functions: ['register'] },
-    functionProducts: { register: ['businesses'] }, machineFunctions: [],
+    declarationDigest: 'a'.repeat(64), serviceId: 'register-business', product, preview: { page: '/', functions: ['register'] },
+    functionProducts: { register: ['businesses'] }, machineFunctions: [], manifestFunctions: [register],
   }
   const manifest = JSON.parse(previewManifest(plan, ['register'], 'project/web/dist'))
   assert.deepEqual(manifest.product, { id: 'businesses', member: 'businesses', audience: 'urn:example:businesses', profile: 'registrar' })
   assert.ok(!JSON.stringify(manifest).includes('/home/builder'))
-  assert.deepEqual(manifest.functions, ['register'])
+  // Each function is the item the plan lists for it, and the manifest names the service.
+  assert.deepEqual(manifest.functions, [register])
+  assert.equal(manifest.serviceId, 'register-business')
+  for (const manifestFunctions of [[], [manifestItem('other')], [register, manifestItem('other')], undefined]) {
+    assert.throws(() => previewManifest({ ...plan, manifestFunctions }, ['register'], 'project/web/dist'),
+      /The plan lists other manifest functions than the preview builds\./u)
+  }
   assert.deepEqual(manifest.functionProducts, { register: ['businesses'] })
   assert.deepEqual(manifest.machineFunctions, [])
   assert.equal(manifest.staticOutput, 'project/web/dist')
@@ -346,16 +357,20 @@ test('preview build and run serve a page only page functions, and Coordinator on
     preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'reader', breg: {} },
     functionProducts: { draft: ['permits'], publish: [] },
     machineFunctions: ['publish'],
+    serviceId: 'permit-service',
+    manifestFunctions: [manifestItem('draft'), manifestItem('publish')],
   }
   const coordinatorArtifact = join(root, 'coordinator-artifact')
   const execPath = process.execPath
   process.execPath = generator
   try {
     await buildPreview(plan, artifact)
-    const coordinatorOnly = { ...plan, preview: { ...plan.preview, functions: [] }, functionProducts: { publish: [] } }
+    const coordinatorOnly = {
+      ...plan, preview: { ...plan.preview, functions: [] }, functionProducts: { publish: [] }, manifestFunctions: [manifestItem('publish')],
+    }
     await buildPreview(coordinatorOnly, coordinatorArtifact)
     const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
-    assert.deepEqual(coordinatorManifest.functions, ['publish'])
+    assert.deepEqual(coordinatorManifest.functions, [manifestItem('publish')])
     assert.deepEqual(coordinatorManifest.machineFunctions, ['publish'])
     await assert.rejects(buildPreview({
       ...coordinatorOnly, preview: { ...coordinatorOnly.preview, coordinatorFunctions: ['unlisted'] },
@@ -364,7 +379,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
     process.execPath = execPath
   }
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.functions.sort(), ['draft', 'publish'])
+  assert.deepEqual(manifest.functions, [manifestItem('draft'), manifestItem('publish')])
   assert.deepEqual(manifest.machineFunctions, ['publish'])
   assert.deepEqual((await readdir(join(artifact, 'functions'))).sort(), ['draft.mjs', 'publish.mjs'])
   const args = generatorArguments(plan, join(artifact, 'project'))
@@ -403,18 +418,21 @@ test('preview build and run serve a page only page functions, and Coordinator on
   } finally {
     await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
   }
-  // The run refuses a function module that is not the binding of the function its folder names.
-  for (const [module, message] of [
+  // The run refuses a function module that is not the binding of the function its folder names, and
+  // a bundle whose functions name no service.
+  const unnamed = JSON.stringify({ ...JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8')), serviceId: undefined })
+  for (const [module, message, file = join('functions', 'draft.mjs')] of [
     ['export default { name: "publish", handle() {}, notStarted() {} }',
       'functions/draft/index.ts defines "publish". The name given to defineFunction must be its folder name.'],
     ['export default () => () => new Response(null)', 'functions/draft/index.ts must export default defineFunction("draft", handler).'],
     ['throw new Error("Synthetic initialization refusal.")',
       'Cannot initialize preview function draft. Check functions/draft/index.ts.'],
+    [unnamed, 'The preview bundle names no service ID for its functions.', 'manifest.json'],
   ]) {
     const broken = join(root, 'broken-artifact')
     await rm(broken, { recursive: true, force: true })
     await cp(artifact, broken, { recursive: true })
-    await writeFile(join(broken, 'functions', 'draft.mjs'), module)
+    await writeFile(join(broken, file), module)
     const failing = spawn(process.execPath, [join(broken, 'run.mjs')], {
       env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
     })
@@ -495,6 +513,11 @@ test('a run gives each function only its own secrets and the products it declare
     // A function only machines call may run longer than a page caller waits.
     functionTimeouts: { draft: 20, publish: 120 },
     machineFunctions: ['draft', 'publish'],
+    serviceId: 'permit-service',
+    manifestFunctions: [
+      { ...manifestItem('draft'), secrets: ['sms-api-key'], timeoutSeconds: 20 },
+      { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120 },
+    ],
   }
   for (const functionTimeouts of [
     [], { draft: 0 }, { draft: 61 }, { publish: 901 }, { publish: 1.5 }, { publish: '10' }, { unlisted: 10 },
@@ -636,7 +659,7 @@ test('a run gives each function only its own secrets and the products it declare
       return rest
     }
     const host = (name, seconds) => ({
-      limits: { timeoutSeconds: seconds, bodyBytes: 1024 * 1024 }, digests: [plan.declarationDigest, '', ''],
+      limits: { timeoutSeconds: seconds, bodyBytes: 1024 * 1024 }, digests: [plan.declarationDigest, '', 'permit-service'],
       dev: { showErrors: true }, path: '/api/functions/' + name, module: 'file:',
     })
     assert.deepEqual(await coordinator('draft'), { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, timeout: 20_000 })

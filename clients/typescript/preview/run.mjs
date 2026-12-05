@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts,
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts, localId,
   machineFunctions, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
@@ -43,16 +43,19 @@ async function run() {
       const declared = functionProducts(artifact)
       const seconds = functionTimeouts(artifact)
       const handlers = new Map()
-      for (const name of artifact.functions) {
+      if (artifact.functions.length && !localId.test(artifact.serviceId ?? '')) {
+        throw new Error('The preview bundle names no service ID for its functions.')
+      }
+      for (const { id: name } of artifact.functions) {
         // What a host gives the binding: the internal listener, the function's
-        // own secrets and limits, and the digests the build names. A preview
-        // build has no bundle digest, and its plan names no service ID.
+        // own secrets and limits, the digests the build names and the service
+        // ID its manifest names. A preview build has no bundle digest.
         const hostCall = Object.freeze({
           productsUrl: new URL(internal.origin).host,
           secrets: Object.freeze(await readFunctionSecrets(config.preview, name)),
           bundleDigest: '',
           declarationDigest: artifact.declarationDigest,
-          serviceId: '',
+          serviceId: artifact.serviceId,
           limits: Object.freeze({ timeoutSeconds: seconds[name], bodyBytes: maxRequestBodySize }),
           log: line => console.error(functionLogLine(line)),
           dev: Object.freeze({ showErrors: true }),

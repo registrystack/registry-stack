@@ -614,6 +614,7 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   assert.deepEqual(manifest.functions, [])
+  assert.equal(manifest.serviceId, 'register-business')
   assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
   assert.equal(manifest.declarationDigest, report.declarationDigest)
   const staticOutput = 'project/web/dist'
@@ -658,6 +659,13 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   }
   const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
   assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
+  // Each function is an item: its module, secrets and limits. The bundle
+  // names the service.
+  assert.equal(JSON.parse(manifest).serviceId, 'register-business')
+  assert.deepEqual(JSON.parse(manifest).functions, [{
+    id: 'register-business', entry: 'functions/register-business.mjs', secrets: [],
+    timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
+  }])
   const hostPaths = [scratch, basename(scratch), homedir(), project, copy]
   for (const { output, report } of exports) {
     for (const file of report.files) {
