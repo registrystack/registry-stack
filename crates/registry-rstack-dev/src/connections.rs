@@ -37,7 +37,10 @@ pub(super) struct TcpAddress {
 #[cfg(feature = "schema")]
 pub(super) fn tcp_addresses_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let mut name = generator.subschema_for::<LocalId>();
-    name.insert("pattern".to_owned(), "^[a-z][a-z0-9-]{0,29}$".into());
+    name.insert(
+        "pattern".to_owned(),
+        "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$".into(),
+    );
     schemars::json_schema!({
         "type": "object",
         "propertyNames": name,
@@ -82,6 +85,13 @@ pub(super) fn check_mappings(
     }
     for (key, address) in addresses {
         let name = key.as_str();
+        if name.len() > 30 || name.contains('_') || name.ends_with('-') {
+            return Err(SemanticRefusal::new(
+                format!("/connections/{name}"),
+                "TCP connection names must end with a letter or digit and use at most 30 lowercase letters, digits or hyphens.",
+                "Use the same valid connection name in dev.yaml and service.yaml.",
+            ));
+        }
         if declarations.get(key).map(|declaration| declaration.kind) != Some(Kind::Tcp) {
             return Err(SemanticRefusal::new(
                 format!("/connections/{name}"),
@@ -220,6 +230,19 @@ mod tests {
                 .to_string()
                 .contains(&format!("dev.yaml /connections/{name}")));
         }
+    }
+
+    #[test]
+    fn tcp_mapping_refuses_a_trailing_hyphen() {
+        let name = LocalId::new("ledger-").unwrap();
+        let declarations = BTreeMap::from([(name, Declaration { kind: Kind::Tcp })]);
+        let addresses = serde_json::from_value(json!({
+            "ledger-": {"host": "localhost", "port": 1234}
+        }))
+        .unwrap();
+        let refusal = check_mappings(&declarations, &addresses).unwrap_err();
+        assert!(refusal.to_string().contains("/connections/ledger-"));
+        assert!(refusal.to_string().contains("end with a letter or digit"));
     }
 
     #[test]

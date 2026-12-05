@@ -42,11 +42,17 @@ fn dev_schema_checks_tcp_connection_names_and_addresses() {
     let mut project = example("products/platform/examples/licensing/dev.yaml");
     project["connections"] = json!({"mainframe": {"host": "::1", "port": 3270}});
     assert!(schema.is_valid(&project));
+    project["connections"] = json!({
+        "a": {"host": "localhost", "port": 3270},
+        (format!("a{}2", "-".repeat(28))): {"host": "localhost", "port": 3270}
+    });
+    assert!(schema.is_valid(&project));
     for invalid in [
         json!({"mainframe": {"host": "localhost", "port": 0}}),
         json!({"mainframe": {"host": "localhost", "port": 65536}}),
         json!({"mainframe": {"host": "localhost", "port": 3270, "database": "ledger"}}),
         json!({"main_frame": {"host": "localhost", "port": 3270}}),
+        json!({"mainframe-": {"host": "localhost", "port": 3270}}),
     ] {
         project["connections"] = invalid;
         assert!(!schema.is_valid(&project), "{project}");
