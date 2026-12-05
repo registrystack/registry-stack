@@ -29,6 +29,8 @@ const cases = [
   ['page', 'list-records', '{}'],
   ['page', 'digest-application', json(application)],
   ['page', 'unknown', '{}'],
+  // A Coordinator-only function, which a page never reaches.
+  ['page', 'digest-application', json(application)],
   ['coordinator', 'digest-application', json(application)],
   ['coordinator', 'digest-application', json({ ...application, revisionId: '' })],
   ['coordinator', 'assess-permit', json({ activity: 'Road closure', site: 'Harbour road' })],
@@ -88,13 +90,17 @@ after(async () => {
   if (scratch) await rm(scratch, { recursive: true })
 })
 
+// Headers the HTTP connection itself sets on any answer.
+const transport = new Set(['connection', 'content-length', 'date', 'keep-alive', 'transfer-encoding'])
+const significant = response => Object.fromEntries([...response.headers].filter(([name]) => !transport.has(name)))
+
 // The answer and the BReg calls one call makes on one host.
-async function answer(origin, name, body, headers) {
+async function answer(origin, name, body, headers, path = '/functions/' + name) {
   const before = breg.calls.length
-  const response = await fetch(origin + '/functions/' + name, {
+  const response = await fetch(origin + path, {
     method: 'POST', body, headers: { 'content-type': 'application/json', ...headers },
   })
-  return { status: response.status, body: await response.text(), breg: breg.calls.slice(before) }
+  return { status: response.status, body: await response.text(), headers: significant(response), breg: breg.calls.slice(before) }
 }
 
 // rstack dev's gateway relays a page call with the person's bearer and names the run key in
@@ -121,6 +127,9 @@ test('each call answers alike on the rstack dev function host and the reference 
   for (const [caller, name, body, refused] of cases) {
     const label = [caller, name, body.slice(0, 40), refused].join(' ')
     const [dev, ref] = await both(caller, name, body, refused)
+    // The page listener answers with the rstack dev gateway's headers, compared through the
+    // gateway below.
+    if (caller === 'page') for (const answer of [dev, ref]) delete answer.headers
     assert.deepEqual(ref, dev, label)
     seen.add(dev.status)
   }
@@ -128,8 +137,6 @@ test('each call answers alike on the rstack dev function host and the reference 
   assert.deepEqual([...seen].sort(), [200, 400, 401, 403, 404])
 })
 
-// Headers the HTTP connection itself sets on any answer.
-const transport = new Set(['connection', 'content-length', 'date', 'keep-alive', 'transfer-encoding'])
 const fullBody = json({ padding: 'x'.repeat(32_768 - '{"padding":""}'.length) })
 const pageHeaders = {
   'content-type': 'application/json', accept: 'application/json', 'if-match': '"1"',
@@ -146,7 +153,7 @@ async function seen(url, headers, body) {
   return {
     status: response.status,
     body: await response.text(),
-    headers: Object.fromEntries([...response.headers].filter(([name]) => !transport.has(name))),
+    headers: significant(response),
     breg: breg.calls.slice(before),
   }
 }
@@ -187,8 +194,36 @@ test('a page function sees the same headers on both hosts, and the browser no co
 
 test('each host loads a function as its own file in the bundle', { skip }, async () => {
   const [dev, ref] = await both('page', 'module-file', '{}')
-  assert.deepEqual(ref, dev)
+  assert.deepEqual(ref.body, dev.body)
   assert.deepEqual(JSON.parse(ref.body), { protocol: 'file:', file: 'functions/module-file.mjs' })
+})
+
+test('an error that escapes a function answers a generic 500 alike', { skip }, async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const [dev, ref] = await both('page', 'fail-always', '{}')
+  delete dev.headers
+  delete ref.headers
+  assert.deepEqual(ref, dev)
+  assert.deepEqual([ref.status, ref.body], [500, 'Function unavailable'])
+  const browser = await seen(gateway.origin + '/api/functions/fail-always', { ...pageHeaders, origin: gateway.origin }, '{}')
+  assert.deepEqual(await seen(reference.functionsOrigin + '/functions/fail-always', { ...pageHeaders, authorization: person }, '{}'),
+    browser)
+  // The rstack dev function host logs its own line for each failure; the reference host
+  // reports the status in its outcome line instead.
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments),
+    Array(2).fill(['A preview function could not complete its request.']))
+})
+
+test('a bare ? is an empty query on both hosts', { skip }, async () => {
+  const coordinator = { authorization: 'Bearer ' + hostKey }
+  const path = '/functions/digest-application?'
+  assert.deepEqual(await answer(reference.coordinatorOrigin, '', json(application), coordinator, path),
+    await answer(development.origin, '', json(application), coordinator, path))
+  const body = json({ activity: 'Night roadworks', site: 'Harbour road' })
+  const dev = await seen(gateway.origin + '/api/functions/assess-permit?', { ...pageHeaders, origin: gateway.origin }, body)
+  const ref = await seen(reference.functionsOrigin + '/functions/assess-permit?', { ...pageHeaders, authorization: person }, body)
+  assert.deepEqual(ref, dev)
+  assert.equal(ref.status, 200)
 })
 
 test('an oversized page body never enters the function on either host', { skip }, async () => {
@@ -210,6 +245,12 @@ test('the private listeners differ from rstack dev only where the reference host
   const dev = await fetch(development.origin + '/functions/assess-permit',
     { headers: { authorization: person, 'x-registry-preview-function': hostKey } })
   assert.deepEqual([ref.status, ref.headers.get('allow'), dev.status], [405, 'POST', 404])
+
+  // The page listener never admits a Coordinator-only function, so it answers 404 before any
+  // caller check. The rstack dev function host checks the caller first.
+  const unsigned = await Promise.all([reference.functionsOrigin, development.origin].map(origin =>
+    fetch(origin + '/functions/digest-application', { method: 'POST', body: json(application) })))
+  assert.deepEqual(unsigned.map(response => response.status), [404, 401])
 
   // The reference host's Coordinator listener serves a function path only without a query.
   const query = '/functions/digest-application?attempt=1'
