@@ -523,9 +523,14 @@ class Installation:
 
     def apply_release(self, serve):
         values = release_values(self.target, serve=serve)
-        # Helm waits for each apply, so the front starts after the products are ready.
+        # Helm waits for each apply, so a stopped or absent front starts after
+        # the products are ready. A front that already serves stays up: taking
+        # it down would recreate Session and sign everyone out.
         if serve and without_front(values) != values:
-            self.apply_values(without_front(values), "Apply Helm release before Session and the application host")
+            deployed = self.values(all_values=False) if self.releases() else None
+            front = [(deployed or {}).get(module, {}) for module in FRONT]
+            if not any(module.get("enabled") and module.get("serve") for module in front):
+                self.apply_values(without_front(values), "Apply Helm release before Session and the application host")
         self.apply_values(values, "Apply Helm release")
 
     def verify_ready(self, digest):

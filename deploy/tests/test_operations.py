@@ -801,6 +801,12 @@ class FrontStopStartTest(StopTest):
             self.installation().stop()
         self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
 
+    def test_reapplying_a_serving_release_keeps_the_front_up(self):
+        # An exact re-apply, such as an upgrade retry after the final Helm apply
+        # succeeded, must not recreate Session and sign everyone out.
+        self.installation().apply_release(serve=True)
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": True, "application": True}])
+
     def test_a_held_install_keeps_the_front_down(self):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
@@ -882,6 +888,7 @@ class UpgradeRetryTest(unittest.TestCase):
         self.helm_inputs = []
         self.fail_helm = True
         self.record_helm_before_failure = False
+        self.helm_labels = ("Apply Helm release",)
         helm = patch("stack_operator.command_output", side_effect=self.helm)
         helm.start()
         self.addCleanup(helm.stop)
@@ -940,7 +947,7 @@ class UpgradeRetryTest(unittest.TestCase):
         return {"ok": True}, digest
 
     def helm(self, args, label, data=None, timeout=60):
-        self.assertEqual(label, "Apply Helm release")
+        self.assertIn(label, self.helm_labels)
         values = json.loads(data)
         chart = Path(args[args.index("--install") + 2])
         chart_file = chart / "Chart.yaml" if chart.is_dir() else chart
@@ -1075,6 +1082,25 @@ class UpgradeRetryTest(unittest.TestCase):
         self.assertEqual(retry.apply()["activationId"], "successor-activation")
         retry.stop.assert_not_called()
         self.assertEqual(self.helm_inputs[0], self.helm_inputs[1])
+
+    def test_retry_after_the_final_apply_keeps_a_serving_front_up(self):
+        # Re-creating Session would sign everyone out, so an exact serving
+        # release is applied as it is.
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.helm_labels = ("Apply Helm release", "Apply Helm release before Session and the application host")
+        self.fail_helm = False
+        first = self.installation()
+        first.remove_upgrade_record = Mock(side_effect=OperationError("Lost the delete response"))
+        with self.assertRaisesRegex(OperationError, "Lost the delete response"):
+            first.apply()
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+        applied = len(self.helm_inputs)
+        retry = self.installation()
+        self.assertEqual(retry.apply()["activationId"], "successor-activation")
+        retry.stop.assert_not_called()
+        self.assertEqual([values for _, values in self.helm_inputs[applied:]], [release_values(self.target, serve=True)])
+        self.assertIsNone(self.record)
 
     def test_resume_stops_while_helm_records_the_predecessor(self):
         self.interrupt()
