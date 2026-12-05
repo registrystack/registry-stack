@@ -44,3 +44,18 @@ test('retry safety gives the same caller a different trace ID on the second deli
   assert.ok(traces.every(id => /^[0-9a-f]{32}$/u.test(id)))
   await assert.rejects(expectRetrySafe((_incoming, ctx) => Response.json({ key: ctx.callId }), request()), /different answers/u)
 })
+
+test('retry safety keeps methods from a supplied context prototype', async () => {
+  const { idempotencyKey, ...state } = fakeContext('renew', { callKey: 'test-call-key' })
+  class SuppliedContext {
+    label = 'captured'
+    idempotencyKey() { return idempotencyKey(this.label) }
+  }
+  const context = Object.assign(new SuppliedContext(), state)
+  const ids: string[] = []
+  await expectRetrySafe((_incoming, ctx) => {
+    ids.push(ctx.callId)
+    return Response.json({ key: ctx.idempotencyKey('unused') })
+  }, request(), context)
+  assert.equal(new Set(ids).size, 2)
+})
