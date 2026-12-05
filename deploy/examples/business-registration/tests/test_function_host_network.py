@@ -325,8 +325,11 @@ class FunctionHostNetwork(unittest.TestCase):
             self.assertNotIn("volumes_from", services[name], name)
 
     def assert_products_configs(self, services, composition):
-        # The products' relay reads exactly the config the route check reads.
+        # The products' relay starts as Envoy, takes no other service's mounts
+        # and reads exactly the config the route check reads.
         upstreams = services["upstreams"]
+        self.assertEqual(upstreams.get("entrypoint"), RELAY_ENTRYPOINT)
+        self.assertNotIn("volumes_from", upstreams)
         self.assertEqual(upstreams.get("command"), ["-c", UPSTREAMS_TARGET])
         configs = {mount[:2] for mount in mounts(upstreams) if mount[1] == UPSTREAMS_TARGET}
         self.assertEqual(configs, {(composition.upstreams_config, UPSTREAMS_TARGET)})
@@ -335,6 +338,8 @@ class FunctionHostNetwork(unittest.TestCase):
         self.assertEqual(BACKEND_RELAY in services, bool(composition.machine_clients))
         if composition.machine_clients:
             backend = services[BACKEND_RELAY]
+            self.assertEqual(backend.get("entrypoint"), RELAY_ENTRYPOINT)
+            self.assertNotIn("volumes_from", backend)
             self.assertEqual(backend.get("command"), ["-c", BACKEND_TARGET])
             configs = {mount[:2] for mount in mounts(backend) if mount[1] == BACKEND_TARGET}
             self.assertEqual(configs, {(GENERATED_BACKEND, BACKEND_TARGET)})
@@ -386,11 +391,26 @@ class FunctionHostNetwork(unittest.TestCase):
         def add_backend(services):
             services[BACKEND_RELAY] = copy.deepcopy(self.rendered["casework"][BACKEND_RELAY])
 
+        def other_entrypoint(service):
+            def edit(services):
+                services[service]["entrypoint"] = ["envoy", "--config-yaml", "{}"]
+            return edit
+
+        def shared_volumes(service):
+            def edit(services):
+                services[service]["volumes_from"] = ["function-relay"]
+            return edit
+
         for label, name, edit in (
             ("the products' relay reads the base config", "casework", base_upstreams),
             ("the products' relay reads another config", "breg", other_command),
             ("the machine clients' relay is missing", "reviewed-notice", drop_backend),
             ("an undeclared machine clients' relay runs", "reviewed-source", add_backend),
+            ("the products' relay starts another way", "breg", other_entrypoint("upstreams")),
+            ("the machine clients' relay starts another way", "casework", other_entrypoint(BACKEND_RELAY)),
+            ("the products' relay takes another service's mounts", "coordinator", shared_volumes("upstreams")),
+            ("the machine clients' relay takes another service's mounts", "reviewed-notice",
+             shared_volumes(BACKEND_RELAY)),
         ):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self.assert_products_configs(change(name, edit), COMPOSITIONS[name])
@@ -582,6 +602,13 @@ class FunctionRelayConfig(unittest.TestCase):
         for name, config in self.relays.items():
             with self.subTest(composition=name):
                 self.assert_relay_keys(config)
+        # So do the products' relay and the machine clients' relay, where a composition runs one.
+        for name, (upstreams, backend) in self.products.items():
+            with self.subTest(composition=name, relay="upstreams"):
+                self.assert_relay_keys(upstreams)
+            if backend is not None:
+                with self.subTest(composition=name, relay=BACKEND_RELAY):
+                    self.assert_relay_keys(backend)
 
     def assert_function_relay(self, config, inbound):
         """The host's namespace reaches only BReg, and each relay socket only its own port.
