@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { bundleDigest, startHost } from '../host.mjs'
 
@@ -576,16 +576,45 @@ test('a function imports no other bundle file, at start or during a call', async
   assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 500 }])
 })
 
-test('one process loads a bundle\'s functions once', async t => {
-  const root = await fixture(t)
-  const { host } = await start(t, root)
-  await host.close()
-  // A second load would reuse the modules already imported, not the bytes it checks.
-  const again = startHost(root, await bundleDigest(root), { functionsPort: 0, pagesPort: 0 })
-  await assert.rejects(
-    again.then(async second => { await second.close() }),
-    /This process already loaded the functions of this bundle\. Start a new host process\./,
-  )
+// The process keeps every module it imported. Each host loads its functions under a module
+// identity of its own, so nothing imported earlier from the same file stands in for its bytes.
+test('a host runs the bytes it checked, whatever the process imported from the same file', async t => {
+  const version = tag => `export default () => () => new Response('${tag}')`
+  // The entry, imported before any host starts.
+  const imported = await fixture(t, { module: version('imported') })
+  await import(pathToFileURL(join(await realpath(imported), 'functions/register-business.mjs')).href)
+  await writeFile(join(imported, 'functions/register-business.mjs'), version('checked'))
+  const { host } = await start(t, imported)
+  assert.equal(await (await post(host.functionsOrigin)).text(), 'checked')
+  // Two hosts serving bundles at the same path, each with its own bytes.
+  const shared = await fixture(t, { module: version('first') })
+  const first = await start(t, shared)
+  await writeFile(join(shared, 'functions/register-business.mjs'), version('second'))
+  const second = await start(t, shared)
+  assert.equal(await (await post(first.host.functionsOrigin)).text(), 'first')
+  assert.equal(await (await post(second.host.functionsOrigin)).text(), 'second')
+})
+
+// Node resolves a link to its target before loading, so the host checks the path a function
+// asks for as well as the file it resolves to.
+test('a link swapped into the bundle after start never loads', async t => {
+  const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
+  t.after(() => rm(outside, { recursive: true }))
+  await writeFile(join(outside, 'helper.mjs'), 'globalThis.referenceOutside = true\nexport const loaded = true\n')
+  for (const [link, target, specifier] of [
+    ['helper.mjs', join(outside, 'helper.mjs'), './helper.mjs'],
+    ['lib', outside, './lib/helper.mjs'],
+  ]) {
+    const root = await fixture(t, {
+      module: `export default () => async () => Response.json(await import('${specifier}'))`,
+    })
+    const { host, outcomes } = await start(t, root)
+    await symlink(target, join(root, 'functions', link))
+    delete globalThis.referenceOutside
+    assert.equal((await post(host.functionsOrigin)).status, 500, link)
+    assert.equal(globalThis.referenceOutside, undefined, link)
+    assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 500 }], link)
+  }
 })
 
 test('refuses a bundle without a file the host serves', async t => {
