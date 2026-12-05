@@ -1748,7 +1748,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     let prepared = catch_startup(|| {
         products.capture_preview_project()?;
         products.check()?;
-        products.prepare_casework_run_issuer()?;
+        products.prepare_casework()?;
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
         }

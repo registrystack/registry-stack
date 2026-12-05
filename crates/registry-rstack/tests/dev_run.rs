@@ -4818,14 +4818,18 @@ fn casework_run_issuer_binding_needs_no_run_source_command() {
         "the runner must not call generate run-source: {calls}\n{report}"
     );
     let state = run.state.canonicalize().unwrap_or(run.state);
-    assert!(
-        calls
-            .lines()
-            .any(|line| line.starts_with("--format json check ")
-                && line.contains(utf8(&state))
-                && line.ends_with("/casework-bound")),
-        "the runner checks the bound copy with the public check: {calls}\n{report}"
-    );
+    let prepared = calls
+        .lines()
+        .filter_map(|line| line.strip_prefix("--format json check "))
+        .find(|path| path.contains(utf8(&state)) && path.ends_with("/casework-bound"))
+        .unwrap_or_else(|| panic!("the runner did not check the bound copy: {calls}\n{report}"));
+    for (command, argument) in [("provider pair", "--provider-id"), ("package", "--output")] {
+        let invocation = format!("{command} {prepared} {argument} ");
+        assert!(
+            calls.lines().any(|line| line.starts_with(&invocation)),
+            "the runner did not reuse the prepared copy: {calls}\n{report}"
+        );
+    }
 }
 
 #[test]
@@ -4838,6 +4842,7 @@ fn refused_supervisor_startup_preserves_managed_project_state() {
         ("docker", true, true),
         ("docker", false, false),
         ("refusal", true, true),
+        ("pair-copy", true, true),
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let fixture = scratch.path().canonicalize().unwrap();
@@ -4860,6 +4865,15 @@ trustedProducers:
 "#,
         )
         .unwrap();
+
+        let fixed_issuer_pair = stop_at == "pair-copy";
+        if fixed_issuer_pair {
+            symlink(
+                project.join("casework/casework.yaml"),
+                project.join("casework/private-copy-canary"),
+            )
+            .unwrap();
+        }
 
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
@@ -4909,6 +4923,10 @@ printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","
             &docker,
             r#"#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$STOP_AT" == pair-copy ]]; then
+	printf '%s\n' "$1" >>"$FAKE_DOCKER_STATE/argv.log"
+	exit 1
+fi
 if [[ "$1" == run ]]; then
 	printf 'unexpected managed database start\n' >&2
 	exit 1
@@ -4923,7 +4941,7 @@ fi
         for tool in [&casework, &docker] {
             fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let input = serde_json::json!({
+        let mut input = serde_json::json!({
             "run_id": RUN_ID, "project": project, "ttl_seconds": 60,
             "plan": {
                 "issuer": "run", "journeyFile": "dev-journeys.yaml",
@@ -4946,6 +4964,17 @@ fi
                 "casework": {"tool": casework, "runtime": system_binary("false")}
             }
         });
+        if fixed_issuer_pair {
+            input["plan"]["issuer"] = serde_json::json!("https://issuer.example.invalid");
+            input["plan"]["bindings"] = serde_json::json!({
+                "caseworkContextProvider": {
+                    "id": "proposal-context", "identity": "producer", "action": "review-action"
+                }
+            });
+            input["plan"]["people"]["producer"]["grants"]["breg"] =
+                serde_json::json!({"profile": "operator", "scopes": ["registry:read"]});
+            input["automatic_review"] = serde_json::json!(false);
+        }
         fs::write(root.join("input.json"), input.to_string()).unwrap();
 
         let fake_path = fake_docker_path();
@@ -4993,10 +5022,20 @@ fi
                 !state.join("failed").exists(),
                 "the projected stderr should be discarded"
             );
+        } else if fixed_issuer_pair {
+            let error = report["error"].as_str().unwrap();
+            assert!(
+                error.contains("Casework project contains a symlink or non-file entry"),
+                "{error}"
+            );
+            assert!(!error.contains("private-copy-canary"), "{error}");
         } else {
             assert_eq!(report["error"], "development run was stopped", "{report}");
         }
-        assert!(fixture.join("casework-started").exists());
+        assert_eq!(
+            fixture.join("casework-started").exists(),
+            !fixed_issuer_pair
+        );
         assert!(!fixture.join("casework-finished").exists());
         assert!(!root.exists(), "the stopped supervisor did not clean up");
         assert_eq!(fs::read_to_string(marker).unwrap(), "fixture-generation");
