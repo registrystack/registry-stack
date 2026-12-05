@@ -638,6 +638,73 @@ try {
 `, compiled, join(root, 'preview'))
 })
 
+
+test('preview credential and relay refusals map through a generated handler like Session', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const preview = pathToFileURL(process.argv[3] + '/')
+const directory = pathToFileURL(process.argv[2] + '/')
+const { defineFunction } = await import(new URL('server.js', directory))
+const { createCallPasses, startCallListener } = await import(new URL('call-pass.mjs', preview))
+const { startPreviewGateway } = await import(new URL('gateway.mjs', preview))
+const { startFunctionHost, functionHostAuthorizer } = await import(new URL('host.mjs', preview))
+await writeFile(new URL('index.html', directory), '<p>Preview</p>')
+const passes = createCallPasses()
+const listener = await startCallListener({ passes, log() {} })
+const functionKey = 'synthetic-refusal-fixture-key-0123456789'
+const handler = defineFunction('renew', async (request, ctx) => {
+  const authority = new URL(request.url).searchParams.get('authority') === 'caller' ? ctx.asCaller : ctx.asService
+  await authority.messaging.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
+    senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+  } })
+  return new Response(null, { status: 204 })
+})
+const host = await startFunctionHost(new Map([['renew', request => handler.handle(request, hostCall({
+  productsUrl: new URL(listener.origin).host,
+}))]]), {
+  authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(),
+})
+const gateway = await startPreviewGateway({
+  origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
+  preview: { page: '/', functions: ['renew'], breg: {} },
+  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
+  products: { notifications: { origin: 'http://127.0.0.1:9', profile: null, allows: () => true,
+    authorization: () => assert.fail('an unbound product must not receive the call') } },
+  passes, functionKey, declarationDigest: 'd'.repeat(64), log() {},
+  functionProducts: { renew: ['notifications'] }, functionProductAliases: new Map([['notifications', 'missing-product']]),
+  functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
+  serviceProducts: { writer: { notifications: { origin: 'http://127.0.0.1:9', profile: null,
+    audience: 'urn:fixture:notifications', authorization: () => { throw Object.assign(new Error('fixture'), { code: 'EACCES' }) } } } },
+})
+try {
+  for (const [authority, status, code, retryAfter] of [
+    ['service', 503, 'function.busy', '1'], ['caller', 500, 'function.failed', null],
+  ]) {
+    const answer = await fetch(gateway.origin + '/api/functions/renew?authority=' + authority, {
+      method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
+    })
+    assert.equal(answer.status, status, authority)
+    assert.equal(answer.headers.get('retry-after'), retryAfter)
+    assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+    const body = await answer.json()
+    assert.deepEqual([body.code, body.status, body.outcomeUnknown, body.traceId],
+      [code, status, false, answer.headers.get('registry-call-id')])
+  }
+} finally {
+  await gateway.close()
+  await host.close()
+  await listener.close()
+}
+`, compiled, join(root, 'preview'))
+})
+
 test('K2 maps door and product failures and preserves write uncertainty', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',

@@ -110,7 +110,13 @@ test('a service identity read failure logs its cause and audience without the cr
           'registry-bundle-digest': 'b'.repeat(64),
         },
       })
-      assert.deepEqual(await refusal(refused), [503, '1', 'session.unavailable'])
+      assert.deepEqual([refused.status, refused.headers.get('registry-session-answer'),
+        refused.headers.get('cache-control'), refused.headers.get('content-type')],
+      [503, '1', 'no-store', 'application/problem+json'])
+      assert.deepEqual(await refused.json(), {
+        type: 'https://id.registrystack.org/problems/registry-platform/session/unavailable',
+        title: 'Session service unavailable', status: 503, code: 'session.unavailable',
+      })
       return new Response(null, { status: 204 })
     } },
     products: { permits: product }, functionProducts: {}, declarationDigest,
