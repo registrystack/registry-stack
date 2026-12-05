@@ -63,6 +63,26 @@ async fn call_method(
 }
 
 #[tokio::test]
+async fn the_machine_door_hides_functions_without_machine_callers() {
+    let harness = machine(None).await;
+    let base = harness.machine.as_ref().expect("machine listener");
+    for function in ["page-only", "absent"] {
+        let answer = page(
+            harness
+                .http
+                .get(format!("{base}/machine/api/machine/functions/{function}"))
+                .send()
+                .await
+                .expect("machine check"),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{function}");
+        assert_eq!(answer.header("www-authenticate"), None, "{function}");
+        assert!(answer.body.contains("session.not-found"), "{function}");
+    }
+}
+
+#[tokio::test]
 async fn machine_writes_need_an_idempotency_key_and_reads_do_not() {
     let journal = AuditSink::default();
     let harness = machine(Some(journal.clone())).await;

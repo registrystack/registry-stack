@@ -407,7 +407,10 @@ impl<G: Grants> Door<G> {
             return Decision::MachineRefused;
         };
         let id = function.split('/').next().unwrap_or("");
-        let Some(function) = config.function(id) else {
+        let Some(function) = config
+            .function(id)
+            .filter(|function| function.has_machine_caller())
+        else {
             return Decision::NotFound;
         };
         let token = single_header(headers, header::AUTHORIZATION.as_str())
