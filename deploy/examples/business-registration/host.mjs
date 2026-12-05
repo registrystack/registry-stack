@@ -390,20 +390,21 @@ function pageRequest(request, body) {
 async function pageAnswer(response) {
   const unavailable = () =>
     Response.json({ message: 'Preview service unavailable' }, { status: 502, headers: pageAnswerSecurity })
-  if (redirectStatuses.has(response.status)) {
-    await response.body?.cancel()
-    return unavailable()
-  }
   const chunks = []
   let length = 0
   try {
+    if (redirectStatuses.has(response.status)) {
+      await response.body?.cancel()
+      return unavailable()
+    }
     for await (const chunk of response.body ?? []) {
       length += chunk.length
       if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
       chunks.push(chunk)
     }
   } catch {
-    // Leaving the loop cancels the function's answer stream.
+    // Leaving the loop cancels the function's answer stream. A redirect whose body fails is
+    // still a redirect.
     return unavailable()
   }
   const headers = new Headers(pageAnswerSecurity)
@@ -417,14 +418,19 @@ async function pageAnswer(response) {
   return new Response(body, { status: response.status, headers })
 }
 
-async function invoke(handler, request, caller) {
+// The function's answer, shaped for its caller inside the same error boundary. A function that
+// throws, or answers with anything but a Response of status 200 to 599, gets the host's 500:
+// Response.error() has status 0, which no HTTP answer carries.
+async function invoke(handler, request, caller, answer) {
   try {
     const response = await handler(request, caller)
-    if (!(response instanceof Response)) throw new TypeError('A function answers with a Response.')
-    return response
+    if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
+      throw new TypeError('A function answers with a Response of status 200 to 599.')
+    }
+    return await answer(response)
   } catch {
     // The status alone reports the failure: an error's text may hold a request value.
-    return hostAnswer(500)
+    return answer(hostAnswer(500))
   }
 }
 
@@ -447,7 +453,7 @@ async function pageCall(request, handlers, pageFunctions, outcome) {
     outcome(name, 'page', 413)
     return Response.json({ message: 'Payload too large' }, { status: 413, headers: pageAnswerSecurity })
   }
-  const answered = await pageAnswer(await invoke(handlers.get(name), pageRequest(request, body), 'page'))
+  const answered = await invoke(handlers.get(name), pageRequest(request, body), 'page', pageAnswer)
   outcome(name, 'page', answered.status)
   return answered
 }
@@ -464,7 +470,7 @@ async function coordinatorCall(request, handlers, admits, outcome) {
   if (!admits(request.headers.get('authorization'))) return refuse(401)
   const body = await readBody(request)
   if (body === null) return refuse(413)
-  const answered = await invoke(handlers.get(name), coordinatorRequest(request, body), 'coordinator')
+  const answered = await invoke(handlers.get(name), coordinatorRequest(request, body), 'coordinator', response => response)
   outcome(name, 'coordinator', answered.status)
   return answered
 }
