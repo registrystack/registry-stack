@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import packageMetadata from '../package.json' with { type: 'json' }
@@ -219,8 +219,11 @@ function checkReviewDoor(artifact, run) {
     || !Object.values(reviewDoor.actors).includes(true)
     || Object.entries(reviewDoor.actors).some(([name, hasSource]) => {
       const actor = actors?.find(candidate => candidate.name === name)
-      return !actor || !Object.hasOwn(actor.products, casework.id) || typeof hasSource !== 'boolean'
-        || (hasSource && actor.products[artifact.product.id]?.profile !== reviewDoor.profile)
+      const prefix = 'application-preview-actor-authorization-' + name.length + '-' + name + '-'
+      const actorFile = product => product !== undefined && basename(product.authorizationFile).startsWith(prefix)
+      const breg = actor?.products[artifact.product.id]
+      return !actorFile(actor?.products[casework.id]) || typeof hasSource !== 'boolean'
+        || (hasSource && (!actorFile(breg) || breg.profile !== reviewDoor.profile))
     })) {
     throw new Error('The preview review door needs its own loopback address and checked actor credentials.')
   }

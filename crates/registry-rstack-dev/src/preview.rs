@@ -19,6 +19,7 @@ pub(super) const VERSION: &str = concat!("registry-preview ", env!("CARGO_PKG_VE
 pub(super) const CONFIG_SCHEMA: &str = "registry-stack.local-service-preview/v1";
 pub(super) const CONFIG_ENVIRONMENT: &str = "RSTACK_PREVIEW_CONFIG";
 pub(super) const AUTHORIZATION_FILE: &str = "application-preview-authorization";
+const ACTOR_AUTHORIZATION_PREFIX: &str = "application-preview-actor-authorization";
 pub(super) const HEALTH: &str = "/_rstack/ready";
 /// Prefix of the owner-only run files that hold function secret values.
 pub(super) const SECRET_FILE_PREFIX: &str = "preview-secret-";
@@ -1138,7 +1139,8 @@ pub(super) fn authorization(
             let entry = input.plan.entry(key).context("missing preview project")?;
             if person.grant_for(entry).is_some() {
                 let file = format!(
-                    "{AUTHORIZATION_FILE}-{}-{}",
+                    "{ACTOR_AUTHORIZATION_PREFIX}-{}-{}-{}",
+                    name.as_str().len(),
                     name.as_str(),
                     entry.resource_name()
                 );
@@ -2269,6 +2271,56 @@ functions:
     }
 
     #[test]
+    fn preview_actor_and_service_authorization_files_do_not_collide() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = Issuer::create(root.path()).unwrap();
+        let mut input = run_input();
+        let actor = LocalId::new("service-7-auditor").unwrap();
+        let actors = input
+            .plan
+            .preview
+            .as_mut()
+            .unwrap()
+            .actors
+            .as_mut()
+            .unwrap();
+        let original = actors.remove(&LocalId::new("officer").unwrap()).unwrap();
+        actors.insert(actor.clone(), original);
+        let reviewer = input.plan.people.remove("officer").unwrap();
+        let mut service = serde_json::to_value(&reviewer).unwrap();
+        service["subject"] = json!("synthetic-service");
+        service["client"] = json!("synthetic-client");
+        input
+            .plan
+            .people
+            .insert(actor.as_str().to_owned(), reviewer);
+        input.plan.function_identities.insert(
+            "auditor".to_owned(),
+            serde_json::from_value(service).unwrap(),
+        );
+        let mut plan = BuildPlan::serving(&["review"], &[]);
+        plan.function_service_products.insert(
+            LocalId::new("review").unwrap(),
+            FunctionServiceProducts {
+                role: LocalId::new("auditor").unwrap(),
+                products: vec![plan.product.id.clone()],
+            },
+        );
+        let product = plan.product.id.as_str().to_owned();
+        input.preview = Some(Build {
+            helper: PathBuf::new(),
+            plan,
+        });
+
+        let written = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        let human = &written.actors[actor.as_str()]["breg"];
+        let service = &written.services["auditor"][&product];
+        assert_ne!(human, service);
+        assert_eq!(claims(human)["sub"], "officer");
+        assert_eq!(claims(service)["sub"], "synthetic-service");
+    }
+
+    #[test]
     fn authorization_writes_one_owner_only_file_per_actor_and_reached_product() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
@@ -2315,9 +2367,11 @@ functions:
             let file = &written.actors[name][product.name()];
             assert_eq!(
                 file,
-                &root
-                    .path()
-                    .join(format!("{AUTHORIZATION_FILE}-{name}-{}", product.name()))
+                &root.path().join(format!(
+                    "{ACTOR_AUTHORIZATION_PREFIX}-{}-{name}-{}",
+                    name.len(),
+                    product.name()
+                ))
             );
             assert_eq!(
                 fs::metadata(file).unwrap().permissions().mode() & 0o777,
