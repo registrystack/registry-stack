@@ -19,6 +19,9 @@
 - The issuer projects `registry_actor_kind: service` on every client with a
   functions grant, including Coordinator clients in a deployment whose
   product facts omit the claim.
+- `rstack function call` sends a machine request using a generated caller
+  file selected by `--caller` or `RSTACK_FUNCTION_CALLER`. It prints the
+  function response body and maps the HTTP result to the launcher exit codes.
 
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with

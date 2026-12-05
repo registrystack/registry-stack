@@ -24,6 +24,9 @@ use std::sync::{
     Arc,
 };
 
+#[path = "function_call.rs"]
+mod function_call;
+
 const PRODUCTS: [&str; 10] = [
     "breg",
     "casework",
@@ -173,6 +176,11 @@ enum Command {
     Identity {
         #[command(subcommand)]
         command: IdentityCommand,
+    },
+    /// Call a deployed service function as its machine caller.
+    Function {
+        #[command(subcommand)]
+        command: function_call::FunctionCommand,
     },
     /// Run and inspect a local Registry Stack development environment.
     #[command(
@@ -1257,6 +1265,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         Some(Command::Client {
             command: ClientCommand::Generate(arguments),
         }) => generate_client(&cli, arguments, format)?,
+        Some(Command::Function { command }) => command.run()?,
         Some(Command::Identity { command }) => match command {
             IdentityCommand::Generate {
                 target: IdentityTarget::Thunderid(arguments),
