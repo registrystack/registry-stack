@@ -241,6 +241,42 @@ test('the reference host limits concurrency by caller and by function', async t 
   assert.equal((await send('registrar-1')).status, 200)
 })
 
+test('each machine or Coordinator client gets its own per-caller slot', async t => {
+  const manifest = manifestFor(['register-business'])
+  manifest.functions[0].concurrency = { perCaller: 1, total: 3 }
+  const module = functionModule(`async request => {
+    if (await request.text() === 'hold') {
+      globalThis.referenceEntered()
+      await globalThis.referenceHeld
+    }
+    return new Response('finished')
+  }`)
+  const { host } = await start(t, await fixture(t, { manifest, module }))
+  const hold = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  globalThis.referenceHeld = hold.promise
+  globalThis.referenceEntered = entered.resolve
+  const machineCall = (via, clientId, body) => post(host.functionsOrigin, {
+    body, platform: { 'registry-call-caller': Buffer.from(JSON.stringify({
+      kind: 'service', via, role: null, clientId,
+    })).toString('base64url') },
+  })
+  const pending = machineCall('machine', 'first-client', 'hold')
+  try {
+    await entered.promise
+    const sameClient = await machineCall('machine', 'first-client', 'second')
+    assert.equal(sameClient.status, 503)
+    assert.equal(sameClient.headers.get('retry-after'), '1')
+    assert.equal((await machineCall('machine', 'different-client', 'second')).status, 200)
+    assert.equal((await machineCall('coordinator', 'coordinator-client', 'second')).status, 200)
+  } finally {
+    hold.resolve()
+    await pending
+    delete globalThis.referenceHeld
+    delete globalThis.referenceEntered
+  }
+})
+
 test('each binding receives its manifest limits and bodies up to its byte limit', async t => {
   const manifest = manifestFor(['register-business', 'check-business'])
   Object.assign(manifest.functions[0], { timeoutSeconds: 3, bodyBytes: 4 })

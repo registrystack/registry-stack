@@ -649,7 +649,8 @@ function functionCaller(headers) {
       return { via: 'page', key: JSON.stringify(['page', person.issuer, person.subject]) }
     }
     if (identity?.kind === 'service' && ['machine', 'coordinator'].includes(identity.via)) {
-      return { via: identity.via, key: JSON.stringify([identity.via, identity.role ?? null]) }
+      const clientId = typeof identity.clientId === 'string' ? identity.clientId : null
+      return { via: identity.via, key: JSON.stringify(['service', clientId]) }
     }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
