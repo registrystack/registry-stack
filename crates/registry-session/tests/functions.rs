@@ -12,18 +12,29 @@ use std::time::Duration;
 use support::{audience_of, AuditSink, Harness, Options, Page, TestClock, PERSON_AUDIENCE};
 
 async fn service_started(sink: &AuditSink) -> Harness {
+    service_started_with_rate(sink, false).await
+}
+
+async fn service_started_with_rate(sink: &AuditSink, bounded: bool) -> Harness {
     Harness::start_with(Options {
         audit_sink: Some(sink.clone()),
         functions: true,
+        machine: bounded,
         service_identity: true,
-        edit: Box::new(|text| {
-            text.replace(
+        edit: Box::new(move |text| {
+            let text = text.replace(
                 "functions:\n",
                 "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
-            ).replace(
+            ).replacen(
                 "      callers:\n",
                 "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}, {product: casework, module: casework}]\n      callers:\n",
-            )
+                1,
+            );
+            if bounded {
+                text.replace("  serviceId: permits\n", "  serviceId: permits\n  serviceCallsPerPerson: {requestsPerMinute: 1, burst: 1}\n")
+            } else {
+                text
+            }
         }),
         ..Options::default()
     })
@@ -95,6 +106,101 @@ fn bearer(page: &Page) -> &str {
     page.header("authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
         .expect("a bearer")
+}
+
+#[tokio::test]
+async fn service_swaps_charge_each_page_call_once_per_person_and_skip_machine_calls() {
+    let journal = AuditSink::default();
+    let harness = service_started_with_rate(&journal, true).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    let (left, right) = tokio::join!(
+        harness.service_swap(pass, "permits/records"),
+        harness.service_swap(pass, "permits/records")
+    );
+    assert_eq!(left.status, StatusCode::OK);
+    assert_eq!(right.status, StatusCode::OK);
+    for _ in 2..25 {
+        assert_eq!(
+            harness.service_swap(pass, "permits/records").await.status,
+            StatusCode::OK
+        );
+    }
+
+    let same_person = harness.sign_in("/apply/", "citizen-a").await;
+    let another_call = harness.function_call(&same_person.cookie).await;
+    let another_pass = another_call
+        .header("registry-call-pass")
+        .expect("second pass");
+    for _ in 0..2 {
+        let limited = harness.service_swap(another_pass, "casework/tasks").await;
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.header("authorization"), None);
+        assert!(limited.body.contains("session.rate-limited"));
+        assert!(limited
+            .header("retry-after")
+            .and_then(|value| value.parse::<u64>().ok())
+            .is_some_and(|value| value > 0));
+    }
+    assert_eq!(
+        harness.issuer.service_calls(),
+        1,
+        "refusals happen before the token request"
+    );
+
+    let other_person = harness.sign_in("/apply/", "citizen-b").await;
+    let other_call = harness.function_call(&other_person.cookie).await;
+    let other_pass = other_call
+        .header("registry-call-pass")
+        .expect("unrelated pass");
+    assert_eq!(
+        harness
+            .service_swap(other_pass, "casework/tasks")
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    let now = support::unix_now();
+    let token = harness.issuer.machine_jwt(
+        "at+jwt",
+        serde_json::json!({
+            "iss": harness.issuer.origin(),
+            "sub": "scheduler-client",
+            "aud": "urn:registry:service:permits:functions",
+            "client_id": "scheduler-client",
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+            "registry_actor_kind": "service",
+            "scope": "function:renew"
+        }),
+    );
+    let base = harness.machine.as_ref().expect("machine listener");
+    let machine = harness
+        .http
+        .post(format!("{base}/machine/api/machine/functions/renew"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("machine check answers");
+    assert_eq!(machine.status(), StatusCode::OK);
+    let machine_pass = machine
+        .headers()
+        .get("registry-call-pass")
+        .expect("pass")
+        .to_str()
+        .expect("text");
+    assert_eq!(
+        harness
+            .service_swap(machine_pass, "casework/tasks")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let entries = journal.text();
+    assert_eq!(entries.matches("\"reason\":\"rate-limited\"").count(), 2);
 }
 
 #[tokio::test]

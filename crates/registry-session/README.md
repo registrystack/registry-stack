@@ -350,6 +350,8 @@ role. Each role names a `functions.serviceIdentities` entry whose
 `signingKeyRef` Session resolves at startup. Session uses private-key JWT
 client authentication and caches a token for each identity and module
 audience. The pass door audits each service swap before releasing its token.
+The `functions.serviceCallsPerPerson` limit charges a page call on its first
+service swap. The default is 120 calls per minute with a burst of 30.
 
 A service function is the host's own code behind the gateway, reached at
 `/api/functions/<id>` and the paths below it. It acts for the person who

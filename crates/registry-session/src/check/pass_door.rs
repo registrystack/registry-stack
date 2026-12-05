@@ -459,6 +459,22 @@ impl<G: Grants> Checker<G> {
         if let Err(refusal) = self.service_swap_live(grant, pass) {
             return self.refuse_swap(grant, facts, refusal).await;
         }
+        if let Err(error) = inner.passes.charge_service_call(pass).await {
+            let refusal = match error {
+                crate::pass::ServiceChargeError::Limited(retry_after) => SwapRefusal {
+                    outcome: Outcome::Refused,
+                    problem: ProblemKind::RateLimited,
+                    answer: Decision::RateLimited { retry_after },
+                },
+                crate::pass::ServiceChargeError::Ended => SwapRefusal {
+                    outcome: Outcome::Refused,
+                    problem: ProblemKind::CallEnded,
+                    answer: Decision::CallEnded,
+                },
+                crate::pass::ServiceChargeError::Unavailable => unavailable,
+            };
+            return self.refuse_swap(grant, facts, refusal).await;
+        }
         let remaining = grant.deadline.saturating_duration_since(inner.passes.now());
         let deadline = deadline.min(Instant::now() + remaining);
         let Some(token) = tokens

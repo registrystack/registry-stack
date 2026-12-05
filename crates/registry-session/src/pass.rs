@@ -27,6 +27,10 @@ use crate::clock::Clock;
 use crate::config::PassesConfig;
 use crate::store::{random_token, SessionKey, TOKEN_LENGTH};
 
+mod service_rate;
+use service_rate::ServiceCharge;
+pub(crate) use service_rate::ServiceChargeError;
+
 /// The prefix every pass starts with, so a pass is recognisable in a leaked
 /// log line or a secret scanner's rule. The version leaves room for another
 /// shape.
@@ -319,6 +323,7 @@ impl fmt::Debug for Pass {
 
 /// The live passes, each held by its digest.
 pub struct PassTable {
+    service_rate: Option<registry_platform_ratelimit::token_bucket::TokenBucketLimiter>,
     clock: Arc<dyn Clock>,
     boot: BootId,
     maximum_per_session: usize,
@@ -349,6 +354,7 @@ struct Held {
     grant: PassGrant,
     state: State,
     swaps: Vec<SwapCounts>,
+    service_charge: ServiceCharge,
 }
 
 impl Held {
@@ -490,6 +496,7 @@ impl PassTable {
     #[must_use]
     pub fn new(limits: PassesConfig, clock: Arc<dyn Clock>, boot: BootId) -> Self {
         Self {
+            service_rate: None,
             clock,
             boot,
             maximum_per_session: limits.per_session.get() as usize,
@@ -595,6 +602,7 @@ impl PassTable {
                 grant,
                 state: State::Live,
                 swaps,
+                service_charge: ServiceCharge::new(),
             },
         );
         if let Some(session) = session {
