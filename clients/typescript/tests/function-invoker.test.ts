@@ -75,7 +75,7 @@ test('a page attempt retains its key until a successful or known-outcome answer'
   assert.equal(seen[0]!.body, JSON.stringify(options.body))
 })
 
-test('a page attempt retries a network failure on GET and HEAD only and never retries Session busy', async t => {
+test('a page attempt retries a network failure on GET and HEAD only', async t => {
   const network = () => { throw new TypeError('offline') }
   for (const method of ['GET', 'HEAD', 'POST']) {
     const { functions, seen } = invoker(t, [network, () => new Response(null, { status: 204 })])
@@ -84,9 +84,45 @@ test('a page attempt retries a network failure on GET and HEAD only and never re
     assert.equal(seen.length, method === 'POST' ? 1 : 2)
     assert.equal(new Set(seen.map(call => call.headers.get('idempotency-key'))).size, 1)
   }
-  const busy = invoker(t, [() => sessionAnswer('busy', 503, { retryAfter: '1' })])
-  assert.equal((await busy.functions.attempt('renew')()).status, 503)
-  assert.equal(busy.seen.length, 1)
+})
+
+test('a page attempt retries a known refusal once under the same key and caps the wait', async t => {
+  for (const [label, response] of [
+    ['Session busy', () => sessionAnswer('busy', 503, { retryAfter: '60' })],
+    ['function not started', () => {
+      const answer = functionAnswer('not-started', 503, false)
+      answer.headers.set('retry-after', '60')
+      return answer
+    }],
+  ] as const) {
+    await t.test(label, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const { functions, seen } = invoker(t, [response, response], { timeoutMs: 5000 })
+      const pending = functions.attempt('renew')()
+      await new Promise<void>(setImmediate)
+      t.mock.timers.tick(1999)
+      await new Promise<void>(setImmediate)
+      assert.equal(seen.length, 1)
+      t.mock.timers.tick(1)
+      await new Promise<void>(setImmediate)
+      assert.equal(seen.length, 2)
+      assert.equal((await pending).status, 503)
+      assert.equal(seen[0]!.headers.get('idempotency-key'), seen[1]!.headers.get('idempotency-key'))
+    })
+  }
+})
+
+test('a page attempt returns a refusal when it is uncertain or the wait cannot fit', async t => {
+  for (const response of [
+    () => sessionAnswer('busy', 503, { marked: false, retryAfter: '0' }),
+    () => sessionAnswer('busy', 503),
+    () => sessionAnswer('busy', 503, { retryAfter: '60' }),
+    () => functionAnswer('not-started', 503, true),
+  ]) {
+    const { functions, seen } = invoker(t, [response], { timeoutMs: 1500 })
+    assert.equal((await functions.attempt('renew')()).status, 503)
+    assert.equal(seen.length, 1)
+  }
 })
 
 test('a page attempt confirms sign-out on the session me route', async t => {

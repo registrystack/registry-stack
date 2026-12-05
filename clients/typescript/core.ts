@@ -1171,9 +1171,11 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
   let answer = await send(attempt.budget)
   if (answer instanceof RegistryError) {
     const notStarted = isFunctionProblem(answer, 'not-started', 503) && answer.problem?.outcomeUnknown === false
+    const sessionBusy = answer.reason === 'busy' && answer.retryAfterSeconds !== undefined
+    const refusedBeforeDispatch = !answer.outcomeUnknown && (notStarted || sessionBusy)
     const readInterrupted = !attempt.mayWrite && answer.reason === 'network'
-    if ((notStarted || readInterrupted) && !attempt.signal?.aborted) {
-      const delay = notStarted ? (answer.retryAfterSeconds ?? 0) * 1000 : 0
+    if ((refusedBeforeDispatch || readInterrupted) && !attempt.signal?.aborted) {
+      const delay = refusedBeforeDispatch ? Math.min((answer.retryAfterSeconds ?? 0) * 1000, longestBusyWaitMs) : 0
       if (Math.floor(deadline - performance.now()) > delay) {
         try {
           if (delay) await pause(delay, attempt.signal)

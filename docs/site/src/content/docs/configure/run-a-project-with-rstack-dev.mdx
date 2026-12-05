@@ -154,8 +154,10 @@ an abort `signal`. The invoker sets the authorization-related request headers it
 holds `ok`, `status`, `data` and `callId`. A problem answer also holds `problem`. The call ID is
 empty before the service assigns one. Use it as a reference when you report an answer.
 
-The invoker retries once with the same key after 503 `function.not-started`. A network failure
-gets one retry on `GET` or `HEAD`. When an answer says the sign-in expired, the invoker checks
+The invoker retries once with the same key after 503 `function.not-started` or Session's
+`session.busy` with `Retry-After`, when the response confirms the call did not start.
+It waits up to two seconds and retries only when time remains. A network failure gets one retry on
+`GET` or `HEAD`. When an answer says the sign-in expired, the invoker checks
 `GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
 
 A preview with page functions names `preview.actor` or `preview.actors`. The gateway sends the
