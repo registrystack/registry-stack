@@ -159,10 +159,18 @@ class CandidateHostSmokeTest(TestCase):
                     found.update(f"{match.group(1)}/{name}" for name in match.group(3).split(","))
                 elif (ROOT / match.group(1)).exists():
                     found.add(match.group(1))
-        for path in ("products/casework/contracts/source-pair-routes.json",
-                     "products/breg/acceptance/reviewed-evidence-journey",
+        for path in ("products/breg/acceptance/reviewed-evidence-journey",
                      "clients/typescript/package-lock.json"):
             self.assertIn(path, found)
+        self.assertNotIn("products/casework/contracts/source-pair-routes.json", inputs.SOURCE_PATHS)
+        found.update(f"{inputs.RECIPE}/{path}" for path in (
+            "reviewed-source/compose.yaml",
+            "reviewed-source/prepare-inputs.mjs",
+            "reviewed-source/session.yaml",
+            "reviewed-source/casework-runtime.yaml",
+            "tests/review-door-proof.mjs",
+            "tests/door-probe.mjs",
+        ))
 
         def staged(path):
             return any(path == root or path.startswith(root + "/") for root in inputs.SOURCE_PATHS)

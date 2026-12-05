@@ -56,7 +56,6 @@ SOURCE_PATHS = (
     "products/coordinator/examples/reviewed-notice-service",
     "release/scripts/candidate-host-workflow.compose.yaml",
     "products/breg/acceptance/reviewed-evidence-journey",
-    "products/casework/contracts/source-pair-routes.json",
     "release/scripts/candidate-host-smoke.sh",
 )
 
