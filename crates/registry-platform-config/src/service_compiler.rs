@@ -1059,7 +1059,7 @@ fn resolve_functions(
                             .list(
                                 "/callers/machine/roles",
                                 machine.roles,
-                                "Leave roles out to admit only the service's default caller client, or list the service roles whose clients may also call the function.",
+                                "Leave roles out to admit only the service's default caller client, or list service roles to admit only clients holding one of them. Listing roles excludes the default caller client.",
                             )
                             .unwrap_or_default(),
                     }),

@@ -1311,6 +1311,15 @@ fn empty_function_lists_and_an_empty_callers_mapping_are_refused() {
         message("/functions/apply-for-permit/callers/page/roles"),
         "callers.page.roles is empty."
     );
+    let machine_roles = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.path == "/functions/apply-for-permit/callers/machine/roles")
+        .unwrap();
+    assert_eq!(
+        machine_roles.suggested_action,
+        "Leave roles out to admit only the service's default caller client, or list service roles to admit only clients holding one of them. Listing roles excludes the default caller client."
+    );
     assert_eq!(
         message("/functions/review-inbox/callers"),
         "callers names no caller."
