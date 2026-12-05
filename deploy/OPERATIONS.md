@@ -89,21 +89,25 @@ For K3s control-plane recovery, take and export an embedded-etcd snapshot and pr
 
 Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild product packages against the exact active baseline and rebuild App Kit with the matching client. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Scheduling versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
 
-1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` file, after you check it with `sha256sum -c`.
+1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` file, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
    ```bash
    IN=/srv/registry-directory/inputs
    NEW=/srv/registry-directory/successor
    NEW_BUILD=/srv/registry-directory/build-2
+   TARGET_MANIFEST=/srv/registry-directory/registry-stack-v0.53.0-release-manifest.json
    umask 077
    install -d -m 0700 "$NEW"
    cp -a "$IN/." "$NEW/"
    OLD_DIGEST=$(cat "$IN/package-digest")
    NEW_DIGEST=$(cat "$NEW_BUILD/package-digest")
+   NEW_BREG_IMAGE=$(jq -er '[.images[], .distribution_components[]?.images[]]
+     | map(select(.name == "breg"))[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$TARGET_MANIFEST")
    rm -r "$NEW/package" "$NEW/package-digest"
    cp -a "$NEW_BUILD/package" "$NEW_BUILD/package-digest" "$NEW/"
    sed -i "s/$OLD_DIGEST/$NEW_DIGEST/" "$NEW/runtime.yaml" "$NEW/values.json"
-   jq '.breg.runtimeConfig.configMapName = "directory-runtime-v2" | .breg.package.existingClaim = "directory-package-v2"' \
+   jq --arg image "$NEW_BREG_IMAGE" '.breg.image.digest = $image
+     | .breg.runtimeConfig.configMapName = "directory-runtime-v2" | .breg.package.existingClaim = "directory-package-v2"' \
      "$NEW/values.json" > "$NEW/values.json.new"
    mv "$NEW/values.json.new" "$NEW/values.json"
    env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/prepare_local.py \
