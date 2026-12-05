@@ -3,7 +3,12 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
-use registry_platform_config::service_compiler::DevelopmentSources;
+use registry_platform_config::service_authoring::{
+    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
+};
+use registry_platform_config::service_compiler::{
+    development_plan_with_review, DevelopmentSources,
+};
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
@@ -1147,12 +1152,11 @@ fn decode_authored_plan(
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    let projection = registry_rstack_service::development_plan_with_review(
+    let projection = development_plan_with_review(
         root,
         &document,
         Some(&|service, products| {
-            use registry_rstack_service::ReviewToolFailure;
-            registry_rstack_service::inspect_review(service, products, |product, args| {
+            inspect_review(service, products, |product, args| {
                 let product = match product {
                     "breg" => Product::Breg,
                     "casework" => Product::Casework,
@@ -1160,12 +1164,12 @@ fn decode_authored_plan(
                 };
                 let tool =
                     super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
-                registry_rstack_service::run_review_tool(&tool, args)
+                run_review_tool(&tool, args)
             })
         }),
     )
     .map_err(|report| {
-        let Some(item) = registry_rstack_service::review_tool_failure(&report) else {
+        let Some(item) = review_tool_failure(&report) else {
             return anyhow::Error::from(report);
         };
         let mut failure = super::products::InspectionUnavailable::new(

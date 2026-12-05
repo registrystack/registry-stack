@@ -8416,7 +8416,6 @@ dependencies = [
  "registry-platform-postgres",
  "registry-platform-provision",
  "registry-platform-yaml",
- "registry-rstack-service",
  "reqwest 0.12.28",
  "rustix 1.1.6",
  "rustls",
@@ -8441,13 +8440,7 @@ dependencies = [
 name = "registry-rstack-service"
 version = "0.53.0"
 dependencies = [
- "registry-platform-canonical-json",
  "registry-platform-config",
- "registry-platform-yaml",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

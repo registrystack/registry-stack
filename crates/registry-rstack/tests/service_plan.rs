@@ -921,14 +921,27 @@ fn breg_review_refusal_accepts_the_owners_command_and_document_diagnostics() {
     );
     assert!(!refused.to_string().contains("discarded-owner-detail"));
 
-    response["diagnostics"][0]["rank"] = json!("unknown");
+    response["diagnostics"][0]["rank"] = json!("discarded-owner-rank");
     fixture.replace_owner_output("breg", 1, &response);
-    assert_plan_error(
+    let refused = assert_refusal(
         fixture.run(&[]),
-        3,
-        "rstack.service.review-inspection",
+        "rstack.service.review-project-refused",
         "/products/breg/projects/workshop/path",
     );
+    assert!(!refused.to_string().contains("discarded-owner-"));
+
+    for field in ["severity", "code", "path", "message", "suggestedAction"] {
+        let mut malformed = response.clone();
+        malformed["diagnostics"][0][field] = Value::Null;
+        fixture.replace_owner_output("breg", 1, &malformed);
+        let failure = assert_plan_error(
+            fixture.run(&[]),
+            3,
+            "rstack.service.review-inspection",
+            "/products/breg/projects/workshop/path",
+        );
+        assert!(!failure.to_string().contains("discarded-owner-"));
+    }
 }
 
 const RUN_ISSUER_GUARD: &str = r#"{"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"synthetic-producer"}}"#;

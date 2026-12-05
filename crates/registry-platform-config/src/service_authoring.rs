@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve a native review pair from the products' offline compiler reports.
 
-use super::{Product, ReviewContextContract, ReviewWiring};
+use crate::service_compiler::{Product, ReviewContextContract, ReviewWiring};
+use crate::sha256_uri;
 use registry_platform_canonical_json::{
     canonicalize_json, parse_json_preserving_integers, parse_json_strict,
 };
-use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
     Diagnostic, Digest, Document, ExternalId, LocalId, Reader, Report, Severity, Url,
     MAXIMUM_DOCUMENT_BYTES,

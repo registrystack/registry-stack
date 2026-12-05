@@ -13,6 +13,7 @@ workspace = true
 [features]
 test-support = []
 schema = ["dep:schemars", "registry-platform-yaml/schema"]
+service-authoring = ["dep:tempfile"]
 
 [dependencies]
 registry-platform-canonical-json = { workspace = true }
@@ -25,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 sha2.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 url.workspace = true

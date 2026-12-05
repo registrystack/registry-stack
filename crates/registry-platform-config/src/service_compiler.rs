@@ -998,19 +998,18 @@ fn connect_review(
     }
     const BREG_RUN_GUARD: &str = "/bindings/bregReviewAuthority/runIssuerBinding";
     match dev["issuer"].as_str() {
-        Some("run") => {
-            if !dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object) {
-                return Err(refusal(
-                    if settings.span_of(BREG_RUN_GUARD).is_some() {
-                        BREG_RUN_GUARD
-                    } else {
-                        REVIEW_AUTHORITY
-                    },
-                    "The selected BReg review producer needs its own runIssuerBinding to accept tokens from the run issuer.",
-                    "Supply the exact run issuer guards on bregReviewAuthority, or use the fixed issuer of the selected Casework producer.",
-                ));
-            }
+        Some("run") if !dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object) => {
+            return Err(refusal(
+                if settings.span_of(BREG_RUN_GUARD).is_some() {
+                    BREG_RUN_GUARD
+                } else {
+                    REVIEW_AUTHORITY
+                },
+                "The selected BReg review producer needs its own runIssuerBinding to accept tokens from the run issuer.",
+                "Supply the exact run issuer guards on bregReviewAuthority, or use the fixed issuer of the selected Casework producer.",
+            ));
         }
+        Some("run") => {}
         Some(issuer) if issuer != admitted_issuer.as_str() => {
             return Err(refusal(
                 "/issuer",
