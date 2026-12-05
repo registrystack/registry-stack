@@ -20,6 +20,8 @@ if (process.argv[2] === 'serve') {
   await Promise.all([once(http, 'listening'), once(https, 'listening')])
   process.stdout.write('ready\n')
 } else {
+  assert.throws(() => readFileSync('/tls/key.pem'), { code: 'ENOENT' },
+    'the HTTPS client receives only the public certificate')
   const { default: axios } = await import('axios')
   const { Agent } = await import('undici')
   const publicTarget = 'http://public-egress.test'

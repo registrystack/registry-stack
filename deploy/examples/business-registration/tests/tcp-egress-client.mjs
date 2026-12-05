@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import pg from 'pg'
 
+assert.throws(() => readFileSync('/tls/pg-key.pem'), { code: 'ENOENT' },
+  'the PostgreSQL client receives only the public certificate')
+
 const refused = await fetch('http://blocked.private.test/', { signal: AbortSignal.timeout(3_000) })
 assert.equal(refused.status, 403, 'an unnamed private host is refused by the HTTP proxy')
 await refused.body.cancel()

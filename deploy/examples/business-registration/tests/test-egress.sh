@@ -42,6 +42,7 @@ network "$name-private" --subnet 10.205.14.0/27
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=public-egress.test \
   -addext subjectAltName=DNS:public-egress.test -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >/dev/null 2>&1
+chmod 0644 "$scratch/cert.pem"
 docker create --name "$name-target" --network "$name-public" --ip 203.0.113.10 \
   --network-alias public-egress.test -v "$recipe:/app:ro" -v "$scratch:/tls:ro" \
   "$node_image" node /app/tests/egress-client.mjs serve >/dev/null
@@ -85,7 +86,7 @@ for mode in default allow-private; do
   docker run --rm --name "$name-client-$mode" --network "$name-front" --ip 172.30.51.3 \
     --cap-drop ALL --security-opt no-new-privileges \
     -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
-    -e NODE_EXTRA_CA_CERTS=/tls/cert.pem -v "$recipe:/app:ro" -v "$scratch:/tls:ro" \
+    -e NODE_EXTRA_CA_CERTS=/tls/cert.pem -v "$recipe:/app:ro" -v "$scratch/cert.pem:/tls/cert.pem:ro" \
     --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/egress-client.mjs "$mode"
   # The decision log is stdout. Squid's diagnostic log is stderr.
   if ! docker logs "$proxy" 2>/dev/null | awk '
@@ -113,6 +114,7 @@ tcp_image=$(jq -er '.services["function-tcp"].image' <<<"$model")
 pg_image=$(jq -er '.services.postgres.image' <<<"$model")
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=db.example.test \
   -addext subjectAltName=DNS:db.example.test -keyout "$scratch/pg-key.pem" -out "$scratch/pg-cert.pem" >/dev/null 2>&1
+chmod 0644 "$scratch/pg-cert.pem"
 docker run -d --name "$name-postgres" --network "$name-private" --ip 10.205.14.21 \
   -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs /var/lib/postgresql/data -v "$scratch:/tls:ro" \
   --entrypoint /bin/sh "$pg_image" -ec '
@@ -150,5 +152,5 @@ done
 docker run --rm --name "$name-client-tcp" --network "$name-front" --ip 172.30.51.3 \
   --cap-drop ALL --security-opt no-new-privileges \
   -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
-  -v "$recipe:/app:ro" -v "$scratch:/tls:ro" \
+  -v "$recipe:/app:ro" -v "$scratch/pg-cert.pem:/tls/pg-cert.pem:ro" \
   --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/tcp-egress-client.mjs
