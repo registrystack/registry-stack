@@ -43,8 +43,13 @@ the preview selects, a relative `staticOutput` with no empty, `.` or `..`
 segment, the preview's HTML page in it, only directories and regular files,
 and every named module present and covered by the bundle digest. It loads each
 module under its own file URL in the bundle, as `rstack dev` does, from the
-bytes it hashed, and refuses any other import of a bundle file, so it never
-reads the bundle again. One host process loads a bundle once. The host reads
+bytes it hashed. The URL carries a query unique to each host start, so a module
+the process imported before from the same file never stands in for those
+bytes. The host refuses any other import of a bundle file, both by the path a
+function asks for and by the file that path resolves to, so it never reads the
+bundle again. The digest therefore covers each function's entry bytes and the
+bundle files no function can import. It does not cover code a function builds
+while it runs, such as a `data:` module, which Node allows. The host reads
 the whole request body before any function runs, and refuses one over 32 KiB
 with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
 function's whole answer to a page too, and answers 502 to one over 4 MiB, as

@@ -1,9 +1,9 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
 
 // The Session gateway relays the browser's /api/functions/<name> to /functions/<name> on the
@@ -220,33 +220,41 @@ function coordinatorAuthorizer(key) {
   return header => timingSafeEqual(digest(header ?? ''), expected)
 }
 
-// The function module URLs this process has loaded. The module cache keeps each module, so a
-// second load would run it again rather than the bytes that load checked.
-const loadedModules = new Set()
-
 // Each function loads under its own file URL in the bundle, as rstack dev loads it, from the
-// bytes hashed at start. No other bundle file loads, so nothing is read from the bundle after
-// the digest check.
+// bytes hashed at start. The URL carries a query unique to this host, so no module the process
+// imported earlier from the same file, by this host or any other, stands in for those bytes.
+// No other bundle file loads, so nothing is read from the bundle after the digest check.
 function checkedModules(root, modules) {
-  const urls = new Map(Array.from(modules.keys(), name => [name, pathToFileURL(join(root, 'functions', name + '.mjs')).href]))
+  const identity = '?reference-host=' + randomUUID()
+  const urls = new Map(Array.from(modules.keys(), name => [
+    name, pathToFileURL(join(root, 'functions', name + '.mjs')).href + identity,
+  ]))
   const sources = new Map(Array.from(urls, ([name, url]) => [url, modules.get(name)]))
-  if ([...sources.keys()].some(url => loadedModules.has(url))) {
-    throw new HostError('This process already loaded the functions of this bundle. Start a new host process.')
+  // A file URL whose path lies in the bundle, compared after percent-decoding.
+  const inBundle = url => {
+    if (!url.startsWith('file:')) return false
+    const path = fileURLToPath(url)
+    return path === root || path.startsWith(root + sep)
   }
-  const inside = pathToFileURL(root).href + '/'
+  const refuse = () => { throw new HostError('A function imports a bundle file the host did not check.') }
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (sources.has(specifier)) return { url: specifier, format: 'module', shortCircuit: true }
-      return nextResolve(specifier, context)
+      // The path as asked for, before Node resolves any link in it, and the file it resolves to.
+      const asked = /^(?:file:|\/|\.\.?\/)/u.test(specifier) && URL.canParse(specifier, context.parentURL)
+        ? new URL(specifier, context.parentURL).href : undefined
+      if (asked !== undefined && inBundle(asked)) refuse()
+      const resolved = nextResolve(specifier, context)
+      if (inBundle(resolved.url)) refuse()
+      return resolved
     },
     load(url, context, nextLoad) {
       const source = sources.get(url)
       if (source) return { format: 'module', source, shortCircuit: true }
-      if (url.startsWith(inside)) throw new HostError('A function imports a bundle file the host did not check.')
+      if (inBundle(url)) refuse()
       return nextLoad(url, context)
     },
   })
-  for (const url of sources.keys()) loadedModules.add(url)
   return { urls, deregister: () => hooks.deregister() }
 }
 
