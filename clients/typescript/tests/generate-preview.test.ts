@@ -183,6 +183,16 @@ const maybeWritten = defineFunction('assess', (_request, ctx) => {
 const limited = await maybeWritten.handle(request(), host)
 assert.equal(limited.status, 503)
 assert.equal((await limited.json()).outcomeUnknown, true)
+const connectionRefusal = defineFunction('assess', (_request, ctx) => {
+  assert.equal(ctx.connections.ledger, url)
+  return Response.json({ outcomeUnknown: true, detail: 'Try again' }, {
+    status: 422, headers: { 'content-type': 'application/problem+json', 'registry-function-outcome': 'known' },
+  })
+})
+const refused = await connectionRefusal.handle(request(), host)
+assert.equal(refused.status, 422)
+assert.equal(refused.headers.get('registry-function-outcome'), 'unknown')
+assert.equal((await refused.json()).outcomeUnknown, true)
 const failure = defineFunction('assess', (_request, ctx) => {
   ctx.log.warn(multilineSecret)
   throw new Error('Cannot open ' + ctx.connections.ledger + ' as ' + user + ' (' + canaries.slice(1).join(', ') + ')')
@@ -209,6 +219,7 @@ for (const showErrors of [false, true]) {
   })
   const answer = await authored.handle(request(), hostCall({ ...diagnostics, dev: { showErrors } }))
   assert.equal(answer.status, 422)
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
   const body = await answer.json()
   assert.equal(body.detail, 'Cannot open [redacted]')
   assert.equal(body.title, 'Ledger refused ' + user)
@@ -1357,6 +1368,22 @@ await assertProblem(call(async (_request, ctx) => {
   } })
   return new Response(null, { status: 204 })
 }), 413, 'product-refused', true, 'notifications')
+const rejected = await call(() => new Response('Check the input', {
+  status: 422, headers: { 'Registry-Function-Outcome': 'unknown' },
+}))
+assert.equal(rejected.status, 422)
+assert.equal(rejected.headers.get('registry-function-outcome'), null)
+reply = () => Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
+  links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
+const writtenRefusal = await call(async (_request, ctx) => {
+  await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+  } })
+  return new Response('Check the input', { status: 422 })
+})
+assert.equal(writtenRefusal.status, 422)
+assert.equal(writtenRefusal.headers.get('registry-function-outcome'), 'unknown')
+assert.equal(await writtenRefusal.text(), 'Check the input')
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)

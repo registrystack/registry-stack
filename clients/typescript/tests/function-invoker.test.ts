@@ -385,6 +385,33 @@ test('both function invokers use the verified write outcome before the status he
   }
 })
 
+test('a binding-marked 4xx keeps the key even without a function problem', async t => {
+  const response = () => new Response('Please check your inputs.', {
+    status: 422, headers: { 'registry-function-outcome': 'unknown' },
+  })
+  const { functions, seen } = invoker(t, [response, response, () => new Response(null, { status: 204 })])
+  const error = await failure(functions.invoke('renew'))
+  assert.equal(error.outcomeUnknown, true)
+  const renew = functions.attempt('renew')
+  assert.equal((await renew()).status, 422)
+  assert.equal((await renew()).ok, true)
+  assert.equal(seen[1]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
+})
+
+test('a problem cannot claim a known outcome when the binding marks the answer unknown', async t => {
+  for (const outcomeUnknown of [true, false]) {
+    const { functions } = invoker(t, [() => {
+      const answer = functionAnswer('product-refused', 422, outcomeUnknown)
+      answer.headers.set('registry-function-outcome', 'unknown')
+      return answer
+    }])
+    const error = await failure(functions.invoke('renew'))
+    assert.equal(error.outcomeUnknown, true)
+    assert.equal(error.problem?.outcomeUnknown, true)
+    assert.equal((await functions.attempt('renew')()).problem?.outcomeUnknown, true)
+  }
+})
+
 test('a call that outlasts its time or is aborted stops', async t => {
   const hang = () => new Promise<Response>(() => {})
   const late = await failure(invoker(t, [hang], { timeoutMs: 50 }).functions.invoke('renew', { body: {} }))

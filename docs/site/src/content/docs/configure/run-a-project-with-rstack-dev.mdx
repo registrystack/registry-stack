@@ -247,6 +247,8 @@ A call that runs out of time receives `function.timeout`. Machine and Coordinato
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
 problems, `outcomeUnknown` is true after a counted write, while an observed request is still in flight,
 or when the handler registered work with `ctx.afterResponse`.
+If your handler returns an error response after a possible write, the binding sets
+`Registry-Function-Outcome: unknown`. The page client keeps the key for that outcome.
 The binding tracks its generated product calls and counts other outbound HTTP methods besides GET and HEAD as writes.
 When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
 the binding counts it for every handler running at that point.

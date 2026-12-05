@@ -32,6 +32,9 @@ export const functionCallHeaders = Object.freeze({
   caller: 'registry-call-caller',
 } as const)
 
+/** The binding's write outcome on an error response returned by a handler. */
+export const functionOutcomeHeader = 'registry-function-outcome'
+
 /**
  * The headers a function's binding sends to the gateway's internal listener beside the pass: the
  * authority a product call acts with (`caller` or `service`), the digest of the declaration and of
@@ -1101,13 +1104,16 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
+    const markedUnknown = status !== undefined && status >= 400 && response?.headers.get(functionOutcomeHeader) === 'unknown'
+    // The binding's header takes precedence over an outcome claimed in an ordinary response body.
+    if (markedUnknown && problem?.outcomeUnknown === false) problem = { ...problem, outcomeUnknown: true }
     return new RegistryError({
       kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
-      outcomeUnknown: functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
+      outcomeUnknown: markedUnknown || (functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
         status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
-        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))),
+        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))),
     })
   }
   try {

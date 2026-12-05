@@ -626,15 +626,16 @@ function handlerHeaders(headers: Headers, page: boolean): Headers {
   return kept
 }
 
-// The answer's headers as its caller gets them: none of the platform's or the connection's own,
-// the call ID, and private and nosniff unless the function set its own. Cookies pass.
-function answerHeaders(headers: Headers, callId: string | undefined): Headers {
+// Keep the handler's ordinary headers and cookies. Write the call ID and outcome here, and
+// default to private and nosniff unless the handler set its own.
+function answerHeaders(headers: Headers, callId: string | undefined, uncertain = false): Headers {
   const connection = connectionNames(headers)
   const kept = new Headers()
   for (const [name, value] of headers) {
     if (!name.startsWith("registry-") && !hopByHop.includes(name) && !connection.includes(name)) kept.append(name, value)
   }
   if (callId !== undefined) kept.set(functionCallHeaders.id, callId)
+  if (uncertain) kept.set(functionOutcomeHeader, "unknown")
   if (!kept.has("cache-control")) kept.set("cache-control", "private, no-store")
   if (!kept.has("x-content-type-options")) kept.set("x-content-type-options", "nosniff")
   return kept
@@ -1225,7 +1226,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       } else {
         answerDeadline = ended
         answer = new Response(result.body,
-          { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+          { status: result.status, statusText: result.statusText,
+            headers: answerHeaders(result.headers, callId, result.status >= 400 && outcomeUnknown()) })
       }
     }
   } catch (error) {
@@ -1400,7 +1402,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     }) + ','
   })
   return [
-    'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
+    'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader } from ' + JSON.stringify(packageName + '/core'),
     'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall, type HostConnection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     'export type { FunctionModule, HostCall, HostConnection }',
