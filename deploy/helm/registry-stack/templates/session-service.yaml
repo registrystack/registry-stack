@@ -38,6 +38,9 @@ spec:
     {{- if not .Values.session.networkPolicy.enabled }}
     {{- fail "Set session.networkPolicy.enabled=true to restrict access to the functions door." }}
     {{- end }}
+    {{- if not .Values.application.networkPolicy.enabled }}
+    {{- fail "Set application.networkPolicy.enabled=true to restrict application egress to the functions door." }}
+    {{- end }}
     {{- if eq (int .Values.session.service.port) 8130 }}
     {{- fail "session.service.port must differ from the functions door port (8130)." }}
     {{- end }}

@@ -1524,6 +1524,10 @@ class OneHostDoorTest(ChartTest):
             ("--set", "session.networkPolicy.enabled=false"),
             "session.networkPolicy.enabled", values=(ONE_HOST,))
 
+    def test_functions_door_requires_the_application_network_policy(self):
+        self.assert_refused(("--set", "application.networkPolicy.enabled=false"),
+                            "application.networkPolicy.enabled", values=(ONE_HOST,))
+
     def test_session_service_carries_the_functions_door(self):
         service = named(self.docs, "Service", self.SESSION)
         door = [port for port, targets in service_target_ports(service, self.docs).items()
