@@ -601,12 +601,17 @@ Authorization headers throughout.
 
 The [Coordinator overlay](coordinator/compose.yaml) adds an independent,
 synthetic workflow. It reads ThunderID's public discovery document over
-verified HTTPS and returns the issuer identifier. A separate, short-lived
-fixture bearer can start and read this one workflow. The proof discovers the
-active revision, starts a run once, checks that a read without a bearer
-returns 401, and reads back the same run and revision until the expected
-output is finished. Business submissions still use the BReg Action. This
-fixture has no business trigger, registry access or Casework authority.
+verified HTTPS, then calls the bundle's `register-business` function on the
+host's Coordinator listener, and returns the issuer identifier and the
+function's answer. The function answers 400 with
+`Send the registration attempt key.` before any registry call, because the
+Coordinator's command key is not the UUID attempt key a person's page sends.
+The call registers nothing. A separate, short-lived fixture bearer can start
+and read this one workflow. The proof discovers the active revision, starts a
+run once, checks that a read without a bearer returns 401, and reads back the
+same run and revision until the expected output is finished. Business
+submissions still use the BReg Action. This fixture has no business trigger,
+registry access or Casework authority.
 It is an alternative to the [reviewed-notice overlay](#run-the-reviewed-notice-service),
 never an addition: both declare the `coordinator` and `coordinator-admin`
 services on `127.0.0.1:8108` with inputs under `REFERENCE_CONFIG/coordinator`,
@@ -648,7 +653,7 @@ coordinator_admin=("${compose[@]}" run -T --rm coordinator-admin \
 "${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
 "${coordinator_admin[@]}" apply
 "${coordinator_admin[@]}" deployment-status
-"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator
+"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator application
 timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof
 ```
 
@@ -662,18 +667,19 @@ with no edge route or host port. Use the extended Compose command for teardown.
 `prepare.mjs` also writes one function host key: to
 `REFERENCE_CONFIG/coordinator/function-host/key`, which the overlay mounts
 read-only into the application and names in `FUNCTION_HOST_KEY_FILE`, and to the
-serving Coordinator's `function-host-key` secret. The application then opens its
-Coordinator listener. This proof's workflow calls no service function. A
-workflow that calls one, such as the permit-review example's `assess-permit`,
-declares a service function connection to the host through the products'
-relay:
+serving Coordinator's `function-host-key` secret. The `up` command above
+recreates the application with that file, so it opens its Coordinator
+listener. The proof's [runtime file](coordinator/runtime.yaml) declares the
+service function connection to the host through the products' relay. A
+workflow that calls another function, such as the permit-review example's
+`assess-permit`, declares one connection per function the same way:
 
 ```yaml
 connections:
-  assessor:
+  function-host:
     type: service-function
     baseUrl: http://127.0.0.1:8301/
-    function: assess-permit
+    function: register-business
     hostKeyRef: secret:file/function-host-key
     responseSchema:
       type: object
@@ -685,7 +691,9 @@ command as the other reference binaries, and pass `coordinator` in place of
 overlay plus the [Coordinator local overlay](coordinator/compose.local.yaml),
 using the local `coordinator` and `coordinatorctl` executables. The runner
 checks the BReg browser journey and includes the Coordinator run ID, workflow
-ID, revision and finished state in its receipt.
+ID, revision and finished state in its receipt. It also requires exactly one
+Coordinator call in the application's outcome log:
+`{"function":"register-business","caller":"coordinator","status":400}`.
 
 ## Back up and restore the instance
 

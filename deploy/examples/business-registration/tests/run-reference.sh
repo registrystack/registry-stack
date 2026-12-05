@@ -436,6 +436,11 @@ if [[ "$profile" == coordinator ]]; then
       and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
     {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
     "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
+  # The run's one function call reached the host's Coordinator listener.
+  coordinator_calls=$("${compose[@]}" logs --no-log-prefix --no-color application |
+    jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]')
+  [[ "$coordinator_calls" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+    refuse 'The Coordinator run did not call register-business once on the reference host.'
 fi
 
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'

@@ -7,7 +7,14 @@ import { pathToFileURL } from 'node:url'
 const workflow = 'reference-coordinator'
 const outcome = 'issuer-checked'
 const issuer = 'https://identity.reference.test:9443'
+// register-business answers the Coordinator before any registry call: its
+// command key is not the UUID attempt key a person's page sends.
+const expectedOutput = { issuer, functionStatus: 400, functionMessage: 'Send the registration attempt key.' }
 const service = 'http://127.0.0.1:8108'
+
+const exactOutput = output => output !== null && typeof output === 'object'
+  && Object.keys(output).length === Object.keys(expectedOutput).length
+  && Object.entries(expectedOutput).every(([name, value]) => output[name] === value)
 
 function fixtureToken(key) {
   const now = Math.floor(Date.now() / 1000)
@@ -89,8 +96,7 @@ export async function proveCoordinator(key, { fetch = globalThis.fetch, pause = 
       throw new Error('Coordinator returned a different run.')
     }
     if (readback.state === 'finished') {
-      if (readback.outcome !== outcome || readback.output?.issuer !== issuer
-        || Object.keys(readback.output).length !== 1 || readback.uncertain !== false
+      if (readback.outcome !== outcome || !exactOutput(readback.output) || readback.uncertain !== false
         || readback.restoreReviewRequired !== false) {
         throw new Error('Coordinator did not return the expected completion.')
       }

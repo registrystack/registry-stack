@@ -25,6 +25,15 @@ connections:
           required: [issuer]
           properties:
             issuer: {const: 'https://identity.reference.test:9443'}
+  # The products' relay forwards 127.0.0.1:8301 to the function host's
+  # Coordinator listener, which admits only this key.
+  function-host:
+    type: service-function
+    baseUrl: http://127.0.0.1:8301/
+    function: register-business
+    hostKeyRef: secret:file/function-host-key
+    responseSchema:
+      type: object
 deployment:
   databaseId: reference-coordinator
   runtimeRole: reference_coordinator_runtime
