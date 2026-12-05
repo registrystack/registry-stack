@@ -509,9 +509,11 @@ if [[ "$profile" == coordinator ]]; then
       and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
     {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
     "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-  # The probe's one call, refused without the host key, then the run's one
-  # function call reached the host's Coordinator listener.
-  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":401},{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+  # The probe's calls, each refused without the host key, then the run's one
+  # function call reached the host's Coordinator listener. The probe retries
+  # after its own timeout, so it may log more than one refused call.
+  coordinator_sequence='length >= 2 and .[-1] == {"function":"register-business","caller":"coordinator","status":400} and (.[:-1] | all(. == {"function":"register-business","caller":"coordinator","status":401}))'
+  coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||
     refuse 'The Coordinator run did not call register-business once on the reference host.'
 fi
 

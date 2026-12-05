@@ -434,9 +434,24 @@ test('the runner and the guide probe the Coordinator listener before the proof',
   const ready = runner.indexOf('"${run[@]}" --no-deps function-host-ready')
   const proof = runner.indexOf(' coordinator-proof ')
   assert.ok(serving !== -1 && serving < ready && ready < proof, 'The runner probes the listener between serving and the proof.')
-  // The probe's one refused call comes before the proof's one call.
-  assert.ok(runner.includes(`[[ "$(coordinator_calls)" == '[${[401, 400].map(status =>
-    `{"function":"register-business","caller":"coordinator","status":${status}}`).join(',')}]' ]]`))
+  // The probe may retry after its own timeout, so it may log more than one refused call. They
+  // all come before the run's one call, which is the last.
+  const program = /^\s*coordinator_sequence='([^']+)'$/mu.exec(runner)?.[1]
+  assert.ok(program, 'The runner names the Coordinator call sequence it requires.')
+  assert.ok(runner.includes('coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||'), 'The runner checks the sequence.')
+  const call = status => ({ function: 'register-business', caller: 'coordinator', status })
+  const accepts = calls => spawnSync('jq', ['-e', program], { input: JSON.stringify(calls), encoding: 'utf8' }).status === 0
+  for (const calls of [[call(401), call(400)], [call(401), call(401), call(401), call(400)]]) {
+    assert.ok(accepts(calls), JSON.stringify(calls))
+  }
+  for (const calls of [
+    [], [call(400)], [call(401)], [call(401), call(400), call(400)], [call(400), call(401)],
+    [call(401), call(401), call(400), call(401)], [call(401), { ...call(400), function: null }],
+    [{ ...call(401), function: null }, call(400)], [call(401), { ...call(400), input: 'synthetic' }],
+    [call(401), call(404), call(400)],
+  ]) {
+    assert.ok(!accepts(calls), JSON.stringify(calls))
+  }
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
   const guideReady = readme.indexOf('\ntimeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready\n')
   const guideProof = readme.indexOf('\ntimeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof\n')

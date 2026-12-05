@@ -708,8 +708,9 @@ timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-pr
 
 `function-host-ready` waits up to 30 seconds, from the products' namespace,
 until the host's Coordinator listener refuses a call without the function host
-key with 401. It holds no key, so the call runs no function, and the host logs
-it as a 401 Coordinator call. The proof starts only once the listener serves.
+key with 401. It holds no key, so its calls run no function, and the host logs
+each as a 401 Coordinator call. It retries after its own timeout, so the host
+may log more than one. The proof starts only once the listener serves.
 
 The setup uses the existing private PostgreSQL server and creates a separate
 `reference_coordinator` database with distinct migration and runtime roles
@@ -745,8 +746,11 @@ command as the other reference binaries, and pass `coordinator` in place of
 overlay plus the [Coordinator local overlay](coordinator/compose.local.yaml),
 using the local `coordinator` and `coordinatorctl` executables. The runner
 checks the BReg browser journey and includes the Coordinator run ID, workflow
-ID, revision and finished state in its receipt. It also requires exactly one
-Coordinator call in the application's outcome log:
+ID, revision and finished state in its receipt. It also requires the
+application's outcome log to hold these Coordinator calls, in order: one or
+more of the probe's
+`{"function":"register-business","caller":"coordinator","status":401}`, then
+exactly one of the run's
 `{"function":"register-business","caller":"coordinator","status":400}`.
 
 ## Back up and restore the instance
