@@ -37,10 +37,11 @@ For a release with Coordinator, Messaging or Session, close caller traffic
 and pause event producers and provider callbacks as applicable. Stop
 Coordinator before the products it calls and allow in-flight attempts to
 finish. Let Messaging finish in-flight sends and retain evidence of any
-uncertain provider outcomes. Set `coordinator.serve`, `messaging.serve` and
-`session.serve` to `false` in the applied Helm values for the maintenance
-window. Confirm those Pods and any other release workloads outside the BReg
-stop procedure are stopped before capture. Keep the approved serving values
+uncertain provider outcomes. Set `coordinator.serve` and `messaging.serve`
+to `false` in the applied Helm values for the maintenance window. The
+operator's `stop` stops Session and the page and function host itself.
+Confirm those Pods and any other release workloads outside the BReg stop
+procedure are stopped before capture. Keep the approved serving values
 with the recovery set. [Coordinator shutdown](../docs/site/src/content/docs/operate/coordinator.mdx#logs-outages-and-shutdown) · [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package)
 
 Include these inputs for every enabled component. Copy the retained audit
@@ -58,8 +59,10 @@ Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart 
 1. Drain callers, scheduled jobs, imports, outstanding notifications and partner endpoints that can write. Pause Casework, Evidence and other participants whose state you capture. Freeze identity administration if taking an identity backup. Write the BReg `status` JSON to a file while the release is ready, then run the operator's `stop`. Confirm serving Pods have terminated.
 
    `stop` turns off serving for BReg, App Kit, Casework and Evidence in the
-   recorded Helm release. It waits for the release's Pods, so leave the other
-   workloads stopped as described above. A retry preserves the recorded
+   recorded Helm release, and for Session and the page and function host when
+   the release enables them. It stops Session and the host first, so nothing
+   serves in front of a stopped BReg. It waits for the release's Pods, so
+   leave the other workloads stopped as described above. A retry preserves the recorded
    stopped values. `capture` refuses if any release Pod is still running at
    its checks before and after the dump.
 
@@ -133,7 +136,8 @@ Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart 
    Use values matching the maintenance release for this BReg reopen, with
    the other workloads you stopped still off. Then reapply their serving
    values and verify the receiving products before resuming Coordinator and
-   reopening the gateway and callers. Confirm all participating audits and
+   reopening callers. `install` starts Session and the page and function host
+   last, after the products it starts are ready. Confirm all participating audits and
    external backup references separately. The BReg receipt identifies the
    BReg activation and the bundle manifest. Rehearse restoring the complete
    recovery set, including anything kept outside the bundle.
@@ -146,9 +150,11 @@ Read the target [Registry Stack release notes](https://github.com/registrystack/
 
 For a composed release, stage the other products as described under
 [Upgrade participating products](#upgrade-participating-products). Keep
-Coordinator, Messaging and Session off in both the current Helm release and
-the BReg target values. Complete the product activation checks before
-enabling their workloads and verify their readiness before reopening callers.
+Coordinator and Messaging off in both the current Helm release and the BReg
+target values. Complete the product activation checks before enabling their
+workloads and verify their readiness before reopening callers. `upgrade`
+stops Session and the page and function host before BReg and starts them
+after the products are ready, so they can stay on in the target values.
 
 1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` file, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
