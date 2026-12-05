@@ -79,34 +79,38 @@ before(async () => {
   const devBundle = join(scratch, 'development-bundle')
   await cp(bundle, devBundle, { recursive: true })
   const preview = pathToFileURL(join(clientPackage, 'preview') + '/')
-  const { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } = await import(new URL('host.mjs', preview).href)
+  const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
   const { previewPolicy, startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
   const { createCallPasses } = await import(new URL('call-pass.mjs', preview).href)
-  const passes = createCallPasses()
+  const { manifestFunctionLimits, machineFunctions, functionProducts } = await import(new URL('config.mjs', preview).href)
+  const functionLimits = manifestFunctionLimits(manifest.preview, manifest.functions)
+  const limit = 16 + Object.values(functionLimits).reduce((sum, limits) => sum + limits.concurrency.perCaller, 0)
+  const passes = createCallPasses({ limit })
   devSession = await startSession({ manifest, breg: breg.origin, credential, person: signedIn, passes })
   const handlers = new Map()
-  for (const { id: name, timeoutSeconds } of manifest.functions) {
+  for (const { id: name, timeoutSeconds, bodyBytes } of manifest.functions) {
     const hostCall = Object.freeze({
       productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: '',
       declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
-      limits: Object.freeze({ timeoutSeconds, bodyBytes: maxRequestBodySize }),
+      limits: Object.freeze({ timeoutSeconds, bodyBytes }),
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
     })
     const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
-    handlers.set(name, request => module.handle(request, hostCall))
+    handlers.set(name, { handle: request => module.handle(request, hostCall), notStarted: module.notStarted })
   }
   const timeouts = manifestTimeoutsMs(manifest)
   development = await startFunctionHost(handlers, {
     authorize: functionHostAuthorizer(hostKey),
     coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,
-    machineFunctions: new Set(manifest.machineFunctions),
+    machineFunctions: new Set(machineFunctions(manifest)),
+    functionLimits,
     functionTimeouts: timeouts,
   })
   gateway = await startPreviewGateway({
     port: 0, productId: manifest.product.id, profile: manifest.product.profile, breg: breg.origin,
     authorization: async () => credential, application: development.origin, functionKey: hostKey,
     publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
-    passes, functionProducts: manifest.functionProducts, functionTimeouts: timeouts, person: signedIn,
+    passes, functionProducts: functionProducts(manifest), functionLimits, functionTimeouts: timeouts, person: signedIn,
   })
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
 })
@@ -392,53 +396,103 @@ test('a page call reaches BReg through the functions door with its pass on both 
   assert.deepEqual([session.refusals, devSession.refusals], [[], []])
 })
 
-// The reference host differs from rstack dev on purpose in these calls. Each case pins both
-// answers, so a change on either side shows here.
-test('the reference host differs from rstack dev only where it means to', { skip }, async t => {
-  const errors = t.mock.method(console, 'error', () => {})
-  const logged = t.mock.method(console, 'log', () => {})
-
-  // The page listener trusts Session's check to decide which functions a page may call, so it
-  // runs a Coordinator-only function a call reaches it with. The rstack dev function host
-  // refuses one from its gateway.
+test('the private page listeners differ on Coordinator-only functions', { skip }, async () => {
+  // Session owns page admission on the reference host. In preview the host
+  // also checks whether the function is Coordinator-only.
   const coordinatorOnly = await both('page', 'digest-application', json(application))
   assert.deepEqual(coordinatorOnly.map(answer => answer.status), [404, 200])
+})
 
-  // The Coordinator listener leaves the callers a function declares to Session's machine door,
-  // so it runs a page function no Coordinator caller declares. The rstack dev function host
-  // refuses one.
+test('the private Coordinator listeners differ on page-only functions', { skip }, async () => {
+  // The reference listener relies on its temporary key. Preview also checks
+  // whether the function admits a Coordinator call.
   const pageOnly = await both('coordinator', 'assess-permit', json({ activity: 'Road closure', site: 'Harbour road' }))
   assert.deepEqual(pageOnly.map(answer => answer.status), [404, 200])
+})
 
-  // The page listener has no bearer check: it hands a call without the platform's headers to
-  // the binding, which refuses it. The rstack dev function host answers 401 to a call without
-  // its key.
+test('the private page listeners differ on calls without platform headers', { skip }, async t => {
+  const logged = t.mock.method(console, 'log', () => {})
   const unsigned = await Promise.all([development.origin + '/functions/', reference.functionsOrigin + '/api/functions/']
     .map(prefix => seen(fetch(prefix + 'assess-permit', { method: 'POST', body: '{}' }))))
   assert.deepEqual(unsigned.map(answer => answer.status), [401, 500])
   assert.equal(JSON.parse(unsigned[1].body).code, 'function.failed')
+  assert.deepEqual(logged.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
+    level: 'error', function: 'assess-permit', message: "The call came without the platform's call headers, so the function did not run.",
+  }])
+})
 
-  // A function's failure is 500 function.failed on both, with its call ID. rstack dev names the
-  // error and its stack, and the reference host does not.
+test('only the preview exposes the function failure detail and stack', { skip }, async t => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const logged = t.mock.method(console, 'log', () => {})
   const [devFailed, refFailed] = await both('page', 'fail-always', '{}')
   assert.deepEqual([devFailed.status, refFailed.status], [500, 500])
   const [devProblem, refProblem] = [JSON.parse(devFailed.body), JSON.parse(refFailed.body)]
-  assert.deepEqual([devProblem.code, devProblem.detail, typeof devProblem.stack], ['function.failed', 'synthetic failure', 'string'])
-  assert.deepEqual([refProblem.code, refProblem.detail, refProblem.stack], ['function.failed', 'The function failed.', undefined])
+  assert.deepEqual([devProblem.code, devProblem.detail, devProblem.traceId, typeof devProblem.stack],
+    ['function.failed', 'synthetic failure', '<call id>', 'string'])
+  assert.deepEqual([refProblem.code, refProblem.detail, refProblem.traceId, refProblem.stack],
+    ['function.failed', 'The function failed.', '<call id>', undefined])
+  const [error] = errors.mock.calls
+  assert.equal(errors.mock.calls.length, 1)
+  assert.match(error.arguments[0], /^Function fail-always call [0-9a-f]{32} \[error\]: The function failed: synthetic failure$/u)
+  const [entry] = logged.mock.calls
+  const { callId, ...line } = JSON.parse(entry.arguments[0])
+  assert.equal(logged.mock.calls.length, 1)
+  assert.match(callId, callIdShape)
+  assert.deepEqual(line, { level: 'error', function: 'fail-always', message: 'The function failed: synthetic failure' })
+})
 
-  // The reference host applies list-records' 32 KiB bodyBytes on either listener.
-  // The rstack dev gateway and function host hand it to the function.
-  const padding = json({ padding: 'x'.repeat(40_000) })
-  const page = [await throughGateway('list-records', padding), await throughSession('list-records', padding)]
-  assert.deepEqual(page.map(answer => answer.status), [200, 413])
-  assert.equal(JSON.parse(page[1].body).code, 'function.body-too-large')
-  assert.deepEqual(page[1].breg, [])
-  const machine = await both('coordinator', 'list-records', padding)
-  assert.deepEqual(machine.map(answer => answer.status), [500, 413])
-  assert.equal(JSON.parse(machine[1].body).code, 'function.body-too-large')
+test('the reference host caps encoded bytes before decoding a function answer', { skip }, async () => {
+  // The reference host collects the encoded stream before decoding. The
+  // preview gateway reads a stream that its HTTP client has already decoded.
+  const body = json({ size: answerLimit - 64, codings: 'gzip', random: true })
+  const dev = await throughGateway('encoded-answer', body)
+  const ref = await throughSession('encoded-answer', body)
+  assert.equal(dev.status, 200)
+  assert.equal(ref.status, 500)
+  assert.equal(JSON.parse(ref.body).code, 'function.answer-too-large')
+})
 
-  // An answer body that has not ended by the call's deadline is cut there by the binding. The
-  // two hosts answer 504. The dev gateway currently wraps the timeout as a request error.
+test('a request past its manifest body limit answers alike on both hosts', { skip }, async () => {
+  // One extra UTF-8 byte beyond list-records' 32 KiB, including the JSON framing.
+  const oversize = fullBody.replace('x', 'é')
+  const rejected = {
+    status: 413,
+    body: json({
+      type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
+      title: 'Function body too large',
+      status: 413,
+      code: 'function.body-too-large',
+      detail: 'The request body exceeds the function limit.',
+      traceId: '<call id>',
+      outcomeUnknown: false,
+    }),
+    headers: {
+      'content-type': 'application/problem+json',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'registry-call-id': '<call id>',
+    },
+    breg: [],
+  }
+  assert.deepEqual(await throughGateway('list-records', oversize), rejected)
+  assert.deepEqual(await throughSession('list-records', oversize), rejected)
+  const direct = { ...rejected, headers: { ...rejected.headers, 'cache-control': 'private, no-store' } }
+  assert.deepEqual(await both('coordinator', 'list-records', oversize), [direct, direct])
+})
+
+test('a declared answer length over the function limit answers alike on both hosts', { skip }, async () => {
+  const body = json({ size: 1_048_577, declareLength: true })
+  const dev = await throughGateway('sized-answer', body)
+  const ref = await throughSession('sized-answer', body)
+  assert.deepEqual(sized(ref), sized(dev))
+  assert.deepEqual([ref.status, JSON.parse(ref.body).code, JSON.parse(ref.body).detail], [
+    500, 'function.answer-too-large', 'The declared answer length exceeds the function limit.',
+  ])
+})
+
+test('a page function answer cut at the call deadline answers alike', { skip }, async t => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const logged = t.mock.method(console, 'log', () => {})
   const cut = []
   for (const through of [throughGateway, throughSession]) {
     try {
@@ -447,50 +501,37 @@ test('the reference host differs from rstack dev only where it means to', { skip
       globalThis.referenceEndAnswer?.()
     }
   }
-  const [devTimeout, hostTimeout] = cut
-  assert.equal(devTimeout.body, '{"message":"The function did not answer in time"}')
-  const { type, ...body } = JSON.parse(hostTimeout.body)
-  assert.match(type, /\/function\/timeout$/u)
-  assert.deepEqual(body, {
-    title: 'Function timed out',
+  const deadlineAnswer = {
     status: 504,
-    code: 'function.timeout',
-    detail: 'The function did not answer in time.',
-    traceId: '<call id>',
-    outcomeUnknown: true,
-  })
-  assert.equal(devTimeout.status, 504)
-  assert.equal(hostTimeout.status, 504)
-  assert.deepEqual(hostTimeout.breg, devTimeout.breg)
-  assert.deepEqual(hostTimeout.headers, {
-    'cache-control': 'no-store',
-    'content-type': 'application/problem+json',
-    'registry-call-id': '<call id>',
-    'x-content-type-options': 'nosniff',
-  })
+    body: JSON.stringify({
+      type: 'https://id.registrystack.org/problems/registry-platform/function/timeout',
+      title: 'Function timed out',
+      status: 504,
+      code: 'function.timeout',
+      detail: 'The function did not answer in time.',
+      traceId: '<call id>',
+      outcomeUnknown: true,
+    }),
+    headers: {
+      'content-type': 'application/problem+json',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'registry-call-id': '<call id>',
+    },
+    breg: [],
+  }
+  assert.deepEqual(cut, [deadlineAnswer, deadlineAnswer])
 
-  // The reference host reads an answer whole before it decodes it, so it refuses one whose
-  // encoded bytes pass 4 MiB, where rstack dev decodes as it reads.
-  const random = json({ size: answerLimit - 64, codings: 'gzip', random: true })
-  const incompressible = [await throughGateway('encoded-answer', random), await throughSession('encoded-answer', random)]
-  assert.deepEqual(incompressible.map(answer => answer.status), [200, 500])
-
-  // Each side logs its own lines. rstack dev shows each binding line, and its gateway logs one
-  // for each answer it refused. The reference host writes each binding line as JSON.
   const withoutId = line => line.replace(/ call [0-9a-f]{32} /u, ' call <call id> ')
   assert.deepEqual(errors.mock.calls.map(call => call.arguments.map(withoutId)), [
-    ['Function fail-always call <call id> [error]: The function failed: synthetic failure'],
-    ['Function list-records call <call id> [error]: The function failed: A coordinator call has no person for asCaller to act as.'],
     ['Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'],
     ['Function endless-answer call <call id> did not answer in time.'],
   ])
-  assert.deepEqual(logged.mock.calls.map(call => {
-    const { callId, ...line } = JSON.parse(call.arguments[0])
-    assert.ok(callId === undefined || callIdShape.test(callId))
-    return line
-  }), [
-    { level: 'error', function: 'assess-permit', message: 'The call came without the platform\'s call headers, so the function did not run.' },
-    { level: 'error', function: 'fail-always', message: 'The function failed: synthetic failure' },
-    { level: 'error', function: 'endless-answer', message: 'The function\'s answer did not end by the call\'s deadline.' },
-  ])
+  const [entry] = logged.mock.calls
+  const { callId, ...line } = JSON.parse(entry.arguments[0])
+  assert.match(callId, callIdShape)
+  assert.deepEqual(line, {
+    level: 'error', function: 'endless-answer', message: 'The function\'s answer did not end by the call\'s deadline.',
+  })
+  assert.equal(logged.mock.calls.length, 1)
 })

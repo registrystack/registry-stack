@@ -70,8 +70,10 @@ export default defineFunction('fail-always', async () => {
 const sizedAnswer = `import { defineFunction } from '../../generated/server.js'
 
 export default defineFunction('sized-answer', async request => {
-  const { size } = await request.json()
-  return new Response('x'.repeat(size), { headers: { 'content-type': 'text/plain' } })
+  const { size, declareLength } = await request.json()
+  const headers = new Headers({ 'content-type': 'text/plain' })
+  if (declareLength) headers.set('content-length', String(size))
+  return new Response('x'.repeat(size), { headers })
 })
 `
 

@@ -324,6 +324,25 @@ test('a page gets 500 function.answer-too-large for a function answer past 4 MiB
 })
 
 // The host decodes the content codings Node's fetch decodes before the 4 MiB limit applies.
+test('a collection timeout reports the call ID on the binding answer', async t => {
+  const callId = 'e'.repeat(32)
+  const module = functionModule(`async () => new Response(new ReadableStream({
+    pull(controller) {
+      controller.error(new DOMException('Synthetic stream timeout.', 'TimeoutError'))
+    },
+  }), { headers: { 'registry-call-id': '${callId}' } })`)
+  const { host, outcomes } = await start(t, await fixture(t, { module }))
+  const response = await post(host.functionsOrigin)
+  assert.equal(response.status, 504)
+  assert.equal(response.headers.get('registry-call-id'), callId)
+  assert.deepEqual(await response.json(), {
+    type: 'https://id.registrystack.org/problems/registry-platform/function/timeout',
+    title: 'Function timed out', status: 504, code: 'function.timeout',
+    detail: 'The function did not answer in time.', traceId: callId, outcomeUnknown: true,
+  })
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [504])
+})
+
 test('a page gets a function answer decoded from its content coding, and 500 once decoded past 4 MiB', async t => {
   const module = functionModule(`async request => {
       const { size, coding } = await request.json()

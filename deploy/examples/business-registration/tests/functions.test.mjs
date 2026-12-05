@@ -178,4 +178,23 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
     [['endless-answer', id, 'error', 'The function\'s answer did not end by the call\'s deadline.']])
 })
 
-test.todo('the reference host returns the binding’s 413 function.body-too-large past bodyBytes')
+test('the reference host returns 413 function.body-too-large past the manifest bodyBytes', { skip }, async () => {
+  const { bodyBytes } = service.manifest.functions.find(item => item.id === 'list-records')
+  const before = breg.calls.length
+  const body = { pad: 'x'.repeat(bodyBytes - JSON.stringify({ pad: '' }).length) }
+  assert.equal((await page('list-records', { body })).status, 200)
+  const response = await page('list-records', { body: { pad: body.pad.replace('x', 'é') } })
+  const callId = response.headers.get('registry-call-id')
+  assert.match(callId, callIdShape)
+  assert.equal(response.status, 413)
+  assert.deepEqual(await response.json(), {
+    type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
+    title: 'Function body too large',
+    status: 413,
+    code: 'function.body-too-large',
+    detail: 'The request body exceeds the function limit.',
+    traceId: callId,
+    outcomeUnknown: false,
+  })
+  assert.equal(breg.calls.length, before + 1)
+})

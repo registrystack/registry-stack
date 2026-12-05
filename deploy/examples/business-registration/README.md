@@ -87,7 +87,7 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Six answers at the private listeners differ from `rstack dev` on purpose:
+Five answer cases at the private listeners differ from `rstack dev` on purpose:
 
 - The page listener runs a Coordinator-only function when a call for it
   reaches the listener, because Session's check decides which functions a page
@@ -101,22 +101,18 @@ Six answers at the private listeners differ from `rstack dev` on purpose:
   without its key.
 - A function that fails answers 500 `function.failed` with its call ID on
   both, but only `rstack dev` names the error and its stack.
-- The host applies each manifest's `bodyBytes` on both listeners. The parity
-  fixture gives `list-records` a 32 KiB limit, so this host answers 413 for a
-  request the current `rstack dev` gateway and host still forward.
 - The page listener reads an encoded answer whole before it decodes it, so it
   answers 500 `function.answer-too-large` to one whose encoded bytes pass
   4 MiB, where the `rstack dev` gateway decodes as it reads and passes it.
-- An answer body that has not ended by the call's deadline is cut there by
-  the binding. The page listener then answers 500 `function.failed`, where the
-  `rstack dev` gateway answers 504.
 
 The parity test pins each of these. It also pins where the two answer alike:
 any method, every request header, every answer header (the function's own
 cookie included), redirects with their `Location` and body, empty answers,
 an answer over 4 MiB once decoded (500 `function.answer-too-large`) or whose
 content coding does not decode (500 `function.failed`), and a query or a bare
-`?` on either listener.
+`?` on either listener. Both also return 413 `function.body-too-large` when a
+request exceeds its manifest limit, and 504 `function.timeout` with the call
+ID when the binding cuts an answer stream at the deadline.
 
 ## Plain HTTP issuer hops
 

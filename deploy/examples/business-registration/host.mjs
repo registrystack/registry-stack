@@ -505,7 +505,8 @@ function hostAnswer(status, headers = {}) {
 }
 
 // The host's own answer to a call, in the shape the binding gives its problems, with the call
-// id the request carries and the headers every function problem carries. It holds no error text.
+// id the binding exposed or the request provided and the headers every function problem carries.
+// It holds no error text.
 function problem(status, suffix, title, detail, callId, { outcomeUnknown = true, headers = {} } = {}) {
   const traceId = callIdHex.test(callId ?? '') ? callId : undefined
   const body = { type: problemType + suffix, title, status, code: 'function.' + suffix, detail, traceId, outcomeUnknown }
@@ -625,10 +626,12 @@ async function decodedAnswer(bytes, contentEncoding) {
 // cookies and redirects included, and its body, decoded. Past 4 MiB once decoded, the answer
 // is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
 // the rstack dev gateway answers both.
-async function functionAnswer(response, method, callId) {
+async function functionAnswer(response, method, requestCallId) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
+  const answerCallId = response.headers.get('registry-call-id')
+  const callId = callIdHex.test(answerCallId ?? '') ? answerCallId : requestCallId
   let body = null
   if (emptyStatuses.has(response.status) || method === 'HEAD') {
     if (response.body !== null) stopAnswer(response.body)
@@ -722,8 +725,11 @@ async function runFunction(host, name, request, headers, caller) {
       body = await readBody(request, call.limits.bodyBytes)
       if (body === null) {
         host.outcome(name, caller, 413)
-        return problem(413, 'body-too-large', 'Request body too large',
-          'The request body is larger than this function accepts.', callId, { outcomeUnknown: false })
+        // The direct listener matches the binding's private cache policy.
+        const cacheControl = caller === 'coordinator' ? 'private, no-store' : 'no-store'
+        return problem(413, 'body-too-large', 'Function body too large',
+          'The request body exceeds the function limit.', callId,
+          { outcomeUnknown: false, headers: { 'cache-control': cacheControl } })
       }
     }
     let answered
