@@ -587,6 +587,15 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         ci_timeouts = []
         for name, job in protected_workflow["jobs"].items():
             timeout = job.get("timeout-minutes", 0)
+            if name == "breg-contracts" and isinstance(timeout, str):
+                # The provisioning journey has a separate budget inside this matrix.
+                lane_timeouts = re.fullmatch(
+                    r"\$\{\{ matrix\.lane == 'contracts-journeys' && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
+                    timeout,
+                )
+                if lane_timeouts is None:
+                    self.fail(f"Unexpected BReg contracts timeout expression: {timeout}")
+                timeout = max(int(lane_timeouts[1]), int(lane_timeouts[2]))
             self.assertIsInstance(timeout, int, name)
             ci_timeouts.append(timeout)
         longest_ci_job = max(ci_timeouts)
