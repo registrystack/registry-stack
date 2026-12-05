@@ -8047,6 +8047,7 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
 
 #[derive(Clone)]
 struct RecordingSourceProvider {
+    id: &'static str,
     session_profile: Option<&'static str>,
     expected_token: String,
     calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -8058,7 +8059,7 @@ struct RecordingSourceProvider {
 #[async_trait]
 impl ReviewContextProvider for RecordingSourceProvider {
     fn provider_id(&self) -> &str {
-        "registry"
+        self.id
     }
     fn session_read_profile(&self) -> Option<&str> {
         self.session_profile
@@ -8143,6 +8144,7 @@ async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
     let primary = reviewer_token(&idp);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider: Arc<dyn ReviewContextProvider> = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: Some("reviewer-source"),
         expected_token: primary.clone(),
         calls: calls.clone(),
@@ -8687,7 +8689,7 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             assert!(
                 read.headers
                     .get("authorization")
-                    .is_some_and(|value| value == &bearer),
+                    .is_some_and(|value| value == bearer),
                 "{operation} must forward the Casework bearer"
             );
             observed_reads.insert(read.url.path().to_owned());
@@ -8716,6 +8718,109 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             "direct reads must carry the service bearer"
         );
     }
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn mixed_source_modes_refuse_a_pair_only_for_the_session_target() {
+    let idp = MockIdp::start().await;
+    let issuer = idp.issuer();
+    let mut project = project(&issuer);
+    let mut pair_binding = project.context_providers[0].clone();
+    pair_binding.id = "paired-registry".into();
+    pair_binding.deployment_ref = "paired-registry".into();
+    project.context_providers.push(pair_binding);
+    let mut pair_policy = project.review_policies[0].clone();
+    pair_policy.id = "paired-correction".into();
+    pair_policy.context = ReviewContextPolicy::CurrentSource {
+        provider: "paired-registry".into(),
+        contract: context_contract(),
+    };
+    project.review_policies.push(pair_policy);
+    project.trusted_producers[0]
+        .review_policies
+        .push("paired-correction".into());
+    let (_, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+
+    let primary = reviewer_token(&idp);
+    let source = source_token_value(&idp);
+    let session = RecordingSourceProvider {
+        id: "registry",
+        session_profile: Some("reviewer-source"),
+        expected_token: primary.clone(),
+        calls: Default::default(),
+        tokens_seen: Default::default(),
+        answers: Default::default(),
+        fields: BTreeMap::from([("summary".into(), json!("Session source"))]),
+    };
+    let pair = RecordingSourceProvider {
+        id: "paired-registry",
+        session_profile: None,
+        expected_token: source.clone(),
+        calls: Default::default(),
+        tokens_seen: Default::default(),
+        answers: Default::default(),
+        fields: BTreeMap::from([("summary".into(), json!("Paired source"))]),
+    };
+    let providers: [Arc<dyn ReviewContextProvider>; 2] =
+        [Arc::new(session.clone()), Arc::new(pair.clone())];
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(service.store().clone(), project.clone(), providers).unwrap(),
+        authenticator: Arc::new(
+            session_source_test_authenticator(&idp, &project).with_human_source_audiences(
+                BTreeMap::from([("paired-registry".into(), TEST_SOURCE_AUDIENCE.into())]),
+            ),
+        ),
+        project: Arc::new(project.clone()),
+    });
+
+    let session_input = review_request_for_subject("session-item", "session-item", &issuer);
+    let (_, session_task) = create_task(&app, &database, &idp, &session_input).await;
+    let mut pair_input = review_request_for_subject("paired-item", "paired-item", &issuer);
+    pair_input.policy = project
+        .compile_policy("paired-correction")
+        .unwrap()
+        .binding()
+        .into();
+    let (_, pair_task) = create_task(&app, &database, &idp, &pair_input).await;
+
+    claim_task_over_http(&app, session_task, &primary, "claim-session").await;
+    let decision = decide_task_over_http(
+        &app,
+        session_task,
+        &primary,
+        "decide-session",
+        &json!({"decision": {"type": "approve", "outcome": "approved"}}),
+    )
+    .await;
+    assert_eq!(decision.status(), StatusCode::NO_CONTENT);
+
+    let session_path = format!("/v1/review-tasks/{session_task}");
+    let primary_headers = [
+        ("authorization", format!("Bearer {primary}")),
+        (ACCESS_PROFILE_QUERY_PARAM, "staff".into()),
+    ];
+    let (status, body) = pair_call(&app, "GET", &session_path, &primary_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "decided");
+
+    let mut paired_headers = primary_headers.to_vec();
+    paired_headers.push((SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source}")));
+    paired_headers.push((SOURCE_PROFILE_HEADER, "reviewer-source".into()));
+    let before = session.calls.load(Ordering::SeqCst);
+    let (status, body) = pair_call(&app, "GET", &session_path, &paired_headers, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "request.invalid");
+    assert_eq!(session.calls.load(Ordering::SeqCst), before);
+
+    let pair_path = format!("/v1/review-tasks/{pair_task}/context");
+    let (status, body) = pair_call(&app, "GET", &pair_path, &paired_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(matches!(pair.tokens_seen.lock().unwrap().as_slice(), [seen] if seen == &source));
     idp.stop().await;
 }
 
@@ -8769,6 +8874,7 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
     })))
     .unwrap();
     let provider = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
@@ -9254,6 +9360,7 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
 
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
@@ -9790,6 +9897,7 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
     .unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
@@ -10036,6 +10144,7 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
     let source = BearerToken::new(source_text.clone()).unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: None,
         expected_token: source_text,
         calls: calls.clone(),
@@ -10259,6 +10368,7 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
     let field_sentinel = "SENSITIVE-LIVE-SOURCE-FIELD-991";
     let answer_sentinel = "SENSITIVE-LIVE-APPLICANT-ANSWER-992";
     let provider = Arc::new(RecordingSourceProvider {
+        id: "registry",
         session_profile: None,
         expected_token: source_text.clone(),
         calls: calls.clone(),
