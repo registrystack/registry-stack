@@ -498,7 +498,7 @@ local function strip_cookies(handle)
     local first = string.find(pair, "%S")
     if first ~= nil then
       local name = string.match(pair, "^%s*([^=]*)")
-      if not own_cookies[name] then
+      if not own_cookies[string.lower(name)] then
         local last = #pair
         while string.find(string.sub(pair, last, last), "%s") do
           last = last - 1
@@ -533,7 +533,7 @@ local function strip_set_cookies(handle)
   local dropped = false
   for name, value in pairs(headers) do
     if string.lower(name) == "set-cookie" then
-      if own_cookies[cookie_name(value)] then
+      if own_cookies[string.lower(cookie_name(value))] then
         dropped = true
       else
         table.insert(kept, value)
@@ -606,7 +606,7 @@ pub(super) const INTERNAL_DOOR_PATTERN: &str = "^/products/[^/]+(.*)$";
 fn lua_source(functions: bool) -> String {
     let cookies = own_cookies()
         .iter()
-        .map(|name| format!("  [{}] = true,\n", quoted(name)))
+        .map(|name| format!("  [{}] = true,\n", quoted(&name.to_ascii_lowercase())))
         .collect::<String>();
     if functions {
         format!(
@@ -4725,6 +4725,38 @@ end
         assert!(!serde_json::to_string(&filters)
             .expect("json")
             .contains(CALL_ID_HEADER));
+    }
+
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn the_cookie_strip_matches_reserved_names_in_any_case() {
+        let mut script = lua_source(false);
+        script.push_str(HEADERS_DRIVER);
+        for name in own_cookies() {
+            let upper = name.to_ascii_uppercase();
+            let mixed = name.to_ascii_lowercase().replace("registry", "rEgIsTrY");
+            let kept = format!("app-{upper}-suffix=kept");
+            assert_ne!(upper, name);
+            assert_ne!(mixed, name);
+            for variant in [upper, mixed] {
+                let pair = format!("{variant}=reserved");
+                let request = quoted(&format!("{pair}; {kept}"));
+                script.push_str(&format!("run('request', {{{{'cookie', {request}}}}})\n"));
+                script.push_str(&format!(
+                    "run('response', {{{{'set-cookie', {}}}, {{'set-cookie', {}}}}})\n",
+                    quoted(&pair),
+                    quoted(&kept),
+                ));
+            }
+        }
+        let lines = run_lua(&lua(), &script);
+        let expected = own_cookies().into_iter().flat_map(|name| {
+            let kept = format!("app-{}-suffix=kept", name.to_ascii_uppercase());
+            let request = format!("request cookie={kept}");
+            let response = format!("response set-cookie={kept}");
+            [request.clone(), response.clone(), request, response]
+        });
+        assert_eq!(lines, expected.collect::<Vec<_>>());
     }
 
     #[test]

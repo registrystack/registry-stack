@@ -63,9 +63,9 @@
     default_source_code:
       inline_string: |
         local own_cookies = {
-          ["__Host-registry-session"] = true,
+          ["__host-registry-session"] = true,
           ["registry-session"] = true,
-          ["__Host-registry-signin"] = true,
+          ["__host-registry-signin"] = true,
           ["registry-signin"] = true,
         }
 
@@ -81,7 +81,7 @@
             local first = string.find(pair, "%S")
             if first ~= nil then
               local name = string.match(pair, "^%s*([^=]*)")
-              if not own_cookies[name] then
+              if not own_cookies[string.lower(name)] then
                 local last = #pair
                 while string.find(string.sub(pair, last, last), "%s") do
                   last = last - 1
@@ -116,7 +116,7 @@
           local dropped = false
           for name, value in pairs(headers) do
             if string.lower(name) == "set-cookie" then
-              if own_cookies[cookie_name(value)] then
+              if own_cookies[string.lower(cookie_name(value))] then
                 dropped = true
               else
                 table.insert(kept, value)
