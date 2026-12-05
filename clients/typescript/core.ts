@@ -1267,11 +1267,23 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
     attempt(name) {
       if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
       let key: string | undefined
+      let active = 0
+      let uncertain = false
       return async (call = {}) => {
-        const selected = key ??= crypto.randomUUID()
-        const result = await runPageAttempt(prepare(name, { ...call, idempotencyKey: selected }))
-        if (key === selected && (result.ok || result.problem?.outcomeUnknown === false)) key = undefined
-        return result
+        const selected = key ?? crypto.randomUUID()
+        const request = prepare(name, { ...call, idempotencyKey: selected })
+        key = selected
+        // A later retry can settle the key. Overlapping calls must all settle it.
+        if (active++ === 0) uncertain = false
+        let known = false
+        try {
+          const result = await runPageAttempt(request)
+          known = result.ok || result.problem?.outcomeUnknown === false
+          return result
+        } finally {
+          uncertain ||= !known
+          if (--active === 0 && !uncertain) key = undefined
+        }
       }
     },
     async invoke(name, call = {}) {

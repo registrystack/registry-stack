@@ -289,3 +289,27 @@ test("the gateway's own 403 and 503, unmarked and naming no call, are plain fail
     ['unreachable', 'status', 503, undefined, true])
   assert.equal(seen.length, 2)
 })
+
+test('overlapping page invocations keep the key of an in-flight or uncertain call', async t => {
+  const slow = Promise.withResolvers<Response>()
+  const third = Promise.withResolvers<Response>()
+  const finished = () => new Response(null, { status: 204 })
+  const { functions, seen } = invoker(t, [
+    () => functionAnswer('product-refused', 422, false), () => slow.promise, () => third.promise, finished, finished,
+  ])
+  const attempt = functions.attempt('renew')
+  const rejected = attempt()
+  const pending = attempt()
+  assert.equal((await rejected).status, 422)
+  const alsoPending = attempt()
+  slow.resolve(functionAnswer('failed', 500, true))
+  assert.equal((await pending).problem?.outcomeUnknown, true)
+  third.resolve(finished())
+  assert.equal((await alsoPending).status, 204)
+  assert.equal((await attempt()).status, 204)
+  assert.equal((await attempt()).status, 204)
+  const keys = seen.map(call => call.headers.get('idempotency-key'))
+  assert.match(keys[0] ?? '', uuid)
+  assert.deepEqual(keys.slice(0, 4), Array(4).fill(keys[0]))
+  assert.notEqual(keys[4], keys[0])
+})
