@@ -256,8 +256,9 @@ recipe from pulling a real image if the overlay is omitted.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
-inputs differs from 1000. Both Envoy relays use this same UID. Run one instance
-per host: the host ports 8443 and 9443 are fixed.
+inputs differs from 1000. Every Envoy container, in the recipe and in its
+overlays, runs as this same UID and GID. Run one instance per host: the host
+ports 8443 and 9443 are fixed.
 
 | Variable | Value |
 | --- | --- |
