@@ -317,6 +317,15 @@ class GeneratorTest(unittest.TestCase):
             "nested redirect list": ("--identity-deployment", identity.replace(
                 f"    redirectUris: [{public}/session/callback]\n",
                 f"    redirectUris:\n      - [{public}/session/callback]\n"), "sessionApps.redirectUris"),
+            "empty redirect item": ("--identity-deployment", identity.replace(
+                f"    redirectUris: [{public}/session/callback]\n", "    redirectUris:\n      - \n"),
+                "sessionApps.redirectUris"),
+            "mapping in a flow redirect": ("--identity-deployment", identity.replace(
+                f"redirectUris: [{public}/session/callback]", f"redirectUris: [{public}/session/callback: placeholder]"),
+                "sessionApps.redirectUris"),
+            "mapping in a block redirect": ("--identity-deployment", identity.replace(
+                f"    redirectUris: [{public}/session/callback]\n",
+                f"    redirectUris:\n      - {public}/session/callback: placeholder\n"), "sessionApps.redirectUris"),
             "empty redirects": ("--identity-deployment", identity.replace(
                 f"redirectUris: [{public}/session/callback]", "redirectUris: []"), "sessionApps.redirectUris"),
             "blank redirects": ("--identity-deployment", identity.replace(
@@ -370,6 +379,8 @@ class GeneratorTest(unittest.TestCase):
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris:\n"),
             "a scalar app": "  - second-app\n",
+            "an empty redirect item": second.replace(
+                "    redirectUris: [https://127.0.0.1:8443/session/callback]\n", "    redirectUris:\n      - \n"),
         }
         for case, app in cases.items():
             with self.subTest(case=case):

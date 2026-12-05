@@ -116,7 +116,10 @@ def source_origins(source):
 
 
 def plain(raw):
-    """Whether raw is empty, a one-line scalar or a one-line flow list of scalars."""
+    """Whether raw is empty, a one-line scalar or a one-line flow list of scalars.
+
+    An unquoted value holding a mapping separator would be read as a mapping.
+    """
     if raw[:1] in ("&", "*", "!", "|", ">", "{", "%", "@", "`"):
         return False
     if raw.startswith("["):
@@ -125,7 +128,7 @@ def plain(raw):
             all(plain(item.strip()) for item in inner.split(","))
     if raw[:1] in ("'", '"'):
         return len(raw) >= 2 and raw[-1] == raw[0] and raw[0] not in raw[1:-1] and "\\" not in raw
-    return True
+    return not re.search(r":([ \t]|$)", raw)
 
 
 def walk(lines):
@@ -224,6 +227,9 @@ def rewrite_members(text, rules, name):
                                       f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
         for index, path, raw, item in events:
+            if item and raw == "" and matches(path, pattern):
+                raise ConfigError(f"{name}: line {index + 1}, write a URI after the dash of this "
+                                  f"{'.'.join(path)} item.")
             # A block list's own line holds no value: its items follow.
             if not raw or not matches(path, pattern):
                 continue
@@ -271,7 +277,7 @@ def require_each_item(text, parent, members, name):
         elif len(path) == len(parent) + 1:
             if not bare and lines[index].lstrip(" ").startswith("-"):
                 items.append((index, set()))
-            if items and (raw or bare):
+            if items and raw:
                 items[-1][1].add(path[-1])
     for index, held in items:
         missing = [member for member in members if member not in held]
