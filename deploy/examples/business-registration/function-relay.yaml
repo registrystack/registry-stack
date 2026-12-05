@@ -71,4 +71,4 @@ static_resources:
               - endpoint:
                   address:
                     pipe:
-                      path: /run/registry/doors/functions.sock
+                      path: /run/registry/doors/functions/functions.sock

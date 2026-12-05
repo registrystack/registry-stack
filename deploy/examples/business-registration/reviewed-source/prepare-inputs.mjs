@@ -184,7 +184,7 @@ const caseworkRelay = { static_resources: { listeners: [], clusters: [] } }
 const caseworkAddress = { pipe: { path: '/run/products-relay/casework.sock' } }
 addRelay(caseworkRelay, 'casework-api', { pipe: { ...caseworkAddress.pipe, mode: 0o600 } }, loopback(8500))
 addRelay(caseworkRelay, 'casework-to-registry', loopback(8100), { pipe: { path: '/run/products-relay/registry.sock' } })
-addRelay(caseworkRelay, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review.sock' } })
+addRelay(caseworkRelay, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review/review.sock' } })
 addRelay(upstreams, 'to_casework', loopback(8500), caseworkAddress)
 // The Casework relay logs only the presence of authorization headers.
 upstreams.static_resources.listeners.push({

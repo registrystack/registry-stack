@@ -30,7 +30,7 @@ test('the function host reaches only the gateway’s functions door', { skip: !y
   assert.deepEqual(relays(parse, 'function-relay.yaml'), [
     ['from_pages', 'pipe:/run/relay/pages.sock', '127.0.0.1:8200'],
     ['from_functions', 'pipe:/run/registry/functions/host.sock', '127.0.0.1:8300'],
-    ['to_functions_door', '127.0.0.1:8130', 'pipe:/run/registry/doors/functions.sock'],
+    ['to_functions_door', '127.0.0.1:8130', 'pipe:/run/registry/doors/functions/functions.sock'],
   ])
   const functionRelay = parse(readFileSync(new URL('../function-relay.yaml', import.meta.url), 'utf8'))
   assert.deepEqual(functionHostRoutes(functionRelay.static_resources), allowedFunctionHostRoutes)

@@ -51,8 +51,8 @@ RELAY_ENTRYPOINT = ["envoy", "--disable-hot-restart"]
 RELAY_CONFIG_TARGET = "/run/reference/function-relay.yaml"
 RELAY_SOCKETS = ("/reference/config/relay", "/run/relay", False)
 HOST_SOCKET = ("/reference/config/functions", "/run/registry/functions", False)
-DOOR_SOCKET = ("/reference/config/doors", "/run/registry/doors", True)
-OUTBOUND_DOOR = [["127.0.0.1:8130", "pipe:/run/registry/doors/functions.sock"]]
+DOOR_SOCKET = ("/reference/config/doors/functions", "/run/registry/doors/functions", True)
+OUTBOUND_DOOR = [["127.0.0.1:8130", "pipe:/run/registry/doors/functions/functions.sock"]]
 # The relay reads one of these. relays.test.mjs checks the base file, and the
 # Casework, reviewed-notice and reviewed-source input tests check the file
 # each profile generates.
@@ -1281,7 +1281,8 @@ console.log(JSON.stringify(results))
 CHECK_LISTENERS = ("checkListener", "machineCheckListener", "passCheckListener", "reviewCheckListener")
 # The directory of the gateway's internal doors, and the door the function host calls.
 DOORS = "/run/registry/doors"
-FUNCTIONS_DOOR = f"{DOORS}/functions.sock"
+FUNCTIONS_DOOR = f"{DOORS}/functions/functions.sock"
+REVIEW_DOOR_DIR = f"{DOORS}/review"
 SESSION_TARGET = "/run/reference/session.yaml"
 EDGE_TARGET = "/run/reference/edge.yaml"
 
@@ -1354,6 +1355,19 @@ class FunctionHostDoors(unittest.TestCase):
             configurations[name] = {"services": services, "session": session, "edge": edge, "relay": relay,
                                       "products": products}
 
+    def test_each_door_mounts_only_its_own_socket_directory(self):
+        for name, c in {**self.compositions, **self.review_compositions}.items():
+            with self.subTest(composition=name):
+                services = c["services"]
+                for spec in services.values():
+                    self.assertNotIn(DOORS, {mount[1] for mount in mounts(spec)})
+                if name in self.review_compositions:
+                    self.assertIn(("/reference/config/doors/review", f"{DOORS}/review", True),
+                                  mounts(services["casework-relay"]))
+                else:
+                    self.assertIn(("/reference/config/doors/functions", f"{DOORS}/functions", True),
+                                  mounts(services[RELAY]))
+
     def test_review_door_mount_is_private_to_casework_relay_and_gateway(self):
         for name, c in self.review_compositions.items():
             with self.subTest(composition=name):
@@ -1363,9 +1377,9 @@ class FunctionHostDoors(unittest.TestCase):
                 self.assertEqual(services["gateway"].get("network_mode"), "service:edge")
                 self.assertEqual(c["session"]["reviewCheckListener"], "127.0.0.1:8125")
                 self.assert_edge_reaches_no_check(c["session"], c["edge"])
-                self.assertEqual(c["session"]["gateway"]["internalDoors"], {"review": f"unix:{DOORS}/review.sock"})
-                [source] = [mount[0] for mount in mounts(services["gateway"]) if mount[1] == DOORS]
-                self.assertIn((source, DOORS, True), mounts(services["casework-relay"]))
+                self.assertEqual(c["session"]["gateway"]["internalDoors"], {"review": f"unix:{REVIEW_DOOR_DIR}/review.sock"})
+                [source] = [mount[0] for mount in mounts(services["gateway"]) if mount[1] == REVIEW_DOOR_DIR]
+                self.assertIn((source, REVIEW_DOOR_DIR, True), mounts(services["casework-relay"]))
                 holders = {key for key, service in services.items()
                            if any(mount[0] == source for mount in mounts(service))}
                 self.assertEqual(holders, {"casework-relay", "gateway"})
@@ -1425,8 +1439,8 @@ class FunctionHostDoors(unittest.TestCase):
         for name, c in self.compositions.items():
             with self.subTest(composition=name):
                 services = c["services"]
-                doors = [mount for mount in mounts(services[RELAY]) if mount[1] == DOORS]
-                self.assertEqual(len(doors), 1, f"the function relay mounts {DOORS}")
+                doors = [mount for mount in mounts(services[RELAY]) if mount[1] == f"{DOORS}/functions"]
+                self.assertEqual(len(doors), 1, f"the function relay mounts {DOORS}/functions")
                 [door] = doors
                 self.assertTrue(door[2], "the function relay mounts the doors read-only")
                 holders = {service for service, spec in services.items()

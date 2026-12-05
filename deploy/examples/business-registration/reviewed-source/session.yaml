@@ -25,7 +25,7 @@ gateway:
     checkPort: 8121
     reviewCheckPort: 8125
   internalDoors:
-    review: unix:/run/registry/doors/review.sock
+    review: unix:/run/registry/doors/review/review.sock
 # The desk pages people sign in to. Each checked route has its own cluster;
 # the edge relays the operator's cluster to the same desk page as the
 # reviewer's.

@@ -65,7 +65,7 @@ services:
       - ./function-relay.yaml:/run/reference/function-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay
       - ${REFERENCE_CONFIG}/functions:/run/registry/functions
-      - ${REFERENCE_CONFIG}/doors:/run/registry/doors:ro
+      - ${REFERENCE_CONFIG}/doors/functions:/run/registry/doors/functions:ro
 
   egress:
     image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
@@ -111,7 +111,7 @@ services:
       - ${REFERENCE_CONFIG}/gateway-checked:/run/gateway:ro
       - ${REFERENCE_CONFIG}/app-tls:/run/tls:ro
       - ${REFERENCE_CONFIG}/functions:/run/registry/functions:ro
-      - ${REFERENCE_CONFIG}/doors:/run/registry/doors
+      - ${REFERENCE_CONFIG}/doors/functions:/run/registry/doors/functions
     depends_on:
       gateway-check:
         condition: service_completed_successfully

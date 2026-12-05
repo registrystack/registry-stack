@@ -118,7 +118,7 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(written, COMPOSE_SESSION.read_text()
                          .replace("networkExposure: private-address", "networkExposure: container-private")
                          .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
-                         .replace("unix:/run/registry/doors/functions.sock", "0.0.0.0:8130"))
+                         .replace("unix:/run/registry/doors/functions/functions.sock", "0.0.0.0:8130"))
 
     def test_review_door_address_is_translated_for_the_chart(self):
         source = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"

@@ -241,7 +241,7 @@ chmod 0755 "$REFERENCE_CONFIG/trust"
 
 phase 'stage private inputs'
 node "$recipe/reviewed-source/prepare-inputs.mjs" "$REFERENCE_CONFIG" "$yaml" "$service"
-install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,review-door,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
+install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,doors/functions,doors/review,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
 # Casework's project is patched with the issuer's machine subject and the
 # BReg package's context contract, so it is packaged from a copy.
 projects="$scratch/projects"

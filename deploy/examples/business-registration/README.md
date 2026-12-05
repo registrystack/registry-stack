@@ -130,7 +130,7 @@ The function host runs in a network namespace held by the
 egress proxy. The gateway reaches the
 function listener at `/run/registry/functions/host.sock`. The host's relay
 forwards `127.0.0.1:8130` to the gateway's internal functions door at
-`/run/registry/doors/functions.sock`. The gateway checks each product call
+`/run/registry/doors/functions/functions.sock`. The gateway checks each product call
 with Session on `127.0.0.1:8124` before forwarding it. Product sockets live in
 a separate directory mounted by the edge and the products' relay.
 
@@ -393,7 +393,7 @@ use the same package and recorded digest.
 | `thunderid/secrets/` | `DB_CONFIG_PASSWORD`, `REGISTRAR_CLIENT_SECRET`, `REGISTRAR_PASSWORD`, and `SECOND_REGISTRAR_PASSWORD` for serving |
 | `thunderid/resources/`, `thunderid/front-gateway/`, `thunderid/identity-receipt.json` | Output of identity generation |
 | `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
-| `gateway-checked/`, `relay/`, `products-relay/`, `functions/`, `doors/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
+| `gateway-checked/`, `relay/`, `products-relay/`, `functions/`, `doors/functions/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
 
 Make the three TLS pairs from one disposable CA. Keep the CA key in a private
 directory outside `REFERENCE_CONFIG`, set as `REFERENCE_CA`.

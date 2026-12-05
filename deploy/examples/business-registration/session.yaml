@@ -27,7 +27,7 @@ gateway:
   functionHost:
     address: unix:/run/registry/functions/host.sock
   internalDoors:
-    functions: unix:/run/registry/doors/functions.sock
+    functions: unix:/run/registry/doors/functions/functions.sock
 modules:
   - id: businesses
     product: breg

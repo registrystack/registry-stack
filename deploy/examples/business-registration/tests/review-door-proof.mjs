@@ -21,7 +21,7 @@ export async function proveReviewDoor({ compose, runProbe }, reviewer, proposal)
 
   const desk = reachFrom('function-relay', [['127.0.0.1', 8601], ['127.0.0.1', 8131], ['upstreams', 8601]])
   assert.deepEqual(desk, { '127.0.0.1:8601': 'refused', '127.0.0.1:8131': 'refused', 'upstreams:8601': 'unreachable' })
-  compose('exec', '-T', 'function-relay', '/bin/sh', '-ec', 'test ! -S /run/registry/doors/review.sock')
+  compose('exec', '-T', 'function-relay', '/bin/sh', '-ec', 'test ! -S /run/registry/doors/review/review.sock')
   const casework = reachFrom('casework', [['127.0.0.1', 8601], ['127.0.0.1', 8125], ['127.0.0.1', 8130]])
   assert.deepEqual(casework, { '127.0.0.1:8601': 'connected', '127.0.0.1:8125': 'refused', '127.0.0.1:8130': 'refused' })
   const denied = [['127.0.0.1', 8601], ['casework-relay', 8601]]

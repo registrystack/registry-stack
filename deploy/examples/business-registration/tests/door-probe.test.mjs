@@ -111,9 +111,9 @@ test('the probe answers with what it found and every cookie line, the pass from 
 })
 
 test('a door address is unix:<path> or <host>:<port>', () => {
-  assert.deepEqual(addressOptions('unix:/run/registry/doors/functions.sock'), { socketPath: '/run/registry/doors/functions.sock' })
+  assert.deepEqual(addressOptions('unix:/run/registry/doors/functions/functions.sock'), { socketPath: '/run/registry/doors/functions/functions.sock' })
   assert.deepEqual(addressOptions('127.0.0.1:8130'), { host: '127.0.0.1', port: 8130 })
-  for (const broken of ['/run/registry/doors/functions.sock', 'http://127.0.0.1:8130', '127.0.0.1', ':8130', '127.0.0.1:0']) {
+  for (const broken of ['/run/registry/doors/functions/functions.sock', 'http://127.0.0.1:8130', '127.0.0.1', ':8130', '127.0.0.1:0']) {
     assert.throws(() => addressOptions(broken), /unix:<path> or <host>:<port>/u, broken)
   }
 })

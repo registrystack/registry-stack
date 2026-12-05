@@ -67,7 +67,7 @@ class ReviewedSourceOverlay(unittest.TestCase):
         members = {name for name, service in services.items() if service.get("network_mode") == "service:casework-relay"}
         self.assertEqual(members, {"casework"})
         holders = {name for name, service in services.items()
-                   if any(mount["source"] == "/reference/config/review-door" for mount in service.get("volumes", []))}
+                   if any(mount["source"] == "/reference/config/doors/review" for mount in service.get("volumes", []))}
         self.assertEqual(holders, {"gateway", "casework-relay"})
         self.assertEqual(set(services["casework-relay"]["networks"]), {"database", "issuer"})
         self.assertEqual(services["desk"]["network_mode"], "service:function-relay")

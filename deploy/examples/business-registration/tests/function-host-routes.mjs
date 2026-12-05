@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { posix } from 'node:path'
 
 // Each route as [where the host connects, where its relay forwards].
-export const allowedFunctionHostRoutes = [['127.0.0.1:8130', 'pipe:/run/registry/doors/functions.sock']]
+export const allowedFunctionHostRoutes = [['127.0.0.1:8130', 'pipe:/run/registry/doors/functions/functions.sock']]
 // The products' relay forwards that socket to BReg only.
 export const gatewayRegistrySocket = '/run/products-relay/registry.sock'
 export const allowedGatewayRegistryRoutes = [[`pipe:${gatewayRegistrySocket}`, '127.0.0.1:8100']]

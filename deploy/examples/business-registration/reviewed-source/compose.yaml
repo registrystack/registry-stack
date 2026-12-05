@@ -29,7 +29,7 @@ services:
 
   gateway:
     volumes:
-      - ${REFERENCE_CONFIG}/review-door:/run/registry/doors
+      - ${REFERENCE_CONFIG}/doors/review:/run/registry/doors/review
   casework-relay:
     extends:
       file: ./compose.yaml
@@ -39,7 +39,7 @@ services:
     volumes: !override
       - ${REFERENCE_CONFIG}/casework/isolated-review-relay.yaml:/run/reference/casework-relay.yaml:ro
       - ${REFERENCE_CONFIG}/products-relay:/run/products-relay
-      - ${REFERENCE_CONFIG}/review-door:/run/registry/doors:ro
+      - ${REFERENCE_CONFIG}/doors/review:/run/registry/doors/review:ro
   casework:
     network_mode: service:casework-relay
 

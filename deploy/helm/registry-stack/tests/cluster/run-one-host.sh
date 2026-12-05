@@ -175,7 +175,7 @@ const { parse, stringify } = await import(pathToFileURL(yaml))
 const session = parse(await readFile(path, 'utf8'))
 session.reviewCheckListener = '127.0.0.1:8125'
 session.gateway.service.reviewCheckPort = 8125
-session.gateway.internalDoors.review = 'unix:/run/registry/doors/review.sock'
+session.gateway.internalDoors.review = 'unix:/run/registry/doors/review/review.sock'
 const tasks = session.modules.find(module => module.id === 'reviewer-tasks')
 tasks.signIns = ['registrar']
 tasks.sourceReads = { sourceAudience: 'person', sourceProfiles: { registrar: 'business-registrar' }, upstream: 'registry' }

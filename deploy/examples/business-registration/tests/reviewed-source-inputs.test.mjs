@@ -71,7 +71,7 @@ test('reviewed-source inputs send human BReg reads only through the review door'
   })
   assert.equal(session.reviewCheckListener, '127.0.0.1:8125')
   assert.equal(session.gateway.service.reviewCheckPort, 8125)
-  assert.deepEqual(session.gateway.internalDoors, { review: 'unix:/run/registry/doors/review.sock' })
+  assert.deepEqual(session.gateway.internalDoors, { review: 'unix:/run/registry/doors/review/review.sock' })
   assert.ok(!('senderListener' in session))
   assert.ok(!('senderPort' in session.gateway.service))
   assert.equal(casework.listener.bind, '127.0.0.1:8500')
@@ -100,7 +100,7 @@ test('reviewed-source inputs send human BReg reads only through the review door'
   const cluster = caseworkRelay.clusters.find(item => item.name === clusterName)
   const targets = cluster.load_assignment.endpoints.flatMap(item =>
     item.lb_endpoints.map(endpoint => endpoint.endpoint.address))
-  assert.deepEqual(targets, [{ pipe: { path: '/run/registry/doors/review.sock' } }])
+  assert.deepEqual(targets, [{ pipe: { path: '/run/registry/doors/review/review.sock' } }])
 
   // Record only presence of the primary and source headers at Casework.
   const recorder = upstreams.listeners.find(item => item.name === 'review-tasks')
