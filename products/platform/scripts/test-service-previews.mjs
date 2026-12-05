@@ -851,7 +851,7 @@ async function main() {
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-review')
       await stageCurrentSourcePreview(review)
-      const { result } = await runProject(review, null, null, undefined, currentSourceReview)
+      const { result } = await runProject(review, 'review-context', null, undefined, currentSourceReview)
       const { privateListener, ...proof } = result
       await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
       currentSource = { name: 'current-source-review', ...proof }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict'
-import { cp, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,8 +18,12 @@ export async function stageCurrentSourcePreview(project) {
   const facilityPlan = await readFile(join(project, 'facility/dev.yaml'), 'utf8')
   const facilityService = await readFile(join(project, 'facility/service.yaml'), 'utf8')
   const roles = facilityService.slice(facilityService.indexOf('\nroles:'))
+  await writeFile(join(project, 'manifest.yaml'), 'public_services:\n  - id: review-facility\n    title: Review a facility proposal\n')
   await writeFile(join(project, 'service.yaml'), `apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: review-facility
 products:
   breg:
     projects:
@@ -30,6 +34,12 @@ products:
 ui:
   project: web
   output: dist
+functions:
+  review-context:
+    asCaller: [casework]
+    callers:
+      page:
+        roles: [staff]
 ` + roles + `  staff:
     actorKind: human
     accessProfiles:
@@ -51,7 +61,16 @@ ui:
     .replace('issuer: https://identity.facility.example.test\nproducts:\n  breg:\n    projects:\n      breg:\n        path: .', 'issuer: run')
     .replace('  breg: "urn:example:facility-registry"\n', '  breg: "urn:example:facility-registry"\n  casework: "urn:example:facility-review"\n')
     .replace('roles: [proposal-reviewer]', 'roles: [proposal-reviewer, staff]')
-    .replace('journeyFile: dev-journeys.yaml\n', '') + `  administrator:
+    .replace('journeyFile: dev-journeys.yaml\n', '') + `  function-reviewer:
+    subject: synthetic-function-reviewer
+    client: function-reviewer
+    roles: [proposal-reviewer, staff]
+    claims:
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-review
+  administrator:
     subject: synthetic-administrator
     client: administrator
     roles: [administrator]
@@ -94,6 +113,20 @@ preview:
       casework:
         get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
         post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]
+    function-reviewer: {}
+`)
+  const functionRoot = join(project, 'functions/review-context')
+  await mkdir(functionRoot)
+  await writeFile(join(functionRoot, 'index.ts'), `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('review-context', async (request, ctx) => {
+  const { taskId } = await request.json() as { taskId: string }
+  const answer = await ctx.asCaller.casework.call('getReviewTaskContext', {
+    path: { taskId },
+    query: { accessProfile: 'staff' },
+  })
+  return Response.json(answer.data)
+})
 `)
   const seed = await readFile(join(project, 'facility/dev-journeys.yaml'), 'utf8')
   await writeFile(join(project, 'dev-journeys.yaml'), seed + `      - id: start-correction
@@ -144,6 +177,8 @@ preview:
           staff:
             - issuer: "{{run.issuer}}"
               subject: synthetic-reviewer
+            - issuer: "{{run.issuer}}"
+              subject: synthetic-function-reviewer
           supervisors: []
           queueId: facility-addresses
         expect:
@@ -230,6 +265,14 @@ export async function currentSourceReview(browser, _url, _journey, report) {
     const tasks = '/registry/casework/v1/review-tasks'
     const task = await poll(tasks + '?queue=facility-addresses', value => value.items[0])
     const taskPath = tasks + '/' + task.taskId
+    const functionReviewer = report.previewActors['function-reviewer']
+    assert.ok(functionReviewer, 'The run needs an actor who reaches Casework only through a function.')
+    await page.goto(functionReviewer)
+    assert.equal((await read(taskPath + '/context')).status, 404)
+    const functionContext = await read('/api/functions/review-context', 'POST', { body: { taskId: task.taskId } })
+    assert.equal(functionContext.status, 200)
+    assert.equal(functionContext.body.context.projection.display.currentAddressLine, '1 Example Road')
+    await page.goto(reviewer.href)
     const context = await read(taskPath + '/context')
     assert.equal(context.status, 200)
     assert.equal(context.body.context.projection.display.currentAddressLine, '1 Example Road')
@@ -244,7 +287,8 @@ export async function currentSourceReview(browser, _url, _journey, report) {
     await poll('/registry/breg/v1/proposals/' + task.subject.id, value => value.decision?.status === 'approved')
     const reviewLog = await readFile(join(report.logs, 'application-runtime.log'), 'utf8')
     assert.match(reviewLog, /Preview review source-swap for reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
-    return { context: 'current-source', decision: 'approved', privateListener: new URL(readUrl).origin }
+    assert.match(reviewLog, /Preview review source-swap for function-reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
+    return { context: 'current-source', functionContext: 'current-source', decision: 'approved', privateListener: new URL(readUrl).origin }
   } finally {
     await page.close()
   }
