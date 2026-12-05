@@ -133,6 +133,12 @@ test('the host CLI only reads the Registry Functions bundle and digest names', a
   const legacyOnly = run({})
   assert.equal(legacyOnly.status, 1, legacyOnly.error)
   assert.match(legacyOnly.stderr, /absolute preview bundle directory/u)
+  const legacyDigest = run({
+    REGISTRY_FUNCTIONS_BUNDLE: bundle,
+    BUSINESS_BUNDLE_SHA256: await bundleDigest(bundle),
+  })
+  assert.equal(legacyDigest.status, 1, legacyDigest.error)
+  assert.match(legacyDigest.stderr, /digest differs from the deployment pin/u)
   const currentNames = run({
     BUSINESS_BUNDLE: 'ignored',
     REGISTRY_FUNCTIONS_BUNDLE: bundle,
