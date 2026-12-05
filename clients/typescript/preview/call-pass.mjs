@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { defaultFunctionTimeoutSeconds, localId, maxFunctionTimeoutSeconds } from './config.mjs'
+import { singleLogLine } from './log.mjs'
 
 // The headers the gateway sets on a call it admits to a function. A copy of
 // `functionCallHeaders` in the client package's core.ts, which the preview
@@ -214,7 +215,8 @@ const refused = response => refuse(response, 403, 'refused', 'Forbidden')
 // right shape, live or not. It answers a pass of the right shape that has
 // ended `session.call-ended`, a pass of another run `session.restarted`, and
 // anything else `session.refused`.
-export async function startCallListener({ passes, port = 0, log = message => console.error(message) }) {
+export async function startCallListener({ passes, port = 0, log: writeLog = message => console.error(message) }) {
+  const log = message => writeLog(singleLogLine(message))
   let host
   const server = createServer((request, response) => {
     const { headers, headersDistinct, url: rawTarget } = request

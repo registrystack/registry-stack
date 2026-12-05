@@ -377,6 +377,28 @@ test('the gateway refuses to start with person facts it could not send', async t
   }
 })
 
+test('the pass listener writes one log line per refusal or delivery failure', async t => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const passes = createCallPasses()
+  const callId = '1'.repeat(32)
+  const pass = passes.mint({
+    owner: 'fixture', functionName: 'pro\r\nb\u001b\u0085\u2028e', callId, declarationDigest: declaration,
+    deadline: performance.now() + 10_000, products: ['permits'],
+    forward: async () => { throw new Error('fixture delivery failed') },
+  })
+  const listener = await startCallListener({ passes })
+  t.after(() => listener.close())
+  const headers = { ...swapHeaders, authorization: 'Bearer ' + pass }
+  assert.deepEqual(await refusal(await fetch(listener.origin + '/products/other/v1/records', { headers })),
+    [403, '1', 'session.refused'])
+  assert.deepEqual(await refusal(await fetch(listener.origin + permitsPath, { headers })),
+    [502, '1', 'session.upstream-unavailable'])
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [
+    ['Function probe call ' + callId + ': a call to other was refused.'],
+    ['Function probe call ' + callId + ': a call to permits could not complete.'],
+  ])
+})
+
 test('a pass is refused once released, past its deadline, for an undeclared product and on the public listener', async t => {
   const breg = await product(t)
   const casework = await product(t)
