@@ -256,6 +256,8 @@ It cannot count traffic sent directly over sockets or through other transports.
 Await your writes before you answer because the binding cannot count requests still queued in a separately imported HTTP client.
 A global Undici dispatcher interceptor can see generated requests, so do not copy their headers onto other requests.
 When the outcome is unknown, a 429 answer becomes a 503 and the binding logs the change.
+The binding buffers a 429 body before deciding if the caller can retry.
+It returns 503 if the body exceeds the limit or cannot be read in time.
 
 If the handler sets `Content-Length` above `limits.bodyBytes`, the binding answers 500
 `function.answer-too-large`.

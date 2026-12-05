@@ -1027,7 +1027,7 @@ assert.deepEqual(await (await call(coordinator, cookies)).json(), { cookie: null
 `, compile())
 })
 
-test('a response body that can still write cannot make a 429 retryable', t => {
+test('a 429 body is retryable only if it fits, completes and does not write', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
     '--preview-machine-function', 'renew', '--preview-service-function', 'renew=notifications:messaging')
@@ -1043,30 +1043,55 @@ globalThis.fetch = async (url, init) => {
     links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
 }
 const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const request = (timeout = '10000') => new Request('http://app.example/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': 'fixture',
+    'registry-call-timeout': timeout }),
+})
+const retry = { 'retry-after': '7' }
+const small = hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 8 } })
+const staticAnswer = await defineFunction('renew', () =>
+  new Response('Try soon', { status: 429, headers: { ...retry, 'x-detail': 'kept' } })).handle(request(), small)
+assert.equal(staticAnswer.status, 429)
+assert.equal(staticAnswer.headers.get('retry-after'), '7')
+assert.equal(staticAnswer.headers.get('x-detail'), 'kept')
+assert.equal(await staticAnswer.text(), 'Try soon')
+let stalledCancelled = false
+for (const [body, headers] of [
+  [new Uint8Array(9), retry],
+  [new Uint8Array(9), { ...retry, 'content-length': '9' }],
+  [new ReadableStream({ pull() { throw new Error('fixture read failure') } }), retry],
+  [new ReadableStream({ cancel() { stalledCancelled = true } }), retry],
+]) {
+  const answer = await defineFunction('renew', () => new Response(body, { status: 429, headers }))
+    .handle(request('400'), small)
+  assert.equal(answer.status, 503)
+  assert.equal(answer.headers.get('retry-after'), '7')
+  assert.equal((await answer.json()).outcomeUnknown, true)
+}
+assert.equal(stalledCancelled, true)
+
 const allowBody = Promise.withResolvers()
-let cancelled = false
+const pulled = Promise.withResolvers()
 const handler = defineFunction('renew', (_request, ctx) => new Response(new ReadableStream({
   async pull(stream) {
+    pulled.resolve()
     await allowBody.promise
-    if (cancelled) return
     await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } })
     stream.enqueue(new TextEncoder().encode('Try later'))
     stream.close()
   },
-  cancel() { cancelled = true },
-}), { status: 429, headers: { 'retry-after': '7' } }))
-const answer = await handler.handle(new Request('http://app.example/api/functions/renew', {
-  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': 'fixture' }),
-}), hostCall())
+}, { highWaterMark: 0 }), { status: 429, headers: retry }))
+const pending = handler.handle(request(), hostCall())
+await pulled.promise
 allowBody.resolve()
+const answer = await pending
 const payload = await answer.text()
 assert.equal(answer.status, 503, JSON.stringify([payload, writes]))
 assert.equal(answer.headers.get('retry-after'), '7')
 assert.equal(JSON.parse(payload).outcomeUnknown, true)
-assert.equal(cancelled, true)
-assert.deepEqual(writes, [])
+assert.deepEqual(writes, ['POST'])
 `, compile())
 })
 

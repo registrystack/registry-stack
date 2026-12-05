@@ -817,7 +817,7 @@ function installOutboundTracking(): OutboundTracking | undefined {
 // Each function bundle has a copy of the binding. They share the host's tracker.
 const outboundTracking = hostGlobal[dispatchContextKey] ??= installOutboundTracking()
 
-function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
+function runHandler<T>(dispatch: Dispatch, invoke: () => T): T {
   outboundTracking?.wrapFetch()
   outboundTracking?.active.add(dispatch)
   return outboundTracking === undefined ? invoke() : outboundTracking.context.run(dispatch, invoke)
@@ -1196,15 +1196,32 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       const length = result.headers.get("content-length")
-      if (length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes) {
+      const oversized = length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes
+      if (result.status === 429) {
+        // A retryable response must finish running its author code before we commit its status.
+        const stream = result.body
+        let body: Blob | null | undefined
+        if (oversized || outcomeUnknown()) {
+          void stream?.cancel().catch(() => undefined)
+        } else if (stream === null) {
+          body = null
+        } else {
+          const buffered = await runHandler(dispatch, () => readBody(stream, host.limits.bodyBytes, ended, signal))
+            .catch(() => undefined)
+          if (buffered instanceof Blob && !signal.aborted && remaining() > 0) body = buffered
+        }
+        if (body === undefined || outcomeUnknown()) {
+          log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
+          answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
+            { "retry-after": result.headers.get("retry-after") ?? "1" })
+        } else {
+          answerDeadline = ended
+          answer = new Response(body,
+            { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+        }
+      } else if (oversized) {
         void result.body?.cancel().catch(() => undefined)
         answer = failureAnswer(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.")
-      } else if (result.status === 429 && (result.body !== null || outcomeUnknown())) {
-        // A Response body can still run author code after the handler returns.
-        void result.body?.cancel().catch(() => undefined)
-        log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
-        answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
-          { "retry-after": result.headers.get("retry-after") ?? "1" })
       } else {
         answerDeadline = ended
         answer = new Response(result.body,
