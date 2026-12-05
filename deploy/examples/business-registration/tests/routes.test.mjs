@@ -87,5 +87,5 @@ test('the reference session forwards exactly the preview declaration', async t =
 
 test('the reference readiness probe uses the public function path', async () => {
   const runner = await readFile(new URL('./run-reference.sh', import.meta.url), 'utf8')
-  assert.match(runner, /127\.0\.0\.1:8300\/api\/functions\/register-business/u)
+  assert.match(runner, /socketPath: '\/run\/registry\/functions\/host\.sock', path: '\/api\/functions\/register-business'/u)
 })

@@ -646,7 +646,7 @@ class CandidateHostSmokeTest(TestCase):
         self.assertIn("SECONDS < deadline", driver)
         self.assertIn("--max-time 2", driver)
         self.assertIn("timeout --kill-after=1s 4s", driver)
-        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/api/functions/register-business",
+        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "/run/registry/functions/host.sock", "/api/functions/register-business",
                          "8130/registry-call-pass", "8500/ready"):
             self.assertIn(endpoint, driver)
 

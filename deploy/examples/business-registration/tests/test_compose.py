@@ -113,7 +113,7 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual(set(relay["networks"]), {"function-egress"})
         self.assertEqual(relay["command"], ["-c", "/run/reference/function-relay.yaml"])
         self.assertEqual({mount["target"] for mount in relay["volumes"]},
-                         {"/run/reference/function-relay.yaml", "/run/relay", "/run/registry/functions", "/run/registry/doors/functions"})
+                         {"/run/reference/function-relay.yaml", "/run/relay", "/run/registry/doors/functions"})
 
     def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
         gateway = self.services["gateway"]
@@ -127,8 +127,12 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual(checked["source"], "/reference/config/gateway-checked")
         self.assertTrue(checked["read_only"])
         app = self.services["application"]
-        self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
-        self.assertTrue(app["volumes"][0]["read_only"])
+        volumes = {mount["target"]: mount for mount in app["volumes"]}
+        self.assertEqual(set(volumes), {"/run/bundle", "/run/registry/functions"})
+        self.assertTrue(volumes["/run/bundle"]["read_only"])
+        self.assertFalse(volumes["/run/registry/functions"].get("read_only", False))
+        self.assertEqual(volumes["/run/registry/functions"]["source"], "/reference/config/functions")
+        self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_LISTEN"], "unix:/run/registry/functions/host.sock")
         self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_BUNDLE_SHA256"], "0" * 64)
         # The image holds the host and its locked dependencies. Every function comes from the bundle.
         self.assertNotIn("additional_contexts", app["build"])
@@ -137,7 +141,7 @@ class ComposeReference(unittest.TestCase):
         services = self.render("coordinator/compose.yaml")["services"]
         app = services["application"]
         self.assertNotIn("FUNCTION_HOST_KEY_FILE", app["environment"])
-        self.assertEqual({mount["target"] for mount in app["volumes"]}, {"/run/bundle"})
+        self.assertEqual({mount["target"] for mount in app["volumes"]}, {"/run/bundle", "/run/registry/functions"})
         self.assertEqual(app["network_mode"], "service:function-relay")
         self.assertEqual(services["coordinator"]["network_mode"], "service:upstreams")
         self.assertEqual(services["session"]["network_mode"], "service:edge")

@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { closeSync, openSync, readFileSync, statfsSync, unlinkSync, writeSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
+import { json } from './reference-browser.mjs'
+
+function records(folder) {
+  const file = readFileSync(join(folder, 'audit.jsonl'), 'utf8')
+  // Exhaustion can leave a partial final write. Session recovers that tail
+  // when it reopens the journal. The proof counts complete records only.
+  const end = file.lastIndexOf('\n')
+  if (end < 0) return []
+  return file.slice(0, end).split('\n').map(line => {
+    try {
+      return JSON.parse(line).record
+    } catch {
+      throw new Error('The journal has a malformed complete entry.')
+    }
+  })
+}
+
+async function eventually(check, detail, milliseconds = 5000) {
+  const deadline = Date.now() + milliseconds
+  do {
+    const result = await check()
+    if (result) return result
+    await pause(100)
+  } while (Date.now() < deadline)
+  assert.fail(detail)
+}
+
+function assertProblem(response, status, code, outcomeUnknown) {
+  assert.equal(response.status, status, code)
+  assert.equal(response.headers['content-type'], 'application/problem+json', code)
+  const problem = json(response)
+  assert.equal(problem.code, code)
+  if (outcomeUnknown !== undefined) assert.equal(problem.outcomeUnknown, outcomeUnknown, code)
+}
+
+export async function proveHostFailure({ browser, route, compose, journal }) {
+  const registration = () => browser.app(route, {
+    method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
+    body: { legalName: 'Synthetic host interruption proof', registrationNumber: 'HOST-' + randomUUID().slice(0, 8) },
+  })
+  const start = async () => {
+    compose('start', 'application')
+    await eventually(async () => (await browser.app(route)).status === 405, 'The restarted function host did not answer.')
+  }
+
+  compose('stop', 'application')
+  try {
+    const stopped = await registration()
+    assertProblem(stopped, 503, 'function.not-started', false)
+    assert.equal(stopped.headers['retry-after'], '1')
+  } finally {
+    await start()
+  }
+
+  const before = records(journal).length
+  compose('pause', 'breg')
+  try {
+    const flight = registration().catch(error => error)
+    await eventually(() => records(journal).slice(before)
+      .some(record => record.action === 'function-swap' && record.outcome === 'ok'),
+    'The interrupted call did not start its product request.')
+    compose('kill', '-s', 'SIGKILL', 'application')
+    const interrupted = await flight
+    if (interrupted instanceof Error) throw interrupted
+    assertProblem(interrupted, 502, 'function.upstream-failed', true)
+  } finally {
+    compose('unpause', 'breg')
+    await start()
+  }
+  return { stopped: '503 function.not-started', interrupted: '502 function.upstream-failed' }
+}
+
+function fill(journal, padding) {
+  assert.equal(statfsSync(journal).type, 0x01021994, 'The proof must fill only its own tmpfs.')
+  const fd = openSync(padding, 'wx', 0o600)
+  const bytes = Buffer.alloc(4096)
+  try {
+    while (true) writeSync(fd, bytes)
+  } catch (error) {
+    if (error.code !== 'ENOSPC') throw error
+  } finally {
+    closeSync(fd)
+  }
+  assert.equal(statfsSync(journal).bavail, 0, 'The temporary journal filesystem must be full.')
+}
+
+export async function proveJournalRecovery({ admit, swap, journal, sessionStart }) {
+  assert.equal((await admit()).status, 202, 'The probe needs a live pass before filling the journal.')
+  const before = sessionStart()
+  const padding = join(journal, 'fault-probe-padding')
+  let faultAt
+  try {
+    fill(journal, padding)
+    // An existing journal block can still have room for a final append. Once
+    // the writer tries to allocate a new block, the audited read must stop.
+    await eventually(async () => {
+      const answer = await swap()
+      assert.ok(['200', '503 session.unavailable'].includes(answer), 'Unexpected reply during journal exhaustion.')
+      return answer === '503 session.unavailable'
+    }, 'A full journal must refuse product swaps.')
+    assertProblem(await admit(), 503, 'session.unavailable')
+    faultAt = records(journal).length
+  } finally {
+    unlinkSync(padding)
+  }
+
+  await eventually(async () => (await admit()).status === 202, 'Admissions did not recover after freeing the journal.')
+  assert.equal(await swap(), '200', 'Product swaps must recover after freeing the journal.')
+  assert.equal(sessionStart(), before, 'Session must recover without a restart.')
+  const resumed = records(journal).slice(faultAt)
+  assert.equal(resumed[0]?.action, 'journal-resumed')
+  assert.ok(resumed.some(record => record.action === 'journal-resumed' && record.outcome === 'ok'
+    && Number.isFinite(Date.parse(record.faultBegan))), 'The journal must close and timestamp the gap.')
+  return { admissionWhileFull: 503, swapWhileFull: 503, resumed: true, sameSessionProcess: true }
+}

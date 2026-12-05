@@ -371,7 +371,7 @@ test('each runner removes the copied issuer secrets once the agent bootstrap has
 
 // The guide's count of relay sockets is the number the base recipe's relays use.
 test('the guide counts the relay sockets the base recipe uses', () => {
-  const sockets = new Set(['edge.yaml', 'function-relay.yaml', 'upstreams.yaml'].flatMap(file =>
+  const sockets = new Set(['edge.yaml', 'function-relay.yaml', 'upstreams.yaml', 'session.yaml'].flatMap(file =>
     readFileSync(join(recipe, file), 'utf8').match(/\/run\/(?:relay|products-relay|registry\/(?:doors\/(?:functions|review)|functions))\/[a-z-]+\.sock/gu) ?? []))
   const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8').replaceAll(/\s+/gu, ' ')
@@ -454,4 +454,13 @@ test('the Coordinator proof runs once the reference host serves', () => {
   assert.notEqual(serving, -1, 'The runner waits for the host to serve.')
   assert.notEqual(proof, -1, 'The runner runs the Coordinator proof.')
   assert.ok(serving < proof, 'The proof calls the host only after its listeners answer.')
+})
+
+test('the BReg runner mounts a bounded journal and runs the live host-failure proof', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  assert.match(runner, /mount -t tmpfs .*size=128k/u)
+  assert.match(runner, /umount "\$REFERENCE_CONFIG\/session\/audit"/u)
+  const proof = readFileSync(join(recipe, 'tests/door-proof.mjs'), 'utf8')
+  assert.match(proof, /await proveHostFailure\(/u)
+  assert.match(proof, /await proveJournalRecovery\(/u)
 })

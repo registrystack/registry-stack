@@ -64,7 +64,6 @@ services:
     volumes:
       - ./function-relay.yaml:/run/reference/function-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay
-      - ${REFERENCE_CONFIG}/functions:/run/registry/functions
       - ${REFERENCE_CONFIG}/doors/functions:/run/registry/doors/functions:ro
 
   egress:
@@ -142,14 +141,15 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      REGISTRY_FUNCTIONS_LISTEN: unix:/run/registry/functions/host.sock
       REGISTRY_FUNCTIONS_BUNDLE: /run/bundle
-      REGISTRY_FUNCTIONS_LISTEN: 127.0.0.1:8300
       REGISTRY_FUNCTIONS_PRODUCTS_URL: 127.0.0.1:8130
       REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: https://127.0.0.1:8443
       REGISTRY_FUNCTIONS_EGRESS_PROXY: ${REGISTRY_FUNCTIONS_EGRESS_PROXY:-http://egress:3128}
       REGISTRY_FUNCTIONS_BUNDLE_SHA256: ${REGISTRY_FUNCTIONS_BUNDLE_SHA256:?Set REGISTRY_FUNCTIONS_BUNDLE_SHA256}
     volumes:
       - ${REGISTRY_FUNCTIONS_BUNDLE:?Set REGISTRY_FUNCTIONS_BUNDLE}:/run/bundle:ro
+      - ${REFERENCE_CONFIG}/functions:/run/registry/functions
     depends_on:
       egress:
         condition: service_started

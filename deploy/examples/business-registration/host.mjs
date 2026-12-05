@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
-import { open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
+import { connect } from 'node:net'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { brotliDecompress, constants as zlibConstants, gunzip, inflate, inflateRaw, zstdDecompress } from 'node:zlib'
 import { serve } from 'srvx/node'
 
-// Session's gateway sends a function call to the page listener with its public path,
-// /api/functions/<id> and anything below it. The Coordinator calls the same path on its own
-// listener.
+// Session's gateway sends admitted calls to the function listener with the public path,
+// /api/functions/<id> and anything below it.
 const functionPath = /^\/api\/functions\/([a-z][a-z0-9_-]{0,63})(?:\/|$)/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 const secretName = /^[a-z][a-z0-9-]{0,62}$/u
@@ -768,6 +768,44 @@ function listenOptions(address, port) {
   throw new HostError('Give the function listener as unix:<path> or <host>:<port>.')
 }
 
+// Node leaves a filesystem socket behind if the process is killed. Remove it only after
+// checking the owning UID and confirming that no server answers at that path.
+async function clearStaleSocket(path) {
+  const entry = await lstat(path).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!entry) return
+  if (!entry.isSocket() || entry.uid !== process.getuid()) {
+    throw new HostError('The function listener path is already occupied.')
+  }
+  const active = await new Promise((resolve, reject) => {
+    const socket = connect(path)
+    socket.on('error', error => {
+      if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') resolve(false)
+      else reject(error)
+    })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.setTimeout(1500, () => {
+      socket.destroy()
+      reject(new HostError('Could not verify that the previous function listener stopped.'))
+    })
+  })
+  if (active) throw new HostError('The function listener is already serving.')
+  const current = await lstat(path).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!current) return
+  if (current.dev !== entry.dev || current.ino !== entry.ino) {
+    throw new HostError('The function listener path changed during startup.')
+  }
+  await unlink(path)
+}
+
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, functionsListen, report = logOutcome,
@@ -778,6 +816,7 @@ export async function startHost(directory, expectedDigest, {
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
   const secrets = await functionSecrets(bundle.functions, secretsDir)
+  if (functionListener.node) await clearStaleSocket(functionListener.node.path)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
   try {

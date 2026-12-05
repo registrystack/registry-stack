@@ -128,7 +128,7 @@ traffic. A deployment across hosts needs TLS on both hops.
 The function host runs in a network namespace held by the
 `function-relay` Envoy. Its isolated Docker bridge joins it to the HTTP
 egress proxy. The gateway reaches the
-function listener at `/run/registry/functions/host.sock`. The host's relay
+function listener directly at the host-owned `/run/registry/functions/host.sock`. The host's relay
 forwards `127.0.0.1:8130` to the gateway's internal functions door at
 `/run/registry/doors/functions/functions.sock`. The gateway checks each product call
 with Session on `127.0.0.1:8124` before forwarding it. Product sockets live in

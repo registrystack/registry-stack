@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cookieLines, forbidden } from './door-probe.mjs'
+import { proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
 import { json, referenceHost } from './reference-browser.mjs'
 
 const [config, passwords, bundle, bundleDigest, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
@@ -22,6 +23,7 @@ const { Browser, compose } = referenceHost({ config, appPort, issuerPort, compos
 const route = '/api/functions/register-business'
 // The functions door as the function host's namespace reaches it in Compose.
 const productsUrl = '127.0.0.1:8130'
+const hostSocket = '/run/registry/functions/host.sock'
 const applicationContainer = compose('ps', '-q', 'application').trim()
 assert.match(applicationContainer, /^[0-9a-f]{12,64}$/u, 'The function host is not running.')
 const probe = fileURLToPath(new URL('door-probe.mjs', import.meta.url))
@@ -44,7 +46,9 @@ function inNamespace(service, detach, ...command) {
   const application = JSON.parse(compose('config', '--format', 'json')).services.application
   return docker('run', ...detach ? ['-d'] : [], '--rm', '--pull', 'never', '--network', `container:${owner}`,
     '--user', application.user ?? 'node', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '-v', `${probe}:/run/reference/door-probe.mjs:ro`, '--entrypoint', 'node', applicationImage, ...command)
+    '-v', `${probe}:/run/reference/door-probe.mjs:ro`,
+    ...service === 'function-relay' ? ['-v', `${config}/functions:/run/registry/functions`] : [],
+    '--entrypoint', 'node', applicationImage, ...command)
 }
 
 const reachScript = targets => `
@@ -62,6 +66,11 @@ const registered = await registrar.app(route, {
 assert.equal(registered.status, 200, 'The function did not register the business.')
 const { recordId } = json(registered)
 
+const proveFaults = process.env.REFERENCE_JOURNAL_PROOF === 'true'
+const journal = join(config, 'session/audit')
+const hostFailure = proveFaults ? await proveHostFailure({ browser: registrar, route, compose, journal }) : undefined
+let journalRecovery
+
 // Casework runs in the products' namespace, beside BReg.
 const productsTargets = [['127.0.0.1', 8130], ['127.0.0.1', 8121], ['127.0.0.1', 8124], ['edge', 8121], ['edge', 8124]]
 const products = JSON.parse(inNamespace('upstreams', false, '--input-type=module', '-e', reachScript(productsTargets)))
@@ -70,7 +79,7 @@ assert.deepEqual(products, { '127.0.0.1:8130': 'refused', '127.0.0.1:8121': 'ref
 compose('stop', 'application')
 let stand
 try {
-  stand = inNamespace('function-relay', true, '/run/reference/door-probe.mjs', '127.0.0.1:8300', productsUrl,
+  stand = inNamespace('function-relay', true, '/run/reference/door-probe.mjs', 'unix:' + hostSocket, productsUrl,
     'businesses', 'casework', declarationDigest, bundleDigest)
   let proof
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -93,8 +102,21 @@ try {
   assert.deepEqual(proof.headers['set-cookie'], [cookieLines(route).at(-1)])
   assert.equal(registrar.cookies.get('__Host-registry-session'), sessionCookie)
   assert.equal((await registrar.app('/session/me')).status, 200)
+  if (proveFaults) {
+    journalRecovery = await proveJournalRecovery({
+      journal,
+      admit: () => registrar.app(route, {
+        method: 'POST',
+        body: { journalProbe: true, readPath: '/v1/records/businesses/' + encodeURIComponent(recordId) },
+      }),
+      swap: () => inNamespace('function-relay', false, '--input-type=module', '-e',
+        `import { get } from 'node:http'
+        get({ socketPath: '${hostSocket}', path: '/__journal-swap' }, reply => reply.pipe(process.stdout))`),
+      sessionStart: () => docker('inspect', '--format', '{{.State.StartedAt}}', compose('ps', '-q', 'session').trim()),
+    })
+  }
 } finally {
   if (stand) docker('stop', stand)
   compose('start', 'application')
 }
-console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length }))
+console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length, hostFailure, journalRecovery }))

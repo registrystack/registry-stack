@@ -162,6 +162,7 @@ fi
 
 proof_path="$scratch/browser-receipt.json"
 browser_edge_pid=
+mounted_journal=false
 stop_browser_edge() {
   local status=0 pid=$browser_edge_pid
   [[ -n "$pid" ]] || return 0
@@ -185,6 +186,7 @@ cleanup() {
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
   phase 'tear down Compose project'
   "${down[@]}" || status=1
+  if "$mounted_journal"; then sudo -n umount "$REFERENCE_CONFIG/session/audit" || status=1; fi
   phase 'verify Compose teardown'
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
     ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
@@ -284,6 +286,10 @@ REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bund
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
 install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors/functions,machine-edge}
+if [[ "$profile" == breg ]]; then
+  sudo -n mount -t tmpfs -o "size=128k,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" tmpfs "$REFERENCE_CONFIG/session/audit"
+  mounted_journal=true
+fi
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
 issue() {
@@ -482,13 +488,16 @@ import { request } from 'node:http'
 const endpoints = [
   ['http://127.0.0.1:8130/registry-call-pass', 'DELETE', 403],
   ['http://127.0.0.1:8200/', 'HEAD', 200],
-  ['http://127.0.0.1:8300/api/functions/register-business', 'TRACE', 405],
+  [{ socketPath: '/run/registry/functions/host.sock', path: '/api/functions/register-business' }, 'TRACE', 405],
 ]
 const ready = await Promise.all(endpoints.map(([url, method, expected]) => new Promise(resolve => {
-  const probe = request(url, { method, signal: AbortSignal.timeout(1500) }, response => {
+  const address = typeof url === 'string' ? new URL(url) : url
+  const options = { method, signal: AbortSignal.timeout(1500) }
+  const report = response => {
     response.resume()
     resolve(response.statusCode === expected)
-  })
+  }
+  const probe = address instanceof URL ? request(address, options, report) : request({ ...address, ...options }, report)
   probe.once('error', () => resolve(false))
   probe.end()
 })))
@@ -582,9 +591,10 @@ stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 phase 'browser receipt validated'
 phase 'prove the call pass doors from the function host and products positions'
-node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
+REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
   "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
   refuse 'The call pass door proof failed.'
+if "$mounted_journal"; then jq -c '{hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2; fi
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")

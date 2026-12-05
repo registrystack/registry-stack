@@ -159,6 +159,7 @@ export async function answer(request, { door, route, declared, undeclared, decla
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [listen, door, declared, undeclared, declarationDigest, bundleDigest] = process.argv.slice(2)
   const route = '/api/functions/register-business'
+  let journalPass
   const server = createServer(async (incoming, outgoing) => {
     const chunks = []
     for await (const chunk of incoming) chunks.push(chunk)
@@ -168,8 +169,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     let response
     try {
-      response = new URL(incoming.url, 'http://probe').pathname === route
-        ? await answer(new Request('http://probe' + incoming.url, { method: 'POST', headers, body: Buffer.concat(chunks) }),
+      const path = new URL(incoming.url, 'http://probe').pathname
+      const body = Buffer.concat(chunks)
+      if (path === '/__journal-swap' && journalPass) {
+        response = new Response(outcome(await send(door, journalPass)))
+      } else if (path === route && JSON.parse(body).journalProbe === true) {
+        const { readPath } = JSON.parse(body)
+        journalPass = {
+          path: `/products/${declared}${readPath}`,
+          headers: {
+            authorization: 'Bearer ' + headers.get('registry-call-pass'),
+            'registry-function-authority': 'caller',
+            'registry-declaration-digest': declarationDigest,
+            'registry-bundle-digest': bundleDigest,
+            'registry-access-profile': 'business-registrar',
+          },
+        }
+        response = new Response(null, { status: 202 })
+      } else response = path === route
+        ? await answer(new Request('http://probe' + incoming.url, { method: 'POST', headers, body }),
           { door, route, declared, undeclared, declarationDigest, bundleDigest })
         : new Response(null, { status: 404 })
     } catch (error) {
@@ -182,7 +200,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     outgoing.writeHead(response.status, raw)
     outgoing.end(Buffer.from(await response.arrayBuffer()))
   })
-  const { host, port } = addressOptions(listen)
-  server.listen(port, host, () => console.log('The door probe is listening.'))
+  const address = addressOptions(listen)
+  process.umask(0o077)
+  server.listen(address.socketPath ? { path: address.socketPath } : address, () => console.log('The door probe is listening.'))
   process.once('SIGTERM', () => server.close())
 }

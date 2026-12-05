@@ -87,8 +87,7 @@ DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs",
 # where it forwards]. Session's Envoy reaches the host's page and function
 # ports, Coordinator its function port, and Casework's admin pages the host's
 # pages or the reviewed desk. The relay binds no product socket.
-BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
-                ["pipe:/run/registry/functions/host.sock", "127.0.0.1:8300"]]
+BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"]]
 CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
                 ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
@@ -130,21 +129,21 @@ class Composition:
 
 COMPOSITIONS = {
     "breg": Composition(("run-reference.sh", "breg", False), (BASE, LOCAL, BROWSER_EDGE),
-                        BASE_RELAY, {"application": {BUNDLE}}, BASE_UPSTREAMS),
+                        BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, BASE_UPSTREAMS),
     "casework": Composition(("run-reference.sh", "casework", False), (BASE, LOCAL, CASEWORK, BROWSER_EDGE),
-                            GENERATED_RELAY, {"application": {BUNDLE}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
+                            GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
     "coordinator": Composition(("run-reference.sh", "coordinator", False),
                                (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, BROWSER_EDGE),
-                               BASE_RELAY, {"application": {BUNDLE}}, COORDINATOR_UPSTREAMS),
+                               BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, COORDINATOR_UPSTREAMS),
     "breg candidate": Composition(("run-reference.sh", "breg", True), (BASE, CANDIDATE_HOST, BROWSER_EDGE),
-                                  BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}, BASE_UPSTREAMS),
+                                  BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, BASE_UPSTREAMS),
     "casework candidate": Composition(("run-reference.sh", "casework", True),
                                       (BASE, CASEWORK, CANDIDATE_HOST, CANDIDATE_CASEWORK, BROWSER_EDGE),
-                                      GENERATED_RELAY, {"application": {BUNDLE, HOST_CODE}}, GENERATED_UPSTREAMS,
+                                      GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, GENERATED_UPSTREAMS,
                                       SEEDING_CLIENT),
     "coordinator candidate": Composition(("run-reference.sh", "coordinator", True),
                                          (BASE, COORDINATOR, CANDIDATE_HOST, BROWSER_EDGE),
-                                         BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}, COORDINATOR_UPSTREAMS),
+                                         BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, COORDINATOR_UPSTREAMS),
     "reviewed-notice": Composition(("run-reviewed-notice.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE),
                                    GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
@@ -396,7 +395,7 @@ class FunctionHostNetwork(unittest.TestCase):
         self.assertEqual(relay.get("command"), ["-c", RELAY_CONFIG_TARGET])
         expected_relay = {(composition.relay_config, RELAY_CONFIG_TARGET, True), RELAY_SOCKETS}
         if "application" in composition.members:
-            expected_relay.update({HOST_SOCKET, DOOR_SOCKET})
+            expected_relay.add(DOOR_SOCKET)
         self.assertEqual(mounts(relay), expected_relay)
         self.assertNotIn("volumes_from", relay)
         for name, expected in composition.members.items():
