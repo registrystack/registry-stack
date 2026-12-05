@@ -977,12 +977,17 @@ export async function startPreviewGateway({
       response.setHeader(functionCallHeaders.id, callId)
       const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
       if (machineCall.kind === 'coordinator') {
+        const refuseRun = (status, reason, title) => {
+          log('Function ' + name + ' call ' + callId + ': refused Coordinator caller ' + JSON.stringify(machineCall.client)
+            + ' (session.' + reason + ').')
+          sendSessionProblem(response, status, [reason, title])
+        }
         if (run === undefined) {
-          return sendSessionProblem(response, 400, ['coordinator-run-headers', 'Invalid Coordinator run headers'])
+          return refuseRun(400, 'coordinator-run-headers', 'Invalid Coordinator run headers')
         }
         run.timeout = Math.floor(Math.min(timeoutFor(name), run.timeout) - (performance.now() - arrived))
         if (run.timeout <= 0) {
-          return sendSessionProblem(response, 504, ['coordinator-timeout', 'Coordinator call timed out'])
+          return refuseRun(504, 'coordinator-timeout', 'Coordinator call timed out')
         }
       }
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)

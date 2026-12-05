@@ -404,6 +404,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
     return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
   }
   const seen = []
+  const logs = []
   const peer = createServer((request, response) => {
     seen.push(request.headers)
     response.writeHead(204).end()
@@ -414,7 +415,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
   const passes = createCallPasses({ limit: 1 })
   const gateway = await startPreviewGateway({
     application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
-    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes,
+    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes, log: line => logs.push(line),
     products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
     person: { subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind },
     machine: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
@@ -476,13 +477,19 @@ test('function doors return the Session statuses, codes and headers', async t =>
   for (const [headers, status, code, title] of [
     [{}, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
     [{ ...run, 'registry-run-attempt': '0' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
+    [{ ...run, 'registry-run-attempt': '4294967296' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
+    [{ ...run, 'registry-run-timeout': '18446744073709551616' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
     [run, 504, 'coordinator-timeout', 'Coordinator call timed out'],
     [{ ...run, 'registry-run-timeout': '0' }, 504, 'coordinator-timeout', 'Coordinator call timed out'],
   ]) {
     const answer = await call('workflow', coordinator, headers)
     assert.deepEqual([answer.status, answer.headers.get('registry-session-answer'), answer.headers.get('cache-control'),
       answer.headers.get('www-authenticate'), answer.headers.get('registry-call-pass')], [status, '1', 'no-store', null, null])
-    assert.match(answer.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+    const callId = answer.headers.get('registry-call-id')
+    assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
+    assert.ok(logs.some(line => line.includes(callId) && line.includes(coordinatorCaller.clientId)
+      && line.includes('session.' + code)), 'each verified refusal logs its caller, call ID and reason')
+    assert.ok(logs.every(line => !line.includes(coordinator)), 'the log omits the credential')
     assert.deepEqual(await answer.json(), {
       type: 'https://id.registrystack.org/problems/registry-platform/session/' + code,
       title, status, code: 'session.' + code,
@@ -491,7 +498,8 @@ test('function doors return the Session statuses, codes and headers', async t =>
   await problem('workflow', jwt(), unauthorized)
   assert.equal(seen.length, 1)
   const workflow = await call('workflow', coordinator, {
-    'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '800',
+    'registry-run-id': sampleId, 'registry-run-step': 'digest',
+    'registry-run-attempt': '0'.repeat(12) + '2', 'registry-run-timeout': '0'.repeat(24) + '800',
     'registry-call-run-attempt': '99',
   })
   assert.equal(workflow.status, 204)

@@ -48,9 +48,9 @@ export function coordinatorRun(headers) {
   const values = coordinatorHeaders.map(name => headers[name])
   if (values.some(value => value?.length !== 1)) return undefined
   const [[id], [step], [attempt], [timeout]] = values
-  if (!runIdentifier.test(id) || !runIdentifier.test(step) || !/^[0-9]{1,10}$/u.test(attempt)
-    || Number(attempt) === 0 || Number(attempt) > 0xffffffff || !/^[0-9]{1,20}$/u.test(timeout)) return undefined
+  if (!runIdentifier.test(id) || !runIdentifier.test(step) || !/^[0-9]+$/u.test(attempt) || !/^[0-9]+$/u.test(timeout)) return undefined
+  const attemptNumber = Number(attempt)
   const milliseconds = BigInt(timeout)
-  if (milliseconds > 0xffff_ffff_ffff_ffffn) return undefined
-  return { id, step, attempt: Number(attempt), timeout: Number(milliseconds > 200n ? milliseconds - 200n : 0n) }
+  if (attemptNumber === 0 || attemptNumber > 0xffffffff || milliseconds > 0xffff_ffff_ffff_ffffn) return undefined
+  return { id, step, attempt: attemptNumber, timeout: Number(milliseconds > 200n ? milliseconds - 200n : 0n) }
 }
