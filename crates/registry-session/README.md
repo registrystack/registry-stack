@@ -690,9 +690,10 @@ it does not try to model the rest of Envoy.
   formatters are refused. Every other built-in operator names what it reads
   and is refused when it names a credential header. The CEL access-log filter
   (`ExpressionFilter`) stays allowed. `%DYNAMIC_METADATA%`, `%FILTER_STATE%`,
-  `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print what a filter stored. The
-  generated filters store nothing there, so a credential appears there only
-  if a host filter copies it.
+  `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state,
+  which can come from static configuration (route metadata, for one) or from
+  filters at runtime. The generated configuration and filters put no
+  credential there.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or
