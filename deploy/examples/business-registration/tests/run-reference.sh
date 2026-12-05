@@ -429,7 +429,16 @@ fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
 if [[ "$profile" == coordinator ]]; then
   phase 'read back an authenticated Coordinator completion'
-  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"
+  # The host's Coordinator outcome lines name only the function, caller and
+  # status, so a failed proof can print them to show which side answered.
+  coordinator_calls() {
+    "${compose[@]}" logs --no-log-prefix --no-color application |
+      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
+  }
+  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_calls)" >&2
+    refuse 'The Coordinator proof failed.'
+  fi
   jq -es 'select(length == 1) | .[0] |
     select(.workflow == "reference-coordinator" and .state == "finished"
       and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
@@ -437,9 +446,7 @@ if [[ "$profile" == coordinator ]]; then
     {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
     "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
   # The run's one function call reached the host's Coordinator listener.
-  coordinator_calls=$("${compose[@]}" logs --no-log-prefix --no-color application |
-    jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]')
-  [[ "$coordinator_calls" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
     refuse 'The Coordinator run did not call register-business once on the reference host.'
 fi
 
