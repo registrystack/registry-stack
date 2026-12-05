@@ -271,10 +271,11 @@ impl<G: Grants> Checker<G> {
                 return refused;
             };
             let (module, rest) = target.map_or((None, ""), |(product, rest)| {
-                (
-                    self.swap_module(&grant, product, service_authority(headers)),
-                    rest,
-                )
+                let service = service_authority(headers);
+                let module = self
+                    .swap_module(&grant, product, service)
+                    .or_else(|| self.swap_module(&grant, product, !service));
+                (module, rest)
             });
             let facts = swap_facts(&grant, method, module, rest, headers);
             let (answer, _) = self.refuse_swap(&grant, facts, SwapRefusal::REFUSED).await;
@@ -335,7 +336,8 @@ impl<G: Grants> Checker<G> {
         let authority = single_header(headers, FUNCTION_AUTHORITY_HEADER);
         let service = authority == Ok(Some(SERVICE_AUTHORITY));
         let module = self.swap_module(grant, product, service);
-        let facts = swap_facts(grant, method, module, rest, headers);
+        let audit_module = module.or_else(|| self.swap_module(grant, product, !service));
+        let facts = swap_facts(grant, method, audit_module, rest, headers);
         let refused = SwapRefusal::REFUSED;
         // Read after the lookup, so an ended pass says so whatever the host
         // sent.

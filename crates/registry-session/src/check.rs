@@ -72,7 +72,7 @@ pub enum Decision {
     Unavailable,
     /// Let a page's call to a service function through with a call pass and
     /// no token.
-    Call(CallHeaders),
+    Call(Box<CallHeaders>),
     /// 503 `session.busy`: no pass may be minted now.
     Busy,
     /// 403 `session.call-ended`: the pass is unknown, given back or past its
@@ -654,14 +654,14 @@ impl<G: Grants> Checker<G> {
             tracing::error!(%error, "a function call was refused: it could not be audited");
             return Decision::Unavailable;
         }
-        Decision::Call(CallHeaders {
+        Decision::Call(Box::new(CallHeaders {
             pass: pass.keep(),
             call_id,
             caller,
             timeout_milliseconds: lifetime.as_millis(),
             traceparent,
             machine: None,
-        })
+        }))
     }
 }
 
@@ -3990,14 +3990,14 @@ pub(crate) mod tests {
             Decision::MissingMachineKey,
             Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
-            Decision::Call(CallHeaders {
+            Decision::Call(Box::new(CallHeaders {
                 pass,
                 call_id: "0123456789abcdef0123456789abcdef".to_owned(),
                 caller: "e30".to_owned(),
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
                 machine: None,
-            }),
+            })),
             Decision::Busy,
             Decision::CallEnded,
             Decision::Restarted,

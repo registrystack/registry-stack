@@ -112,7 +112,7 @@ fn boot_of(value: &str) -> Option<BootId> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Lookup {
     /// A live pass, with its grant.
-    Live(PassGrant),
+    Live(Arc<PassGrant>),
     /// A pass of this boot that is unknown, given back or past its deadline.
     Ended,
     /// A pass of this boot whose session ended before its deadline.
@@ -351,7 +351,7 @@ enum State {
 /// its end counts the swaps still presented.
 #[derive(Debug)]
 struct Held {
-    grant: PassGrant,
+    grant: Arc<PassGrant>,
     state: State,
     swaps: Vec<SwapCounts>,
     service_charge: ServiceCharge,
@@ -393,10 +393,11 @@ impl Held {
                 None => swaps.push((pair.module.clone(), counts)),
             }
         }
+        let grant = Arc::unwrap_or_clone(self.grant);
         EndedPass {
-            function: self.grant.function,
-            call_id: self.grant.call_id,
-            holder: self.grant.holder,
+            function: grant.function,
+            call_id: grant.call_id,
+            holder: grant.holder,
             ended,
             swaps,
             status: release.status,
@@ -599,7 +600,7 @@ impl PassTable {
         inner.grants.insert(
             key,
             Held {
-                grant,
+                grant: Arc::new(grant),
                 state: State::Live,
                 swaps,
                 service_charge: ServiceCharge::new(),
@@ -687,7 +688,7 @@ impl PassTable {
     #[must_use]
     pub fn find(&self, pass: &str) -> Option<PassGrant> {
         match self.lookup(pass) {
-            Lookup::Live(grant) => Some(grant),
+            Lookup::Live(grant) => Some(Arc::unwrap_or_clone(grant)),
             _ => None,
         }
     }

@@ -313,7 +313,7 @@ impl<G: Grants> Checker<G> {
         if remaining == 0 {
             return Decision::Unavailable;
         }
-        Decision::Call(CallHeaders {
+        Decision::Call(Box::new(CallHeaders {
             pass: pass.keep(),
             traceparent: format!("00-{call_id}-{span}-01"),
             call_id,
@@ -322,7 +322,7 @@ impl<G: Grants> Checker<G> {
             ),
             timeout_milliseconds: remaining,
             machine: Some(machine),
-        })
+        }))
     }
 }
 
