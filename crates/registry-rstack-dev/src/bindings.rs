@@ -1827,6 +1827,7 @@ mod tests {
                 coordinator_review_producer: None,
                 coordinator_breg_client: None,
             },
+            automatic_review: false,
             journey_file: PathBuf::from("dev-journeys.yaml"),
             schema_test_people: BTreeMap::new(),
             application: None,

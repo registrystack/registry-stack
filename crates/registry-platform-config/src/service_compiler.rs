@@ -333,29 +333,37 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             options.route_selections,
         )?)
     };
-    let review_wiring = options
-        .inspect_review
-        .map(|inspect| inspect(doc, &products))
-        .transpose()?
-        .flatten();
-    let (dev_root, dev_plan) = match options.dev_config {
+    let (review_wiring, dev_root, dev_plan) = match options.dev_config {
         Some(path) => {
             let path = path.canonicalize().map_err(|_| unreadable(path))?;
             let root = path.parent().ok_or_else(|| unreadable(&path))?;
             let settings = Reader::new(path.display().to_string())
                 .with_hook(&mut AuthoredExpressions)
                 .read(&read(&path)?, &Expect::one(&DEV_FORMAT))?;
-            let projection = if settings.span_of("/products").is_none() {
-                project_dev(root, &settings, &products, doc, review_wiring.as_ref())?
+            let (review, projection) = if settings.span_of("/products").is_none() {
+                let review = inspect_dev_review(&settings, doc, &products, options.inspect_review)?;
+                let projection = project_dev(root, &settings, &products, doc, review.as_ref())?;
+                (review, projection)
             } else if products.is_empty() {
                 let entries = dev_inventory(root, &settings)?;
-                project_dev(root, &settings, &entries, &settings, None)?
+                (
+                    None,
+                    project_dev(root, &settings, &entries, &settings, None)?,
+                )
             } else {
                 return Err(two_inventories(&settings, doc));
             };
-            (Some(root.to_owned()), Some(projection.native))
+            (review, Some(root.to_owned()), Some(projection.native))
         }
-        None => (None, None),
+        None => (
+            options
+                .inspect_review
+                .map(|inspect| inspect(doc, &products))
+                .transpose()?
+                .flatten(),
+            None,
+            None,
+        ),
     };
     Ok(ServicePlan {
         file,
@@ -520,15 +528,24 @@ pub fn development_plan_with_review(
     inspect_review: Option<&ReviewInspector<'_>>,
 ) -> Result<DevelopmentPlan, Report> {
     let (inventory, entries) = development_inventory(root, settings)?;
-    let review = match inspect_review {
+    let review = inspect_dev_review(settings, &inventory, &entries, inspect_review)?;
+    project_dev(root, settings, &entries, &inventory, review.as_ref())
+}
+
+fn inspect_dev_review(
+    settings: &Document,
+    inventory: &Document,
+    entries: &[Product],
+    inspect_review: Option<&ReviewInspector<'_>>,
+) -> Result<Option<ReviewWiring>, Report> {
+    match inspect_review {
         Some(inspect)
             if settings.span_of("/products").is_none() && needs_review_wiring(settings) =>
         {
-            inspect(&inventory, &entries)?
+            inspect(inventory, entries)
         }
-        _ => None,
-    };
-    project_dev(root, settings, &entries, &inventory, review.as_ref())
+        _ => Ok(None),
+    }
 }
 
 const REVIEW_AUTHORITY: &str = "/bindings/bregReviewAuthority";
@@ -752,6 +769,8 @@ fn route_selection_error() -> Report {
 pub struct DevelopmentPlan {
     pub native: Value,
     pub sources: DevelopmentSources,
+    /// The shorthand bindings were resolved from the service's review pair.
+    pub automatic_review: bool,
 }
 
 pub struct DevelopmentSources {
@@ -858,7 +877,7 @@ fn project_dev(
         ));
     }
     let mut dev = doc.to_json_value();
-    connect_review(doc, &mut dev, review)?;
+    let automatic_review = connect_review(doc, &mut dev, review)?;
     let dev_mapping = dev
         .as_object_mut()
         .expect("the reader checked the envelope");
@@ -866,6 +885,7 @@ fn project_dev(
     dev_mapping.insert("products".to_owned(), Value::Array(native_products));
     Ok(DevelopmentPlan {
         native: dev,
+        automatic_review,
         sources: DevelopmentSources {
             inventory: inventory.clone(),
             products: sources,
@@ -877,7 +897,7 @@ fn connect_review(
     settings: &Document,
     dev: &mut Value,
     review: Option<&ReviewWiring>,
-) -> Result<(), Report> {
+) -> Result<bool, Report> {
     const DEPLOYMENT_REF: &str = "/bindings/caseworkContextProvider/deploymentRef";
     if settings.span_of(DEPLOYMENT_REF).is_some() {
         return Err(problem(
@@ -889,7 +909,7 @@ fn connect_review(
         ));
     }
     if !needs_review_wiring(settings) {
-        return Ok(());
+        return Ok(false);
     }
     let refusal = |pointer, message, next| {
         problem(
@@ -1006,7 +1026,7 @@ fn connect_review(
             .expect("the connector checked the mapping")
             .insert("deploymentRef".into(), json!(review.deployment_ref));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn resolve(

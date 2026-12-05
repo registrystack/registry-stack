@@ -416,6 +416,9 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
+    /// Set by the service projection and used during authored-plan inspection.
+    #[serde(skip)]
+    pub automatic_review: bool,
     /// Chooses the test person for a BReg fixture step in tests/journeys.yaml, keyed by journey identifier and then step identifier. Needed only when several people could run the step; every named person needs a BReg grant.
     #[serde(default)]
     #[cfg_attr(
@@ -1160,7 +1163,7 @@ fn decode_authored_plan(
         }),
     )?;
     let bytes = serde_json::to_vec(&projection.native)?;
-    let decoded = Reader::new(&name)
+    let mut decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
         .map_err(|mut report| {
             // The reader positioned these diagnostics in the projected JSON.
@@ -1212,6 +1215,7 @@ fn decode_authored_plan(
             }
             report
         })?;
+    decoded.value.automatic_review = projection.automatic_review;
     Ok((
         AuthoredPlan {
             value: decoded.value,

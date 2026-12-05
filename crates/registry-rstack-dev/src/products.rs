@@ -3,7 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use registry_platform_config::DatabaseTransport;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -3124,7 +3124,7 @@ fn check_breg_grants(
 fn casework_principals(
     root: &Path,
     plan: &Plan,
-    _breg: Option<&BregAuthority>,
+    breg: Option<&BregAuthority>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -3172,6 +3172,7 @@ fn casework_principals(
         .and_then(|person| person.grants.get(&Product::Breg))
         .map(|grant| grant.profile.as_str());
     validate_casework_binding_ids(&plan.bindings, &facts, status_profile)?;
+    validate_automatic_review_producer(plan, &facts, breg)?;
     if has_run_source(plan) {
         checked_casework_run_issuer(plan, &project.root)?;
     }
@@ -3529,10 +3530,9 @@ fn casework_findings(report: &Value) -> String {
         .join("; ")
 }
 
-#[derive(Debug, Eq, PartialEq)]
 struct CaseworkFacts {
     profiles: BTreeMap<String, String>,
-    trusted_producers: BTreeSet<String>,
+    trusted_producers: BTreeMap<String, Value>,
     /// Each context provider's ID with the profile its policy names for the
     /// `service-status` capability, when it names one.
     context_providers: BTreeMap<String, Option<String>>,
@@ -3567,7 +3567,7 @@ fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
     }
     Ok(CaseworkFacts {
         profiles: principals,
-        trusted_producers: casework_report_ids(report, "trustedProducers")?,
+        trusted_producers: casework_trusted_producers(report)?,
         context_providers: casework_context_providers(report)?,
     })
 }
@@ -3592,21 +3592,21 @@ fn casework_context_providers(report: &Value) -> Result<BTreeMap<String, Option<
     Ok(providers)
 }
 
-fn casework_report_ids(report: &Value, member: &str) -> Result<BTreeSet<String>> {
-    let entries = report[member]
+fn casework_trusted_producers(report: &Value) -> Result<BTreeMap<String, Value>> {
+    let entries = report["trustedProducers"]
         .as_array()
-        .with_context(|| format!("caseworkctl explain did not report {member}"))?;
-    let mut ids = BTreeSet::new();
+        .context("caseworkctl explain did not report trustedProducers")?;
+    let mut producers = BTreeMap::new();
     for entry in entries {
         let id = entry["id"]
             .as_str()
-            .with_context(|| format!("a caseworkctl explain {member} entry has no ID"))?;
+            .context("a caseworkctl explain trustedProducers entry has no ID")?;
         ensure!(
-            ids.insert(id.to_owned()),
-            "caseworkctl explain returned duplicate {member} IDs"
+            producers.insert(id.to_owned(), entry.clone()).is_none(),
+            "caseworkctl explain returned duplicate trustedProducers IDs"
         );
     }
-    Ok(ids)
+    Ok(producers)
 }
 
 fn validate_casework_binding_ids(
@@ -3616,7 +3616,7 @@ fn validate_casework_binding_ids(
 ) -> plan::SemanticResult<()> {
     if let Some(binding) = &bindings.breg_review_authority {
         plan::require(
-            facts.trusted_producers.contains(&binding.producer),
+            facts.trusted_producers.contains_key(&binding.producer),
             "/bindings/bregReviewAuthority/producer",
             "The BReg review producer does not name a trusted producer in the Casework project.",
             "Set producer to a trusted producer defined by the Casework project.",
@@ -3644,6 +3644,87 @@ fn validate_casework_binding_ids(
         )?;
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkProducerAuthority {
+    issuer: String,
+    profile: String,
+    subject: String,
+    trusted_initiator_issuer: Option<String>,
+    trusted_initiator_principal_claim: Option<String>,
+}
+
+fn validate_automatic_review_producer(
+    plan: &Plan,
+    facts: &CaseworkFacts,
+    breg: Option<&BregAuthority>,
+) -> plan::SemanticResult<()> {
+    if !plan.automatic_review || plan.issuer == "run" {
+        return Ok(());
+    }
+    const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
+    const IDENTITY: &str = "/bindings/bregReviewAuthority/identity";
+    let binding = plan
+        .bindings
+        .breg_review_authority
+        .as_ref()
+        .expect("automatic review resolves a BReg review authority binding");
+    let producer = facts
+        .trusted_producers
+        .get(&binding.producer)
+        .and_then(|entry| CaseworkProducerAuthority::deserialize(entry).ok())
+        .ok_or_else(|| {
+            plan::SemanticRefusal::new(
+                PRODUCER,
+                "The Casework explanation does not describe the selected producer's authority.",
+                "Check the trusted producer with the matching Casework tool.",
+            )
+        })?;
+    let person = &plan.people[&binding.identity];
+    let grant = &person.grants[&Product::Casework];
+    plan::require(
+        producer.issuer == plan.issuer,
+        "/issuer",
+        "The fixed development issuer must match the selected Casework producer's issuer.",
+        "Set issuer to the issuer pinned by the selected trustedProducers entry.",
+    )?;
+    // BReg explicitly requests the grant's primary profile. The issuer puts
+    // the same person subject in sub and any Casework-selected principal claim.
+    plan::require(
+        producer.profile == grant.profile,
+        IDENTITY,
+        "The identity's Casework grant profile must match the selected trusted producer's profile.",
+        "Assign a role that selects the producer's Casework profile for this identity.",
+    )?;
+    plan::require(
+        producer.subject == person.subject,
+        IDENTITY,
+        "The identity's subject must match the selected trusted producer's subject.",
+        "Use a test identity whose subject matches the Casework trusted producer.",
+    )?;
+    // Casework drops untrusted initiator identities when the policy permits it.
+    if producer.trusted_initiator_issuer.is_none()
+        && producer.trusted_initiator_principal_claim.is_none()
+    {
+        return Ok(());
+    }
+    plan::require(
+        producer.trusted_initiator_issuer.as_deref() == Some(plan.issuer.as_str()),
+        "/issuer",
+        "The fixed development issuer must match the selected producer's trusted initiator issuer.",
+        "Align issuer and the selected trusted producer's trustedInitiatorIssuer for this development pair.",
+    )?;
+    plan::require(
+        breg.is_some_and(|authority| {
+            producer.trusted_initiator_principal_claim.as_deref()
+                == Some(authority.principal.as_str())
+        }),
+        PRODUCER,
+        "The selected producer's trusted initiator claim must match the BReg principal claim.",
+        "Align trustedInitiatorPrincipalClaim with the principal claim selected by the BReg project.",
+    )
 }
 
 impl Drop for ProductRunner<'_> {
@@ -4847,12 +4928,14 @@ mod tests {
             .unwrap()
             .push(json!({"id": "reviewer", "principalClaim": "different"}));
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("duplicate profiles are refused")
             .to_string()
             .contains("duplicate"));
         report["command"] = json!("check");
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("a different report command is refused")
             .to_string()
             .contains("incompatible report"));
     }
@@ -4897,7 +4980,7 @@ mod tests {
     fn casework_authority_restrictions_are_typed_and_located() {
         let facts = |principal: &str| CaseworkFacts {
             profiles: BTreeMap::from([("reviewer".to_owned(), principal.to_owned())]),
-            trusted_producers: BTreeSet::new(),
+            trusted_producers: BTreeMap::new(),
             context_providers: BTreeMap::new(),
         };
 
@@ -4940,6 +5023,105 @@ mod tests {
             coordinator_review_producer: None,
             coordinator_breg_client: None,
         }
+    }
+
+    #[test]
+    fn automatic_fixed_review_agrees_with_the_machine_grant_and_breg_initiator() {
+        let mut plan = authority_plan(json!({}), json!({}));
+        plan.automatic_review = true;
+        plan.bindings = product_bindings();
+        plan.bindings
+            .breg_review_authority
+            .as_mut()
+            .unwrap()
+            .identity = "operator".to_owned();
+        let breg = BregAuthority {
+            principal: breg_principal(&plan, &BTreeSet::from(["person_handle".to_owned()]))
+                .unwrap(),
+            purpose: false,
+            named_clients: BTreeSet::new(),
+            requires_postgis: false,
+            encrypts_fields: false,
+        };
+        let mut report = json!({
+            "apiVersion": CASEWORK_REPORT_API_VERSION,
+            "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
+            "accessProfiles": [{"id": "reviewer", "principalClaim": "machine_handle"}],
+            "trustedProducers": [{
+                "id": "review-producer", "issuer": plan.issuer, "profile": "reviewer",
+                "subject": "operator", "trustedInitiatorIssuer": plan.issuer,
+                "trustedInitiatorPrincipalClaim": "person_handle"
+            }],
+            "contextProviders": []
+        });
+        let validate = |plan: &Plan, report: &Value| {
+            validate_automatic_review_producer(
+                plan,
+                &casework_report_facts(report).unwrap(),
+                Some(&breg),
+            )
+        };
+        validate(&plan, &report).unwrap();
+
+        // A held secondary profile is never the profile BReg writes into the request.
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .additional_profiles
+            .push("profile-canary".to_owned());
+        for (member, value, pointer, reason) in [
+            (
+                "profile",
+                "profile-canary",
+                "/bindings/bregReviewAuthority/identity",
+                "Casework grant profile",
+            ),
+            (
+                "subject",
+                "subject-canary",
+                "/bindings/bregReviewAuthority/identity",
+                "subject",
+            ),
+            (
+                "issuer",
+                "https://producer-canary.example.invalid",
+                "/issuer",
+                "producer's issuer",
+            ),
+            (
+                "trustedInitiatorIssuer",
+                "https://initiator-canary.example.invalid",
+                "/issuer",
+                "initiator issuer",
+            ),
+            (
+                "trustedInitiatorPrincipalClaim",
+                "claim-canary",
+                "/bindings/bregReviewAuthority/producer",
+                "BReg principal claim",
+            ),
+        ] {
+            let mut mismatch = report.clone();
+            mismatch["trustedProducers"][0][member] = json!(value);
+            let error = validate(&plan, &mismatch).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("dev.yaml {pointer}: ")),
+                "{error}"
+            );
+            assert!(error.contains(reason) && !error.contains(value), "{error}");
+
+            plan.automatic_review = false;
+            validate(&plan, &mismatch).unwrap();
+            plan.automatic_review = true;
+        }
+
+        let producer = report["trustedProducers"][0].as_object_mut().unwrap();
+        producer.remove("trustedInitiatorIssuer");
+        producer.remove("trustedInitiatorPrincipalClaim");
+        validate(&plan, &report).unwrap();
     }
 
     /// A Casework and Coordinator plan whose Coordinator `review` connection is
@@ -5791,7 +5973,8 @@ mod tests {
             ]}}]
         });
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("an absent profile list is refused")
             .to_string()
             .contains("did not report access profiles"));
     }
@@ -7213,7 +7396,9 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
 
         let terminate = AtomicBool::new(false);
         let missing = Path::new("/nonexistent/caseworkctl");
-        let error = explain_casework_facts(missing, Path::new("."), &terminate).unwrap_err();
+        let error = explain_casework_facts(missing, Path::new("."), &terminate)
+            .err()
+            .expect("the owning tool is absent");
         let failed = inspection_failed(
             Product::Casework,
             "products[0]",
