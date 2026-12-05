@@ -1041,20 +1041,20 @@ formats:
       - pointer: /functions/*/callers/page/roles
         whenOmitted: open
       - pointer: /functions/*/callers/machine/roles
-        whenOmitted: refused
-      - pointer: /functions/*/callers/webhook/scheme
-        whenOmitted: refused
-      - pointer: /functions/*/products
         whenOmitted: closed
-      - pointer: /functions/*/principal
+      - pointer: /functions/*/callers/coordinator
         whenOmitted: closed
-      - pointer: /functions/*/principal/role
+      - pointer: /functions/*/asCaller
+        whenOmitted: closed
+      - pointer: /functions/*/asService
+        whenOmitted: closed
+      - pointer: /functions/*/asService/role
         whenOmitted: refused
-      - pointer: /functions/*/principal/products
+      - pointer: /functions/*/asService/products
         whenOmitted: refused
       - pointer: /functions/*/secrets
         whenOmitted: closed
-    restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/products, /functions/*/principal/products]
+    restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/asCaller, /functions/*/asService/products]
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios

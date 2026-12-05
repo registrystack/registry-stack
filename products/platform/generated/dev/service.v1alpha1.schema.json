@@ -9,49 +9,35 @@
       ],
       "type": "string"
     },
-    "FunctionCallers": {
+    "CallersDeclaration": {
       "additionalProperties": false,
       "description": "Who may invoke a function. Declare at least one caller.",
       "minProperties": 1,
       "properties": {
+        "coordinator": {
+          "$ref": "#/$defs/CoordinatorCallersDeclaration",
+          "description": "Every Coordinator project of this service. Write `{}`."
+        },
         "machine": {
-          "$ref": "#/$defs/MachineCallers",
-          "description": "A machine client acting under one of the listed service roles. Under `rstack dev`, Coordinator calls a function that declares a machine caller."
+          "$ref": "#/$defs/MachineCallersDeclaration",
+          "description": "A machine client of this service. Under `rstack dev`, the preview's Coordinator plays every machine caller."
         },
         "page": {
-          "$ref": "#/$defs/PageCallers",
+          "$ref": "#/$defs/PageCallersDeclaration",
           "description": "A signed-in person on a page of this service."
-        },
-        "webhook": {
-          "$ref": "#/$defs/WebhookCallers",
-          "description": "A signed webhook, verified against its scheme before the function runs. `rstack dev` does not serve webhook callers yet."
         }
       },
       "type": "object"
     },
+    "CoordinatorCallersDeclaration": {
+      "additionalProperties": false,
+      "type": "object"
+    },
     "FunctionDeclaration": {
       "additionalProperties": false,
-      "description": "One service function: the products it reaches, who may call it, and what it holds.",
+      "description": "One service function: who may call it, the products it reaches, and what it holds.",
       "properties": {
-        "callers": {
-          "$ref": "#/$defs/FunctionCallers",
-          "default": {
-            "page": {}
-          },
-          "description": "Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with a `principal` must declare its callers."
-        },
-        "limits": {
-          "$ref": "#/$defs/FunctionLimits",
-          "default": {
-            "timeoutSeconds": 10
-          },
-          "description": "Bounds on one call. Omit for a 10-second timeout."
-        },
-        "principal": {
-          "$ref": "#/$defs/PrincipalDeclaration",
-          "description": "The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it."
-        },
-        "products": {
+        "asCaller": {
           "description": "Service product IDs from this file that the function reaches as the person who called it. Declaring a product never widens what that person may do. Omit when the function reaches no product as the person.",
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -59,6 +45,21 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "asService": {
+          "$ref": "#/$defs/ServiceIdentityDeclaration",
+          "description": "The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it."
+        },
+        "callers": {
+          "$ref": "#/$defs/CallersDeclaration",
+          "default": {
+            "page": {}
+          },
+          "description": "Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with `asService` must name its callers."
+        },
+        "limits": {
+          "$ref": "#/$defs/LimitsDeclaration",
+          "description": "Bounds on one call. Omit for a 10-second timeout."
         },
         "secrets": {
           "description": "Names of the secrets this function receives. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
@@ -72,20 +73,18 @@
       },
       "type": "object"
     },
-    "FunctionLimits": {
+    "LimitsDeclaration": {
       "additionalProperties": false,
       "properties": {
         "timeoutSeconds": {
-          "description": "Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60.",
+          "default": 10,
+          "description": "Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.",
           "format": "uint32",
           "maximum": 900,
           "minimum": 1,
           "type": "integer"
         }
       },
-      "required": [
-        "timeoutSeconds"
-      ],
       "type": "object"
     },
     "LocalId": {
@@ -93,11 +92,11 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
-    "MachineCallers": {
+    "MachineCallersDeclaration": {
       "additionalProperties": false,
       "properties": {
         "roles": {
-          "description": "Service roles from this file whose machine clients may call the function.",
+          "description": "Service roles from this file whose machine clients may also call the function, beside the service's own caller client. Omit to admit only that client.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -106,9 +105,6 @@
           "uniqueItems": true
         }
       },
-      "required": [
-        "roles"
-      ],
       "type": "object"
     },
     "ManifestReference": {
@@ -149,7 +145,7 @@
       ],
       "type": "object"
     },
-    "PageCallers": {
+    "PageCallersDeclaration": {
       "additionalProperties": false,
       "properties": {
         "roles": {
@@ -162,29 +158,6 @@
           "uniqueItems": true
         }
       },
-      "type": "object"
-    },
-    "PrincipalDeclaration": {
-      "additionalProperties": false,
-      "properties": {
-        "products": {
-          "description": "Service product IDs from this file that the function reaches as its principal. The role needs an access profile for each product's kind.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "role": {
-          "$ref": "#/$defs/LocalId",
-          "description": "A service role from this file. Each product admits it under that role's access profile, which bounds what the function can do as its principal."
-        }
-      },
-      "required": [
-        "role",
-        "products"
-      ],
       "type": "object"
     },
     "ProductReferences": {
@@ -234,6 +207,29 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "ServiceIdentityDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "products": {
+          "description": "Service product IDs from this file that the function reaches as the service. The role needs an access profile for each product's kind.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId",
+          "description": "A service role from this file. Each product admits the function under that role's access profile for the product's kind, which bounds what the function can do as the service."
+        }
+      },
+      "required": [
+        "role",
+        "products"
       ],
       "type": "object"
     },
@@ -288,44 +284,6 @@
         "output"
       ],
       "type": "object"
-    },
-    "WebhookCallers": {
-      "additionalProperties": false,
-      "properties": {
-        "scheme": {
-          "$ref": "#/$defs/WebhookScheme",
-          "description": "How the webhook's signature is verified."
-        }
-      },
-      "required": [
-        "scheme"
-      ],
-      "type": "object"
-    },
-    "WebhookScheme": {
-      "description": "A webhook signature scheme.",
-      "oneOf": [
-        {
-          "const": "standard-webhooks",
-          "description": "Standard Webhooks version 1.",
-          "type": "string"
-        },
-        {
-          "const": "hmac-sha1-url-form",
-          "description": "HMAC-SHA1 over the URL and the form fields.",
-          "type": "string"
-        },
-        {
-          "const": "hmac-sha256-body",
-          "description": "HMAC-SHA256 over the body.",
-          "type": "string"
-        },
-        {
-          "const": "path-token",
-          "description": "A secret token in the path.",
-          "type": "string"
-        }
-      ]
     }
   },
   "$id": "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",

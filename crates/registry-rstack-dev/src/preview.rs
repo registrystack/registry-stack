@@ -2,7 +2,7 @@
 
 use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
 use anyhow::{ensure, Context, Result};
-use registry_platform_config::service_compiler::{self as service, PageAccess, UiReference};
+use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
 use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_yaml::{LocalId, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
@@ -226,9 +226,10 @@ struct ServedFunctions {
     secrets: BTreeMap<LocalId, Vec<LocalId>>,
 }
 
-/// Serve every function with a page or machine caller. A function the
-/// preview cannot serve, or one that reaches a product the preview does not
-/// route, is refused in service.yaml, with every finding at once.
+/// Serve every function with a page, machine or Coordinator caller. A
+/// function the preview cannot serve, or one that reaches a product the
+/// preview does not route, is refused in service.yaml, with every finding at
+/// once.
 fn serve_functions(
     service: &service::ServicePlan,
     root: &Path,
@@ -256,61 +257,46 @@ fn serve_functions(
         products: BTreeMap::new(),
         secrets: BTreeMap::new(),
     };
-    for (id, function) in &service.function_declarations {
+    for function in &service.compiled_functions {
+        let id = &function.id;
         let name = id.as_str();
         let at = format!("/functions/{name}");
-        if function.principal.is_some() {
+        if function.as_service.is_some() {
             findings.push(finding(
-                &format!("{at}/principal"),
-                "rstack.dev.preview-function-principal",
-                "rstack dev does not serve a function that acts as its own service principal yet.",
-                "Remove principal to preview the function as the person who calls it.",
+                &format!("{at}/asService"),
+                "rstack.dev.preview-function-as-service",
+                "rstack dev does not serve a function that acts as a service yet.",
+                "Remove asService to preview the function as the person who calls it.",
             ));
             continue;
         }
-        if function.page.is_none() && function.machine_roles.is_empty() {
-            findings.push(finding(
-                &format!("{at}/callers"),
-                "rstack.dev.preview-function-callers",
-                "rstack dev does not serve webhook callers yet, and this function declares no other caller.",
-                "Add a page or machine caller to preview the function.",
-            ));
-            continue;
-        }
-        for (index, product_id) in function.products.iter().enumerate() {
-            let Some(product) = service
-                .products
-                .iter()
-                .find(|product| product.id == *product_id)
-            else {
-                continue;
-            };
-            let product_id = product_id.as_str();
-            let (message, next) = match product.product {
-                "breg" if bregs == 1 => continue,
-                "casework" | "coordinator" if multi => continue,
-                "breg" => (
+        for (index, product) in function.as_caller.iter().enumerate() {
+            let product_id = product.name.as_str();
+            let (message, next) = match product.kind {
+                ProductKind::Breg if bregs == 1 => continue,
+                ProductKind::Casework | ProductKind::Coordinator if multi => continue,
+                ProductKind::Breg => (
                     format!("Function {name} reaches {product_id}, but the preview routes one BReg product and this service declares more."),
                     "Keep one BReg project in service.yaml to preview this function.".to_owned(),
                 ),
-                kind @ ("casework" | "coordinator") => (
-                    format!("Function {name} reaches {product_id}, a {kind} product the preview routes only for actors."),
-                    format!("Use actors in the dev.yaml preview, or remove {product_id} from this function's products."),
+                kind @ (ProductKind::Casework | ProductKind::Coordinator) => (
+                    format!("Function {name} reaches {product_id}, a {} product the preview routes only for actors.", kind.as_str()),
+                    format!("Use actors in the dev.yaml preview, or remove {product_id} from this function's asCaller."),
                 ),
                 kind => (
-                    format!("Function {name} reaches {product_id}, a {kind} product the preview does not route yet."),
-                    format!("Remove {product_id} from this function's products to preview it."),
+                    format!("Function {name} reaches {product_id}, a {} product the preview does not route yet.", kind.as_str()),
+                    format!("Remove {product_id} from this function's asCaller to preview it."),
                 ),
             };
             findings.push(finding(
-                &format!("{at}/products/{index}"),
+                &format!("{at}/asCaller/{index}"),
                 "rstack.dev.preview-function-product",
                 &message,
                 &next,
             ));
         }
         let entry = &service.functions[id];
-        if *entry != root.join("functions").join(name).join("index.ts") {
+        if *entry != root.join(&function.entry) {
             findings.push(finding(
                 &at,
                 "rstack.dev.preview-function-entry",
@@ -319,13 +305,13 @@ fn serve_functions(
             ));
         }
         served.entries.insert(id.clone(), entry.clone());
-        if let Some(access) = &function.page {
+        if let Some(page) = &function.callers.page {
             served.page.push(id.clone());
-            let admitted = actors.iter().filter(|actor| match access {
-                PageAccess::AnyRole => true,
-                PageAccess::Roles(roles) => people_roles
-                    .get(**actor)
-                    .is_some_and(|held| roles.iter().any(|role| held.contains(role.as_str()))),
+            let admitted = actors.iter().filter(|actor| {
+                page.roles.is_empty()
+                    || people_roles.get(**actor).is_some_and(|held| {
+                        page.roles.iter().any(|role| held.contains(role.as_str()))
+                    })
             });
             served.actors.insert(
                 id.clone(),
@@ -334,13 +320,21 @@ fn serve_functions(
         } else {
             served.coordinator_only.push(id.clone());
         }
-        if !function.machine_roles.is_empty() {
+        // The preview's Coordinator plays every machine caller.
+        if function.callers.machine.is_some() || function.callers.coordinator {
             served.machine.insert(id.clone());
         }
-        served.timeouts.insert(id.clone(), function.timeout_seconds);
         served
-            .products
-            .insert(id.clone(), function.products.clone());
+            .timeouts
+            .insert(id.clone(), function.limits.timeout_seconds);
+        served.products.insert(
+            id.clone(),
+            function
+                .as_caller
+                .iter()
+                .map(|product| product.name.clone())
+                .collect(),
+        );
         if !function.secrets.is_empty() {
             served.secrets.insert(id.clone(), function.secrets.clone());
         }
@@ -350,7 +344,7 @@ fn serve_functions(
             "/functions",
             "rstack.dev.preview-functions",
             "The preview serves at most 64 functions.",
-            "Declare at most 64 functions with a page or machine caller.",
+            "Declare at most 64 functions with a page, machine or Coordinator caller.",
         ));
     }
     if findings.is_empty() {
@@ -652,10 +646,7 @@ impl Preview {
                 audience: native.product(Product::Breg).audience.clone(),
                 profile,
             },
-            declaration_digest: Sha256::digest(&declaration)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            declaration_digest: service::declaration_digest(&declaration),
             route_products,
         })
     }
@@ -1025,7 +1016,7 @@ roles:
     accessProfiles: {breg: [permit-reader]}
 functions:
   assess-permit:
-    products: [permits]
+    asCaller: [permits]
 ";
 
     /// A service with BReg, Casework and the Coordinator, a UI and one
@@ -1192,29 +1183,32 @@ functions:
     }
 
     #[test]
-    fn the_preview_serves_each_page_and_machine_function_service_yaml_declares() {
+    fn the_preview_serves_each_page_machine_and_coordinator_function_service_yaml_declares() {
         let built = build_with(actors(), |root| {
             declare(
                 root,
                 "",
                 "functions:
   assess-permit:
-    products: [permits]
+    asCaller: [permits]
     callers:
       page: {roles: [officer]}
   notify-applicant:
     callers:
       machine: {roles: [flow]}
     limits: {timeoutSeconds: 120}
+  digest:
+    callers:
+      coordinator: {}
   lookup: {}
   review-and-notify:
-    products: [permits, casework]
+    asCaller: [permits, casework]
     callers:
       page: {}
-      machine: {roles: [flow]}
+      machine: {}
     limits: {timeoutSeconds: 45}
 ",
-                &["notify-applicant", "lookup", "review-and-notify"],
+                &["notify-applicant", "digest", "lookup", "review-and-notify"],
             );
         })
         .unwrap();
@@ -1226,20 +1220,21 @@ functions:
                 .collect::<Vec<_>>(),
             [
                 "assess-permit",
+                "digest",
                 "lookup",
                 "notify-applicant",
                 "review-and-notify"
             ]
         );
         // A function with a page caller is the page's. One with only a
-        // machine caller is Coordinator's alone.
+        // machine or Coordinator caller is Coordinator's alone.
         assert_eq!(
             built.preview["functions"],
             json!(["assess-permit", "lookup", "review-and-notify"])
         );
         assert_eq!(
             built.preview["coordinatorFunctions"],
-            json!(["notify-applicant"])
+            json!(["digest", "notify-applicant"])
         );
         // The actors whose roles may call each page function.
         assert_eq!(
@@ -1256,17 +1251,24 @@ functions:
         // function.
         assert_eq!(
             input["functionTimeouts"],
-            json!({"assess-permit": 10, "lookup": 10, "notify-applicant": 120, "review-and-notify": 45})
+            json!({"assess-permit": 10, "digest": 10, "lookup": 10, "notify-applicant": 120, "review-and-notify": 45})
         );
         assert!(built.preview.get("functionTimeoutSeconds").is_none());
         assert_eq!(
             input["functionProducts"],
             json!({
                 "assess-permit": ["permits"],
+                "digest": [],
                 "lookup": [],
                 "notify-applicant": [],
                 "review-and-notify": ["permits", "casework"]
             })
+        );
+        // Coordinator calls every function with a machine or Coordinator
+        // caller.
+        assert_eq!(
+            input["machineFunctions"],
+            json!(["digest", "notify-applicant", "review-and-notify"])
         );
         // The gateway keeps the authored page and actors.
         assert_eq!(built.preview["page"], "/");
@@ -1276,6 +1278,7 @@ functions:
         );
         assert!(built.serves_functions());
         assert!(built.machine_callable("notify-applicant"));
+        assert!(built.machine_callable("digest"));
         assert!(built.machine_callable("review-and-notify"));
         assert!(!built.machine_callable("assess-permit"));
         assert!(!built.machine_callable("lookup"));
@@ -1289,10 +1292,10 @@ functions:
                 "",
                 "functions:
   fee-paid:
-    callers:
-      webhook: {scheme: standard-webhooks}
+    asService: {role: flow, products: [permits]}
+    callers: {machine: {}}
   apply-for-permit:
-    principal: {role: flow, products: [permits]}
+    asService: {role: flow, products: [permits]}
     callers: {page: {}}
 ",
                 &["fee-paid", "apply-for-permit"],
@@ -1302,22 +1305,18 @@ functions:
             found,
             findings(&[
                 (
-                    "rstack.dev.preview-function-principal",
-                    "/functions/apply-for-permit/principal"
+                    "rstack.dev.preview-function-as-service",
+                    "/functions/apply-for-permit/asService"
                 ),
                 (
-                    "rstack.dev.preview-function-callers",
-                    "/functions/fee-paid/callers"
+                    "rstack.dev.preview-function-as-service",
+                    "/functions/fee-paid/asService"
                 ),
             ])
         );
         assert_eq!(
-            message(&report, "/functions/apply-for-permit/principal"),
-            "rstack dev does not serve a function that acts as its own service principal yet."
-        );
-        assert_eq!(
-            message(&report, "/functions/fee-paid/callers"),
-            "rstack dev does not serve webhook callers yet, and this function declares no other caller."
+            message(&report, "/functions/apply-for-permit/asService"),
+            "rstack dev does not serve a function that acts as a service yet."
         );
     }
 
@@ -1329,7 +1328,7 @@ functions:
             declare(
                 root,
                 "  messaging: {path: messaging}\n",
-                "functions:\n  remind:\n    products: [permits, messaging]\n",
+                "functions:\n  remind:\n    asCaller: [permits, messaging]\n",
                 &["remind"],
             );
         }));
@@ -1337,11 +1336,11 @@ functions:
             found,
             findings(&[(
                 "rstack.dev.preview-function-product",
-                "/functions/remind/products/1"
+                "/functions/remind/asCaller/1"
             )])
         );
         assert_eq!(
-            message(&report, "/functions/remind/products/1"),
+            message(&report, "/functions/remind/asCaller/1"),
             "Function remind reaches messaging, a messaging product the preview does not route yet."
         );
 
@@ -1351,7 +1350,7 @@ functions:
             declare(
                 root,
                 "",
-                "functions:\n  renew:\n    products: [licences]\n",
+                "functions:\n  renew:\n    asCaller: [licences]\n",
                 &["renew"],
             );
             let service = fs::read_to_string(root.join("service.yaml"))
@@ -1363,7 +1362,7 @@ functions:
             fs::write(root.join("service.yaml"), service).unwrap();
         }));
         assert_eq!(
-            message(&report, "/functions/renew/products/0"),
+            message(&report, "/functions/renew/asCaller/0"),
             "Function renew reaches licences, but the preview routes one BReg product and this service declares more."
         );
 
@@ -1374,12 +1373,12 @@ functions:
             declare(
                 root,
                 "",
-                "functions:\n  review:\n    products: [casework]\n",
+                "functions:\n  review:\n    asCaller: [casework]\n",
                 &["review"],
             );
         }));
         assert_eq!(
-            message(&report, "/functions/review/products/0"),
+            message(&report, "/functions/review/asCaller/0"),
             "Function review reaches casework, a casework product the preview routes only for actors."
         );
     }
@@ -1446,7 +1445,7 @@ functions:
   assess-permit:
     callers:
       page: {}
-      machine: {roles: [flow]}
+      coordinator: {}
     limits: {timeoutSeconds: 120}
 ",
                 &["assess-permit"],
@@ -1455,13 +1454,13 @@ functions:
         assert_eq!(
             found,
             findings(&[(
-                "rstack.service.function-timeout",
+                "rstack.service.function-limit-range",
                 "/functions/assess-permit/limits/timeoutSeconds"
             )])
         );
         assert_eq!(
             message(&report, "/functions/assess-permit/limits/timeoutSeconds"),
-            "A function with a page caller may run at most 60 seconds."
+            "timeoutSeconds must be between 1 and 60 when a page may call the function."
         );
     }
 
@@ -1474,10 +1473,11 @@ functions:
                 "",
                 "functions:
   notify:
-    callers: {machine: {roles: [flow]}}
+    callers: {coordinator: {}}
     secrets: [smskey]
   unserved:
-    callers: {webhook: {scheme: path-token}}
+    asService: {role: flow, products: [permits]}
+    callers: {machine: {}}
     secrets: [hookkey]
 ",
                 &["notify", "unserved"],
@@ -1548,8 +1548,8 @@ functions:
         assert_eq!(
             found,
             findings(&[(
-                "rstack.dev.preview-function-callers",
-                "/functions/unserved/callers"
+                "rstack.dev.preview-function-as-service",
+                "/functions/unserved/asService"
             )])
         );
     }

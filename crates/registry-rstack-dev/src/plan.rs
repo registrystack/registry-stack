@@ -88,11 +88,11 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
         },
         RemovedKey {
             pointer: "/preview/functions",
-            replacement: "Remove `preview.functions`. Declare each function in `service.yaml` under `functions.<id>`, with who may call it under `callers`. The preview serves every function with a page or machine caller.",
+            replacement: "Remove `preview.functions`. Declare each function in `service.yaml` under `functions.<id>`, with who may call it under `callers`. The preview serves every function with a page, machine or Coordinator caller.",
         },
         RemovedKey {
             pointer: "/preview/coordinatorFunctions",
-            replacement: "Remove `preview.coordinatorFunctions`. In `service.yaml`, declare a function only Coordinator calls with `callers.machine` and no page caller.",
+            replacement: "Remove `preview.coordinatorFunctions`. In `service.yaml`, declare a function only Coordinator calls with `callers.coordinator: {}` and no page caller.",
         },
         RemovedKey {
             pointer: "/people/*/caseworkContext",
@@ -2509,7 +2509,7 @@ mod tests {
         );
         let coordinator = removed("/preview/coordinatorFunctions");
         assert!(
-            coordinator.contains("callers.machine") && coordinator.contains("page"),
+            coordinator.contains("callers.coordinator") && coordinator.contains("page"),
             "{coordinator}"
         );
     }

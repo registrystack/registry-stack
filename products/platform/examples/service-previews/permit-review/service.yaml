@@ -21,12 +21,10 @@ ui:
 functions:
   assess-permit:
     callers:
-      machine:
-        roles: [coordinator-service]
+      coordinator: {}
   digest-application:
     callers:
-      machine:
-        roles: [coordinator-service]
+      coordinator: {}
 roles:
   applicant:
     actorKind: human

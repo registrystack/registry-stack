@@ -2117,7 +2117,8 @@ impl<'a> ProductRunner<'a> {
 
     /// Bind each `service-function` connection to the preview function host
     /// and its per-run key. The function must be one the preview serves to
-    /// Coordinator: `service.yaml` declares it with a machine caller.
+    /// Coordinator: `service.yaml` declares it with a Coordinator or machine
+    /// caller.
     fn bind_service_functions(&self, connections: &mut Value) -> Result<()> {
         let Some(connections) = connections.as_object_mut() else {
             return Ok(());
@@ -2127,7 +2128,7 @@ impl<'a> ProductRunner<'a> {
                 continue;
             }
             let host = self.function_host.as_ref().with_context(|| {
-                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare the function in service.yaml functions with callers.machine.")
+                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare the function in service.yaml functions with callers.coordinator.")
             })?;
             let function = connection["function"]
                 .as_str()
@@ -2139,7 +2140,7 @@ impl<'a> ProductRunner<'a> {
                 .is_some_and(|preview| preview.plan.machine_callable(function));
             ensure!(
                 callable,
-                "Coordinator connection {id} binds function {function}, which the preview does not serve to Coordinator. Declare it in service.yaml functions with callers.machine."
+                "Coordinator connection {id} binds function {function}, which the preview does not serve to Coordinator. Declare it in service.yaml functions with callers.coordinator."
             );
             let object = connection
                 .as_object_mut()
@@ -7777,7 +7778,7 @@ exit 1
         let error = coordinator_config(&runner, root.path(), &package)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("callers.machine"), "{error}");
+        assert!(error.contains("callers.coordinator"), "{error}");
     }
 
     #[test]
@@ -7796,7 +7797,7 @@ exit 1
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("draft-notice") && error.contains("callers.machine"),
+            error.contains("draft-notice") && error.contains("callers.coordinator"),
             "{error}"
         );
 
@@ -7817,7 +7818,7 @@ exit 1
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("draft-notice") && error.contains("callers.machine"),
+            error.contains("draft-notice") && error.contains("callers.coordinator"),
             "{error}"
         );
 
@@ -7834,7 +7835,7 @@ exit 1
         let error = coordinator_config(&runner, root.path(), &package)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("callers.machine"), "{error}");
+        assert!(error.contains("callers.coordinator"), "{error}");
     }
 
     #[test]

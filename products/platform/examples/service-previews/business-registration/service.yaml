@@ -13,7 +13,7 @@ ui:
   output: dist
 functions:
   register-business:
-    products: [businesses]
+    asCaller: [businesses]
     callers:
       page:
         roles: [registrar]

@@ -5196,7 +5196,7 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     fs::write(
         project.join("service.yaml"),
         format!(
-            "{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: {{renew: {{products: [demo]}}}}\n"
+            "{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: {{renew: {{asCaller: [demo]}}}}\n"
         ),
     )
     .unwrap();
@@ -5309,8 +5309,8 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         (
             "{renew: {callers: {webhook: {scheme: standard-webhooks}}}}",
             "service.yaml",
-            "/functions/renew/callers",
-            "rstack dev does not serve webhook callers yet, and this function declares no other caller.",
+            "/functions/renew/callers/webhook",
+            "callers.webhook is not available in this release.",
         ),
         (
             "{renew: {secrets: [smskey]}}",
@@ -5321,7 +5321,7 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     ] {
         fs::write(
             &service,
-            original.replace("{renew: {products: [demo]}}", declaration),
+            original.replace("{renew: {asCaller: [demo]}}", declaration),
         )
         .unwrap();
         let checked = check(project, &state, true);

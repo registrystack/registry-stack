@@ -13,7 +13,7 @@ ui:
   output: dist
 functions:
   renew:
-    products: [licences]
+    asCaller: [licences]
     callers:
       page:
         roles: [holder]

@@ -15,8 +15,9 @@ use registry_platform_yaml::{
     ExternalId, FormatSpec, LocalId, Reader, Report, Severity, Source, UniqueList, Url,
     MAXIMUM_DOCUMENT_BYTES,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -86,28 +87,30 @@ struct ServiceFile {
     roles: Option<Value>,
 }
 
-/// One service function: the products it reaches, who may call it, and what it holds.
+/// One service function: who may call it, the products it reaches, and what it holds.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct FunctionDeclaration {
     /// Service product IDs from this file that the function reaches as the person who called it. Declaring a product never widens what that person may do. Omit when the function reaches no product as the person.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
-    products: Option<UniqueList<LocalId>>,
-    /// Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with a `principal` must declare its callers.
-    #[cfg_attr(feature = "schema", schemars(extend("default" = {"page": {}})))]
-    callers: Option<FunctionCallers>,
+    as_caller: Option<UniqueList<LocalId>>,
     /// The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it.
-    principal: Option<PrincipalDeclaration>,
+    as_service: Option<ServiceIdentityDeclaration>,
     /// Names of the secrets this function receives. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     secrets: Option<UniqueList<LocalId>>,
+    /// Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with `asService` must name its callers.
+    #[cfg_attr(feature = "schema", schemars(extend("default" = {"page": {}})))]
+    callers: Option<CallersDeclaration>,
     /// Bounds on one call. Omit for a 10-second timeout.
-    #[cfg_attr(
-        feature = "schema",
-        schemars(extend("default" = {"timeoutSeconds": DEFAULT_FUNCTION_TIMEOUT_SECONDS}))
-    )]
-    limits: Option<FunctionLimits>,
+    limits: Option<LimitsDeclaration>,
+    /// Reserved for declared schedules.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    schedule: Option<IgnoredAny>,
+    /// Reserved for a function's own store.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    store: Option<IgnoredAny>,
 }
 
 /// Who may invoke a function. Declare at least one caller.
@@ -118,19 +121,22 @@ struct FunctionDeclaration {
     derive(schemars::JsonSchema),
     schemars(extend("minProperties" = 1))
 )]
-struct FunctionCallers {
+struct CallersDeclaration {
     /// A signed-in person on a page of this service.
-    page: Option<PageCallers>,
-    /// A machine client acting under one of the listed service roles. Under `rstack dev`, Coordinator calls a function that declares a machine caller.
-    machine: Option<MachineCallers>,
-    /// A signed webhook, verified against its scheme before the function runs. `rstack dev` does not serve webhook callers yet.
-    webhook: Option<WebhookCallers>,
+    page: Option<PageCallersDeclaration>,
+    /// A machine client of this service. Under `rstack dev`, the preview's Coordinator plays every machine caller.
+    machine: Option<MachineCallersDeclaration>,
+    /// Every Coordinator project of this service. Write `{}`.
+    coordinator: Option<CoordinatorCallersDeclaration>,
+    /// Reserved for webhook callers.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    webhook: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct PageCallers {
+struct PageCallersDeclaration {
     /// Human roles from this file whose people may call the function. Omit to admit any signed-in person of this service.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     roles: Option<UniqueList<LocalId>>,
@@ -139,42 +145,24 @@ struct PageCallers {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct MachineCallers {
-    /// Service roles from this file whose machine clients may call the function.
+struct MachineCallersDeclaration {
+    /// Service roles from this file whose machine clients may also call the function, beside the service's own caller client. Omit to admit only that client.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
-    roles: UniqueList<LocalId>,
+    roles: Option<UniqueList<LocalId>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct WebhookCallers {
-    /// How the webhook's signature is verified.
-    scheme: WebhookScheme,
-}
-
-/// A webhook signature scheme.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum WebhookScheme {
-    /// Standard Webhooks version 1.
-    StandardWebhooks,
-    /// HMAC-SHA1 over the URL and the form fields.
-    HmacSha1UrlForm,
-    /// HMAC-SHA256 over the body.
-    HmacSha256Body,
-    /// A secret token in the path.
-    PathToken,
-}
+struct CoordinatorCallersDeclaration {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct PrincipalDeclaration {
-    /// A service role from this file. Each product admits it under that role's access profile, which bounds what the function can do as its principal.
+struct ServiceIdentityDeclaration {
+    /// A service role from this file. Each product admits the function under that role's access profile for the product's kind, which bounds what the function can do as the service.
     role: LocalId,
-    /// Service product IDs from this file that the function reaches as its principal. The role needs an access profile for each product's kind.
+    /// Service product IDs from this file that the function reaches as the service. The role needs an access profile for each product's kind.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     products: UniqueList<LocalId>,
 }
@@ -182,44 +170,148 @@ struct PrincipalDeclaration {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct FunctionLimits {
-    /// Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60.
-    timeout_seconds: BoundedU32<1, 900>,
+struct LimitsDeclaration {
+    /// Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("default" = DEFAULT_FUNCTION_TIMEOUT_SECONDS))
+    )]
+    timeout_seconds: Option<BoundedU32<1, 900>>,
+    /// Reserved for streamed answers.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    stream: Option<IgnoredAny>,
+    /// Reserved for long jobs run in rounds.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    rounds: Option<IgnoredAny>,
+    /// Reserved for a per-function limit on calls made as the service.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    service_calls_per_minute: Option<IgnoredAny>,
 }
 
-/// A function declaration resolved against its service's products and roles.
+/// One function of a service, compiled from its declaration and resolved
+/// against the service's products and roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServiceFunction {
-    /// Service product IDs the function reaches as the person who called it.
-    pub products: Vec<LocalId>,
-    /// Who may call it from a page, or `None` when it has no page caller.
-    pub page: Option<PageAccess>,
-    /// Service roles of its machine callers; empty when it has none.
-    pub machine_roles: Vec<LocalId>,
-    /// The scheme of its webhook caller, if it has one.
-    pub webhook: Option<WebhookScheme>,
+pub struct CompiledFunction {
+    pub id: LocalId,
+    /// `functions/<id>/index.ts`, relative to the service file.
+    pub entry: PathBuf,
+    /// The products the function reaches as the person who called it.
+    pub as_caller: Vec<ProductRef>,
     /// The function's own service identity, if it has one.
-    pub principal: Option<FunctionPrincipal>,
+    pub as_service: Option<CompiledServiceIdentity>,
     /// Names of the secrets it receives.
     pub secrets: Vec<LocalId>,
-    /// Seconds one call may run.
-    pub timeout_seconds: u32,
+    pub callers: CompiledCallers,
+    pub limits: CompiledLimits,
 }
 
-/// Which signed-in people may call a function from a page.
+/// A product of the service, as a function names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PageAccess {
-    /// Any signed-in person of the service.
-    AnyRole,
-    /// People holding one of these human roles.
-    Roles(Vec<LocalId>),
+pub struct ProductRef {
+    /// What the author wrote.
+    pub name: LocalId,
+    pub kind: ProductKind,
+    /// The project ID, for the products that hold named projects.
+    pub project: Option<LocalId>,
+    /// The member of the generated client that reaches the product.
+    pub member: String,
+}
+
+/// A product a function may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProductKind {
+    Adapter,
+    Breg,
+    Casework,
+    Coordinator,
+    Documents,
+    Evidence,
+    Messaging,
+    Render,
+    Scheduling,
+}
+
+impl ProductKind {
+    /// The product's key under `products` in `service.yaml`, which is also
+    /// the key of a role's access profiles for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Adapter => "adapter",
+            Self::Breg => "breg",
+            Self::Casework => "casework",
+            Self::Coordinator => "coordinator",
+            Self::Documents => "documents",
+            Self::Evidence => "evidence",
+            Self::Messaging => "messaging",
+            Self::Render => "render",
+            Self::Scheduling => "scheduling",
+        }
+    }
+
+    /// The kind a function may reach, or `None` for one it cannot call.
+    fn callable(product: &str) -> Option<Self> {
+        Some(match product {
+            "adapter" => Self::Adapter,
+            "breg" => Self::Breg,
+            "casework" => Self::Casework,
+            "coordinator" => Self::Coordinator,
+            "documents" => Self::Documents,
+            "evidence" => Self::Evidence,
+            "messaging" => Self::Messaging,
+            "render" => Self::Render,
+            "scheduling" => Self::Scheduling,
+            _ => return None,
+        })
+    }
 }
 
 /// A function's own service identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FunctionPrincipal {
+pub struct CompiledServiceIdentity {
     pub role: LocalId,
-    pub products: Vec<LocalId>,
+    pub products: Vec<ProductRef>,
+}
+
+/// Who may call a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledCallers {
+    /// `None` when no page may call it.
+    pub page: Option<PageCallers>,
+    pub machine: Option<MachineCallers>,
+    /// Every Coordinator project of the service may call it.
+    pub coordinator: bool,
+}
+
+/// The people who may call a function from a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageCallers {
+    /// Human roles; empty admits any signed-in person of the service.
+    pub roles: Vec<LocalId>,
+}
+
+/// The machine clients that may call a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineCallers {
+    /// Service roles whose clients are admitted beside the service's default
+    /// caller client, which is always admitted.
+    pub roles: Vec<LocalId>,
+}
+
+/// Bounds on one call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledLimits {
+    pub timeout_seconds: u32,
+}
+
+/// The digest of a checked service file: the SHA-256 of its bytes, as 64
+/// lower-case hex digits. A bundle's manifest carries it as
+/// `declarationDigest`, so any edit to the file changes it, comments
+/// included.
+pub fn declaration_digest(service_file: &[u8]) -> String {
+    Sha256::digest(service_file)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -370,9 +462,9 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
-    /// Each function's declaration, resolved against this service.
+    /// Each function compiled from its declaration, sorted by ID.
     #[serde(skip)]
-    pub function_declarations: BTreeMap<LocalId, ServiceFunction>,
+    pub compiled_functions: Vec<CompiledFunction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<PathBuf>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -447,17 +539,22 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
     let mut functions = BTreeMap::new();
     for id in input.functions.keys() {
         let entry = Path::new("functions").join(id.as_str()).join("index.ts");
-        let entry = resolve(
-            doc,
-            directory,
-            &workspace,
-            &entry,
-            &format!("/functions/{}", id.as_str()),
-            false,
-        )?;
+        let pointer = format!("/functions/{}", id.as_str());
+        let entry = resolve(doc, directory, &workspace, &entry, &pointer, false).map_err(|_| {
+            problem(
+                doc,
+                "rstack.service.function-file-missing",
+                &pointer,
+                &format!(
+                    "functions/{}/index.ts does not exist inside the workspace.",
+                    id.as_str()
+                ),
+                "Create the function's index.ts in its functions/<id> directory, or remove the function.",
+            )
+        })?;
         functions.insert(id.clone(), entry);
     }
-    let function_declarations = resolve_functions(doc, input.functions, &products, &roles)?;
+    let compiled_functions = resolve_functions(doc, input.functions, &products, &roles)?;
     let session = input
         .session
         .map(|path| resolve(doc, directory, &workspace, &path, "/session", false))
@@ -534,7 +631,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         review_wiring,
         ui,
         functions,
-        function_declarations,
+        compiled_functions,
         session,
         roles,
         client_arguments,
@@ -574,56 +671,108 @@ impl FunctionFindings<'_> {
     ) -> Option<Vec<LocalId>> {
         let items = items.map(UniqueList::into_vec);
         if items.as_ref().is_some_and(Vec::is_empty) {
+            let key = member.trim_start_matches('/').replace('/', ".");
             self.add(
                 member,
                 "rstack.service.function-empty-list",
-                "This list is empty.",
+                &format!("{key} is empty."),
                 next,
             );
         }
         items
     }
 
-    fn product(
-        &mut self,
-        member: &str,
-        name: &LocalId,
-        products: &[Product],
-    ) -> Option<&'static str> {
-        let kind = products
-            .iter()
-            .find(|product| product.id == *name)
-            .map(|product| product.product);
-        if kind.is_none() {
+    /// A key kept free for a later release.
+    fn reserved(&mut self, member: &str, present: bool) {
+        if present {
+            let key = member.trim_start_matches('/').replace('/', ".");
             self.add(
                 member,
-                "rstack.service.function-product",
-                "The function names a product this service does not declare.",
-                "Use a product ID from products in service.yaml.",
+                "rstack.service.function-not-available",
+                &format!("{key} is not available in this release."),
+                &format!("Remove {key}. It is reserved for a later release."),
             );
         }
-        kind
     }
 
-    fn role(
+    /// The products a list names, each resolved against the service's.
+    fn products(
         &mut self,
         member: &str,
-        name: &LocalId,
-        roles: &ServiceRoles,
-        kind: ActorKind,
-        wrong_kind: &str,
-    ) {
+        names: &[LocalId],
+        products: &[Product],
+    ) -> Vec<(usize, ProductRef)> {
+        let mut resolved = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            let member = format!("{member}/{index}");
+            let Some(product) = products.iter().find(|product| product.id == *name) else {
+                self.add(
+                    &member,
+                    "rstack.service.function-unknown-product",
+                    &format!("{} is not a product of this service.", name.as_str()),
+                    "Use a product ID from products in service.yaml.",
+                );
+                continue;
+            };
+            let Some(kind) = ProductKind::callable(product.product) else {
+                self.add(
+                    &member,
+                    "rstack.service.function-product-not-callable",
+                    &format!(
+                        "{} cannot be called from a function in this release.",
+                        name.as_str()
+                    ),
+                    "Remove it from this list.",
+                );
+                continue;
+            };
+            let named = matches!(
+                kind,
+                ProductKind::Breg | ProductKind::Coordinator | ProductKind::Evidence
+            );
+            let client_member = match (&product.member, kind) {
+                (Some(member), _) => member.clone(),
+                (None, ProductKind::Coordinator | ProductKind::Evidence)
+                    if products
+                        .iter()
+                        .filter(|other| other.product == product.product)
+                        .count()
+                        > 1 =>
+                {
+                    camel_case(name.as_str())
+                }
+                (None, kind) => kind.as_str().to_owned(),
+            };
+            resolved.push((
+                index,
+                ProductRef {
+                    name: name.clone(),
+                    kind,
+                    project: named.then(|| name.clone()),
+                    member: client_member,
+                },
+            ));
+        }
+        resolved
+    }
+
+    fn role(&mut self, member: &str, name: &LocalId, roles: &ServiceRoles, kind: ActorKind) {
         match roles.get(name.as_str()) {
             None => self.add(
                 member,
-                "rstack.service.function-role",
-                "The function names a role this service does not declare.",
+                "rstack.service.function-unknown-role",
+                &format!("{} is not a role of this service.", name.as_str()),
                 "Use a role from roles in service.yaml.",
             ),
             Some(role) if role.actor_kind != kind => self.add(
                 member,
-                "rstack.service.function-role",
-                wrong_kind,
+                "rstack.service.function-role-kind",
+                &format!(
+                    "{} has actorKind {}. This field needs actorKind {}.",
+                    name.as_str(),
+                    role.actor_kind.as_str(),
+                    kind.as_str()
+                ),
                 &format!("Use a role whose actorKind is {}.", kind.as_str()),
             ),
             Some(_) => {}
@@ -638,165 +787,205 @@ fn resolve_functions(
     declarations: BTreeMap<LocalId, FunctionDeclaration>,
     products: &[Product],
     roles: &ServiceRoles,
-) -> Result<BTreeMap<LocalId, ServiceFunction>, Report> {
+) -> Result<Vec<CompiledFunction>, Report> {
     let mut findings = FunctionFindings {
         doc,
         function: String::new(),
         found: Vec::new(),
     };
-    let mut resolved = BTreeMap::new();
+    let has_coordinator = products
+        .iter()
+        .any(|product| product.product == "coordinator");
+    let mut compiled = Vec::new();
     for (id, declaration) in declarations {
         findings.function = format!("/functions/{}", id.as_str());
-        let function_products = findings
+        findings.reserved("/schedule", declaration.schedule.is_some());
+        findings.reserved("/store", declaration.store.is_some());
+        let as_caller = findings
             .list(
-                "/products",
-                declaration.products,
-                "List the products the function reaches as the person, or remove products.",
+                "/asCaller",
+                declaration.as_caller,
+                "Leave asCaller out, or list the products the function reaches as the person.",
             )
             .unwrap_or_default();
         let secrets = findings
             .list(
                 "/secrets",
                 declaration.secrets,
-                "List the secret names the function receives, or remove secrets.",
+                "Leave secrets out, or list the secret names the function receives.",
             )
             .unwrap_or_default();
-        let explicit_callers = declaration.callers.is_some();
-        let (page, machine_roles, webhook) = match declaration.callers {
-            None => (Some(PageAccess::AnyRole), Vec::new(), None),
+        let callers = match declaration.callers {
+            None => {
+                if declaration.as_service.is_some() {
+                    findings.add(
+                        "",
+                        "rstack.service.function-callers-required",
+                        "A function that acts as a service must name its callers.",
+                        "Declare callers for this function. Without callers, any signed-in person could call it from a page.",
+                    );
+                }
+                CompiledCallers {
+                    page: Some(PageCallers { roles: Vec::new() }),
+                    machine: None,
+                    coordinator: false,
+                }
+            }
             Some(callers) => {
-                if callers.page.is_none() && callers.machine.is_none() && callers.webhook.is_none()
+                findings.reserved("/callers/webhook", callers.webhook.is_some());
+                if callers.page.is_none()
+                    && callers.machine.is_none()
+                    && callers.coordinator.is_none()
+                    && callers.webhook.is_none()
                 {
                     findings.add(
                         "/callers",
-                        "rstack.service.function-callers",
-                        "The function declares no caller.",
-                        "Declare page, machine or webhook under callers, or remove callers to let any signed-in person call it from a page.",
+                        "rstack.service.function-callers-required",
+                        "callers names no caller.",
+                        "Declare page, machine or coordinator under callers, or remove callers to let any signed-in person call it from a page.",
                     );
                 }
-                let page = callers.page.map(|page| {
-                    match findings.list(
-                        "/callers/page/roles",
-                        page.roles,
-                        "List the human roles that may call the function, or remove roles to admit any signed-in person.",
-                    ) {
-                        Some(roles) => PageAccess::Roles(roles),
-                        None => PageAccess::AnyRole,
-                    }
-                });
-                let machine = callers.machine.and_then(|machine| {
-                    findings.list(
-                        "/callers/machine/roles",
-                        Some(machine.roles),
-                        "List the service roles whose machine clients may call the function.",
-                    )
-                });
-                (
-                    page,
-                    machine.unwrap_or_default(),
-                    callers.webhook.map(|webhook| webhook.scheme),
-                )
+                if callers.coordinator.is_some() && !has_coordinator {
+                    findings.add(
+                        "/callers/coordinator",
+                        "rstack.service.function-no-coordinator",
+                        "This service has no Coordinator.",
+                        "Declare a Coordinator project under products, or remove callers.coordinator.",
+                    );
+                }
+                CompiledCallers {
+                    page: callers.page.map(|page| PageCallers {
+                        roles: findings
+                            .list(
+                                "/callers/page/roles",
+                                page.roles,
+                                "Leave roles out to admit any signed-in person, or list the human roles that may call the function.",
+                            )
+                            .unwrap_or_default(),
+                    }),
+                    machine: callers.machine.map(|machine| MachineCallers {
+                        roles: findings
+                            .list(
+                                "/callers/machine/roles",
+                                machine.roles,
+                                "Leave roles out to admit only the service's default caller client, or list the service roles whose clients may also call the function.",
+                            )
+                            .unwrap_or_default(),
+                    }),
+                    coordinator: callers.coordinator.is_some(),
+                }
             }
         };
-        let principal = declaration.principal.map(|principal| FunctionPrincipal {
-            role: principal.role,
-            products: findings
-                .list(
-                    "/principal/products",
-                    Some(principal.products),
-                    "List the products the function reaches as its principal.",
-                )
-                .unwrap_or_default(),
-        });
-        if principal.is_some() && !explicit_callers {
-            findings.add(
-                "/principal",
-                "rstack.service.function-principal",
-                "A function that acts as its own service principal must declare who may call it.",
-                "Declare callers for this function. Without callers, any signed-in person could call it from a page.",
+        let limits = declaration.limits;
+        if let Some(limits) = &limits {
+            findings.reserved("/limits/stream", limits.stream.is_some());
+            findings.reserved("/limits/rounds", limits.rounds.is_some());
+            findings.reserved(
+                "/limits/serviceCallsPerMinute",
+                limits.service_calls_per_minute.is_some(),
             );
         }
-        let timeout_seconds = declaration
-            .limits
-            .map_or(DEFAULT_FUNCTION_TIMEOUT_SECONDS, |limits| {
-                limits.timeout_seconds.get()
-            });
-        if page.is_some() && timeout_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS {
+        let timeout_seconds = limits
+            .and_then(|limits| limits.timeout_seconds)
+            .map_or(DEFAULT_FUNCTION_TIMEOUT_SECONDS, BoundedU32::get);
+        if callers.page.is_some() && timeout_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS {
             findings.add(
                 "/limits/timeoutSeconds",
-                "rstack.service.function-timeout",
-                "A function with a page caller may run at most 60 seconds.",
+                "rstack.service.function-limit-range",
+                "timeoutSeconds must be between 1 and 60 when a page may call the function.",
                 "Lower timeoutSeconds to 60 or less, or remove the page caller.",
             );
         }
 
-        for (index, name) in function_products.iter().enumerate() {
-            findings.product(&format!("/products/{index}"), name, products);
-        }
-        if let Some(PageAccess::Roles(names)) = &page {
-            for (index, name) in names.iter().enumerate() {
+        let as_caller = findings
+            .products("/asCaller", &as_caller, products)
+            .into_iter()
+            .map(|(_, product)| product)
+            .collect();
+        if let Some(page) = &callers.page {
+            for (index, name) in page.roles.iter().enumerate() {
                 findings.role(
                     &format!("/callers/page/roles/{index}"),
                     name,
                     roles,
                     ActorKind::Human,
-                    "A page caller's role must be a human role.",
                 );
             }
         }
-        for (index, name) in machine_roles.iter().enumerate() {
-            findings.role(
-                &format!("/callers/machine/roles/{index}"),
-                name,
-                roles,
-                ActorKind::Service,
-                "A machine caller's role must be a service role.",
-            );
+        if let Some(machine) = &callers.machine {
+            for (index, name) in machine.roles.iter().enumerate() {
+                findings.role(
+                    &format!("/callers/machine/roles/{index}"),
+                    name,
+                    roles,
+                    ActorKind::Service,
+                );
+            }
         }
-        if let Some(principal) = &principal {
-            findings.role(
-                "/principal/role",
-                &principal.role,
-                roles,
-                ActorKind::Service,
-                "A function principal's role must be a service role.",
-            );
+        let as_service = declaration.as_service.map(|identity| {
+            let names = findings
+                .list(
+                    "/asService/products",
+                    Some(identity.products),
+                    "List at least one product the function reaches as the service.",
+                )
+                .unwrap_or_default();
+            findings.role("/asService/role", &identity.role, roles, ActorKind::Service);
             let role = roles
-                .get(principal.role.as_str())
+                .get(identity.role.as_str())
                 .filter(|role| role.actor_kind == ActorKind::Service);
-            for (index, name) in principal.products.iter().enumerate() {
-                let member = format!("/principal/products/{index}");
-                let kind = findings.product(&member, name, products);
-                if let Some((kind, role)) = kind.zip(role) {
-                    if !role.access_profiles.contains_key(kind) {
+            let mut products_as_service = Vec::new();
+            for (index, product) in findings.products("/asService/products", &names, products) {
+                if let Some(role) = role {
+                    if !role.access_profiles.contains_key(product.kind.as_str()) {
                         findings.add(
-                            &member,
-                            "rstack.service.function-principal",
-                            "The principal's role has no access profile for this product.",
-                            "Give the role an access profile for this product's kind under accessProfiles, or remove the product.",
+                            &format!("/asService/products/{index}"),
+                            "rstack.service.function-role-no-access-profile",
+                            &format!(
+                                "The role {} has no access profile for {}.",
+                                identity.role.as_str(),
+                                product.kind.as_str()
+                            ),
+                            "Give the role one under accessProfiles, or remove the product.",
                         );
                     }
                 }
+                products_as_service.push(product);
             }
-        }
-        resolved.insert(
+            CompiledServiceIdentity {
+                role: identity.role,
+                products: products_as_service,
+            }
+        });
+        compiled.push(CompiledFunction {
+            entry: Path::new("functions").join(id.as_str()).join("index.ts"),
             id,
-            ServiceFunction {
-                products: function_products,
-                page,
-                machine_roles,
-                webhook,
-                principal,
-                secrets,
-                timeout_seconds,
-            },
-        );
+            as_caller,
+            as_service,
+            secrets,
+            callers,
+            limits: CompiledLimits { timeout_seconds },
+        });
     }
     if findings.found.is_empty() {
-        Ok(resolved)
+        Ok(compiled)
     } else {
         Err(doc.report_with(findings.found))
     }
+}
+
+/// `civil-register` as `civilRegister`.
+fn camel_case(id: &str) -> String {
+    let mut parts = id.split('-');
+    let mut member = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let mut chars = part.chars();
+        if let Some(letter) = chars.next() {
+            member.push(letter.to_ascii_uppercase());
+            member.push_str(chars.as_str());
+        }
+    }
+    member
 }
 
 struct ServiceDocument {
@@ -832,19 +1021,30 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
             else {
                 return report;
             };
-            if !document
-                .to_json_value()
-                .pointer("/functions")
-                .is_some_and(Value::is_array)
-            {
+            let value = document.to_json_value();
+            let Some(items) = value.get("functions").and_then(Value::as_array) else {
                 return report;
-            }
+            };
+            // The IDs are repeated only when each is a function ID.
+            let ids = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|id| LocalId::new(*id).is_ok())
+                        .map(|id| format!("{id}: {{}}"))
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|ids| !ids.is_empty());
+            let example = match ids {
+                Some(ids) => format!("Write the same IDs as a map: functions: {{{}}}.", ids.join(", ")),
+                None => "Write each function ID as a key with its declaration, such as functions: {renew: {}}.".to_owned(),
+            };
             problem(
                 &document,
-                "rstack.service.functions-list",
+                "rstack.service.function-list-form",
                 "/functions",
-                "Functions are a mapping of function IDs to their declarations, not a list.",
-                "Write each function ID as a key with its declaration, such as functions: {renew: {products: [licences]}}. List the products it reaches as the person who calls it. Without callers, any signed-in person may call it from a page.",
+                "functions is a map since v0.53.0.",
+                &format!("{example} Without callers, any signed-in person may call a function from a page."),
             )
         })?;
     let roles = if decoded.value.roles.is_some() {
@@ -1115,15 +1315,7 @@ fn breg_member(
     pointer: &str,
     members: &mut BTreeSet<String>,
 ) -> Result<String, Report> {
-    let mut parts = id.as_str().split('-');
-    let mut member = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let mut chars = part.chars();
-        if let Some(letter) = chars.next() {
-            member.push(letter.to_ascii_uppercase());
-            member.push_str(chars.as_str());
-        }
-    }
+    let member = camel_case(id.as_str());
     if RESERVED_CLIENT_MEMBERS.contains(&member.as_str()) {
         return Err(problem(
             doc,

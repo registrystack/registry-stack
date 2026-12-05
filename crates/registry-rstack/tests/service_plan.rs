@@ -13,7 +13,7 @@ products:
     projects:
       medical-licences: {path: ./registry}
 ui: {project: web, output: dist}
-functions: {renew: {products: [medical-licences]}}
+functions: {renew: {asCaller: [medical-licences]}}
 session: session.yaml
 "#;
 
@@ -207,7 +207,7 @@ fn emits_native_dev_plan_and_generator_arguments_from_one_register_reference() {
 #[test]
 fn refuses_a_function_list_and_a_dangling_function_product_in_service_yaml() {
     let fixture = Fixture::new();
-    let declared = "functions: {renew: {products: [medical-licences]}}\n";
+    let declared = "functions: {renew: {asCaller: [medical-licences]}}\n";
     fs::write(
         fixture.root.join("service.yaml"),
         SERVICE.replace(declared, "functions: [renew]\n"),
@@ -215,18 +215,18 @@ fn refuses_a_function_list_and_a_dangling_function_product_in_service_yaml() {
     .unwrap();
     assert_refusal(
         fixture.run("service.yaml", &[]),
-        "rstack.service.functions-list",
+        "rstack.service.function-list-form",
         "/functions",
     );
     fs::write(
         fixture.root.join("service.yaml"),
-        SERVICE.replace(declared, "functions: {renew: {products: [ledger]}}\n"),
+        SERVICE.replace(declared, "functions: {renew: {asCaller: [ledger]}}\n"),
     )
     .unwrap();
     assert_refusal(
         fixture.run("service.yaml", &[]),
-        "rstack.service.function-product",
-        "/functions/renew/products/0",
+        "rstack.service.function-unknown-product",
+        "/functions/renew/asCaller/0",
     );
 }
 
@@ -238,7 +238,7 @@ fn resolves_studio_sibling_projects_within_an_explicit_workspace() {
         .replace("manifest.yaml", "../manifest.yaml")
         .replace("./registry", "../registry")
         .replace("project: web", "project: ../web")
-        .replace("functions: {renew: {products: [medical-licences]}}\n", "")
+        .replace("functions: {renew: {asCaller: [medical-licences]}}\n", "")
         .replace("session: session.yaml", "session: ../session.yaml");
     fs::write(fixture.root.join("nested/service.yaml"), service).unwrap();
     assert_refusal(
