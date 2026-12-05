@@ -2862,7 +2862,7 @@ mod tests {
             "registry-signin",
         ] {
             assert!(
-                filters.contains(&format!("[\"{cookie}\"] = true")),
+                filters.contains(&format!("[\"{}\"] = true", cookie.to_ascii_lowercase())),
                 "{cookie}"
             );
         }

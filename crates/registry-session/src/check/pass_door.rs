@@ -339,7 +339,9 @@ impl<G: Grants> Checker<G> {
         let refused = SwapRefusal::REFUSED;
         // Read after the lookup, so an ended pass says so whatever the host
         // sent.
-        if !service && authority != Ok(Some(CALLER_AUTHORITY)) {
+        if (service && grant.as_service.is_none())
+            || (!service && authority != Ok(Some(CALLER_AUTHORITY)))
+        {
             return self.refuse_swap(grant, facts, refused).await;
         }
         // The bundle was built from the declaration the runtime file was
@@ -1431,8 +1433,7 @@ mod tests {
         assert_eq!(reply.authorization(), None);
     }
 
-    /// The binding names the authority it acts under, once, as `caller`.
-    /// Acting as the service is not built, so `service` is refused.
+    /// The binding names one authority that the function declared.
     #[tokio::test]
     async fn a_swap_needs_one_caller_authority() {
         let lines = AuditLines::default();
@@ -1453,11 +1454,11 @@ mod tests {
             &[("authorization", &bearer), (authority, "caller ")],
             &[("authorization", &bearer), (authority, "")],
         ];
-        for headers in cases {
+        for (index, headers) in cases.into_iter().enumerate() {
             let reply = harness.door("GET", target, headers).await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
-            assert_eq!(reply.code(), "session.refused", "{headers:?}");
-            assert_eq!(reply.authorization(), None, "{headers:?}");
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "case {index}");
+            assert_eq!(reply.code(), "session.refused", "case {index}");
+            assert!(reply.authorization().is_none(), "case {index}");
         }
         // Each refusal on the live pass is journaled once. The record names
         // an authority only when the binding named one the service knows.
