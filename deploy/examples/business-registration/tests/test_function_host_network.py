@@ -440,7 +440,7 @@ class FunctionHostNetwork(unittest.TestCase):
         files = {*RECIPE.rglob("compose*.yaml"), *RECIPE.rglob("*.compose.yaml"),
                  *CANDIDATE.glob("candidate-host*.compose.yaml")}
         files = {path for path in files if "node_modules" not in path.parts}
-        checked = {path for composition in COMPOSITIONS.values() for path in composition.files} | {RECIPE / "tcp-egress.compose.yaml"}
+        checked = {path for composition in COMPOSITIONS.values() for path in composition.files}
         self.assertEqual(files - checked, set())
 
     def test_each_runner_merges_the_checked_files_in_order(self):

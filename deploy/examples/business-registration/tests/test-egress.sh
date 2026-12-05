@@ -2,7 +2,7 @@
 set -euo pipefail
 
 recipe=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/..")
-for path in egress.conf egress.sh function-node.sh egress-fetch.mjs tcp-egress.compose.yaml; do
+for path in egress.conf egress.sh function-node.sh egress-fetch.mjs; do
   if [[ ! -r "$recipe/$path" ]]; then
     printf 'Missing the reference egress input %s.\n' "$path" >&2
     exit 1
@@ -23,7 +23,7 @@ cleanup() {
   fi
   if (("${#containers[@]}")); then docker rm -f "${containers[@]}" >/dev/null; fi
   if (("${#networks[@]}")); then docker network rm "${networks[@]}" >/dev/null; fi
-  command rm -f "$scratch/cert.pem" "$scratch/key.pem" "$scratch/pg-cert.pem" "$scratch/pg-key.pem"
+  command rm -f "$scratch/cert.pem" "$scratch/key.pem"
   rmdir "$scratch"
 }
 trap cleanup EXIT
@@ -131,55 +131,3 @@ JS
     containers=("$name-target")
   fi
 done
-
-# The TCP test runs the exact listener and cluster from the Compose overlay.
-model=$(REFERENCE_CONFIG="$scratch" REFERENCE_ARTIFACTS="$scratch" \
-  REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)" REGISTRY_FUNCTIONS_BUNDLE="$scratch" \
-  REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused REGISTRY_FUNCTIONS_TCP_NAME=db.example.test \
-  REGISTRY_FUNCTIONS_TCP_ADDRESS=10.205.14.21 REGISTRY_FUNCTIONS_TCP_PORT=5432 \
-  docker compose --env-file /dev/null -f "$recipe/compose.yaml" -f "$recipe/tcp-egress.compose.yaml" config --format json)
-tcp_config=$(jq -er '.services["function-tcp"].command[1]' <<<"$model")
-tcp_image=$(jq -er '.services["function-tcp"].image' <<<"$model")
-pg_image=$(jq -er '.services.postgres.image' <<<"$model")
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=db.example.test \
-  -addext subjectAltName=DNS:db.example.test -keyout "$scratch/pg-key.pem" -out "$scratch/pg-cert.pem" >/dev/null 2>&1
-chmod 0644 "$scratch/pg-cert.pem"
-docker run -d --name "$name-postgres" --network "$name-private" --ip 10.205.14.21 \
-  -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs /var/lib/postgresql/data -v "$scratch:/tls:ro" \
-  --entrypoint /bin/sh "$pg_image" -ec '
-    cp /tls/pg-key.pem /tls/pg-cert.pem /tmp/
-    chown postgres:postgres /tmp/pg-key.pem /tmp/pg-cert.pem
-    chmod 0600 /tmp/pg-key.pem
-    exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg-cert.pem -c ssl_key_file=/tmp/pg-key.pem
-  ' >/dev/null
-containers+=("$name-postgres")
-ready=false
-for _ in {1..30}; do
-  if docker exec "$name-postgres" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
-    ready=true
-    break
-  fi
-  sleep 0.5
-done
-"$ready"
-
-docker create --name "$name-tcp" --network "$name-front" --ip 172.30.51.4 --network-alias db.example.test \
-  --user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --entrypoint envoy "$tcp_image" --disable-hot-restart --config-yaml "$tcp_config" >/dev/null
-containers+=("$name-tcp")
-docker network connect "$name-private" "$name-tcp"
-docker start "$name-tcp" >/dev/null
-ready=false
-for _ in {1..20}; do
-  if docker logs "$name-tcp" 2>&1 | awk '/starting main dispatch loop/ {ready=1} END {exit !ready}'; then
-    ready=true
-    break
-  fi
-  sleep 0.25
-done
-"$ready"
-docker run --rm --name "$name-client-tcp" --network "$name-front" --ip 172.30.51.3 \
-  --cap-drop ALL --security-opt no-new-privileges \
-  -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
-  -v "$recipe:/app:ro" -v "$scratch/pg-cert.pem:/tls/pg-cert.pem:ro" \
-  --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/tcp-egress-client.mjs
