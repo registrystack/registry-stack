@@ -17,16 +17,16 @@ use registry_platform_yaml::{Diagnostic, Reader, Report};
 use serde_json::Value;
 
 use crate::{
-    check::CHECK_PREFIX,
+    check::{CHECK_PREFIX, PASS_CHECK_PREFIX},
     config::{
         clean_prefix, gateway_route_name, read_runtime_file, Route, RuntimeConfig,
-        RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RUNTIME_KIND, SESSION_COOKIE,
-        SESSION_PREFIX,
+        RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RELEASE_PATH, RUNTIME_KIND,
+        SESSION_COOKIE, SESSION_PREFIX,
     },
     sender::shapes::{Shape, SHAPES},
     wire::{
-        ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CHECK_REQUEST_HEADERS,
-        SOURCE_AUTHORIZATION_HEADER,
+        ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS, CALL_HEADER_PREFIX,
+        CHECK_REQUEST_HEADERS, SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
     },
 };
 
@@ -120,6 +120,15 @@ pub(crate) const CHECK_CLUSTER: &str = "registry-session-check";
 /// may name it.
 pub(crate) const SENDER_CLUSTER: &str = "registry-session-sender";
 
+/// The cluster that reaches the pass listener, generated only with a
+/// function. It answers a live call pass with a person's token, so only the
+/// generated internal listener may name it.
+pub(crate) const PASS_CLUSTER: &str = "registry-session-pass";
+
+/// The name of the generated internal listener, its route configuration and
+/// its virtual host, and the prefix of its routes' names.
+pub(crate) const INTERNAL_LISTENER: &str = "registry-session.internal";
+
 /// The prefix of the generated sender routes' names, before the shape's
 /// operation.
 const SENDER_ROUTE_PREFIX: &str = "registry-session.sender.";
@@ -145,6 +154,7 @@ const CSRF_FILTER: &str = "registry-session.csrf";
 const SOURCE_STRIP_FILTER: &str = "registry-session.strip-source-authorization";
 const CHECK_FILTER: &str = "registry-session.check";
 const STRIP_FILTER: &str = "registry-session.strip-cookies";
+const PASS_FILTER: &str = "registry-session.pass";
 
 /// The prefix of the names of the routes the service generates, and of its
 /// filters. A host's own route or filter never carries it.
@@ -191,10 +201,11 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     }
     let guarded = guarded_routes(config)?;
     let sender = sender(config, &guarded)?;
+    let internal = internal(config)?;
     let mut files = vec![
         GeneratedFile {
             name: "http-filters.yaml",
-            content: http_filters(gateway.check_timeout_milliseconds.get()),
+            content: http_filters(gateway.check_timeout_milliseconds.get(), internal.is_some()),
         },
         GeneratedFile {
             name: "routes.yaml",
@@ -202,7 +213,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         },
         GeneratedFile {
             name: "clusters.yaml",
-            content: clusters(config, sender.as_ref()),
+            content: clusters(config, sender.as_ref(), internal.as_ref()),
         },
         GeneratedFile {
             name: "local-reply.yaml",
@@ -213,6 +224,12 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         files.push(GeneratedFile {
             name: "runtime-layer.yaml",
             content: runtime_layer(),
+        });
+    }
+    if let Some(internal) = &internal {
+        files.push(GeneratedFile {
+            name: "internal-listener.yaml",
+            content: internal_listener(internal, gateway.check_timeout_milliseconds.get()),
         });
     }
     Ok(files)
@@ -422,7 +439,11 @@ fn own_cookies() -> [&'static str; 4] {
 
 /// The strip's Lua after the table of the service's cookies.
 ///
-/// The cookie name is matched in one linear pass. A lazy pattern anchored at
+/// On the request it removes the service's cookies from `cookie`, so no
+/// upstream sees them. On the answer it removes each `set-cookie` that names
+/// one, so no upstream can set, replace or clear them: only the service's own
+/// routes, which switch the strip off, may. The cookie name is matched in one
+/// linear pass. A lazy pattern anchored at
 /// the end of the string backtracks quadratically over a long run of spaces,
 /// and one request can carry tens of thousands. Pairs are split on `,` as well
 /// as `;`: Envoy joins repeated `cookie` fields with `,`, and a cookie value
@@ -455,6 +476,40 @@ function envoy_on_request(handle)
     headers:replace("cookie", table.concat(kept, "; "))
   end
 end
+
+-- The name a set-cookie value sets: the text before its first "=", without
+-- the white space around it.
+local function cookie_name(value)
+  local name = string.match(value, "^%s*([^=]*)")
+  local last = #name
+  while last > 0 and string.find(string.sub(name, last, last), "%s") do
+    last = last - 1
+  end
+  return string.sub(name, 1, last)
+end
+
+-- Removes every set-cookie that names one of the service's cookies from the
+-- answer and keeps the rest, in order.
+function envoy_on_response(handle)
+  local headers = handle:headers()
+  local kept = {}
+  local dropped = false
+  for name, value in pairs(headers) do
+    if string.lower(name) == "set-cookie" then
+      if own_cookies[cookie_name(value)] then
+        dropped = true
+      else
+        table.insert(kept, value)
+      end
+    end
+  end
+  if dropped then
+    headers:remove("set-cookie")
+    for _, value in ipairs(kept) do
+      headers:add("set-cookie", value)
+    end
+  end
+end
 "#;
 
 fn lua_source() -> String {
@@ -465,25 +520,84 @@ fn lua_source() -> String {
     format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}")
 }
 
-fn http_filters(check_timeout_milliseconds: u64) -> String {
-    let mut out = header(
-        "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
-         host's own filters and its router",
-    );
+/// The head filter's Lua with functions: it removes the source authorization
+/// and every call header, both ways, so only the check sets a call header and
+/// no answer carries one back.
+const CALL_STRIP_LUA: &str = r#"-- Removes the source authorization and every call header.
+local function strip(headers)
+  local found = {}
+  for name, _ in pairs(headers) do
+    local lower = string.lower(name)
+    if string.sub(lower, 1, #call_prefix) == call_prefix then
+      table.insert(found, name)
+    end
+  end
+  for _, name in ipairs(found) do
+    headers:remove(name)
+  end
+  headers:remove(source_header)
+end
+function envoy_on_request(handle)
+  strip(handle:headers())
+end
+function envoy_on_response(handle)
+  strip(handle:headers())
+end
+"#;
+
+fn call_strip_source() -> String {
+    format!(
+        "local call_prefix = {}\nlocal source_header = {}\n{CALL_STRIP_LUA}",
+        quoted(CALL_HEADER_PREFIX),
+        quoted(SOURCE_AUTHORIZATION_HEADER)
+    )
+}
+
+/// The head filter: it removes the source authorization both ways, and with
+/// functions every call header too.
+fn head_filter(out: &mut String, functions: bool) {
     out.push_str(&format!(
-        "- name: {strip_source}\n\
+        "- name: {}\n\
          \x20 typed_config:\n\
          \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua\n\
          \x20   clear_route_cache: false\n\
          \x20   default_source_code:\n\
-         \x20     inline_string: |\n\
-         \x20       function envoy_on_request(handle)\n\
-         \x20         handle:headers():remove({source_header})\n\
-         \x20       end\n\
-         \x20       function envoy_on_response(handle)\n\
-         \x20         handle:headers():remove({source_header})\n\
-         \x20       end\n\
-         - name: {csrf}\n\
+         \x20     inline_string: |\n",
+        quoted(SOURCE_STRIP_FILTER)
+    ));
+    if functions {
+        lua_lines(out, &call_strip_source());
+    } else {
+        out.push_str(&format!(
+            "\x20       function envoy_on_request(handle)\n\
+             \x20         handle:headers():remove({source_header})\n\
+             \x20       end\n\
+             \x20       function envoy_on_response(handle)\n\
+             \x20         handle:headers():remove({source_header})\n\
+             \x20       end\n",
+            source_header = quoted(SOURCE_AUTHORIZATION_HEADER),
+        ));
+    }
+}
+
+fn lua_lines(out: &mut String, source: &str) {
+    for line in source.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("        {line}\n"));
+        }
+    }
+}
+
+fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
+    let mut out = header(
+        "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
+         host's own filters and its router",
+    );
+    head_filter(&mut out, functions);
+    out.push_str(&format!(
+        "- name: {csrf}\n\
          \x20 disabled: true\n\
          \x20 typed_config:\n\
          \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy\n\
@@ -509,8 +623,6 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
          \x20         patterns:\n\
          \x20           - exact: {authorization}\n",
         csrf = quoted(CSRF_FILTER),
-        strip_source = quoted(SOURCE_STRIP_FILTER),
-        source_header = quoted(SOURCE_AUTHORIZATION_HEADER),
         check = quoted(CHECK_FILTER),
         uri = quoted(&format!("http://{CHECK_CLUSTER}")),
         cluster = quoted(CHECK_CLUSTER),
@@ -518,6 +630,13 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
         prefix = quoted(CHECK_PREFIX),
         authorization = quoted(AUTHORIZATION_HEADER),
     ));
+    if functions {
+        // A function call's allow carries these in place of a bearer; Envoy
+        // overwrites any the request held.
+        for name in CALL_HEADERS {
+            out.push_str(&format!("            - exact: {}\n", quoted(name)));
+        }
+    }
     out.push_str("        allowed_client_headers:\n          patterns:\n");
     for name in CHECK_CLIENT_HEADERS
         .iter()
@@ -539,64 +658,120 @@ fn http_filters(check_timeout_milliseconds: u64) -> String {
          \x20     inline_string: |\n",
         quoted(STRIP_FILTER)
     ));
-    for line in lua_source().lines() {
-        if line.is_empty() {
-            out.push('\n');
-        } else {
-            out.push_str(&format!("        {line}\n"));
-        }
-    }
+    lua_lines(&mut out, &lua_source());
     out
 }
 
-/// A route to a host cluster: a module or a page.
+/// What a guarded route leads to.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Guarded {
+    /// A module: the check attaches the person's token.
+    Module,
+    /// A page: the check attaches nothing.
+    Page,
+    /// A service function: the check attaches a call pass and no token.
+    Function,
+}
+
+/// A route to a host cluster: a module, a page or a function.
 struct GuardedRoute<'a> {
     name: String,
-    prefix: &'a str,
-    upstream: &'a UpstreamConfig,
-    page: bool,
+    prefix: String,
+    kind: Guarded,
+    cluster: &'a str,
+    prefix_rewrite: Option<&'a str>,
+    timeout_seconds: u32,
+    keep_host_filters: Vec<&'a str>,
     /// Whether the route is the module that carries the source pair: the
     /// sender routes go just before it.
     source_pair: bool,
 }
 
+impl<'a> GuardedRoute<'a> {
+    fn upstream(
+        name: String,
+        prefix: String,
+        kind: Guarded,
+        upstream: &'a UpstreamConfig,
+        source_pair: bool,
+    ) -> Self {
+        Self {
+            name,
+            prefix,
+            kind,
+            cluster: upstream.cluster.as_str(),
+            prefix_rewrite: upstream
+                .prefix_rewrite
+                .as_ref()
+                .map(|rewrite| rewrite.as_str()),
+            timeout_seconds: upstream.timeout_seconds.get(),
+            keep_host_filters: upstream
+                .keep_host_filters
+                .iter()
+                .map(|filter| filter.as_str())
+                .collect(),
+            source_pair,
+        }
+    }
+}
+
 /// The guarded routes in the order the service resolves them: the longest
-/// prefix first across modules and pages, equal lengths by prefix. A prefix
-/// outside the path grammar the service accepts, or a name two routes would
-/// share, is refused.
+/// prefix first across modules, pages and functions, equal lengths by prefix.
+/// A prefix outside the path grammar the service accepts, or a name two routes
+/// would share, is refused.
 fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, GatewayError> {
     let modules = config.modules.iter().filter_map(|module| {
-        Some(GuardedRoute {
-            name: gateway_route_name(Route::Module(module)),
-            prefix: &module.prefix,
-            upstream: module.upstream.as_ref()?,
-            page: false,
-            source_pair: module.source_pair.is_some(),
-        })
+        Some(GuardedRoute::upstream(
+            gateway_route_name(Route::Module(module)),
+            module.prefix.clone(),
+            Guarded::Module,
+            module.upstream.as_ref()?,
+            module.source_pair.is_some(),
+        ))
     });
     let pages = config.pages.iter().filter_map(|page| {
+        Some(GuardedRoute::upstream(
+            gateway_route_name(Route::Page(page)),
+            page.prefix.clone(),
+            Guarded::Page,
+            page.upstream.as_ref()?,
+            false,
+        ))
+    });
+    let functions = config.functions.iter().filter_map(|function| {
+        let upstream = function.upstream.as_ref()?;
         Some(GuardedRoute {
-            name: gateway_route_name(Route::Page(page)),
-            prefix: &page.prefix,
-            upstream: page.upstream.as_ref()?,
-            page: true,
+            name: gateway_route_name(Route::Function(function)),
+            prefix: function.prefix(),
+            kind: Guarded::Function,
+            cluster: upstream.cluster.as_str(),
+            prefix_rewrite: upstream
+                .prefix_rewrite
+                .as_ref()
+                .map(|rewrite| rewrite.as_str()),
+            timeout_seconds: function.timeout_seconds.get(),
+            keep_host_filters: upstream
+                .keep_host_filters
+                .iter()
+                .map(|filter| filter.as_str())
+                .collect(),
             source_pair: false,
         })
     });
-    let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).collect();
+    let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).chain(functions).collect();
     routes.sort_by(|left, right| {
         right
             .prefix
             .len()
             .cmp(&left.prefix.len())
-            .then_with(|| left.prefix.cmp(right.prefix))
+            .then_with(|| left.prefix.cmp(&right.prefix))
     });
     let mut findings = Vec::new();
     for (index, route) in routes.iter().enumerate() {
-        if !clean_prefix(route.prefix) {
+        if !clean_prefix(&route.prefix) {
             findings.push(format!(
                 "the prefix {} is not a path the service accepts",
-                quoted(route.prefix)
+                quoted(&route.prefix)
             ));
         }
         if let Some(earlier) = routes[..index]
@@ -605,8 +780,8 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         {
             findings.push(format!(
                 "the prefixes {} and {} would give two routes the name {}",
-                quoted(earlier.prefix),
-                quoted(route.prefix),
+                quoted(&earlier.prefix),
+                quoted(&route.prefix),
                 quoted(&route.name)
             ));
         }
@@ -901,42 +1076,41 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
         } else {
             "path_separated_prefix"
         };
-        match_lines(&mut out, &format!("{kind}: {}", quoted(route.prefix)));
+        match_lines(&mut out, &format!("{kind}: {}", quoted(&route.prefix)));
         out.push_str(&format!(
             "  route:\n    cluster: {}\n",
-            quoted(route.upstream.cluster.as_str())
+            quoted(route.cluster)
         ));
-        if let Some(rewrite) = &route.upstream.prefix_rewrite {
-            out.push_str(&format!(
-                "    prefix_rewrite: {}\n",
-                quoted(rewrite.as_str())
-            ));
+        if let Some(rewrite) = route.prefix_rewrite {
+            out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
         }
         out.push_str(&format!(
             "    timeout: {}s\n  request_headers_to_remove:\n    - {}\n",
-            route.upstream.timeout_seconds.get(),
+            route.timeout_seconds,
             quoted(COOKIE_HEADER)
         ));
-        if route.page {
-            // The check adds no bearer for a page, so a browser-sent one would
-            // reach the page's upstream unless the route removes it.
+        if route.kind != Guarded::Module {
+            // The check adds no bearer for a page or a function, so a
+            // browser-sent one would reach the upstream unless the route
+            // removes it.
             out.push_str(&format!("    - {}\n", quoted(AUTHORIZATION_HEADER)));
         }
         out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
-        if route.page {
-            response_header_lines(&mut out, "cache-control", "no-cache");
+        match route.kind {
+            Guarded::Page => response_header_lines(&mut out, "cache-control", "no-cache"),
+            // A function's host answers with what it computed for the person:
+            // a browser never reads it as another type.
+            Guarded::Function => {
+                response_header_lines(&mut out, "x-content-type-options", "nosniff");
+            }
+            Guarded::Module => {}
         }
         marker_removal_lines(&mut out);
         out.push_str("  typed_per_filter_config:\n");
         csrf_on(&mut out);
         check_on(&mut out);
         for filter in &host_filters {
-            if !route
-                .upstream
-                .keep_host_filters
-                .iter()
-                .any(|kept| kept.as_str() == *filter)
-            {
+            if !route.keep_host_filters.contains(filter) {
                 switch_off(&mut out, filter);
             }
         }
@@ -963,7 +1137,11 @@ fn cluster(out: &mut String, name: &str, host: &str, port: u32) {
     ));
 }
 
-fn clusters(config: &RuntimeConfig, sender: Option<&Sender>) -> String {
+fn clusters(
+    config: &RuntimeConfig,
+    sender: Option<&Sender>,
+    internal: Option<&Internal<'_>>,
+) -> String {
     let mut out = header("clusters, to splice into the host's cluster list");
     if let Some(gateway) = &config.gateway {
         let service = &gateway.service;
@@ -993,6 +1171,218 @@ fn clusters(config: &RuntimeConfig, sender: Option<&Sender>) -> String {
                  \x20       max_requests: {cap}\n\
                  \x20       max_retries: 0\n"
             ));
+        }
+        if let Some(internal) = internal {
+            cluster(
+                &mut out,
+                PASS_CLUSTER,
+                service.host.as_str(),
+                internal.pass_port,
+            );
+        }
+    }
+    out
+}
+
+/// The gateway's part of the service functions: the internal listener a
+/// function's host calls products through, with its pass.
+pub(crate) struct Internal<'a> {
+    /// The address the internal listener binds.
+    bind: std::net::SocketAddr,
+    /// The port of the pass listener on the service's host.
+    pass_port: u32,
+    /// One route per module some function reaches, longest prefix first.
+    routes: Vec<GuardedRoute<'a>>,
+}
+
+/// The internal listener `config` generates, or `None` without a function. A
+/// function that reaches a module without an upstream is refused: the
+/// listener would have no route to it.
+fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError> {
+    if config.functions.is_empty() {
+        return Ok(None);
+    }
+    let gateway = config
+        .gateway
+        .as_ref()
+        .ok_or(GatewayError::NoGatewayBlock)?;
+    let mut findings = Vec::new();
+    let pass_port = gateway.service.pass_port.map(|port| port.get());
+    if pass_port.is_none() {
+        findings
+            .push("the file declares functions, but gateway.service names no passPort".to_owned());
+    }
+    if gateway.internal_listener.is_none() {
+        findings.push(
+            "the file declares functions, but the gateway block names no internalListener"
+                .to_owned(),
+        );
+    }
+    let mut routes = Vec::new();
+    for module in &config.modules {
+        if !config.function_reaches(module.id.as_str()) {
+            continue;
+        }
+        let Some(upstream) = &module.upstream else {
+            findings.push(format!(
+                "a function reaches the module {}, which has no upstream, so the internal \
+                 listener has no route to it",
+                quoted(module.id.as_str())
+            ));
+            continue;
+        };
+        routes.push(GuardedRoute::upstream(
+            format!(
+                "{INTERNAL_LISTENER}.{}",
+                gateway_route_name(Route::Module(module))
+            ),
+            module.prefix.clone(),
+            Guarded::Module,
+            upstream,
+            false,
+        ));
+    }
+    let (Some(pass_port), Some(bind), true) =
+        (pass_port, gateway.internal_listener, findings.is_empty())
+    else {
+        return Err(GatewayError::Refused(findings));
+    };
+    routes.sort_by(|left, right| {
+        right
+            .prefix
+            .len()
+            .cmp(&left.prefix.len())
+            .then_with(|| left.prefix.cmp(&right.prefix))
+    });
+    Ok(Some(Internal {
+        bind: bind.socket_addr(),
+        pass_port,
+        routes,
+    }))
+}
+
+/// The internal listener: a whole Envoy listener for the host to add beside
+/// its public one. It serves only the function hosts' product calls, each
+/// checked at the pass door, which swaps the call's pass for the person's
+/// token: one route per module a function reaches, as the public routes reach
+/// it, the release path, and a 404 for every other path. It reads the path as
+/// sent, as the public routes do, and has no page, function or session route.
+fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -> String {
+    let mut out = header(
+        "internal listener, to add as a whole to the host's listeners: only the function hosts \
+         may reach its address",
+    );
+    out.push_str(&format!(
+        "name: {name}\n\
+         address:\n\
+         \x20 socket_address:\n\
+         \x20   address: {address}\n\
+         \x20   port_value: {port}\n\
+         filter_chains:\n\
+         \x20 - filters:\n\
+         \x20     - name: \"envoy.filters.network.http_connection_manager\"\n\
+         \x20       typed_config:\n\
+         \x20         \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n\
+         \x20         stat_prefix: \"registry_session_internal\"\n\
+         \x20         normalize_path: false\n\
+         \x20         merge_slashes: false\n\
+         \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n\
+         \x20         route_config:\n\
+         \x20           name: {name}\n\
+         \x20           virtual_hosts:\n\
+         \x20             - name: {name}\n\
+         \x20               domains:\n\
+         \x20                 - \"*\"\n\
+         \x20               routes:\n",
+        name = quoted(INTERNAL_LISTENER),
+        address = quoted(&internal.bind.ip().to_string()),
+        port = internal.bind.port(),
+    ));
+    let mut routes = String::new();
+    // The pass door answers a release itself; the route is only reached if
+    // it ever allowed one.
+    routes.push_str(&format!(
+        "- name: {}\n  match:\n    path: {}\n  direct_response:\n    status: 404\n",
+        quoted(&format!("{INTERNAL_LISTENER}.release")),
+        quoted(RELEASE_PATH)
+    ));
+    for route in &internal.routes {
+        routes.push_str(&format!("- name: {}\n", quoted(&route.name)));
+        let kind = if route.prefix.ends_with('/') {
+            "prefix"
+        } else {
+            "path_separated_prefix"
+        };
+        match_lines(&mut routes, &format!("{kind}: {}", quoted(&route.prefix)));
+        routes.push_str(&format!(
+            "  route:\n    cluster: {}\n",
+            quoted(route.cluster)
+        ));
+        if let Some(rewrite) = route.prefix_rewrite {
+            routes.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
+        }
+        routes.push_str(&format!(
+            "    timeout: {}s\n  request_headers_to_remove:\n    - {}\n    - {}\n",
+            route.timeout_seconds,
+            quoted(COOKIE_HEADER),
+            quoted(SOURCE_AUTHORIZATION_HEADER)
+        ));
+        marker_removal_lines(&mut routes);
+    }
+    routes.push_str(&format!(
+        "- name: {}\n  match:\n    prefix: \"/\"\n  direct_response:\n    status: 404\n",
+        quoted(&format!("{INTERNAL_LISTENER}.reserved"))
+    ));
+    for line in routes.lines() {
+        out.push_str(&format!("                {line}\n"));
+    }
+    out.push_str("          http_filters:\n");
+    let mut filters = String::new();
+    head_filter(&mut filters, true);
+    filters.push_str(&format!(
+        "- name: {pass}\n\
+         \x20 typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n\
+         \x20   failure_mode_allow: false\n\
+         \x20   status_on_error:\n\
+         \x20     code: ServiceUnavailable\n\
+         \x20   http_service:\n\
+         \x20     server_uri:\n\
+         \x20       uri: {uri}\n\
+         \x20       cluster: {cluster}\n\
+         \x20       timeout: {timeout}\n\
+         \x20     path_prefix: {prefix}\n\
+         \x20     authorization_response:\n\
+         \x20       allowed_upstream_headers:\n\
+         \x20         patterns:\n\
+         \x20           - exact: {authorization}\n\
+         \x20       allowed_client_headers:\n\
+         \x20         patterns:\n",
+        pass = quoted(PASS_FILTER),
+        uri = quoted(&format!("http://{PASS_CLUSTER}")),
+        cluster = quoted(PASS_CLUSTER),
+        timeout = quoted(&duration_milliseconds(check_timeout_milliseconds)),
+        prefix = quoted(PASS_CHECK_PREFIX),
+        authorization = quoted(AUTHORIZATION_HEADER),
+    ));
+    for name in ["content-type", "cache-control", ANSWER_MARKER_HEADER] {
+        filters.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    // The door reads the pass, and refuses a cookie or a source selector.
+    filters.push_str("    allowed_headers:\n      patterns:\n");
+    for name in [AUTHORIZATION_HEADER, COOKIE_HEADER, SOURCE_PROFILE_HEADER] {
+        filters.push_str(&format!("        - exact: {}\n", quoted(name)));
+    }
+    filters.push_str(
+        "- name: \"envoy.filters.http.router\"\n\
+         \x20 typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n",
+    );
+    for line in filters.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("            {line}\n"));
         }
     }
     out
@@ -2348,6 +2738,427 @@ end
                 .unwrap_or_else(|_| panic!("{} is committed", file.name));
             assert_eq!(file.content, committed, "{} differs", file.name);
         }
+    }
+
+    // The gateway's part of the service functions.
+
+    /// [`FIXTURE`] with a `renew` function the citizen and staff may call,
+    /// reaching BReg and Casework, its pass listener and internal listener.
+    pub(super) fn functions_fixture_text() -> String {
+        let mut text = FIXTURE.to_owned();
+        for (from, to) in [
+            (
+                "checkListener: 10.0.0.5:8121\n",
+                "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
+            ),
+            (
+                "    checkPort: 8121\n",
+                "    checkPort: 8121\n    passPort: 8123\n",
+            ),
+            (
+                "    - envoy.filters.http.rbac\nmodules:\n",
+                "    - envoy.filters.http.rbac\n  internalListener: 127.0.0.1:8130\nmodules:\n",
+            ),
+            (
+                "pages:\n",
+                "functions:\n  renew:\n    modules: [registry, casework]\n    callers:\n      \
+                 page:\n        signIns: [citizen, staff]\n    timeoutSeconds: 20\n    \
+                 upstream:\n      cluster: function-host\n      prefixRewrite: /run/renew\n\
+                 pages:\n",
+            ),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replacen(from, to, 1);
+        }
+        text
+    }
+
+    pub(super) fn functions_fixture() -> RuntimeConfig {
+        crate::config::tests::load(&functions_fixture_text()).expect("the functions fixture loads")
+    }
+
+    #[test]
+    fn the_functions_fixture_produces_the_committed_files_byte_for_byte() {
+        assert_golden(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden-functions"),
+            &functions_fixture(),
+        );
+    }
+
+    #[test]
+    fn without_functions_there_is_no_internal_listener_pass_cluster_or_call_header() {
+        let generated = files(&fixture());
+        assert!(generated
+            .iter()
+            .all(|file| file.name != "internal-listener.yaml"));
+        assert!(!file(&generated, "clusters.yaml").contains(PASS_CLUSTER));
+        assert!(!file(&generated, "http-filters.yaml").contains("registry-call-"));
+    }
+
+    #[test]
+    fn a_function_call_carries_only_the_call_headers_and_its_route_is_sealed() {
+        let generated = files(&functions_fixture());
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let check = &filters[2]["typed_config"];
+        assert_eq!(
+            check["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
+            json!([
+                {"exact": "authorization"},
+                {"exact": "registry-call-pass"},
+                {"exact": "registry-call-id"},
+                {"exact": "registry-call-caller"},
+                {"exact": "registry-call-person"},
+                {"exact": "registry-call-deadline"},
+            ])
+        );
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let names: Vec<&str> = routes
+            .iter()
+            .filter_map(|route| text(route, "name"))
+            .collect();
+        let renew = names
+            .iter()
+            .position(|name| *name == "function-renew")
+            .expect("the function route");
+        let casework = names
+            .iter()
+            .position(|name| *name == "module-casework")
+            .expect("casework");
+        assert!(renew < casework, "the longer prefix comes first: {names:?}");
+        let route = &routes[renew];
+        assert_eq!(
+            route["match"],
+            json!({"path_separated_prefix": "/api/functions/renew"})
+        );
+        assert_eq!(
+            route["route"],
+            json!({"cluster": "function-host", "prefix_rewrite": "/run/renew", "timeout": "20s"})
+        );
+        assert_eq!(
+            route["request_headers_to_remove"],
+            json!(["cookie", "authorization", "registry-source-authorization"])
+        );
+        assert_eq!(
+            route["response_headers_to_add"],
+            json!([{
+                "header": {"key": "x-content-type-options", "value": "nosniff"},
+                "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
+            }])
+        );
+        assert_eq!(
+            route["response_headers_to_remove"],
+            json!(["registry-session-answer", "registry-source-authorization"])
+        );
+        let per_filter = route["typed_per_filter_config"]
+            .as_object()
+            .expect("per-filter configuration");
+        assert!(per_filter.contains_key(CSRF_FILTER));
+        assert!(per_filter.contains_key(CHECK_FILTER));
+        assert!(!per_filter.contains_key(STRIP_FILTER));
+        for filter in [
+            "envoy.filters.http.cors",
+            "envoy.filters.http.basic_auth",
+            "envoy.filters.http.rbac",
+        ] {
+            assert_eq!(per_filter[filter]["disabled"], json!(true), "{filter}");
+        }
+    }
+
+    #[test]
+    fn the_internal_listener_routes_only_the_reached_modules_through_the_pass_door() {
+        let generated = files(&functions_fixture());
+        let listener = parse_fragment(
+            generated
+                .iter()
+                .find(|file| file.name == "internal-listener.yaml")
+                .expect("the internal listener"),
+        )
+        .expect("valid YAML");
+        assert_eq!(listener["name"], json!(INTERNAL_LISTENER));
+        assert_eq!(
+            listener["address"],
+            json!({"socket_address": {"address": "127.0.0.1", "port_value": 8130}})
+        );
+        let chains = listener["filter_chains"].as_array().expect("chains");
+        assert_eq!(chains.len(), 1);
+        let filters = chains[0]["filters"].as_array().expect("filters");
+        assert_eq!(filters.len(), 1);
+        let manager = &filters[0]["typed_config"];
+        assert_eq!(manager["normalize_path"], json!(false));
+        assert_eq!(manager["merge_slashes"], json!(false));
+        assert_eq!(
+            manager["path_with_escaped_slashes_action"],
+            json!("REJECT_REQUEST")
+        );
+        let hosts = manager["route_config"]["virtual_hosts"]
+            .as_array()
+            .expect("virtual hosts");
+        assert_eq!(hosts.len(), 1);
+        let routes = hosts[0]["routes"].as_array().expect("routes");
+        let shape: Vec<(&str, &Value)> = routes
+            .iter()
+            .map(|route| (text(route, "name").expect("name"), &route["match"]))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (
+                    "registry-session.internal.release",
+                    &json!({"path": "/registry-call-pass"})
+                ),
+                (
+                    "registry-session.internal.module-casework",
+                    &json!({"prefix": "/api/casework/"})
+                ),
+                (
+                    "registry-session.internal.module-registry",
+                    &json!({"prefix": "/api/registry/"})
+                ),
+                (
+                    "registry-session.internal.reserved",
+                    &json!({"prefix": "/"})
+                ),
+            ]
+        );
+        assert_eq!(routes[0]["direct_response"], json!({"status": 404}));
+        assert_eq!(routes[3]["direct_response"], json!({"status": 404}));
+        assert_eq!(
+            routes[2]["route"],
+            json!({"cluster": "registry", "prefix_rewrite": "/", "timeout": "30s"})
+        );
+        for route in &routes[1..3] {
+            assert_eq!(
+                route["request_headers_to_remove"],
+                json!(["cookie", "registry-source-authorization"])
+            );
+            assert_eq!(
+                route["response_headers_to_remove"],
+                json!(["registry-session-answer", "registry-source-authorization"])
+            );
+            assert!(route.get("typed_per_filter_config").is_none());
+        }
+        let chain = manager["http_filters"].as_array().expect("filters");
+        let names: Vec<&str> = chain
+            .iter()
+            .filter_map(|filter| text(filter, "name"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                SOURCE_STRIP_FILTER,
+                PASS_FILTER,
+                "envoy.filters.http.router"
+            ]
+        );
+        let head = sequence(fragment_of(&generated, "http-filters.yaml"));
+        assert_eq!(
+            chain[0], head[0],
+            "the same head filter as the public chain"
+        );
+        let pass = &chain[1]["typed_config"];
+        assert_eq!(pass["failure_mode_allow"], json!(false));
+        assert!(pass.get("disabled").is_none() && chain[1].get("disabled").is_none());
+        assert_eq!(
+            pass["http_service"]["server_uri"]["cluster"],
+            json!(PASS_CLUSTER)
+        );
+        assert_eq!(pass["http_service"]["path_prefix"], json!("/pass"));
+        assert_eq!(
+            pass["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
+            json!([{"exact": "authorization"}])
+        );
+        assert_eq!(
+            pass["allowed_headers"]["patterns"],
+            json!([
+                {"exact": "authorization"},
+                {"exact": "cookie"},
+                {"exact": "registry-source-profile"},
+            ])
+        );
+        let clusters = sequence(fragment_of(&generated, "clusters.yaml"));
+        let cluster = clusters
+            .iter()
+            .find(|cluster| cluster["name"] == PASS_CLUSTER)
+            .expect("the pass cluster");
+        assert_eq!(
+            cluster.pointer(
+                "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"
+            ),
+            Some(&json!({"address": "registry-session", "port_value": 8123}))
+        );
+    }
+
+    #[test]
+    fn a_function_never_reaches_a_module_without_an_upstream() {
+        // The internal listener needs a route to every module a function
+        // reaches; with a gateway block the file is refused before that.
+        let text = functions_fixture_text().replacen(
+            "    signIns: [staff]\n    upstream:\n      cluster: casework\n      prefixRewrite: /\n",
+            "    signIns: [staff]\n",
+            1,
+        );
+        assert_ne!(text, functions_fixture_text());
+        let refused = crate::config::tests::load(&text).expect_err("refused");
+        assert!(
+            refused
+                .diagnostics
+                .iter()
+                .any(|finding| finding.code == "platform.session-runtime.upstream-missing"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_head_filter_removes_every_call_header_and_the_source_authorization_when_run() {
+        let Some(lua) = lua() else {
+            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
+            return;
+        };
+        let mut script = call_strip_source();
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(
+            "run('request', {{'registry-call-pass', 'rcp_x'}, {'Registry-Call-Id', 'c'}, \
+             {'registry-call-person', 'p'}, {'registry-source-authorization', 's'}, \
+             {'authorization', 'Bearer t'}, {'registry-caller', 'k'}, {'x-registry-call-pass', 'y'}})\n\
+             run('response', {{'registry-call-deadline', '1'}, {'content-type', 'text/plain'}})\n",
+        );
+        let lines = run_lua(&lua, &script);
+        assert_eq!(
+            lines,
+            [
+                "request authorization=Bearer t; registry-caller=k; x-registry-call-pass=y",
+                "response content-type=text/plain",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cookie_strip_removes_the_services_set_cookies_from_an_answer_when_run() {
+        let Some(lua) = lua() else {
+            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
+            return;
+        };
+        let mut script = lua_source();
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(
+            "run('response', {{'set-cookie', 'a=1; Path=/'}, \
+             {'set-cookie', '__Host-registry-session=T; Path=/; Secure'}, \
+             {'Set-Cookie', '  __Host-registry-signin =F'}, {'set-cookie', 'registry-session=x'}, \
+             {'set-cookie', 'registry-signin=; Max-Age=0'}, {'content-type', 'text/html'}, \
+             {'set-cookie', '__Host-registry-session2=k'}, {'set-cookie', 'b=2'}})\n\
+             run('response', {{'set-cookie', 'a=1'}, {'set-cookie', 'b=2'}})\n",
+        );
+        let lines = run_lua(&lua, &script);
+        assert_eq!(
+            lines,
+            [
+                "response content-type=text/html; set-cookie=__Host-registry-session2=k; \
+                 set-cookie=a=1; Path=/; set-cookie=b=2",
+                "response set-cookie=a=1; set-cookie=b=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_services_own_routes_keep_their_set_cookie_and_every_upstream_route_strips_it() {
+        for config in [fixture(), functions_fixture(), paired_fixture()] {
+            let generated = files(&config);
+            for route in sequence(fragment_of(&generated, "routes.yaml")) {
+                let name = text(&route, "name").expect("name");
+                let strip_off = route
+                    .pointer(&format!("/typed_per_filter_config/{STRIP_FILTER}/disabled"))
+                    == Some(&json!(true));
+                let own = name.starts_with(OWN_PREFIX) && route.get("route").is_some();
+                assert_eq!(strip_off, own, "{name}");
+            }
+            for path in ["/session/sign-in", "/session/callback", "/session/sign-out"] {
+                assert!(sequence(fragment_of(&generated, "routes.yaml"))
+                    .iter()
+                    .any(|route| {
+                        route["match"] == json!({"path": path})
+                            && route.pointer(&format!(
+                                "/typed_per_filter_config/{STRIP_FILTER}/disabled"
+                            )) == Some(&json!(true))
+                    }));
+            }
+        }
+    }
+
+    /// Runs a filter over a list of headers with a stand-in for Envoy's
+    /// handle, printing what is left, sorted, after each phase.
+    const HEADERS_DRIVER: &str = r#"
+function run(phase, list)
+  local entries = {}
+  for _, pair in ipairs(list) do
+    table.insert(entries, { pair[1], pair[2] })
+  end
+  local headers = {}
+  setmetatable(headers, { __pairs = function(_)
+    local index = 0
+    local snapshot = {}
+    for _, entry in ipairs(entries) do
+      table.insert(snapshot, entry)
+    end
+    return function()
+      index = index + 1
+      local entry = snapshot[index]
+      if entry then
+        return entry[1], entry[2]
+      end
+    end, headers, nil
+  end })
+  function headers:remove(name)
+    local kept = {}
+    for _, entry in ipairs(entries) do
+      if string.lower(entry[1]) ~= string.lower(name) then
+        table.insert(kept, entry)
+      end
+    end
+    entries = kept
+  end
+  function headers:add(name, value)
+    table.insert(entries, { name, value })
+  end
+  function headers:get(name)
+    for _, entry in ipairs(entries) do
+      if string.lower(entry[1]) == string.lower(name) then
+        return entry[2]
+      end
+    end
+  end
+  local handle = { headers = function(_) return headers end }
+  if phase == "request" then
+    envoy_on_request(handle)
+  else
+    envoy_on_response(handle)
+  end
+  local left = {}
+  for _, entry in ipairs(entries) do
+    table.insert(left, string.lower(entry[1]) .. "=" .. entry[2])
+  end
+  table.sort(left)
+  print(phase .. " " .. table.concat(left, "; "))
+end
+"#;
+
+    fn run_lua(lua: &Path, script: &str) -> Vec<String> {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("filter.lua");
+        fs::write(&path, script).expect("script");
+        let output = std::process::Command::new(lua)
+            .arg(&path)
+            .output()
+            .expect("run lua");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("utf-8")
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     // Test 17: the gateway's part of the source pair.
