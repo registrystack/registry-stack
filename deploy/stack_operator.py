@@ -543,8 +543,6 @@ class Installation:
                         f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
                     )
                 except OperationError as error:
-                    if time.monotonic() < deadline:
-                        raise
                     raise OperationError(f"{message} {error}") from error
                 items += decode_json(output, resource)["items"]
                 if (remaining := deadline - time.monotonic()) <= 0:

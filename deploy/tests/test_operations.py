@@ -760,13 +760,16 @@ class StopTest(unittest.TestCase):
         ):
             installation.stop()
 
-    def test_a_poll_that_fails_within_the_budget_reports_kubectl(self):
+    def test_a_poll_that_fails_within_the_budget_reports_the_wait_state(self):
         self.recorded = release_values(self.target, serve=False)
         installation = self.installation()
         installation.kubectl = Mock(side_effect=OperationError("kubectl get failed with exit 1."))
         with (
             patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
-            self.assertRaisesRegex(OperationError, r"^kubectl get failed with exit 1\.$"),
+            self.assertRaisesRegex(
+                OperationError,
+                r"^Serving Pods did not terminate\. The release is held in maintenance\. kubectl get failed with exit 1\.$",
+            ),
         ):
             installation.stop()
 
@@ -965,6 +968,17 @@ class FrontStopStartTest(StopTest):
             self.installation().stop()
         self.assertEqual(self.front_polls, [[], []])
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_failed_front_poll_says_the_products_still_serve(self):
+        self.front_pods = Mock(side_effect=OperationError("kubectl get timed out."))
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. kubectl get timed out\.$",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
 
     def test_front_pods_that_do_not_exit_hold_the_products_serving(self):
         self.hold_front_pod(polls=10**6)
