@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -44,6 +45,20 @@ class ReferenceHost(unittest.TestCase):
     def test_service_functions_run_unchanged_and_match_rstack_dev(self):
         self.assertTrue(CLIENT_READY, "REFERENCE_CLIENT_PACKAGE names a client package that is not installed and built")
         self.run_suite("test:functions", dict(os.environ, REFERENCE_CLIENT_PACKAGE=str(CLIENT)))
+
+
+class RequiredRun(unittest.TestCase):
+    def test_a_required_run_fails_without_node_or_npm(self):
+        # The host tests run in a child whose empty PATH finds neither tool.
+        env = dict(os.environ, PATH="", REFERENCE_CLIENT_PACKAGE=str(CLIENT))
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "test_host_node.ReferenceHost"],
+            cwd=Path(__file__).parent, env=env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Node.js and npm are needed to test the reference host, and REFERENCE_CLIENT_PACKAGE is set",
+                      result.stderr)
+        self.assertNotIn("skipped", result.stderr)
 
 
 if __name__ == "__main__":
