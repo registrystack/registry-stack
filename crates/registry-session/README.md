@@ -422,6 +422,16 @@ test issuer, the sender against a fake Casework over loopback HTTP and TLS,
 token renewal and revocation, offline checks and deterministic gateway
 generation and verification.
 
+Two groups of tests are ignored by default. The ones that run the generated
+Lua filters need a Lua 5.2 or later interpreter (`lua5.4`, `lua5.3`,
+`lua5.2` or `lua`) on `PATH`, and fail without one. The ones that run the
+generated configuration under Envoy need Docker and the pinned Envoy image.
+Run both with:
+
+```sh
+cargo test --locked -p registry-session --all-features -- --include-ignored
+```
+
 ## Operator obligations and trade-offs
 
 ### The check listener must be reachable only by the gateway

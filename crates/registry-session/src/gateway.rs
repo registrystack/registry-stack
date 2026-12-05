@@ -2455,24 +2455,32 @@ mod tests {
         );
     }
 
-    /// A Lua interpreter on the host, if any: the strip uses only patterns
-    /// that read the same in Lua 5.1, LuaJIT and later versions.
-    fn lua() -> Option<std::path::PathBuf> {
-        ["luajit", "lua5.1", "lua"].iter().find_map(|name| {
-            let found = std::process::Command::new(name).arg("-v").output().ok()?;
-            found
-                .status
-                .success()
-                .then(|| std::path::PathBuf::from(name))
-        })
+    /// A Lua 5.2 or later interpreter on the host. The strip uses only
+    /// patterns that read the same in Lua 5.1, LuaJIT and later versions, but
+    /// the test drivers iterate their fake header maps through `__pairs`,
+    /// which Lua 5.1 and LuaJIT ignore, so under those a driver would see no
+    /// header and every check would hold vacuously. The tests that run the
+    /// generated Lua are ignored by default; run with `--include-ignored`, a
+    /// host without such an interpreter fails them rather than skipping.
+    fn lua() -> std::path::PathBuf {
+        ["lua5.4", "lua5.3", "lua5.2", "lua"]
+            .iter()
+            .find_map(|name| {
+                let found = std::process::Command::new(name)
+                    .args(["-e", "io.write(_VERSION)"])
+                    .output()
+                    .ok()?;
+                let version = String::from_utf8(found.stdout).ok()?;
+                let minor = version.strip_prefix("Lua 5.")?.parse::<u32>().ok()?;
+                (found.status.success() && minor >= 2).then(|| std::path::PathBuf::from(name))
+            })
+            .expect("a Lua 5.2 or later interpreter (lua5.4, lua5.3, lua5.2 or lua) on PATH")
     }
 
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_removes_the_services_cookies_when_run() {
-        let Some(lua) = lua() else {
-            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
-            return;
-        };
+        let lua = lua();
         let cases = [
             ("a=1; __Host-registry-session=T; b=2", Some("a=1; b=2")),
             ("__Host-registry-session=T", None),
@@ -3185,11 +3193,9 @@ end
     }
 
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_removes_every_call_header_and_the_source_authorization_when_run() {
-        let Some(lua) = lua() else {
-            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
-            return;
-        };
+        let lua = lua();
         let mut script = call_strip_source();
         script.push_str(HEADERS_DRIVER);
         script.push_str(
@@ -3212,11 +3218,9 @@ end
     /// call, kept by the strip after the check, or the one on the service's
     /// own marked refusal. A host's or a product's own is removed.
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_puts_only_the_checks_call_id_on_an_answer_when_run() {
-        let Some(lua) = lua() else {
-            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
-            return;
-        };
+        let lua = lua();
         let id = "A".repeat(43);
         let other = "b".repeat(43);
         let mut script = call_strip_source();
@@ -3252,11 +3256,9 @@ end
     /// With functions, the strip after the check keeps the call id the check
     /// set, for the head filter to put on the answer.
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_keeps_the_checks_call_id_for_the_answer_when_run() {
-        let Some(lua) = lua() else {
-            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
-            return;
-        };
+        let lua = lua();
         let id = "A".repeat(43);
         let mut script = lua_source(true);
         script.push_str(HEADERS_DRIVER);
@@ -3311,11 +3313,9 @@ end
     }
 
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_removes_the_services_set_cookies_from_an_answer_when_run() {
-        let Some(lua) = lua() else {
-            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
-            return;
-        };
+        let lua = lua();
         let mut script = lua_source(false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
