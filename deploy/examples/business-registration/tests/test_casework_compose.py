@@ -10,18 +10,30 @@ import unittest
 RECIPE = Path(__file__).resolve().parents[1]
 
 
+def render():
+    rendered = subprocess.run(
+        ["docker", "compose", "--env-file", "/dev/null", "-f", str(RECIPE / "compose.yaml"),
+         "-f", str(RECIPE / "compose.local.yaml"), "-f", str(RECIPE / "casework/compose.yaml"),
+         "--profile", "setup", "config", "--format", "json"],
+        env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
+                 REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64,
+                 BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64),
+        capture_output=True, check=True, text=True,
+    )
+    return json.loads(rendered.stdout)["services"]
+
+
 class CaseworkOverlay(unittest.TestCase):
+    def test_the_backend_relay_runs_the_base_relay_image(self):
+        # The base file holds the one Envoy pin. The overlay extends its relay.
+        overlay = (RECIPE / "casework/compose.yaml").read_text()
+        self.assertFalse("envoyproxy/envoy" in overlay, "the Casework overlay pins its own Envoy image")
+        services = render()
+        self.assertEqual(services["backend-relay"]["image"], services["function-relay"]["image"])
+        self.assertEqual(services["backend-relay"]["entrypoint"], services["function-relay"]["entrypoint"])
+
     def test_only_edge_publishes_and_provisioning_is_separate(self):
-        rendered = subprocess.run(
-            ["docker", "compose", "--env-file", "/dev/null", "-f", str(RECIPE / "compose.yaml"),
-             "-f", str(RECIPE / "compose.local.yaml"), "-f", str(RECIPE / "casework/compose.yaml"),
-             "--profile", "setup", "config", "--format", "json"],
-            env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                     REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64,
-                     BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64),
-            capture_output=True, check=True, text=True,
-        )
-        services = json.loads(rendered.stdout)["services"]
+        services = render()
         self.assertEqual(services["session"]["entrypoint"], ["/opt/native/registry-session"])
         self.assertIn("/opt/native/registry-session",
                       [mount["target"] for mount in services["session"]["volumes"]])
