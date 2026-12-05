@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pages can use `functions.attempt(name)` to keep the same key across uncertain
+  answers. The invoker retries calls the host did not start, and confirms a
+  signed-out session with `GET /session/me`.
+
 - TypeScript functions derive stable idempotency keys from the caller and
   incoming call key. A keyed product write uses its operation and call order
   by default. Functions can name a write with `ctx.idempotencyKey` or request

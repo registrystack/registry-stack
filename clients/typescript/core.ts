@@ -994,6 +994,7 @@ export interface FunctionCallOptions {
   method?: string
   /** A path and query below the function's own path, such as `/items/7?view=summary`. */
   path?: string
+  query?: Readonly<Record<string, string | number | boolean | undefined>> | URLSearchParams
   /**
    * The request body. A `FormData`, `URLSearchParams`, `Blob` or `Uint8Array` is sent as given, and
    * any other value as JSON.
@@ -1033,7 +1034,21 @@ export interface FunctionInvokerOptions {
 }
 
 export interface FunctionInvoker<Name extends string> {
+  attempt(name: Name): (options?: Omit<FunctionCallOptions, 'idempotencyKey'>) => Promise<FunctionAttemptResult>
+  /** @deprecated Use attempt to keep the same key across uncertain answers. */
   invoke(name: Name, options?: FunctionCallOptions): Promise<FunctionAnswer>
+}
+
+export interface FunctionAttemptResult {
+  ok: boolean
+  /** HTTP status, or zero when no HTTP answer arrives. */
+  status: number
+  data: unknown
+  problem?: Readonly<Record<string, unknown>>
+  /** Empty when the service has not assigned a call ID. */
+  callId: string
+  /** Present only when the session's own identity endpoint also returns 401. */
+  signedOut?: true
 }
 
 // The headers the invoker or the session service sets on a function call, which a page cannot.
@@ -1041,6 +1056,7 @@ const invokerHeaders = ['authorization', 'cookie', 'idempotency-key', registryCl
 const functionPathPattern = /^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u
 const functionCallTimeoutMs = 65_000
 const readMethods = ['GET', 'HEAD']
+const functionProblemBase = 'https://id.registrystack.org/problems/registry-platform/function/'
 // A call ID as the session service or the preview gateway writes one: 32 lower-case hex, or none.
 const callIdPattern = /^[0-9a-f]{32}$/u
 const answerCallId = (headers: Headers | undefined): string | undefined => {
@@ -1075,7 +1091,7 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
     const status = response?.status
     return new RegistryError({
       kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
-      retryAfterSeconds: reason === 'busy' ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
+      retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
       outcomeUnknown: !notForwarded && mayWrite && dispatched && (
         status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
@@ -1122,6 +1138,63 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   }
 }
 
+function isFunctionProblem(error: RegistryError, code: string, status: number): boolean {
+  return error.status === status && error.code === 'function.' + code
+    && error.problem?.status === status && error.problem.type === functionProblemBase + code
+}
+
+async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttemptResult> {
+  const deadline = performance.now() + attempt.budget
+  const send = async (budget: number) => {
+    try {
+      return await invokeOnce({ ...attempt, budget })
+    } catch (error) {
+      if (error instanceof RegistryError) return error
+      throw error
+    }
+  }
+  let answer = await send(attempt.budget)
+  if (answer instanceof RegistryError) {
+    const notStarted = isFunctionProblem(answer, 'not-started', 503) && answer.problem?.outcomeUnknown === false
+    const readInterrupted = !attempt.mayWrite && answer.reason === 'network' && answer.status === undefined
+    if ((notStarted || readInterrupted) && !attempt.signal?.aborted) {
+      const delay = notStarted ? (answer.retryAfterSeconds ?? 0) * 1000 : 0
+      if (Math.floor(deadline - performance.now()) > delay) {
+        try {
+          if (delay) await pause(delay, attempt.signal)
+          const left = Math.floor(deadline - performance.now())
+          if (left > 0 && !attempt.signal?.aborted) answer = await send(left)
+        } catch (error) {
+          if (!attempt.signal?.aborted) throw error
+        }
+      }
+    }
+  }
+  if (!(answer instanceof RegistryError)) {
+    return { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }
+  }
+  const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
+  let signedOut = false
+  const left = Math.floor(deadline - performance.now())
+  if (expired && left > 0 && !attempt.signal?.aborted) {
+    try {
+      const timeout = AbortSignal.timeout(left)
+      const signal = attempt.signal ? AbortSignal.any([timeout, attempt.signal]) : timeout
+      const me = await abortable(attempt.fetcher(new URL('/session/me', attempt.url), {
+        method: 'GET', credentials: 'same-origin', redirect: 'manual', signal,
+        headers: { [registryClientHeader.name]: registryClientHeader.value },
+      }), signal)
+      signedOut = me.status === 401
+      void me.body?.cancel().catch(() => undefined)
+    } catch {
+      // The identity service could not confirm that the person signed out.
+      signedOut = false
+    }
+  }
+  return { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
+    ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) }
+}
+
 /**
  * Calls a service's functions from its page, on the page's own origin, as the page client calls its
  * products: with the page header and the page's same-origin cookies, never a token. The session
@@ -1143,53 +1216,72 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
   const limit = options.maxResponseBytes ?? 8 * 1024 * 1024
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > longestTimer
       || !Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid function invoker bounds')
+  const prepare = (name: Name, call: FunctionCallOptions): FunctionAttempt => {
+    const base = known.get(name)
+    if (base === undefined) throw new TypeError('Unknown function: ' + name)
+    const page = (globalThis as { location?: { origin?: unknown } }).location?.origin
+    if (typeof page !== 'string') throw new TypeError('The function invoker makes its calls from a page')
+    // A path below the function: segments that are not empty, `.` or `..`, and an optional query.
+    const below = call.path ?? ''
+    const [belowPath = ''] = typeof below === 'string' ? below.split('?', 1) : []
+    if (typeof below !== 'string' || !/^(?:\/[^?#\\]*)?(?:\?[^#]*)?$/u.test(below)
+        || belowPath.split('/').slice(1).some(part => part === '' || /^(?:\.|%2e){1,2}$/iu.test(part))) {
+      throw new TypeError('A function call names a path below its function')
+    }
+    const url = new URL(base + below, page)
+    if (url.origin !== page || url.pathname !== base && !url.pathname.startsWith(base + '/')) {
+      throw new TypeError('A function call names a path below its function')
+    }
+    if (call.query instanceof URLSearchParams) {
+      for (const [key, value] of call.query) url.searchParams.append(key, value)
+    } else {
+      for (const [key, value] of Object.entries(call.query ?? {})) {
+        if (value !== undefined) url.searchParams.append(key, String(value))
+      }
+    }
+    const method = call.method ?? 'POST'
+    const mayWrite = !readMethods.includes(method.toUpperCase())
+    const headers = new Headers()
+    for (const [key, value] of Object.entries(call.headers ?? {})) {
+      const lower = key.toLowerCase()
+      if (invokerHeaders.includes(lower) || lower.startsWith('registry-call-')) {
+        throw new TypeError('A page function call cannot send ' + key)
+      }
+      if (value !== undefined) headers.set(key, value)
+    }
+    headers.set(registryClientHeader.name, registryClientHeader.value)
+    const idempotencyKey = call.idempotencyKey ?? (mayWrite ? crypto.randomUUID() : undefined)
+    if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[\x21-\x7e]{1,255}$/u.test(idempotencyKey))) {
+      throw new TypeError('Invalid idempotency key')
+    }
+    if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
+    let body: FunctionAttempt['body']
+    if (call.body !== undefined) {
+      if (!mayWrite) throw new TypeError('A ' + method + ' function call has no body')
+      if (call.body instanceof FormData || call.body instanceof URLSearchParams || call.body instanceof Blob) body = call.body
+      else if (call.body instanceof Uint8Array) body = Uint8Array.from(call.body)
+      else {
+        body = JSON.stringify(call.body)
+        headers.set('content-type', 'application/json')
+      }
+    }
+    const fetcher = options.fetch ?? globalThis.fetch
+    return { url, method, headers, body, budget: timeout, signal: call.signal, limit, fetcher, mayWrite, idempotencyKey }
+  }
   return {
+    attempt(name) {
+      if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
+      let key: string | undefined
+      return async (call = {}) => {
+        const selected = key ??= crypto.randomUUID()
+        const result = await runPageAttempt(prepare(name, { ...call, idempotencyKey: selected }))
+        if (key === selected && (result.ok || result.problem?.outcomeUnknown === false)) key = undefined
+        return result
+      }
+    },
     async invoke(name, call = {}) {
-      const base = known.get(name)
-      if (base === undefined) throw new TypeError('Unknown function: ' + name)
-      const page = (globalThis as { location?: { origin?: unknown } }).location?.origin
-      if (typeof page !== 'string') throw new TypeError('The function invoker makes its calls from a page')
-      // A path below the function: segments that are not empty, `.` or `..`, and an optional query.
-      const below = call.path ?? ''
-      const [belowPath = ''] = typeof below === 'string' ? below.split('?', 1) : []
-      if (typeof below !== 'string' || !/^(?:\/[^?#\\]*)?(?:\?[^#]*)?$/u.test(below)
-          || belowPath.split('/').slice(1).some(part => part === '' || /^(?:\.|%2e){1,2}$/iu.test(part))) {
-        throw new TypeError('A function call names a path below its function')
-      }
-      const url = new URL(base + below, page)
-      if (url.origin !== page || url.pathname !== base && !url.pathname.startsWith(base + '/')) {
-        throw new TypeError('A function call names a path below its function')
-      }
-      const method = call.method ?? 'POST'
-      const mayWrite = !readMethods.includes(method.toUpperCase())
-      const headers = new Headers()
-      for (const [key, value] of Object.entries(call.headers ?? {})) {
-        const lower = key.toLowerCase()
-        if (invokerHeaders.includes(lower) || lower.startsWith('registry-call-')) {
-          throw new TypeError('A page function call cannot send ' + key)
-        }
-        if (value !== undefined) headers.set(key, value)
-      }
-      headers.set(registryClientHeader.name, registryClientHeader.value)
-      const idempotencyKey = call.idempotencyKey ?? (mayWrite ? crypto.randomUUID() : undefined)
-      if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[\x21-\x7e]{1,255}$/u.test(idempotencyKey))) {
-        throw new TypeError('Invalid idempotency key')
-      }
-      if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
-      let body: FunctionAttempt['body']
-      if (call.body !== undefined) {
-        if (!mayWrite) throw new TypeError('A ' + method + ' function call has no body')
-        if (call.body instanceof FormData || call.body instanceof URLSearchParams || call.body instanceof Blob) body = call.body
-        else if (call.body instanceof Uint8Array) body = Uint8Array.from(call.body)
-        else {
-          body = JSON.stringify(call.body)
-          headers.set('content-type', 'application/json')
-        }
-      }
-      const fetcher = options.fetch ?? globalThis.fetch
-      const attempt = (budget = timeout) => invokeOnce({
-        url, method, headers, body, budget, signal: call.signal, limit, fetcher, mayWrite, idempotencyKey,
-      })
+      const request = prepare(name, call)
+      const attempt = (budget = timeout) => invokeOnce({ ...request, budget })
       // Retried only when nothing was sent on, so the same key is safe for a write too.
       return onceMoreWhenBusy(attempt, performance.now() + timeout, call.signal, error => !error.outcomeUnknown)
     },

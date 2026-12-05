@@ -141,40 +141,27 @@ preview:
 
 ### Call a function from the page
 
-The page calls a function with `functions.invoke` from `generated/routes.ts`:
+The page creates a call with `functions.attempt` from `generated/routes.ts`.
 
 ```ts
-import { functions } from '../../generated/routes.js'
+import { functions } from "../../generated/routes.js"
 
-const { data } = await functions.invoke('renew', { body: { licenceId } })
+const renew = functions.attempt("renew")
+const answer = await renew({ body: { licenceId } })
 ```
 
-The invoker calls the page's own origin with the `Registry-Client: page` header and the page's
-same-origin cookies, as the generated page client does. It never sends a token. A call that may
-write, with any method but `GET` and `HEAD`, gets a new `Idempotency-Key` for each `invoke`.
-The options are:
+Call the same `renew` again after an uncertain outcome. It keeps its `Idempotency-Key` until
+the function succeeds or returns a problem with `outcomeUnknown: false`.
 
-- `method`: `POST` when absent.
-- `path`: a path and query below the function, such as `/items/7?view=summary`.
-- `body`: a `FormData`, `URLSearchParams`, `Blob` or `Uint8Array` is sent as given, and any other
-  value as JSON.
-- `headers`: other request headers. The invoker refuses `Authorization`, `Cookie`,
-  `Idempotency-Key`, `Registry-Client` and the `Registry-Call-*` headers.
-- `idempotencyKey`: the key of an earlier call to try again.
-- `signal`: aborts the call.
+The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
+(default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and
+an abort `signal`. The invoker sets the authorization-related request headers itself. An answer
+holds `ok`, `status`, `data` and `callId`. A problem answer also holds `problem`. The call ID is
+empty before the service assigns one. Use it as a reference when you report an answer.
 
-The answer holds the `status`, the `headers`, the `data`, the `idempotencyKey` and the `callId`.
-The `data` is the parsed JSON, the text of a `text/*` answer, the bytes of any other answer, or
-`undefined` for an empty one. The `callId` names the call, so the page can show it as a reference
-when someone reports a problem. A failed call's `RegistryError` carries it too.
-
-A failed call throws a `RegistryError` with the page client's reasons. When the session service
-answers busy with `Retry-After`, the invoker waits at most 2 seconds and tries once more under
-the same key. The session service sent nothing on, so that retry is safe for a write.
-An expired sign-in fails with `sign-in-expired`. A busy service fails with `busy` after its one
-retry. The function's own refusal fails with `status` and keeps its problem. When
-`outcomeUnknown` is true, a write may have landed. To try that call again, pass the error's
-`idempotencyKey` as `idempotencyKey`, so the write cannot happen twice.
+The invoker retries once with the same key after 503 `function.not-started`. A network failure
+gets one retry on `GET` or `HEAD`. When an answer says the sign-in expired, the invoker checks
+`GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
 
 When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
 function host with no credential. The pass is bound to one call. It has the session service's

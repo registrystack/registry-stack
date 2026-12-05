@@ -43,6 +43,71 @@ async function failure(promise: Promise<unknown>): Promise<RegistryError> {
   return error
 }
 
+const functionType = 'https://id.registrystack.org/problems/registry-platform/function/'
+const traceId = '0af7651916cd43dd8448eb211c80319c'
+function functionAnswer(code: string, status: number, outcomeUnknown: boolean) {
+  return Response.json({ type: functionType + code, code: 'function.' + code, status, outcomeUnknown, traceId }, {
+    status, headers: { 'content-type': 'application/problem+json', 'registry-call-id': traceId, 'retry-after': '1' },
+  })
+}
+
+test('a page attempt retains its key until a successful or known-outcome answer', async t => {
+  const { functions, seen } = invoker(t, [
+    () => functionAnswer('not-started', 503, false),
+    () => functionAnswer('failed', 500, true),
+    () => functionAnswer('product-refused', 422, false),
+    () => Response.json({ ok: 'sample' }, { headers: { 'registry-call-id': traceId } }),
+    () => new Response(null, { status: 204 }),
+  ])
+  const renew = functions.attempt('renew')
+  const options = { path: '/item?existing=1', query: { mode: 'dry run' }, body: { licence: 'sample' }, headers: { 'x-test': 'kept' } }
+  const first = await renew(options)
+  assert.deepEqual([first.ok, first.status, first.callId, first.problem?.outcomeUnknown], [false, 500, traceId, true])
+  assert.equal((await renew(options)).status, 422)
+  assert.deepEqual(await renew(options), { ok: true, status: 200, data: { ok: 'sample' }, callId: traceId })
+  assert.equal((await renew(options)).status, 204)
+  const keys = seen.map(call => call.headers.get('idempotency-key'))
+  assert.match(keys[0] ?? '', uuid)
+  assert.deepEqual(keys.slice(0, 3), Array(3).fill(keys[0]))
+  assert.equal(new Set(keys).size, 3)
+  assert.ok(seen.every(call => call.headers.get('registry-client') === 'page' && call.credentials === 'same-origin'))
+  assert.equal(seen[0]!.url, origin + '/api/functions/renew/item?existing=1&mode=dry+run')
+  assert.equal(seen[0]!.body, JSON.stringify(options.body))
+})
+
+test('a page attempt retries a network failure on GET and HEAD only and never retries Session busy', async t => {
+  const network = () => { throw new TypeError('offline') }
+  for (const method of ['GET', 'HEAD', 'POST']) {
+    const { functions, seen } = invoker(t, [network, () => new Response(null, { status: 204 })])
+    const answer = await functions.attempt('renew')({ method })
+    assert.equal(answer.status, method === 'POST' ? 0 : 204)
+    assert.equal(seen.length, method === 'POST' ? 1 : 2)
+    assert.equal(new Set(seen.map(call => call.headers.get('idempotency-key'))).size, 1)
+  }
+  const busy = invoker(t, [() => sessionAnswer('busy', 503, { retryAfter: '1' })])
+  assert.equal((await busy.functions.attempt('renew')()).status, 503)
+  assert.equal(busy.seen.length, 1)
+})
+
+test('a page attempt confirms sign-out on the session me route', async t => {
+  for (const [expired, confirmation, signedOut] of [
+    [() => functionAnswer('sign-in-expired', 401, false), 401, true],
+    [() => sessionAnswer('expired', 401), 200, undefined],
+    [() => sessionAnswer('expired', 401, { marked: false }), null, undefined],
+  ] as const) {
+    const { functions, seen } = invoker(t, [expired, () => new Response(null, { status: confirmation ?? 200 })])
+    const answer = await functions.attempt('renew')()
+    assert.equal(answer.status, 401)
+    assert.equal(answer.signedOut, signedOut)
+    assert.equal(seen.length, confirmation === null ? 1 : 2)
+    if (confirmation !== null) {
+      assert.deepEqual([seen[1]!.url, seen[1]!.method, seen[1]!.credentials,
+        seen[1]!.headers.get('registry-client'), seen[1]!.headers.get('idempotency-key')],
+      [origin + '/session/me', 'GET', 'same-origin', 'page', null])
+    }
+  }
+})
+
 test('a function call goes to its own path on the page origin, as the page client sends its calls', async t => {
   const { functions, seen } = invoker(t, [() => Response.json({ recordId: 'r-1' }), () => new Response(null, { status: 204 })])
   const answer = await functions.invoke('renew', { body: { licenceId: 'l-1' } })
