@@ -794,11 +794,6 @@ fn refuses_a_casework_schema_that_collides_with_the_projected_package() {
         report["version"] = json!(version);
         fixture.write_json(file, &report);
     }
-    let healthy = fixture.run(&[]);
-    assert!(
-        healthy.status.success() && healthy.stderr.is_empty(),
-        "{healthy:?}"
-    );
     let project = fixture.root().join("casework");
     let project_file = project.join("casework.yaml");
     let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
@@ -806,15 +801,23 @@ fn refuses_a_casework_schema_that_collides_with_the_projected_package() {
         .unwrap()
         .unwrap()
         .to_json_value();
-    let display = &mut authored["reviewPolicies"]["repair-approval"]["displaySchema"];
+    let display = fixture.context_schema_bytes("accept-repair");
+    let valid_path = "schemas/review-display.json";
+    fs::create_dir(project.join("schemas")).unwrap();
+    fs::write(project.join(valid_path), &display).unwrap();
+    authored["reviewPolicies"]["repair-approval"]["displaySchema"] = json!({"$ref": valid_path});
+    fs::write(&project_file, serde_norway::to_string(&authored).unwrap()).unwrap();
+
+    let healthy = fixture.run(&[]);
+    assert!(
+        healthy.status.success() && healthy.stderr.is_empty(),
+        "{healthy:?}"
+    );
+
     let obstruction = "Context-Providers/retained-schema.json";
     fs::create_dir(project.join("Context-Providers")).unwrap();
-    fs::write(
-        project.join(obstruction),
-        serde_json::to_vec(display).unwrap(),
-    )
-    .unwrap();
-    *display = json!({"$ref": obstruction});
+    fs::write(project.join(obstruction), &display).unwrap();
+    authored["reviewPolicies"]["repair-approval"]["displaySchema"] = json!({"$ref": obstruction});
     let bytes = serde_norway::to_string(&authored).unwrap();
     fs::write(&project_file, &bytes).unwrap();
 
