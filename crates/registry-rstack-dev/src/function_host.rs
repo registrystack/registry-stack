@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Hosted function operations for the plain Registry Stack launcher.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{
-    fs,
-    io::{self, Read, Write},
-};
 
 use registry_platform_httputil::{select::select_credential_destination, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
@@ -60,7 +57,7 @@ pub(super) struct FunctionIdentity {
 }
 
 pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
-    let outcome = (|| {
+    let outcome = (|| -> anyhow::Result<u8> {
         let function = LocalId::new(args.function)
             .map_err(|_| CallError::Usage("function must be a local identifier"))?;
         let generated = args.key.is_none();
@@ -125,11 +122,12 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
     match outcome {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            let code = match error {
-                CallError::Usage(_) => 2,
-                CallError::Operational(_) => 3,
+            let code = if matches!(error.downcast_ref::<CallError>(), Some(CallError::Usage(_))) {
+                2
+            } else {
+                3
             };
-            diagnostic(stderr, &error, code)
+            diagnostic(stderr, &format_args!("{error:#}"), code)
         }
     }
 }
@@ -137,9 +135,7 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
 const NO_CALLER: CallError =
     CallError::Usage("give a caller file with --caller or RSTACK_FUNCTION_CALLER");
 
-fn find_preview(
-    project: &Path,
-) -> Result<(PathBuf, super::RunInput, serde_json::Value), CallError> {
+fn find_preview(project: &Path) -> anyhow::Result<(PathBuf, super::RunInput, serde_json::Value)> {
     let base = super::state_dir().map_err(|_| {
         CallError::Usage("development state requires an absolute path. Set RSTACK_DEV_STATE_DIR to an absolute directory")
     })?;
@@ -149,15 +145,10 @@ fn find_preview(
 fn find_preview_under(
     project: &Path,
     base: &Path,
-) -> Result<(PathBuf, super::RunInput, serde_json::Value), CallError> {
-    match fs::read_dir(base) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NO_CALLER),
-        Err(_) => return Err(CallError::Operational("cannot inspect development state")),
-    }
+) -> anyhow::Result<(PathBuf, super::RunInput, serde_json::Value)> {
     let mut found = None;
     let mut lookup_error = None;
-    for id in super::live_run_ids(base) {
+    for id in super::live_run_ids(base)? {
         let root = base.join(&id);
         let Ok(input) = super::captured_input(&root) else {
             lookup_error = Some(CallError::Operational(
@@ -186,11 +177,12 @@ fn find_preview_under(
         if found.is_some() {
             return Err(CallError::Usage(
                 "more than one preview is running for this directory; stop the other run",
-            ));
+            )
+            .into());
         }
         found = Some((root, input, report));
     }
-    found.ok_or_else(|| lookup_error.unwrap_or(NO_CALLER))
+    found.ok_or_else(|| lookup_error.unwrap_or(NO_CALLER).into())
 }
 
 fn invoke_preview(
@@ -397,19 +389,45 @@ fn diagnostic(stderr: &mut dyn Write, message: &dyn std::fmt::Display, code: u8)
 #[cfg(test)]
 mod preview_lookup_tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn reports_invalid_run_privacy_and_supervisor_locks_as_operational() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("a".repeat(32));
+        super::super::private_directory(&root).unwrap();
+        let lock = root.join("worker.lock");
+        symlink("worker.lock", &lock).unwrap();
+        let error = find_preview_under(scratch.path(), scratch.path())
+            .err()
+            .unwrap();
+        assert!(error
+            .to_string()
+            .contains("run supervisor lock is not a regular file"));
+        fs::remove_file(&lock).unwrap();
+        fs::write(&lock, b"fixture").unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = find_preview_under(scratch.path(), scratch.path())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("allows group or other access"));
+    }
 
     #[test]
     fn reports_invalid_state_path_separately_from_an_absent_preview() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("regular-file");
         fs::write(&file, b"fixture").unwrap();
+        let invalid = find_preview_under(dir.path(), &file).err().unwrap();
+        assert_eq!(invalid.to_string(), "cannot inspect development state");
+        let absent = find_preview_under(dir.path(), &dir.path().join("absent"))
+            .err()
+            .unwrap();
         assert!(matches!(
-            find_preview_under(dir.path(), &file),
-            Err(CallError::Operational("cannot inspect development state"))
-        ));
-        assert!(matches!(
-            find_preview_under(dir.path(), &dir.path().join("absent")),
-            Err(CallError::Usage(_))
+            absent.downcast_ref::<CallError>(),
+            Some(CallError::Usage(_))
         ));
     }
 }

@@ -476,22 +476,39 @@ fn provisioned_objects(root: &Path, run_id: &str) -> Result<Vec<Value>> {
 }
 
 /// The runs in `base` whose supervisor is alive.
-fn live_run_ids(base: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(base) else {
-        return Vec::new();
+fn live_run_ids(base: &Path) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).context("cannot inspect development state"),
     };
-    let mut ids: Vec<String> = entries
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| {
-            let root = base.join(name);
-            run_dir_name(name)
-                && ensure_private(&root, false).is_ok()
-                && root.join("worker.lock").exists()
-                && supervisor_running(&root).unwrap_or(false)
-        })
-        .collect();
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.context("cannot read a development state entry")?;
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !run_dir_name(&id) {
+            continue;
+        }
+        let root = entry.path();
+        match fs::symlink_metadata(root.join("worker.lock")) {
+            Ok(lock) => ensure!(lock.is_file(), "run supervisor lock is not a regular file"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("cannot inspect the run supervisor lock"),
+        }
+        match supervisor_running(&root) {
+            Ok(true) => ids.push(id),
+            Ok(false) => {}
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
     ids.sort();
-    ids
+    Ok(ids)
 }
 
 /// One line telling an operator who starts a run that others are live.
@@ -681,8 +698,15 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     Usage(format!("{code}: {message}. {action}")).into()
                 })
                 .and_then(|()| {
-                    if let Some(notice) = live_run_notice(&live_run_ids(&state_dir()?)) {
-                        let _ = writeln!(stderr, "{notice}");
+                    match live_run_ids(&state_dir()?) {
+                        Ok(ids) => {
+                            if let Some(notice) = live_run_notice(&ids) {
+                                let _ = writeln!(stderr, "{notice}");
+                            }
+                        }
+                        Err(error) => {
+                            let _ = writeln!(stderr, "rstack dev: {error:#}");
+                        }
                     }
                     start(&project, application_root.as_deref(), ttl.as_deref(), clean)
                 });
@@ -3962,8 +3986,9 @@ mod tests {
         flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
         File::create(base.join(dead).join("worker.lock")).unwrap();
 
-        assert_eq!(live_run_ids(&base), [live]);
-        let notice = live_run_notice(&live_run_ids(&base)).unwrap();
+        let ids = live_run_ids(&base).unwrap();
+        assert_eq!(ids, [live]);
+        let notice = live_run_notice(&ids).unwrap();
         assert!(!notice.contains('\n'), "{notice}");
         assert!(notice.contains(live), "{notice}");
         assert!(
@@ -3971,7 +3996,7 @@ mod tests {
             "{notice}"
         );
         assert_eq!(live_run_notice(&[]), None);
-        assert!(live_run_ids(&base.join("missing")).is_empty());
+        assert!(live_run_ids(&base.join("missing")).unwrap().is_empty());
     }
 
     #[test]
