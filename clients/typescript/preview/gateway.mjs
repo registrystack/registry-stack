@@ -251,6 +251,7 @@ function sendError(response, status, message, headers = responseSecurity) {
 
 const sourceHeaders = ['registry-source-authorization', 'registry-source-profile']
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+const functionOutcomeHeader = 'registry-function-outcome'
 // The common Session problem for each status.
 const sessionProblems = new Map([
   [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']],
@@ -268,7 +269,7 @@ const functionNotStarted = ['not-started', 'Function not started', 'The function
 const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
 function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
   response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
-    [functionCallHeaders.id]: callId, ...headers })
+    [functionCallHeaders.id]: callId, ...headers, ...(outcomeUnknown && { [functionOutcomeHeader]: 'unknown' }) })
   response.end(JSON.stringify({
     type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
   }))
@@ -293,7 +294,7 @@ function sendSessionProblem(response, status, [kind, title] = sessionProblems.ge
 // A W3C trace context the browser may receive from the peer: version 00 and
 // neither the trace id nor the parent id all zeros.
 const answerTraceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
-const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === 'registry-function-outcome'
+const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
 // The page's headers a function call passes on: all but credentials, the
 // connection's own, the page's trace context, which the call's replaces, and
 // the call and outcome headers, which the platform owns.
@@ -545,11 +546,14 @@ export async function startPreviewGateway({
     }
     let upstream
     let answer
+    let dispatched = false
     try {
       // Only the configured origin supplies the authority. The admitted route supplies the path and query.
       const target = new URL(applicationOrigin)
       target.pathname = '/functions/' + name + below
       target.search = query
+      checkDeadline()
+      dispatched = true
       upstream = await fetchRelay(target, {
         method: request.method, body, headers, redirect: 'manual',
         signal,
@@ -558,6 +562,9 @@ export async function startPreviewGateway({
       checkDeadline()
     } catch (error) {
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
+      const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
+      const mayHaveStarted = dispatched && !refused
+      if (!mayHaveStarted) passes.end(pass)
       // An answer the function gave in time that the page cannot be given is
       // the function's failure: 500, with a function problem.
       let unanswerable
@@ -570,15 +577,14 @@ export async function startPreviewGateway({
       }
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
       if (late) {
-        replyRetryable(504, functionTimeout)
+        replyRetryable(504, functionTimeout, mayHaveStarted)
         return
       }
-      if (error?.cause?.code === 'ECONNREFUSED') {
-        passes.end(pass)
+      if (refused) {
         sendFunctionProblem(response, 503, callId, functionNotStarted, false, { 'retry-after': '1' })
         return
       }
-      replyRetryable(502, functionUpstreamFailed)
+      replyRetryable(502, functionUpstreamFailed, mayHaveStarted)
       return
     }
     if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)

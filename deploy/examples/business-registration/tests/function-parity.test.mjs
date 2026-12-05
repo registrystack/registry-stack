@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { bundleDigest, startHost } from '../host.mjs'
 import {
   clientPackage, manifestTimeoutsMs, permitReviewBundle, probeHeaders, startSession, stubBreg, transportHeaders,
@@ -338,6 +339,9 @@ test('a page function answer past 4 MiB or that does not decode answers alike', 
     assert.deepEqual(ref, dev, body)
     const problem = JSON.parse(ref.body)
     assert.deepEqual([ref.status, problem.code, problem.traceId], [500, code, '<call id>'], body)
+    assert.deepEqual({
+      outcomeUnknown: problem.outcomeUnknown, marker: ref.headers[problemMarkers.header] ?? null,
+    }, problemMarkers.cases.answerReadFailure)
   }
 })
 
@@ -442,7 +446,7 @@ test('a request past its manifest body limit answers alike on both hosts', { ski
       code: 'function.body-too-large',
       detail: 'The request body exceeds the function limit.',
       traceId: '<call id>',
-      outcomeUnknown: false,
+      outcomeUnknown: problemMarkers.cases.uploadRejected.outcomeUnknown,
     }),
     headers: {
       'content-type': 'application/problem+json',
@@ -488,13 +492,14 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
       code: 'function.timeout',
       detail: 'The function did not answer in time.',
       traceId: '<call id>',
-      outcomeUnknown: true,
+      outcomeUnknown: problemMarkers.cases.deadlineAfterDispatch.outcomeUnknown,
     }),
     headers: {
       'content-type': 'application/problem+json',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'registry-call-id': '<call id>',
+      [problemMarkers.header]: problemMarkers.cases.deadlineAfterDispatch.marker,
     },
     breg: [],
   }

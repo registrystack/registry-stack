@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
+import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import {
   functionCallHeaders as clientCallHeaders, functionDoorHeaders as clientDoorHeaders, createFunctionInvoker,
 } from '../../core.ts'
@@ -152,21 +153,24 @@ test('the preview distinguishes a missing function host from a lost answer', asy
   const call = () => fetch(gateway.origin + '/api/functions/draft', {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
   })
-  const assertAnswer = async (response, status, code, unknown, retryAfter) => {
+  const assertAnswer = async (response, status, code, expected, retryAfter) => {
     assert.equal(response.status, status)
     assert.equal(response.headers.get('content-type'), 'application/problem+json')
     assert.equal(response.headers.get('retry-after'), retryAfter)
     const id = response.headers.get(functionCallHeaders.id)
     assert.match(id ?? '', callIdShape)
     const body = await response.json()
-    assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], [code, id, unknown])
+    assert.deepEqual([body.code, body.traceId], [code, id])
+    assert.deepEqual({
+      outcomeUnknown: body.outcomeUnknown, marker: response.headers.get(problemMarkers.header),
+    }, expected)
   }
   try {
-    await assertAnswer(await call(), 502, 'function.upstream-failed', true, null)
+    await assertAnswer(await call(), 502, 'function.upstream-failed', problemMarkers.cases.upstreamFailure, null)
   } finally {
     await new Promise(resolve => peer.close(resolve))
   }
-  await assertAnswer(await call(), 503, 'function.not-started', false, '1')
+  await assertAnswer(await call(), 503, 'function.not-started', problemMarkers.cases.notStarted, '1')
 })
 
 test('the preview names the call headers as the client package does', () => {
@@ -829,6 +833,7 @@ test('the function gateway times out a slow upload before dispatching it', async
         const chunks = []
         for await (const chunk of response) chunks.push(chunk)
         resolve({ status: response.statusCode, callId: response.headers['registry-call-id'],
+          marker: response.headers[problemMarkers.header] ?? null,
           problem: JSON.parse(Buffer.concat(chunks).toString()) })
       } catch (error) { reject(error) }
     })
@@ -840,6 +845,9 @@ test('the function gateway times out a slow upload before dispatching it', async
   assert.match(answer.callId, callIdShape)
   assert.deepEqual([answer.problem.code, answer.problem.traceId, answer.problem.outcomeUnknown, ran],
     ['function.timeout', answer.callId, false, false])
+  assert.deepEqual({
+    outcomeUnknown: answer.problem.outcomeUnknown, marker: answer.marker,
+  }, problemMarkers.cases.deadlineBeforeDispatch)
 })
 
 test('a function answer keeps its own headers and cookies, but cannot set a session cookie or speak for the session service', async t => {

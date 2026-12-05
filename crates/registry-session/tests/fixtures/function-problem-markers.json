@@ -1,0 +1,12 @@
+{
+  "header": "registry-function-outcome",
+  "cases": {
+    "notStarted": { "outcomeUnknown": false, "marker": null },
+    "uploadRejected": { "outcomeUnknown": false, "marker": null },
+    "deadlineBeforeDispatch": { "outcomeUnknown": false, "marker": null },
+    "hostFailure": { "outcomeUnknown": true, "marker": "unknown" },
+    "upstreamFailure": { "outcomeUnknown": true, "marker": "unknown" },
+    "answerReadFailure": { "outcomeUnknown": true, "marker": "unknown" },
+    "deadlineAfterDispatch": { "outcomeUnknown": true, "marker": "unknown" }
+  }
+}

@@ -9,6 +9,7 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { bundleDigest, startHost } from '../host.mjs'
 import { sessionFunctionOutcome } from '../../../../clients/typescript/preview/tests/route-parity-fixtures.mjs'
 
@@ -230,8 +231,22 @@ test('a module that throws or answers with no Response is 500 function.failed, w
     const problem = JSON.parse(text)
     assert.deepEqual([problem.status, problem.code, problem.traceId], [500, 'function.failed', callId])
     assert.equal(problem.type, 'https://id.registrystack.org/problems/registry-platform/function/failed')
+    assert.deepEqual({
+      outcomeUnknown: problem.outcomeUnknown, marker: failed.headers.get(problemMarkers.header),
+    }, problemMarkers.cases.hostFailure)
   }
   assert.ok(errors.mock.calls.every(entry => !entry.arguments.join(' ').includes('rsp1_')))
+})
+
+test('a deadline reached before dispatch leaves the outcome marker absent', async t => {
+  const host = await start(t, await fixture(t))
+  const answer = await call(host, '/api/functions/register-business', { headers: { 'registry-call-timeout': '0' } })
+  const problem = await answer.json()
+  assert.deepEqual([answer.status, problem.code], [504, 'function.timeout'])
+  assert.deepEqual({
+    outcomeUnknown: problem.outcomeUnknown, marker: answer.headers.get(problemMarkers.header),
+  }, problemMarkers.cases.deadlineBeforeDispatch)
+  assert.deepEqual(globalThis.referenceHandled, [])
 })
 
 test('a draining host answers a new call with the module\'s notStarted, and closes once calls in flight end', async t => {

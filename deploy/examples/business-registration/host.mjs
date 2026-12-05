@@ -39,6 +39,7 @@ const emptyStatuses = new Set([204, 205, 304])
 // so it drops them and lets its server frame the answer.
 const answerFraming = ['connection', 'content-encoding', 'content-length', 'keep-alive', 'transfer-encoding']
 const problemType = 'https://id.registrystack.org/problems/registry-platform/function/'
+const functionOutcomeHeader = 'registry-function-outcome'
 // The content codings Node's fetch decodes, as leniently and to the same limits: an answer may
 // name five at most, and one naming any other coding passes as it is.
 const maxContentCodings = 5
@@ -612,6 +613,7 @@ function problem(status, suffix, title, detail, callId, { outcomeUnknown = true,
     headers: {
       'content-type': 'application/problem+json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
       ...traceId && { 'registry-call-id': traceId }, ...headers,
+      ...(outcomeUnknown && { [functionOutcomeHeader]: 'unknown' }),
     },
   })
 }
@@ -830,6 +832,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
   host.inFlight += 1
   try {
     let answered
+    let dispatched = false
     try {
       const live = forwarded(bodyless(request.method) ? null : request.body)
       const timeout = live.headers.get('registry-call-timeout')
@@ -844,10 +847,14 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
           live.headers.set('registry-call-timeout', String(left))
         }
       }
-      answered ??= await functionAnswer(await module.handle(live, call), request.method, callId, caller, scrub)
+      if (answered === undefined) {
+        dispatched = true
+        answered = await functionAnswer(await module.handle(live, call), request.method, callId, caller, scrub)
+      }
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
-      answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
+      answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId,
+        { outcomeUnknown: dispatched })
     }
     host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
@@ -867,7 +874,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
 async function gatewayCall(request, host) {
   const arrivedAt = performance.now()
   // The binding's outcome header is answer metadata.
-  request.headers.delete('registry-function-outcome')
+  request.headers.delete(functionOutcomeHeader)
   const caller = functionCaller(request.headers)
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
