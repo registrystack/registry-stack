@@ -85,7 +85,7 @@ Casework and the Coordinator are reachable only through `actors`, by their servi
 under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
 Casework project and one Coordinator project at most.
 Every actor has a BReg grant, so functions in `preview.functions` are callable from every actor's origin,
-and runs under that actor's own BReg credential.
+and each call reaches its declared products with that actor's own credentials.
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
 and it answers only the page: a request without `Registry-Client: page`, or with a foreign
@@ -139,22 +139,57 @@ preview:
         post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
 
+### Call a function from the page
+
+When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
+function host with no credential. The pass is a random value bound to one call. It names the
+function, the products the function declares, the actor's gateway and the call's deadline.
+The function's typed clients send the pass to a private loopback listener of the run. For a
+declared product, the listener swaps the pass for the actor's own credential and pinned profile,
+then relays the call.
+The listener answers 401 to a call without a live pass, and 403 to a product the function does
+not declare. It also answers 403 to a path a product's own client would not send. Such a path
+has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `%`.
+
+The call's deadline is the function's timeout, 10 seconds by default, from the call's arrival at
+the gateway. The pass ends at the deadline, or earlier when the binding releases it: once the
+handler has answered and the work passed to `context.waitUntil` has settled. Each actor's gateway
+holds at most 16 live passes. Above that, a page call gets 503 with the session service's
+`session.busy` problem and `Retry-After: 1`.
+On a Casework project bound as a context provider, a pass covers the ordinary Casework calls
+only. A function's call to a review route that takes the reviewer's BReg credential gets 403.
+
+The handler receives `(request, clients, context)`:
+
+- `request`: the call with any method, path below the function, query and body up to 1 MiB,
+  without `Authorization`, `Cookie`, `Proxy-Authorization` and the `Registry-Call-*` headers.
+- `clients`: a typed client for each product the function declares, or `undefined` for a
+  Coordinator call. Using a client for a product the function does not declare throws.
+- `context.caller`: `page` or `coordinator`.
+- `context.person`: for a page call, the person the run signs in as that actor. It holds their
+  `subject`, their `signInKind`, which is the actor's name, and their `issuer` when the run knows
+  it.
+  The gateway takes these from the run, never from a credential. `person` is `undefined` when the
+  run names no person for the actor.
+- `context.secrets`: the function's own secrets by name, and no other function's.
+- `context.deadline` and `context.signal`: the deadline in Unix milliseconds, and a signal that
+  aborts then. Every client call stops at the deadline too.
+- `context.waitUntil(promise)`: work that continues after the answer, until it settles or the
+  deadline passes.
+- `context.log(message)`: writes each line to standard error, stamped with the function name and
+  the call ID.
+
+The gateway removes any `Set-Cookie` that names one of the session service's cookies from the
+function's answer, and adds `X-Content-Type-Options: nosniff`.
+
 A Coordinator `service-function` connection calls a preview function directly.
 The run reserves a loopback port and writes an owner-only host key.
-Coordinator presents that key as its bearer. The host validates it, removes it
-from the Web Request headers, and passes the authenticated caller kind to the
-binding inside the process.
-Use the third argument to your `defineFunction` handler to read `page` or
-`coordinator`. The binding removes `Authorization`, `Cookie` and
-`Proxy-Authorization` from the handler's request. The page actor's client carries that actor's credential.
-These protections apply to the binding's handler arguments. A custom handler
-that bypasses `defineFunction` receives the page actor's bearer, and the raw
-Node request can still contain the run host key.
-The Coordinator caller's client has no credential and refuses registry operations
-before network dispatch. If the handler lets that error escape, the binding
-returns HTTP 403 with code `preview.coordinator-registry-authority-denied`.
-Let the operation's response schema accept that status and JSON body, and
-handle the refusal in its interpretation Transform.
+Coordinator presents that key as its bearer. The host checks it and removes it from the Web
+Request headers. It then sets the call headers itself: caller `coordinator`, a new call ID and the
+function's deadline. A Coordinator call gets no pass and no clients, so it has no registry authority.
+These protections apply to the binding's handler arguments. A custom handler that bypasses
+`defineFunction` receives the call headers, the pass included, and the raw Node request can still
+contain the run host key.
 
 List functions in `preview.functions` to make them callable by both the page
 and Coordinator. Use `preview.coordinatorFunctions` for functions that only
@@ -169,6 +204,8 @@ to every selected preview function.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
+
+### Export the preview bundle
 
 To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
 directory. The command checks and builds the preview as `start` does, starts no service, and
@@ -202,6 +239,9 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/run.mjs, defineFunction;
     clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
+    clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, callPersonHeader;
+    clients/typescript/preview/config.mjs, functionPerson, functionTimeouts;
+    clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
     clients/typescript/tests/generate-preview.test.ts;
