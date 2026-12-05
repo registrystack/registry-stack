@@ -676,13 +676,23 @@ it does not try to model the rest of Envoy.
   in a separate Envoy process. No HTTP tap filter or tap transport socket may
   appear either, wrapped or not: a tap writes whole requests and answers,
   cookies and bearers included, to a sink.
-- **CEL formats.** In every assembly, a `%CEL(...)%` command (in any letter
-  case), or a `formatters` entry of type `envoy.extensions.formatter.cel.`,
+- **Formats that read unnamed headers.** In every assembly, a `%CEL(...)%`,
+  `%TYPED_CEL(...)%` or `%COALESCE(...)%` command (in any letter case)
   counts as copying a credential wherever the checks read a format: access
   and upstream log formats (text or JSON), the local reply body format and a
-  mapper's override, header values and host filter configurations. An
-  expression can read any header without naming it. The CEL access-log
-  filter (`ExpressionFilter`) stays allowed.
+  mapper's override, header values and host filter configurations. CEL and
+  typed CEL read by an expression, and `COALESCE` names its headers inside
+  JSON, which can escape them. A `formatters` entry is refused there too,
+  unless it is the metadata formatter (`envoy.extensions.formatter.metadata.`)
+  or the query-less request header formatter
+  (`envoy.extensions.formatter.req_without_query.`), which name what they
+  read. The CEL formatter, dynamic modules, and the secret and file content
+  formatters are refused. Every other built-in operator names what it reads
+  and is refused when it names a credential header. The CEL access-log filter
+  (`ExpressionFilter`) stays allowed. `%DYNAMIC_METADATA%`, `%FILTER_STATE%`,
+  `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print what a filter stored. The
+  generated filters store nothing there, so a credential appears there only
+  if a host filter copies it.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or
