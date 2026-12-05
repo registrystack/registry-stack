@@ -423,9 +423,13 @@ struct PreviewReviewDoor {
 impl PreviewReviewDoor {
     fn reserve(input: &RunInput) -> Result<Option<Self>> {
         let plan = &input.plan;
-        if input.preview.is_none() || plan.bindings.casework_context_provider.is_none() {
+        let Some(preview) = input
+            .preview
+            .as_ref()
+            .filter(|_| plan.bindings.casework_context_provider.is_some())
+        else {
             return Ok(None);
-        }
+        };
         let mut actors = BTreeMap::new();
         let mut profiles = BTreeSet::new();
         for (actor, routes) in plan
@@ -441,7 +445,12 @@ impl PreviewReviewDoor {
                         == Some(ActorKind::Human.as_str())
                 })
             };
-            if routes.reaches_casework() && human(Product::Casework).is_some() {
+            let reaches_casework = routes.reaches_casework()
+                || preview
+                    .plan
+                    .actor_function_products(actor.as_str(), plan)
+                    .any(|entry| entry.product == Product::Casework);
+            if reaches_casework && human(Product::Casework).is_some() {
                 let source = human(Product::Breg);
                 actors.insert(actor.as_str().to_owned(), source.is_some());
                 if let Some(grant) = source {
@@ -7194,6 +7203,43 @@ mod tests {
         assert!(command
             .get_envs()
             .any(|(key, value)| key == POSTURE_ENV && value == Some(OsStr::new(DEVELOPMENT))));
+    }
+
+    #[test]
+    fn the_review_door_indexes_an_actor_who_only_reaches_casework_through_a_function() {
+        let mut input = breg_input(false);
+        input.plan = serde_json::from_value(json!({
+            "issuer": "run",
+            "products": [
+                {"product": "breg", "project": ".", "audience": "urn:registry"},
+                {"product": "casework", "project": "casework", "audience": "urn:review"}
+            ],
+            "people": {"reviewer": {
+                "subject": "reviewer", "client": "reviewer-client",
+                "grants": {
+                    "breg": {"profile": "reviewer", "scopes": ["read"], "claims": {"registry_actor_kind": "human"}},
+                    "casework": {"profile": "staff", "scopes": ["casework:staff"], "claims": {"registry_actor_kind": "human"}}
+                }
+            }},
+            "bindings": {"caseworkContextProvider": {"id": "registry", "identity": "reviewer", "action": "review"}},
+            "preview": {"page": "/", "actors": {"reviewer": {}}},
+            "journeyFile": "dev-journeys.yaml"
+        }))
+        .unwrap();
+        let mut build =
+            serde_json::to_value(super::super::preview::BuildPlan::serving(&["review"], &[]))
+                .unwrap();
+        build["preview"]["functionActors"] = json!({"review": ["reviewer"]});
+        build["functionProducts"] = json!({"review": ["casework"]});
+        build["routeProducts"] =
+            json!([{"id": "casework", "kind": "casework", "audience": "urn:review"}]);
+        input.preview = Some(super::super::preview::Build {
+            helper: PathBuf::from("registry-preview"),
+            plan: serde_json::from_value(build).unwrap(),
+        });
+        let door = PreviewReviewDoor::reserve(&input).unwrap().unwrap();
+        assert_eq!(door.actors, BTreeMap::from([("reviewer".to_owned(), true)]));
+        assert_eq!(door.profile, "reviewer");
     }
 
     #[test]

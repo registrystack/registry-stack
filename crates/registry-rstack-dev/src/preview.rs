@@ -256,6 +256,23 @@ impl BuildPlan {
         }
     }
 
+    /// Products the actor reaches through a function it may call as a person.
+    pub(super) fn actor_function_products<'a>(
+        &'a self,
+        actor: &'a str,
+        native: &'a plan::Plan,
+    ) -> impl Iterator<Item = &'a plan::ProductPlan> {
+        self.function_products
+            .iter()
+            .filter(move |(function, _)| {
+                self.preview["functionActors"][function.as_str()]
+                    .as_array()
+                    .is_some_and(|actors| actors.iter().any(|admitted| admitted == actor))
+            })
+            .flat_map(|(_, references)| references)
+            .filter_map(move |reference| self.product_for_reference(reference, native))
+    }
+
     pub(super) fn functions_audience(&self) -> Option<String> {
         self.service_id
             .as_ref()
@@ -1109,31 +1126,12 @@ pub(super) fn authorization(
             .map(|(kind, _)| input.plan.product(kind).key())
             .collect();
         if let Some(build) = &input.preview {
-            for (function, references) in &build.plan.function_products {
-                if !build.plan.preview["functionActors"][function.as_str()]
-                    .as_array()
-                    .is_some_and(|actors| actors.iter().any(|actor| actor == name.as_str()))
-                {
-                    continue;
-                }
-                for reference in references {
-                    let entry = if reference == &build.plan.product.id {
-                        Some(input.plan.product(Product::Breg))
-                    } else {
-                        build
-                            .plan
-                            .route_products
-                            .iter()
-                            .find(|route| {
-                                route.function_reference.as_ref().unwrap_or(&route.id) == reference
-                            })
-                            .and_then(|route| route.entry_in(&input.plan))
-                    };
-                    if let Some(entry) = entry {
-                        used.insert(entry.key());
-                    }
-                }
-            }
+            used.extend(
+                build
+                    .plan
+                    .actor_function_products(name.as_str(), &input.plan)
+                    .map(plan::ProductPlan::key),
+            );
         }
         let mut files = BTreeMap::new();
         for key in used {
