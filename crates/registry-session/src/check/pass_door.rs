@@ -492,7 +492,7 @@ struct SwapRefusal {
 pub fn pass_router<G: Grants>(checker: Checker<G>) -> Router {
     Router::new()
         .route("/healthz", get(healthy))
-        .route("/readyz", get(healthy))
+        .route("/readyz", get(super::readiness::<G>))
         .fallback(pass_handler::<G>)
         .with_state(checker)
 }
@@ -835,6 +835,45 @@ mod tests {
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.code(), "session.unavailable");
         assert_eq!(reply.authorization(), None);
+    }
+
+    /// Readiness stays 200 on both listeners and names the journal's state
+    /// in its body, so a journal fault shows without taking the gateway out;
+    /// health says nothing of it.
+    #[tokio::test]
+    async fn readiness_names_the_journal_and_health_is_unaffected() {
+        async fn probe(harness: &Harness, ready: bool) {
+            let check = harness.call("GET", "/readyz", &[]).await;
+            let pass = harness.door("GET", "/readyz", &[]).await;
+            for reply in [check, pass] {
+                assert_eq!(reply.status, StatusCode::OK);
+                assert_eq!(reply.header("content-type"), Some("application/json"));
+                assert_eq!(reply.header("cache-control"), Some("no-store"));
+                let body: Value = serde_json::from_slice(&reply.body).expect("json");
+                let journal = if ready { "ready" } else { "unavailable" };
+                assert_eq!(body, serde_json::json!({"ready": true, "journal": journal}));
+            }
+            for reply in [
+                harness.call("GET", "/healthz", &[]).await,
+                harness.door("GET", "/healthz", &[]).await,
+            ] {
+                assert_eq!(reply.status, StatusCode::OK);
+                assert!(reply.body.is_empty());
+            }
+        }
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        probe(&harness, true).await;
+        let (pass, _) = harness.pass_for("citizen").await;
+        lines.fail();
+        // While the journal is down every audited call is refused.
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.code(), "session.unavailable");
+        let cookie = harness.sign_in("citizen");
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        probe(&harness, false).await;
     }
 
     /// A swap names the declaration its bundle was built from. A digest

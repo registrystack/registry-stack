@@ -21,6 +21,10 @@ use registry_platform_audit::{
 };
 use serde_json::{json, Map, Value};
 
+use time::format_description::FormatItem;
+use time::macros::format_description;
+use time::OffsetDateTime;
+
 use crate::clock::Clock;
 use crate::pass::EndedPass;
 use crate::route_value::route_value;
@@ -47,6 +51,8 @@ pub enum JournalError {
     UnknownKind,
     #[error("the audit journal is not ready")]
     NotReady,
+    #[error("the time a fault began could not be written")]
+    Time,
 }
 
 const AUDIT_SCHEMA: &str = "registry-session-audit/v1";
@@ -117,11 +123,44 @@ pub struct Journal {
     /// entries begun on it settle.
     writer: Mutex<Option<AuditWriter>>,
     reopen: Option<Reopen>,
+    /// When the first write of the current fault failed, until the entry
+    /// that records the gap is written.
+    fault: Fault,
     hasher: AuditKeyHasher,
     issuer: String,
     /// The pseudonym of each kind's client at the issuer.
     clients: HashMap<String, String>,
 }
+
+/// When the journal's current fault began, shared with the operations begun
+/// on it so a failed response notes it too.
+#[derive(Clone, Default)]
+struct Fault(Arc<Mutex<Option<OffsetDateTime>>>);
+
+impl Fault {
+    fn slot(&self) -> MutexGuard<'_, Option<OffsetDateTime>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that a write failed now, unless a fault is already noted.
+    fn note(&self) {
+        self.slot().get_or_insert_with(OffsetDateTime::now_utc);
+    }
+
+    /// When the current fault began, noted now when nothing was.
+    fn began(&self) -> OffsetDateTime {
+        *self.slot().get_or_insert_with(OffsetDateTime::now_utc)
+    }
+
+    /// The gap is recorded: the next failure begins another fault.
+    fn close(&self) {
+        *self.slot() = None;
+    }
+}
+
+/// The time format of the audit writer's own `time` member.
+const ENTRY_TIME: &[FormatItem<'static>] =
+    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 
 /// How a journal opens its destination again after its writer stopped.
 struct Reopen {
@@ -141,6 +180,7 @@ pub struct Operation {
     client: String,
     person: Option<String>,
     call: Map<String, Value>,
+    fault: Fault,
 }
 
 /// What a function call record names beside the person: the function, the
@@ -255,6 +295,7 @@ impl Journal {
         Ok(Self {
             writer: Mutex::new(Some(writer)),
             reopen: None,
+            fault: Fault::default(),
             hasher,
             issuer: issuer.to_owned(),
             clients,
@@ -297,7 +338,7 @@ impl Journal {
         let person = person.map(str::to_owned);
         let writer = self.writer().await.ok_or(JournalError::NotReady)?;
         let correlation = crate::store::random_token().map_err(|_| JournalError::Random)?;
-        let request = writer
+        let request = match writer
             .begin(
                 AUDIT_SCHEMA,
                 correlation,
@@ -311,9 +352,17 @@ impl Journal {
                     &call,
                 ),
             )
-            .await?;
+            .await
+        {
+            Ok(request) => request,
+            Err(error) => {
+                self.fault.note();
+                return Err(error.into());
+            }
+        };
         Ok(Operation {
             request,
+            fault: self.fault.clone(),
             action,
             kind: kind.to_owned(),
             client,
@@ -387,6 +436,16 @@ impl Journal {
         self.writer().await.is_some()
     }
 
+    /// The journal's state as readiness names it: `ready`, or `unavailable`
+    /// while a fault refuses audited calls.
+    pub async fn state(&self) -> &'static str {
+        if self.ready().await {
+            "ready"
+        } else {
+            "unavailable"
+        }
+    }
+
     fn slot(&self) -> MutexGuard<'_, Option<AuditWriter>> {
         // The slot holds a whole writer or none at every step, so a panic
         // elsewhere leaves nothing half-written in it.
@@ -401,6 +460,7 @@ impl Journal {
             if writer.ready().await {
                 return Some(writer);
             }
+            self.fault.note();
         }
         self.reopen().await
     }
@@ -435,8 +495,21 @@ impl Journal {
         }
         match (reopen.open)().await {
             Ok(writer) => {
+                // The first entry on the reopened writer records the gap,
+                // before the writer is in the slot for any call's entry.
+                if let Err(error) = self.record_resumed(&writer).await {
+                    tracing::error!(
+                        %error,
+                        "the audit journal was reopened but could not record the gap; audited \
+                         calls stay refused"
+                    );
+                    if let Err(error) = tokio::task::spawn_blocking(move || drop(writer)).await {
+                        tracing::error!(%error, "the reopened audit writer could not be closed");
+                    }
+                    return None;
+                }
+                self.fault.close();
                 *self.slot() = Some(writer.clone());
-                // The one place a recovery is known.
                 tracing::warn!(
                     "the audit journal was reopened after its writer stopped; audited calls go ahead again"
                 );
@@ -452,6 +525,44 @@ impl Journal {
         }
     }
 }
+
+impl Journal {
+    /// Write the entry that records a gap in the journal: when its first
+    /// failed write happened. The entry's own time closes the gap.
+    async fn record_resumed(&self, writer: &AuditWriter) -> Result<(), JournalError> {
+        let began = self
+            .fault
+            .began()
+            .format(ENTRY_TIME)
+            .map_err(|_| JournalError::Time)?;
+        let entry = |outcome: Option<&str>| {
+            let mut record = json!({
+                "event": "session",
+                "action": RESUMED_ACTION,
+                "faultBegan": began,
+            });
+            if let Some(outcome) = outcome {
+                record["outcome"] = Value::from(outcome);
+            }
+            record
+        };
+        let correlation = crate::store::random_token().map_err(|_| JournalError::Random)?;
+        writer
+            .begin(
+                AUDIT_SCHEMA,
+                correlation,
+                entry(None),
+                entry(Some("unfinished")),
+            )
+            .await?
+            .finish(entry(Some("ok")))
+            .await?;
+        Ok(())
+    }
+}
+
+/// The action of the entry that records a gap in the journal.
+const RESUMED_ACTION: &str = "journal-resumed";
 
 /// Why a reopen failed, in words that name no path or secret.
 fn reopen_failure(error: &AuditError) -> String {
@@ -488,10 +599,11 @@ impl Operation {
         if let Some(reason) = reason {
             response["reason"] = Value::from(reason);
         }
-        self.request
-            .finish(response)
-            .await
-            .map_err(JournalError::from)
+        let fault = self.fault;
+        self.request.finish(response).await.map_err(|error| {
+            fault.note();
+            JournalError::from(error)
+        })
     }
 }
 
@@ -866,9 +978,13 @@ mod tests {
             .expect("recorded after the sink healed");
         assert!(journal.ready().await);
 
+        // The gap is recorded first, then the call.
         let entries = lines.entries();
-        assert_eq!(entries.len(), 2, "{entries:?}");
-        assert!(entries
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert!(entries[..2]
+            .iter()
+            .all(|entry| entry["record"]["action"] == "journal-resumed"));
+        assert!(entries[2..]
             .iter()
             .all(|entry| entry["record"]["callId"] == "healed"));
         assert_eq!(opened.load(Ordering::SeqCst), 2);
@@ -876,6 +992,130 @@ mod tests {
 
     /// A flood of calls while the destination stays down opens at most one
     /// writer a second.
+    /// The first entry a reopened journal writes records the gap: when the
+    /// first write failed. No call's entry comes before it.
+    #[tokio::test]
+    async fn the_first_entry_after_a_recovery_records_when_the_fault_began() {
+        let lines = Lines::default();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let clock = Arc::new(ManualClock::new());
+        let journal = journal_over(AuditWriter::from_line_sink_without_posture(Box::new(
+            lines.clone(),
+        )))
+        .with_reopen(lines.reopener(&opened), clock.clone());
+        journal
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("first"),
+                Outcome::Ok,
+                None,
+            )
+            .await
+            .expect("written");
+        let before = lines.entries().len();
+        lines.fail();
+        let failed_at = time::OffsetDateTime::now_utc();
+        journal
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("lost"),
+                Outcome::Ok,
+                None,
+            )
+            .await
+            .expect_err("the sink is down");
+        assert!(!journal.ready().await);
+        assert_eq!(journal.state().await, "unavailable");
+
+        // A reopened writer whose first entry cannot be written is not used.
+        clock.advance(Duration::from_secs(1));
+        assert!(!journal.ready().await);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+
+        lines.heal();
+        clock.advance(Duration::from_secs(1));
+        journal
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("next"),
+                Outcome::Ok,
+                None,
+            )
+            .await
+            .expect("written after the recovery");
+        assert_eq!(journal.state().await, "ready");
+        let after: Vec<Value> = lines.entries().split_off(before);
+        let actions: Vec<(&str, &str)> = after
+            .iter()
+            .map(|entry| {
+                (
+                    entry["phase"].as_str().expect("phase"),
+                    entry["record"]["action"].as_str().expect("action"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("request", "journal-resumed"),
+                ("response", "journal-resumed"),
+                ("request", "function-admit"),
+                ("response", "function-admit"),
+            ],
+            "{after:?}"
+        );
+        let resumed = &after[1]["record"];
+        let mut keys: Vec<&str> = resumed
+            .as_object()
+            .expect("record")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["action", "event", "faultBegan", "outcome"],
+            "{resumed}"
+        );
+        assert_eq!(resumed["outcome"], "ok");
+        let rfc3339 = &time::format_description::well_known::Rfc3339;
+        let began =
+            time::OffsetDateTime::parse(resumed["faultBegan"].as_str().expect("text"), rfc3339)
+                .expect("RFC 3339");
+        assert!(resumed["faultBegan"].as_str().expect("text").ends_with('Z'));
+        assert!(
+            began >= failed_at - Duration::from_millis(1),
+            "{began} {failed_at}"
+        );
+        let closed = time::OffsetDateTime::parse(after[1]["time"].as_str().expect("time"), rfc3339)
+            .expect("time");
+        assert!(began <= closed);
+        // One gap, one entry.
+        journal
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("later"),
+                Outcome::Ok,
+                None,
+            )
+            .await
+            .expect("written");
+        let resumed = lines
+            .entries()
+            .iter()
+            .filter(|entry| entry["record"]["action"] == "journal-resumed")
+            .count();
+        assert_eq!(resumed, 2);
+    }
+
     #[tokio::test]
     async fn a_stopped_writer_is_reopened_at_most_once_a_second() {
         let lines = Lines::default();
@@ -971,10 +1211,12 @@ mod tests {
         assert!(finished.is_err(), "the stopped writer takes no entry");
         first.wait_for_detached_entries();
         let entries = lines.entries();
-        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert_eq!(entries.len(), 5, "{entries:?}");
         assert_eq!(entries[0]["record"]["action"], "sign-in");
-        assert_eq!(entries[1]["record"]["callId"], "after");
-        assert_eq!(entries[2]["record"]["callId"], "after");
+        assert_eq!(entries[1]["record"]["action"], "journal-resumed");
+        assert_eq!(entries[2]["record"]["action"], "journal-resumed");
+        assert_eq!(entries[3]["record"]["callId"], "after");
+        assert_eq!(entries[4]["record"]["callId"], "after");
     }
 
     /// A file writer holds its destination's single-writer lock while any

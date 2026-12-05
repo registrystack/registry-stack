@@ -1038,13 +1038,30 @@ pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
 pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
     Router::new()
         .route("/healthz", get(healthy))
-        .route("/readyz", get(healthy))
+        .route("/readyz", get(readiness::<G>))
         .fallback(check_handler::<G>)
         .with_state(checker)
 }
 
 async fn healthy() -> Response {
     let mut response = Response::new(Body::empty());
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Readiness stays 200, so a journal fault never takes the gateway out with
+/// the service. Its body names the journal's state: `unavailable` while a
+/// fault refuses function calls and swaps.
+pub(crate) async fn readiness<G: Grants>(State(checker): State<Checker<G>>) -> Response {
+    let journal = match &checker.inner.journal {
+        Some(journal) => journal.state().await,
+        None => "unavailable",
+    };
+    let mut response = axum::response::IntoResponse::into_response(axum::Json(
+        serde_json::json!({"ready": true, "journal": journal}),
+    ));
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1102,7 +1119,7 @@ pub(crate) mod tests {
     pub(crate) struct Reply {
         pub(crate) status: StatusCode,
         pub(crate) headers: HeaderMap,
-        body: Vec<u8>,
+        pub(crate) body: Vec<u8>,
     }
 
     impl Reply {

@@ -472,6 +472,7 @@ a response entry with one correlation for each of these actions:
 | `function-admit` | For a function call of a signed-in caller, admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
 | `function-swap` | For each swap presented with a live pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
 | `function-end` | Once per pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
+| `journal-resumed` | Once after a fault, the first entry the reopened journal writes, with `faultBegan`. Awaited: a reopened writer that cannot take it is not used. |
 
 A refusal that needs no signed-in caller writes nothing: an entry-rule
 failure, a missing session, a path no function holds, or a swap presented
@@ -540,6 +541,19 @@ stopped writer is dropped first, so its single-writer lock is free once the
 entries begun on it settle. Once the destination takes entries again,
 admissions and swaps go ahead without a restart. Each failed attempt logs one
 error and each reopen one warning, and neither names the path.
+
+The first entry a reopened journal writes, before any call's entry, records
+the gap: action `journal-resumed` with `faultBegan`, the time of the first
+failed write in RFC 3339 UTC. The entry's own `time` closes the gap. A
+reopened writer that cannot take that entry is dropped, and calls stay
+refused.
+
+`/readyz` on the check and pass listeners stays 200 through a fault, so a
+probe never takes the gateway out with the service. Its body names the
+journal's state: `{"ready": true, "journal": "ready"}`, or
+`"journal": "unavailable"` while a fault refuses function calls and swaps.
+Alert on that field and on the failed-attempt log line. `/healthz` is
+unaffected.
 
 | Finding | Meaning and recovery |
 | --- | --- |

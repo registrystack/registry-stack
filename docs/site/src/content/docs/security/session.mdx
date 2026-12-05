@@ -152,6 +152,9 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
   A call the journal cannot record gets no pass, and a swap gets no token.
   A call refused for a signed-in caller, and a swap refused on a live pass, are recorded before the answer too, and one the journal cannot record is `session.unavailable`.
   Each pass's end is recorded once, without holding up the request that ended it.
+  While the journal cannot write, function calls and swaps are refused with `session.unavailable` and browser calls to products keep working.
+  The fault shows as `"journal": "unavailable"` in the body of `/readyz`, which stays 200, and as one error log line per failed recovery attempt.
+  When the destination takes entries again, the service resumes without a restart, and its first entry, `journal-resumed`, records when the fault began.
   The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
 - With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer.
   On every route but the service's own, the cookie strip removes from the upstream's answer any `Set-Cookie` naming a service cookie.
@@ -159,12 +162,14 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
 {/* Evidence: crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response;
     crates/registry-session/src/pass.rs PassTable, well_formed_pass;
     crates/registry-session/src/check/pass_door.rs decide_pass, swap_live, refuse_swap, record_swap;
-    crates/registry-session/src/journal.rs record_call, record_end;
+    crates/registry-session/src/journal.rs record_call, record_end, reopen, record_resumed;
+    crates/registry-session/src/check.rs readiness;
     crates/registry-session/src/call_ends.rs CallEnds;
     crates/registry-session/src/gateway.rs internal_listener, call_strip_source, lua_source;
     crates/registry-session/src/gateway/verify.rs internal_listener_rules;
     crates/registry-session/src/check.rs the_entry_rule_holds_for_every_method, a_function_call_the_journal_cannot_record_gets_no_pass;
-    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
+    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
+    crates/registry-session/src/journal.rs the_first_entry_after_a_recovery_records_when_the_fault_began;
     crates/registry-session/tests/functions.rs. */}
 
 ## Operator obligations
