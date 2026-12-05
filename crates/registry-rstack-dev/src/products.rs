@@ -399,7 +399,7 @@ pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
     preview_project: Option<PathBuf>,
-    bound_casework_project: Option<PathBuf>,
+    prepared_casework_project: Option<PathBuf>,
     terminate: &'a AtomicBool,
     deadline: Instant,
     runtime: tokio::runtime::Runtime,
@@ -441,7 +441,7 @@ impl<'a> ProductRunner<'a> {
             input,
             root,
             preview_project: None,
-            bound_casework_project: None,
+            prepared_casework_project: None,
             terminate,
             deadline: Instant::now() + Duration::from_secs(300),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -542,8 +542,8 @@ impl<'a> ProductRunner<'a> {
             if entry.product == Product::Casework
                 && self.input.plan.bindings.casework_context_provider.is_some()
             {
-                // The owning tool validates the paired provider export before
-                // packaging; the published source is left intact.
+                // Inspection checks the authored policy. The owning tool
+                // checks the imported provider export after pairing.
                 continue;
             }
             let project = self.product_project(entry);
@@ -586,22 +586,37 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    pub(super) fn prepare_casework_run_issuer(&mut self) -> Result<()> {
+    /// Prepare the private project that activation will pair and package.
+    pub(super) fn prepare_casework(&mut self) -> Result<()> {
         let plan = &self.input.plan;
-        if !self.input.automatic_review || !has_run_source(plan) {
+        let run_issuer = has_run_source(plan);
+        if !run_issuer && plan.bindings.casework_context_provider.is_none() {
             return Ok(());
         }
         self.ensure_active()?;
         let project = product_root(&self.input.project, plan, Product::Casework)?
-            .context("missing Casework project for automatic review")?;
-        let bound = SelectedProduct {
+            .context("missing Casework project for review")?;
+        let prepared = SelectedProduct {
             field: project.field,
-            root: self.root.join("casework-bound"),
+            root: self.root.join(if run_issuer {
+                "casework-bound"
+            } else {
+                "casework-paired"
+            }),
         };
-        bind_casework_run_issuer(plan, &project.root, &bound.root)?;
-        let report = self.projected_casework_report(&bound.root);
-        check_projected_casework(&bound, report, stopping(self.root, self.terminate))?;
-        self.bound_casework_project = Some(bound.root);
+        if run_issuer {
+            bind_casework_run_issuer(plan, &project.root, &prepared.root)?;
+            if self.input.automatic_review {
+                let report = self.projected_casework_report(&prepared.root);
+                check_projected_casework(&prepared, report, stopping(self.root, self.terminate))?;
+            } else {
+                self.tool(Product::Casework, "check", &[prepared.root.as_os_str()])?;
+            }
+        } else {
+            copy_project(&project.root, &prepared.root)?;
+        }
+        self.ensure_active()?;
+        self.prepared_casework_project = Some(prepared.root);
         Ok(())
     }
 
@@ -1528,29 +1543,25 @@ impl<'a> ProductRunner<'a> {
         bind: &str,
         breg_package: Option<&Path>,
     ) -> Result<PathBuf> {
-        let bound;
-        let project = if let Some(bound) = &self.bound_casework_project {
-            bound.as_path()
-        } else if has_run_source(&self.input.plan) {
-            bound = self.root.join("casework-bound");
-            bind_casework_run_issuer(&self.input.plan, project, &bound)?;
-            self.tool(Product::Casework, "check", &[bound.as_os_str()])?;
-            bound.as_path()
+        let binding = self.input.plan.bindings.casework_context_provider.as_ref();
+        let project = if binding.is_some() || has_run_source(&self.input.plan) {
+            self.prepared_casework_project
+                .as_deref()
+                .context("missing prepared Casework project")?
         } else {
             project
         };
-        let paired;
-        let project = if let Some(binding) = &self.input.plan.bindings.casework_context_provider {
+        if let Some(binding) = binding {
+            // Pair against the exact package verified by BReg activation,
+            // including when a retained package is reused.
             let source =
                 breg_package.context("the Casework context provider needs the BReg package")?;
-            paired = self.root.join("casework-paired");
-            copy_project(project, &paired)?;
             self.tool(
                 Product::Casework,
                 "provider",
                 &[
                     "pair".as_ref(),
-                    paired.as_os_str(),
+                    project.as_os_str(),
                     "--provider-id".as_ref(),
                     binding.id.as_ref(),
                     "--breg-package".as_ref(),
@@ -1562,11 +1573,8 @@ impl<'a> ProductRunner<'a> {
                     "--apply".as_ref(),
                 ],
             )?;
-            self.tool(Product::Casework, "check", &[paired.as_os_str()])?;
-            &paired
-        } else {
-            project
-        };
+            self.tool(Product::Casework, "check", &[project.as_os_str()])?;
+        }
         let package = self.root.join("casework-package");
         self.tool(
             Product::Casework,
