@@ -230,7 +230,10 @@ cmp "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/identity-deployment.
   refuse 'The chart identity deployment differs from the Compose source.'
 
 phase 'export the preview bundle'
-"$artifacts/rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"
+if ! "$artifacts/rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"; then
+  jq -r '.error | if type == "string" then . else .message // "Preview export failed." end' "$scratch/export.json" >&2
+  exit 1
+fi
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
 
 phase 'start the issuer'

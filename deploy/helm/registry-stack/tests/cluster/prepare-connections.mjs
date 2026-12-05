@@ -21,6 +21,13 @@ session.functions.declarationDigest = digest(updated)
 await writeFile(servicePath, updated)
 await writeFile(sessionPath, stringify(session))
 
+// The preview planner validates its TCP mappings even when export starts no service.
+const devPath = join(preview, 'dev.yaml')
+const dev = parse(await readFile(devPath, 'utf8'))
+assert.equal(dev.connections, undefined)
+dev.connections = { issuer: { host: 'identity.reference.test', port: 9443 } }
+await writeFile(devPath, stringify(dev))
+
 const directory = join(preview, 'functions', 'register-business')
 const entry = join(directory, 'index.ts')
 const source = await readFile(entry, 'utf8')
