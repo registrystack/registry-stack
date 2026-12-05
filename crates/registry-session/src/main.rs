@@ -210,7 +210,7 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
         .map(registry_platform_config::ListenerBind::socket_addr);
     let pass_bind = loaded
         .config
-        .pass_listener
+        .pass_check_listener
         .map(registry_platform_config::ListenerBind::socket_addr);
     let service = Service::build(loaded, None)
         .await

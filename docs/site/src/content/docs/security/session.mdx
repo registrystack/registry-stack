@@ -139,7 +139,7 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
 - A pass is 256 random bits behind the prefix `rsp1_` and an id the service draws at each start, so a pass from before a restart is told apart from one that ended.
   The service holds only its SHA-256 digest, bound to the session, the sign-in kind and the function.
   The digest also binds the call id, a deadline of at most 60 seconds, and the declared modules that admit that kind.
-  The number of live passes is bounded per session and in total, and a call over either bound is refused at once.
+  The number of live passes is bounded per session, per function and in total, and a call over any bound is refused at once.
 - The function's host calls a product only through the gateway's internal listener, with the pass as its one bearer.
   The internal listener routes only the modules some function reaches, and asks the pass door on a separate private listener before each call.
   The door reads only that bearer and refuses a cookie or a source profile.
@@ -243,7 +243,10 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
 11. With a Casework source pair, set the container's memory limit above the sender's bound: `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB).
     That is about 136 MiB at the defaults and about 320 MiB at the largest accepted values, on top of the session store.
 12. With a Casework source pair, add the generated `runtime-layer.yaml` after any other layer of the gateway's `layered_runtime`, and set its key lower in no later layer.
-13. With functions, keep `passListener` reachable only by the gateway, and the internal listener reachable only by the function hosts.
+13. With functions, run the session service and the gateway in one network namespace, and run the function hosts outside it.
+    The runtime file refuses a `passCheckListener` that is not loopback.
+    A function host that reached the pass door directly could keep the person's token it swapped for, until that token's own expiry, instead of using it for at most 60 seconds through the gateway.
+    Bind the internal listener on a network only the gateway and the function hosts share, not on loopback beside the pass door.
     Add the generated `internal-listener.yaml` whole.
     The assembled verifier requires it exactly as generated and once, and refuses another listener at its address.
     It refuses anything else that names the `registry-session-pass` cluster.

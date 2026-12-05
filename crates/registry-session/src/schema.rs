@@ -68,22 +68,16 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             "then": {"required": ["senderListener"]},
             "else": {"not": {"required": ["senderListener"]}}
         },
-        // A function needs the pass listener; without one the listener is
-        // refused.
+        // A function needs the pass check listener; without one the listener
+        // is refused.
         {
-            "if": {
-                "required": ["functions"],
-                "properties": {"functions": {"minProperties": 1}}
-            },
-            "then": {"required": ["passListener"]},
-            "else": {"not": {"required": ["passListener"]}}
+            "if": {"required": ["functions"]},
+            "then": {"required": ["passCheckListener"]},
+            "else": {"not": {"required": ["passCheckListener"]}}
         },
         // With a function, no module prefix holds /api/functions/.
         {
-            "if": {
-                "required": ["functions"],
-                "properties": {"functions": {"minProperties": 1}}
-            },
+            "if": {"required": ["functions"]},
             "then": {"properties": {"modules": {"items": {
                 "properties": {"prefix": {"not": {"pattern": "^/api/?$"}}}
             }}}}
@@ -95,35 +89,39 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         {
             "if": {"required": ["gateway"]},
             "then": {
-                "if": {
-                    "required": ["functions"],
-                    "properties": {"functions": {"minProperties": 1}}
-                },
+                "if": {"required": ["functions"]},
                 "then": {
                     "properties": {
                         "gateway": {
                             "required": ["internalListener"],
-                            "properties": {"service": {"required": ["passPort"]}}
+                            "properties": {"service": {"required": ["passCheckPort"]}}
                         },
-                        "functions": {"additionalProperties": {"required": ["upstream"]}}
+                        "functions": {"properties": {"entries": {"items": {"required": ["upstream"]}}}}
                     }
                 },
                 "else": {
                     "properties": {
                         "gateway": {
                             "not": {"required": ["internalListener"]},
-                            "properties": {"service": {"not": {"required": ["passPort"]}}}
+                            "properties": {"service": {"not": {"required": ["passCheckPort"]}}}
                         }
                     }
                 }
             },
             "else": {
                 "properties": {
-                    "functions": {"additionalProperties": {"not": {"required": ["upstream"]}}}
+                    "functions": {"properties": {"entries": {"items": {"not": {"required": ["upstream"]}}}}}
                 }
             }
         }
     ]);
+    // A function's prefix is its own path, which has no closing /.
+    runtime["$defs"]["FunctionConfig"]["properties"]["prefix"] = json!({
+        "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^/api/functions/[^/]+$"
+    });
     // A function's path has no closing /, so neither has its rewrite.
     runtime["$defs"]["FunctionUpstreamConfig"]["properties"]["prefixRewrite"]["pattern"] =
         json!("[^/]$");
@@ -582,37 +580,45 @@ mod tests {
         assert!(reader_accepts(&declared));
         assert!(validator.is_valid(&as_json(&declared)));
         for (from, to, accepted) in [
-            ("passListener: 10.0.0.5:8123\n", "", false),
+            ("passCheckListener: 127.0.0.1:8124\n", "", false),
             (
-                "        signIns: [citizen]\n",
-                "        signIns: [citizen]\n    timeoutSeconds: 60\n",
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      timeoutSeconds: 60\n",
                 true,
             ),
             (
-                "        signIns: [citizen]\n",
-                "        signIns: [citizen]\n    timeoutSeconds: 61\n",
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      timeoutSeconds: 61\n",
                 false,
             ),
             (
-                "        signIns: [citizen]\n",
-                "        signIns: [citizen]\n    prefix: /x\n",
+                "prefix: /api/functions/renew\n",
+                "prefix: /api/functions/renew/\n",
                 false,
             ),
+            ("      prefix: /api/functions/renew\n", "", false),
             (
-                "        signIns: [citizen]\n",
-                "        signIns: []\n",
+                "          signIns: [citizen]\n",
+                "          signIns: []\n",
                 false,
             ),
-            ("  renew:\n", "  Renew:\n", false),
+            ("- id: renew", "- id: Renew", false),
             ("modules: [breg, documents]", "modules: [breg, breg]", false),
             (
-                "pages:\n",
-                "callPasses:\n  maximumPerSession: 64\npages:\n",
+                "  entries:\n",
+                "  passes:\n    perSession: 64\n    perFunction: 2\n    total: 8\n  entries:\n",
                 true,
             ),
             (
-                "pages:\n",
-                "callPasses:\n  maximumPerSession: 65\npages:\n",
+                "  entries:\n",
+                "  passes:\n    perSession: 65\n  entries:\n",
+                false,
+            ),
+            ("  entries:\n", "  serviceId: permits\n  entries:\n", true),
+            ("  entries:\n", "  serviceId: Permits\n  entries:\n", false),
+            (
+                "functions:\n  entries:\n    - id: renew\n",
+                "functions:\n  entries: []\nunused:\n    - id: renew\n",
                 false,
             ),
         ] {
@@ -627,7 +633,7 @@ mod tests {
         }
         let lone = document().replacen(
             "checkListener: 10.0.0.5:8121\n",
-            "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
+            "checkListener: 10.0.0.5:8121\npassCheckListener: 127.0.0.1:8124\n",
             1,
         );
         assert!(!reader_accepts(&lone));
@@ -662,8 +668,8 @@ mod tests {
             ("prefix: /apply/", "prefix: /registry-call-pass", false),
             ("prefix: /apply/", "prefix: /registry-call-passes/", true),
             (
-                "        signIns: [citizen]\n",
-                "        signIns: [citizen]\n    upstream: {cluster: host}\n",
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      upstream: {cluster: host}\n",
                 false,
             ),
         ] {
@@ -678,10 +684,10 @@ mod tests {
         let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
         alike(gateway, true, "the gateway fixture");
         for (from, to) in [
-            ("    passPort: 8123\n", ""),
+            ("    passCheckPort: 8124\n", ""),
             ("  internalListener: 127.0.0.1:8130\n", ""),
             (
-                "    upstream:\n      cluster: function-host\n      prefixRewrite: /run/renew\n",
+                "      upstream:\n        cluster: function-host\n        prefixRewrite: /run/renew\n",
                 "",
             ),
             ("prefixRewrite: /run/renew", "prefixRewrite: /run/renew/"),
@@ -690,26 +696,24 @@ mod tests {
             assert_ne!(text, gateway, "{from}");
             alike(&text, false, from);
         }
-        let start = gateway.find("functions:\n  renew:").expect("functions");
-        let end = gateway.find("callPasses:").expect("call passes");
+        let start = gateway.find("functions:\n").expect("functions");
+        let end = gateway.find("pages:\n").expect("pages");
         let without = format!("{}{}", &gateway[..start], &gateway[end..]).replacen(
-            "passListener: 10.0.0.5:8123\n",
+            "passCheckListener: 127.0.0.1:8124\n",
             "",
             1,
         );
         // Without a function, the gateway names neither function member.
         for (removed, kept) in [
             ("", "both"),
-            ("    passPort: 8123\n", "internalListener"),
-            ("  internalListener: 127.0.0.1:8130\n", "passPort"),
+            ("    passCheckPort: 8124\n", "internalListener"),
+            ("  internalListener: 127.0.0.1:8130\n", "passCheckPort"),
         ] {
             alike(&without.replacen(removed, "", 1), false, kept);
         }
-        let bare = without.replacen("    passPort: 8123\n", "", 1).replacen(
-            "  internalListener: 127.0.0.1:8130\n",
-            "",
-            1,
-        );
+        let bare = without
+            .replacen("    passCheckPort: 8124\n", "", 1)
+            .replacen("  internalListener: 127.0.0.1:8130\n", "", 1);
         alike(&bare, true, "no function and no function members");
     }
 

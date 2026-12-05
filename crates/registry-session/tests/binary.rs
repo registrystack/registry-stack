@@ -638,15 +638,16 @@ fn functions_standalone_runtime() -> String {
     standalone_runtime()
         .replace(
             "checkListener: 127.0.0.1:8121\n",
-            "checkListener: 127.0.0.1:8121\npassListener: 127.0.0.1:8123\n",
+            "checkListener: 127.0.0.1:8121\npassCheckListener: 127.0.0.1:8124\n",
         )
         .replace(
             "checkPort: 8121}\n",
-            "checkPort: 8121, passPort: 8123}\n  internalListener: 127.0.0.1:8130\n",
+            "checkPort: 8121, passCheckPort: 8124}\n  internalListener: 127.0.0.1:8130\n",
         )
         .replace(
             "pages:\n",
-            "functions:\n  renew:\n    modules: [breg]\n    callers: {page: {signIns: [citizen]}}\n    \
+            "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+             modules: [breg]\n      callers: {page: {signIns: [citizen]}}\n      \
              upstream: {cluster: functions}\npages:\n",
         )
 }
@@ -755,8 +756,8 @@ fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
     let text = functions_standalone_runtime()
         .replace("https://app.example", "https://127.0.0.1:8080")
         .replace(
-            "passListener: 127.0.0.1:8123",
-            "passListener: 127.0.0.1:8124",
+            "passCheckListener: 127.0.0.1:8124",
+            "passCheckListener: 127.0.0.1:8125",
         );
     std::fs::write(&runtime, text).expect("runtime");
     let certificate = root.path().join("cert.pem");

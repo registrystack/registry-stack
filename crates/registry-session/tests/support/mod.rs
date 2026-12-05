@@ -975,11 +975,12 @@ fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::Socket
     assert!(text.contains(&check_line) && text.contains("pages:\n"));
     text.replace(
         &check_line,
-        &format!("{check_line}passListener: \"{pass}\"\n"),
+        &format!("{check_line}passCheckListener: \"{pass}\"\n"),
     )
     .replace(
         "pages:\n",
-        "functions:\n  renew:\n    modules: [breg, casework]\n    callers:\n      page:\n        \
+        "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+         modules: [breg, casework]\n      callers:\n        page:\n          \
          signIns: [citizen, staff]\npages:\n",
     )
 }
@@ -1058,7 +1059,7 @@ impl Harness {
             }
             None => None,
         };
-        let pass_listener = if options.functions {
+        let pass_check_listener = if options.functions {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -1123,7 +1124,7 @@ impl Harness {
             (None, None) => None,
             _ => panic!("the sender listener and the sender router go together"),
         };
-        let pass = match (pass_listener, service.pass) {
+        let pass = match (pass_check_listener, service.pass) {
             (Some((listener, address)), Some(router)) => {
                 tokio::spawn(registry_session::runtime::serve_until(
                     listener,

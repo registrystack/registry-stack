@@ -305,7 +305,7 @@ fn load_gateway_config(
             "/listener",
             "/checkListener",
             "/senderListener",
-            "/passListener",
+            "/passCheckListener",
         ] {
             require(pointer, file.defers_within(pointer));
         }
@@ -813,7 +813,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             false,
         ))
     });
-    let functions = config.functions.iter().filter_map(|function| {
+    let functions = config.functions().iter().filter_map(|function| {
         let upstream = function.upstream.as_ref()?;
         Some(GuardedRoute {
             name: gateway_route_name(Route::Function(function)),
@@ -1272,11 +1272,11 @@ fn clusters(
                 &mut out,
                 PASS_CLUSTER,
                 service.host.as_str(),
-                internal.pass_port,
+                internal.pass_check_port,
             );
             // No more swaps in flight at the pass door than passes may be
             // live.
-            let cap = config.call_passes.maximum_live.get();
+            let cap = config.passes().total.get();
             out.push_str(&format!(
                 "  circuit_breakers:\n\
                  \x20   thresholds:\n\
@@ -1297,7 +1297,7 @@ pub(crate) struct Internal<'a> {
     /// The address the internal listener binds.
     bind: std::net::SocketAddr,
     /// The port of the pass listener on the service's host.
-    pass_port: u32,
+    pass_check_port: u32,
     /// One route per module some function reaches, longest prefix first.
     routes: Vec<GuardedRoute<'a>>,
 }
@@ -1306,7 +1306,7 @@ pub(crate) struct Internal<'a> {
 /// function that reaches a module without an upstream is refused: the
 /// listener would have no route to it.
 fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError> {
-    if config.functions.is_empty() {
+    if config.functions().is_empty() {
         return Ok(None);
     }
     let gateway = config
@@ -1314,10 +1314,11 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
         .as_ref()
         .ok_or(GatewayError::NoGatewayBlock)?;
     let mut findings = Vec::new();
-    let pass_port = gateway.service.pass_port.map(|port| port.get());
-    if pass_port.is_none() {
-        findings
-            .push("the file declares functions, but gateway.service names no passPort".to_owned());
+    let pass_check_port = gateway.service.pass_check_port.map(|port| port.get());
+    if pass_check_port.is_none() {
+        findings.push(
+            "the file declares functions, but gateway.service names no passCheckPort".to_owned(),
+        );
     }
     if gateway.internal_listener.is_none() {
         findings.push(
@@ -1349,9 +1350,11 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
             false,
         ));
     }
-    let (Some(pass_port), Some(bind), true) =
-        (pass_port, gateway.internal_listener, findings.is_empty())
-    else {
+    let (Some(pass_check_port), Some(bind), true) = (
+        pass_check_port,
+        gateway.internal_listener,
+        findings.is_empty(),
+    ) else {
         return Err(GatewayError::Refused(findings));
     };
     routes.sort_by(|left, right| {
@@ -1363,7 +1366,7 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
     });
     Ok(Some(Internal {
         bind: bind.socket_addr(),
-        pass_port,
+        pass_check_port,
         routes,
     }))
 }
@@ -2900,8 +2903,8 @@ end
             Vec::<(String, String)>::new()
         );
         let config = functions_fixture();
-        assert_eq!(config.functions.len(), 1);
-        assert_eq!(config.call_passes.maximum_per_session.get(), 16);
+        assert_eq!(config.functions().len(), 1);
+        assert_eq!(config.passes().per_session.get(), 16);
     }
 
     #[test]
@@ -3126,13 +3129,13 @@ end
             cluster.pointer(
                 "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"
             ),
-            Some(&json!({"address": "registry-session", "port_value": 8123}))
+            Some(&json!({"address": "registry-session", "port_value": 8124}))
         );
         // No more swaps in flight than passes may be live.
         assert_eq!(
             cluster["circuit_breakers"],
-            json!({"thresholds": [{"priority": "DEFAULT", "max_connections": 4096,
-                   "max_pending_requests": 4096, "max_requests": 4096, "max_retries": 0}]})
+            json!({"thresholds": [{"priority": "DEFAULT", "max_connections": 1024,
+                   "max_pending_requests": 1024, "max_requests": 1024, "max_retries": 0}]})
         );
         // A door the gateway cannot reach is the service's marked answer.
         let manager = &listener["filter_chains"][0]["filters"][0]["typed_config"];

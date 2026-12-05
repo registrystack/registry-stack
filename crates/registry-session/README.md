@@ -32,9 +32,9 @@ starts two listeners. `listener.bind` serves the browser-facing
 `/healthz` and `/readyz`. Keep that second listener private to the gateway.
 A file whose Casework module has a `sourcePair` also names `senderListener`,
 a third listener that serves only the sender's calls. Keep it private to the
-gateway too. A file that declares `functions` names `passListener`, a
-listener that serves only the pass door under `/pass/`. Keep it private to
-the gateway's internal listener. The process stops every listener on SIGINT or SIGTERM and lets
+gateway too. A file that declares `functions` names `passCheckListener`, a
+loopback listener that serves only the pass door under `/pass/`, in the
+network namespace the service shares with the gateway. The process stops every listener on SIGINT or SIGTERM and lets
 requests in flight finish.
 
 The process defaults to production. Declare development with
@@ -103,7 +103,7 @@ code.
 | `session.expired` | 401 | A module, sender or function call without a live session, or a pass-door call with a pass whose session ended. |
 | `session.refused` | 403 | A refused route, origin, kind or browser header. The sender also answers 400 for a malformed request (a repeated header, a query name the call does not define, a body on a call that takes none), 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`. |
 | `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a function call or a pass swap cannot be audited, or the gateway cannot reach the service on a `/session/` route or a sender route. |
-| `session.busy` | 503 | The store is full at sign-in, the sender has no free slot, or a function call finds its session or the pass table at `callPasses` bounds. Carries `Retry-After: 1`. |
+| `session.busy` | 503 | The store is full at sign-in, the sender has no free slot, or a function call finds its session, its function or the pass table at the `functions.passes` bounds. Carries `Retry-After: 1`. |
 | `session.request-timeout` | 408 | The browser's body did not reach the sender within `deadlineSeconds`, or the deadline passed before the sender could dispatch the call. Nothing is sent to Casework. |
 | `session.upstream-unavailable` | 502 | The sender could not reach Casework, or Casework answered something the sender does not pass on (see below). |
 | `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
@@ -292,43 +292,54 @@ called it, at the products it declares, and never holds that person's
 token. The members, in an excerpt of a runtime file:
 
 ```yaml
-passListener: 127.0.0.1:8123
+passCheckListener: 127.0.0.1:8124
 gateway:
   service:
     host: 127.0.0.1
     publicPort: 8120
     checkPort: 8121
-    passPort: 8123
-  internalListener: 127.0.0.1:8130
+    passCheckPort: 8124
+  # On a network only the gateway and the function host share.
+  internalListener: 10.0.9.2:8130
 functions:
-  renew:
-    modules: [registry, casework]
-    callers:
-      page:
-        signIns: [citizen, staff]
-    timeoutSeconds: 20
-    upstream:
-      cluster: function-host
-      prefixRewrite: /run/renew
-callPasses:
-  maximumPerSession: 16
-  maximumLive: 4096
+  serviceId: permits
+  passes:
+    perSession: 16
+    perFunction: 64
+    total: 1024
+  entries:
+    - id: renew
+      prefix: /api/functions/renew
+      modules: [registry, casework]
+      callers:
+        page:
+          signIns: [citizen, staff]
+      timeoutSeconds: 20
+      upstream:
+        cluster: function-host
+        prefixRewrite: /run/renew
 ```
+
+The service and the gateway share one network namespace, so the gateway
+reaches `passCheckListener` on loopback. The function host runs outside
+it, and reaches the gateway only at `internalListener`.
 
 `tests/gateway/runtime-functions.yaml` is a complete runtime file with this
 block, and `tests/gateway/golden-functions/` holds what it generates.
 
 | Member | Meaning |
 | --- | --- |
-| `functions` | Keyed by function id, a local id. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
+| `functions.serviceId` | The id of the service the functions belong to. Optional. |
+| `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A pass holds its slot until it is given back or its deadline passes. |
+| `functions.entries` | The functions, each with its `id`, a local id. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
+| `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
 | `modules` | The modules the function reaches as the caller, by id. Each declares a `product`, and no two share one. A call reaches a declared module only when that module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
 | `timeoutSeconds` | The route's timeout and the pass's lifetime, 1 to 60. Default 10. |
 | `upstream` | The host's cluster, an optional `prefixRewrite` without a closing `/`, and `keepHostFilters`. Required with a `gateway` block. |
-| `passListener` | The pass door's private address. Required with a function and refused without one. It follows `checkListener`'s rules and differs from every other listener. |
-| `gateway.service.passPort` | The port the gateway reaches `passListener` at. |
+| `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
+| `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
 | `gateway.internalListener` | The address of the gateway's internal listener, which the function's host calls products through. Required with a function and refused without one. |
-| `callPasses` | How many passes may be live: `maximumPerSession` (1 to 64, default 16) and `maximumLive` (default 4096). A call over either is answered `session.busy` at once. |
 
 A page calls the function with `Registry-Client: page`, and with `Origin`
 and `Sec-Fetch-Site`, when the browser sends them, equal to the public
@@ -355,7 +366,7 @@ no token, and sets these request headers for the host:
 The host calls a product through the internal listener with
 `Authorization: Bearer <pass>`. The internal listener has one route per
 module some function reaches, matched as the public route matches it, and
-asks the pass door, on `passListener` under `/pass/`, before each call. The
+asks the pass door, on `passCheckListener` under `/pass/`, before each call. The
 door reads only that one bearer. It refuses a request with a cookie or
 `Registry-Source-Profile`, a path that is not a module the pass may reach,
 a sender call, and any bearer that is not one pass, with 403
@@ -406,13 +417,13 @@ value-free line per call.
 | `platform.session-runtime.function-module-without-product` | A function names a module without a `product`. |
 | `platform.session-runtime.function-product-repeated` | A function names two modules of the same product. Name one. |
 | `platform.session-runtime.function-without-caller` | A function names no caller. Add `callers.page`. |
-| `platform.session-runtime.pass-listener-missing` | The file declares functions but no `passListener`. |
-| `platform.session-runtime.pass-listener-without-function` | `passListener` is named, but no function is declared. |
-| `platform.session-runtime.pass-public-bind` | `passListener` is not an address the listener's exposure allows. |
-| `platform.session-runtime.pass-listener-not-distinct` | `passListener` is the address of another listener. |
-| `platform.session-runtime.pass-listener-unspecified` | Warning: `passListener` binds the unspecified address on a container network. Restrict the port to the gateway. |
-| `platform.session-runtime.gateway-pass-port-missing` | The file declares functions, but `gateway.service` names no `passPort`. |
-| `platform.session-runtime.gateway-pass-port-without-function` | `passPort` is named, but no function is declared. |
+| `platform.session-runtime.pass-check-listener-missing` | The file declares functions but no `passCheckListener`. |
+| `platform.session-runtime.pass-check-listener-without-function` | `passCheckListener` is named, but no function is declared. |
+| `platform.session-runtime.pass-check-listener-not-loopback` | `passCheckListener` is not a loopback address. |
+| `platform.session-runtime.pass-check-listener-not-distinct` | `passCheckListener` is the address of another listener. |
+| `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
+| `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
+| `platform.session-runtime.gateway-pass-check-port-without-function` | `passCheckPort` is named, but no function is declared. |
 | `platform.session-runtime.internal-listener-missing` | The file declares functions, but the gateway block names no `internalListener`. |
 | `platform.session-runtime.internal-listener-without-function` | `internalListener` is named, but no function is declared. |
 | `platform.session-runtime.internal-listener-public-bind` | `internalListener` is not an address the listener's exposure allows. |
@@ -473,14 +484,19 @@ The separate listener gives the gateway a separate cluster,
 `/session/` routes at the gateway. Inside the process the sender shares the
 session store, the renewal permits and the runtime with the check.
 
-### The pass listener must be reachable only by the gateway
+### The pass door must be reachable only by the gateway
 
 The pass door answers a live call pass with a person's token for a module
 the pass may reach. It has no authentication of its own beyond the pass,
 and trusts the gateway's internal listener to have removed every other
-credential. Keep `passListener` on a loopback or private address only the
-gateway reaches. On a container network, binding it to the unspecified
-address is the warning `platform.session-runtime.pass-listener-unspecified`.
+credential. A function host that reached it directly could swap its pass
+there and keep the token it got back: that token works at the module until
+the token's own expiry, which can be an hour, where a pass works for at
+most 60 seconds and only through the gateway. So the runtime file refuses
+a `passCheckListener` that is not loopback, and the service and the gateway
+share one network namespace. The function host must run outside that
+namespace: a host that shares it reaches every loopback port of the
+service.
 `--verify-assembled` refuses any connection manager, host filter or route
 other than the generated internal listener's that names the
 `registry-session-pass` cluster, and any host cluster endpoint that could
@@ -495,7 +511,10 @@ file must hold `internal-listener.yaml` whole and once, as generated, and no
 other listener may bind its address. No host cluster may point at it. The
 runtime file refuses an `internalListener` the listener's exposure does not
 allow or that one of the service's listeners uses, and warns on the
-unspecified address on a container network. A standalone or checked
+unspecified address on a container network. It does not require loopback:
+a loopback internal listener would put the function host in the gateway's
+namespace, beside the pass door. Bind it on a network only the gateway and
+the function hosts share. A standalone or checked
 assembly requires a numeric loopback socket no other listener or upstream
 uses.
 

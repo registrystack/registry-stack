@@ -229,7 +229,7 @@ impl Expected {
                     .iter()
                     .map(|page| (page.prefix.clone(), route_upstream(page.upstream.as_ref()))),
             )
-            .chain(config.functions.iter().map(|function| {
+            .chain(config.functions().iter().map(|function| {
                 (
                     function.prefix(),
                     function
@@ -297,7 +297,7 @@ impl Expected {
             sender_timeout_seconds: super::sender_of(config)?.map(|sender| sender.timeout_seconds),
             internal_listener,
             function_clusters: config
-                .functions
+                .functions()
                 .iter()
                 .filter_map(|function| function.upstream.as_ref())
                 .map(|upstream| upstream.cluster.as_str().to_owned())
@@ -333,7 +333,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
             Some(service.public_port.get()),
             Some(service.check_port.get()),
             service.sender_port.map(|port| port.get()),
-            service.pass_port.map(|port| port.get()),
+            service.pass_check_port.map(|port| port.get()),
         ]
         .into_iter()
         .flatten()
@@ -345,7 +345,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         Some(config.listener.bind.0),
         Some(config.check_listener.0),
         config.sender_listener.map(|bind| bind.0),
-        config.pass_listener.map(|bind| bind.0),
+        config.pass_check_listener.map(|bind| bind.0),
     ]
     .into_iter()
     .flatten()
@@ -387,9 +387,9 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .map(|port| port.get())
             .zip(config.sender_listener.map(|bind| bind.0)),
         service
-            .pass_port
+            .pass_check_port
             .map(|port| port.get())
-            .zip(config.pass_listener.map(|bind| bind.0)),
+            .zip(config.pass_check_listener.map(|bind| bind.0)),
     ]
     .into_iter()
     .flatten()
@@ -404,7 +404,7 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
     .collect();
     // The internal listener lends a function host's pass to whoever reaches
     // it: no cluster may lead a host route there.
-    if !config.functions.is_empty() {
+    if !config.functions().is_empty() {
         if let Some(bind) = gateway.internal_listener {
             let bind = bind.socket_addr();
             listeners.push(PrivateListener {
@@ -522,7 +522,7 @@ fn standalone_internal_listener(
     let taken = [config.listener.bind.0, config.check_listener.0]
         .into_iter()
         .chain(config.sender_listener.map(|bind| bind.0))
-        .chain(config.pass_listener.map(|bind| bind.0))
+        .chain(config.pass_check_listener.map(|bind| bind.0))
         .chain([listen])
         .chain(upstreams.values().copied());
     if !loopback_socket(internal) || taken.into_iter().any(|socket| socket == internal) {
@@ -732,13 +732,13 @@ fn validate_checked_transport(
         .map(|port| SocketAddr::from((host, port.get() as u16)));
     let pass = gateway
         .service
-        .pass_port
+        .pass_check_port
         .map(|port| SocketAddr::from((host, port.get() as u16)));
     let internal = gateway.internal_listener.map(|bind| bind.0);
     if public != config.listener.bind.0
         || check != config.check_listener.0
         || sender != config.sender_listener.map(|bind| bind.0)
-        || pass != config.pass_listener.map(|bind| bind.0)
+        || pass != config.pass_check_listener.map(|bind| bind.0)
     {
         return Err(standalone_refusal(
             "Match the gateway's Session sockets to the runtime listeners.",
@@ -761,7 +761,7 @@ fn validate_checked_transport(
         .iter()
         .map(|module| module.upstream.as_ref())
         .chain(config.pages.iter().map(|page| page.upstream.as_ref()));
-    let functions = config.functions.iter().map(|function| {
+    let functions = config.functions().iter().map(|function| {
         function
             .upstream
             .as_ref()
@@ -982,7 +982,7 @@ pub fn write_verified_route_inventory(
         ));
     }
     let function_prefixes: Vec<String> = config
-        .functions
+        .functions()
         .iter()
         .map(FunctionConfig::prefix)
         .collect();
@@ -1019,7 +1019,7 @@ pub fn write_verified_route_inventory(
         || sign_ins.len() > 64
         || config.pages.len() > 64
         || config.modules.len() > 64
-        || config.functions.len() > 64
+        || config.functions().len() > 64
     {
         return Err(standalone_refusal(
             "Checked routes require an admitted sign-in and at most 64 sign-ins, modules, pages \
@@ -1054,7 +1054,7 @@ pub fn write_verified_route_inventory(
     // A function route is listed apart from the modules: its call carries a
     // pass to the function's host, never a token.
     let functions: Vec<_> = config
-        .functions
+        .functions()
         .iter()
         .map(|function| {
             let callers: Vec<_> = sign_ins
@@ -3510,7 +3510,7 @@ mod tests {
                 .map(|upstream| upstream.cluster.as_str())
                 .chain(
                     config
-                        .functions
+                        .functions()
                         .iter()
                         .filter_map(|function| function.upstream.as_ref())
                         .map(|upstream| upstream.cluster.as_str()),
@@ -3707,7 +3707,7 @@ end
         function_refuses(&document, "names the cluster registry-session-pass");
         // A host cluster that could be the pass listener or the internal
         // listener.
-        for (host, port) in [("localhost", 8123), ("127.0.0.1", 8130)] {
+        for (host, port) in [("localhost", 8124), ("127.0.0.1", 8130)] {
             let mut document = assembled_from(&functions_fixture_text());
             document["static_resources"]["clusters"]
                 .as_array_mut()

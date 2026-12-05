@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `functions` block, the `callPasses` bounds and the `passListener` a
-//! function needs.
+//! The `functions` block, with its entries and the bounds on their call
+//! passes, and the `passCheckListener` a function needs.
 //!
 //! A service function is the host's own code, reached under
 //! `/api/functions/<id>`. A call to it gets no product token. The check gives
@@ -13,7 +13,7 @@
 //! may call it and how long a call may last.
 
 use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
-use registry_platform_yaml::{escape_pointer_segment, BoundedU32, Identified, LocalId, UniqueList};
+use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueIdList, UniqueList};
 use serde::Deserialize;
 
 use super::{
@@ -35,8 +35,9 @@ const MAXIMUM_FUNCTION_SECONDS: u32 = 60;
 const DEFAULT_FUNCTION_SECONDS: u32 = 10;
 const MAXIMUM_PASSES_PER_SESSION: u32 = 64;
 const DEFAULT_PASSES_PER_SESSION: u32 = 16;
-const MAXIMUM_LIVE_PASSES: u32 = 1_000_000;
-const DEFAULT_LIVE_PASSES: u32 = 4096;
+const MAXIMUM_PASSES: u32 = 1_000_000;
+const DEFAULT_PASSES_PER_FUNCTION: u32 = 64;
+const DEFAULT_PASSES: u32 = 1024;
 
 fn default_function_seconds() -> BoundedU32<1, MAXIMUM_FUNCTION_SECONDS> {
     BoundedU32::new(DEFAULT_FUNCTION_SECONDS)
@@ -48,41 +49,74 @@ fn default_passes_per_session() -> BoundedU32<1, MAXIMUM_PASSES_PER_SESSION> {
         .expect("the default per-session pass bound is within its bounds")
 }
 
-fn default_live_passes() -> BoundedU32<1, MAXIMUM_LIVE_PASSES> {
-    BoundedU32::new(DEFAULT_LIVE_PASSES).expect("the default live pass bound is within its bounds")
+fn default_passes_per_function() -> BoundedU32<1, MAXIMUM_PASSES> {
+    BoundedU32::new(DEFAULT_PASSES_PER_FUNCTION)
+        .expect("the default per-function pass bound is within its bounds")
 }
 
-/// How many call passes may be live at once. A call over either bound is
-/// refused busy at once and mints nothing.
+fn default_passes() -> BoundedU32<1, MAXIMUM_PASSES> {
+    BoundedU32::new(DEFAULT_PASSES).expect("the default pass bound is within its bounds")
+}
+
+/// The service's functions and the bounds on their call passes.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FunctionsConfig {
+    /// The id of the service the functions belong to.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
+    )]
+    pub service_id: Option<LocalId>,
+    /// How many call passes may be live at once.
+    #[serde(default)]
+    pub passes: PassesConfig,
+    /// The functions, each with its id.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    pub entries: UniqueIdList<FunctionConfig>,
+}
+
+/// How many call passes may be live at once. A call over any bound is
+/// refused busy at once and mints nothing. A pass holds its slot until it is
+/// given back or its deadline passes.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CallPassesConfig {
+pub struct PassesConfig {
     /// The most live passes one session holds. Default: 16.
     #[serde(default = "default_passes_per_session")]
-    pub maximum_per_session: BoundedU32<1, MAXIMUM_PASSES_PER_SESSION>,
-    /// The most live passes across every session. Default: 4096.
-    #[serde(default = "default_live_passes")]
-    pub maximum_live: BoundedU32<1, MAXIMUM_LIVE_PASSES>,
+    pub per_session: BoundedU32<1, MAXIMUM_PASSES_PER_SESSION>,
+    /// The most live passes of one function. Default: 64.
+    #[serde(default = "default_passes_per_function")]
+    pub per_function: BoundedU32<1, MAXIMUM_PASSES>,
+    /// The most live passes across every session and function. Default:
+    /// 1024.
+    #[serde(default = "default_passes")]
+    pub total: BoundedU32<1, MAXIMUM_PASSES>,
 }
 
-impl Default for CallPassesConfig {
+impl Default for PassesConfig {
     fn default() -> Self {
         Self {
-            maximum_per_session: default_passes_per_session(),
-            maximum_live: default_live_passes(),
+            per_session: default_passes_per_session(),
+            per_function: default_passes_per_function(),
+            total: default_passes(),
         }
     }
 }
 
-/// One service function, keyed by its id.
+/// One service function.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionConfig {
-    /// The function's id, the key it is written under. It is reached at
-    /// `/api/functions/<id>` and below.
+    /// The function's id. It is reached at `/api/functions/<id>` and below.
     pub id: LocalId,
+    /// The path the function is reached at: `/api/functions/<id>`, without a
+    /// closing `/`. It holds that path and the paths below it.
+    pub prefix: String,
     /// The modules whose products the function reaches as the person who
     /// called it, by module id. Each has a product, and no two share one.
     /// Declaring a module never widens what the person may do: a call reaches
@@ -120,6 +154,11 @@ impl FunctionConfig {
     #[must_use]
     pub fn prefix(&self) -> String {
         format!("{FUNCTIONS_PREFIX}{}", self.id.as_str())
+    }
+
+    /// Whether the entry's `prefix` is its own path.
+    fn prefix_is_its_own(&self) -> bool {
+        self.prefix == self.prefix()
     }
 
     /// Whether a person signed in as `kind` may call the function from a
@@ -178,10 +217,26 @@ pub struct FunctionUpstreamConfig {
 }
 
 impl RuntimeConfig {
+    /// The service's functions, none without a `functions` block.
+    #[must_use]
+    pub fn functions(&self) -> &[FunctionConfig] {
+        self.functions
+            .as_ref()
+            .map_or(&[], |functions| &functions.entries[..])
+    }
+
+    /// The bounds on live call passes.
+    #[must_use]
+    pub fn passes(&self) -> PassesConfig {
+        self.functions
+            .as_ref()
+            .map_or_else(PassesConfig::default, |functions| functions.passes)
+    }
+
     /// The function `id`.
     #[must_use]
     pub fn function(&self, id: &str) -> Option<&FunctionConfig> {
-        self.functions
+        self.functions()
             .iter()
             .find(|function| function.id.as_str() == id)
     }
@@ -190,7 +245,7 @@ impl RuntimeConfig {
     /// routes to it.
     #[must_use]
     pub fn function_reaches(&self, module: &str) -> bool {
-        self.functions
+        self.functions()
             .iter()
             .any(|function| function.modules.iter().any(|id| id.as_str() == module))
     }
@@ -203,7 +258,7 @@ pub(super) fn function_findings(
     defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
-    let any = !config.functions.is_empty();
+    let any = !config.functions().is_empty();
     for (index, module) in config.modules.iter().enumerate() {
         let pointer = format!("/modules/{index}/prefix");
         reserved_prefix(&pointer, &module.prefix, findings);
@@ -230,15 +285,15 @@ pub(super) fn function_findings(
     for (index, page) in config.pages.iter().enumerate() {
         reserved_prefix(&format!("/pages/{index}/prefix"), &page.prefix, findings);
     }
-    for function in &config.functions {
-        one_function(config, function, findings);
+    for (index, function) in config.functions().iter().enumerate() {
+        one_function(config, function, &entry_pointer(index), findings);
     }
-    pass_listener_findings(config, any, defers, findings);
+    pass_check_listener_findings(config, any, defers, findings);
     gateway_findings(config, any, findings);
     internal_listener_findings(config, defers, findings);
 }
 
-/// `gateway.internalListener` follows the pass listener's exposure rules and
+/// `gateway.internalListener` follows the listener's exposure rules and
 /// differs from every listener of the service: only the function hosts may
 /// reach it.
 fn internal_listener_findings(
@@ -286,13 +341,13 @@ fn internal_listener_findings(
     if (same(config.listener.bind) && !defers("/listener/bind"))
         || (same(config.check_listener) && !defers("/checkListener"))
         || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
-        || (config.pass_listener.is_some_and(same) && !defers("/passListener"))
+        || (config.pass_check_listener.is_some_and(same) && !defers("/passCheckListener"))
     {
         findings.push(Finding::new(
             "platform.session-runtime.internal-listener-not-distinct",
             POINTER,
             "gateway.internalListener is the same address as listener.bind, checkListener, \
-             senderListener or passListener",
+             senderListener or passCheckListener",
             "Give the internal listener its own address, reachable only by the function hosts.",
         ));
     }
@@ -328,11 +383,25 @@ fn reserved_prefix(pointer: &str, prefix: &str, findings: &mut Vec<Finding>) {
     }
 }
 
-fn one_function(config: &RuntimeConfig, function: &FunctionConfig, findings: &mut Vec<Finding>) {
-    let base = format!(
-        "/functions/{}",
-        escape_pointer_segment(function.id.as_str())
-    );
+/// The JSON pointer of the function at `index`.
+fn entry_pointer(index: usize) -> String {
+    format!("/functions/entries/{index}")
+}
+
+fn one_function(
+    config: &RuntimeConfig,
+    function: &FunctionConfig,
+    base: &str,
+    findings: &mut Vec<Finding>,
+) {
+    if !function.prefix_is_its_own() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-prefix-not-its-own",
+            &format!("{base}/prefix"),
+            "a function's prefix is /api/functions/ followed by its id, with no closing /",
+            "Write the function's prefix as /api/functions/<id>.",
+        ));
+    }
     let mut products = Vec::new();
     for (position, id) in function.modules.iter().enumerate() {
         let pointer = format!("{base}/modules/{position}");
@@ -394,59 +463,46 @@ fn one_function(config: &RuntimeConfig, function: &FunctionConfig, findings: &mu
     }
 }
 
-/// `passListener` is required with a function and refused without one. It
-/// follows the check listener's exposure rules and differs from every other
-/// listener.
-fn pass_listener_findings(
+/// `passCheckListener` is required with a function and refused without
+/// one. It binds loopback, in the network namespace the service shares with
+/// the gateway, so a function host never reaches the pass door directly,
+/// and differs from every other listener.
+fn pass_check_listener_findings(
     config: &RuntimeConfig,
     any: bool,
     defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
-    let Some(pass) = config.pass_listener else {
+    const POINTER: &str = "/passCheckListener";
+    let Some(pass) = config.pass_check_listener else {
         if any {
             findings.push(Finding::new(
-                "platform.session-runtime.pass-listener-missing",
+                "platform.session-runtime.pass-check-listener-missing",
                 "/functions",
-                "the file declares functions, but names no passListener",
-                "Name the private address the gateway's internal listener checks call passes at \
-                 under passListener.",
+                "the file declares functions, but names no passCheckListener",
+                "Name the loopback address the gateway checks call passes at under \
+                 passCheckListener.",
             ));
         }
         return;
     };
     if !any {
         findings.push(Finding::new(
-            "platform.session-runtime.pass-listener-without-function",
-            "/passListener",
-            "passListener is named, but the file declares no function",
-            "Remove passListener, or declare a function.",
+            "platform.session-runtime.pass-check-listener-without-function",
+            POINTER,
+            "passCheckListener is named, but the file declares no function",
+            "Remove passCheckListener, or declare a function.",
         ));
     }
-    let listener = PrivateListenerConfig {
-        bind: pass,
-        ..config.listener
-    };
-    if !listener.is_valid() {
+    if !pass.ip().is_loopback() {
         findings.push(Finding::new(
-            "platform.session-runtime.pass-public-bind",
-            "/passListener",
-            "passListener is not a loopback or private address the listener's tlsTermination \
-             and networkExposure allow",
-            "Bind a loopback address, or a private address only the gateway can reach.",
-        ));
-    }
-    if config.listener.network_exposure == ListenerNetworkExposure::ContainerPrivate
-        && pass.ip().is_unspecified()
-    {
-        findings.push(Finding::warning(
-            "platform.session-runtime.pass-listener-unspecified",
-            "/passListener",
-            "passListener binds the unspecified address in a container network, so every peer \
-             on that network can reach the pass door, which hands out a person's token to \
-             anyone holding a live call pass",
-            "Bind the address only the gateway reaches, or restrict the pass port to the \
-             gateway with a network policy.",
+            "platform.session-runtime.pass-check-listener-not-loopback",
+            POINTER,
+            "passCheckListener is not a loopback address. The pass door answers a live call \
+             pass with the person's token, so a function host that reached it directly could \
+             hold that token past the pass's deadline",
+            "Bind a loopback address in the network namespace the service shares with the \
+             gateway.",
         ));
     }
     let same = |other: ListenerBind| other == pass;
@@ -455,10 +511,11 @@ fn pass_listener_findings(
         || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
     {
         findings.push(Finding::new(
-            "platform.session-runtime.pass-listener-not-distinct",
-            "/passListener",
-            "passListener is the same address as listener.bind, checkListener or senderListener",
-            "Give the pass door its own address, reachable only by the gateway.",
+            "platform.session-runtime.pass-check-listener-not-distinct",
+            POINTER,
+            "passCheckListener is the same address as listener.bind, checkListener or \
+             senderListener",
+            "Give the pass door its own loopback address.",
         ));
     }
 }
@@ -468,14 +525,11 @@ fn pass_listener_findings(
 /// accepted. Without a gateway block no function upstream is.
 fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Finding>) {
     let Some(gateway) = &config.gateway else {
-        for function in &config.functions {
+        for (index, function) in config.functions().iter().enumerate() {
             if function.upstream.is_some() {
                 findings.push(Finding::new(
                     "platform.session-runtime.upstream-without-gateway",
-                    &format!(
-                        "/functions/{}/upstream",
-                        escape_pointer_segment(function.id.as_str())
-                    ),
+                    &format!("{}/upstream", entry_pointer(index)),
                     "the function names an upstream, but the file has no gateway block",
                     "Add the gateway block, or remove the upstream.",
                 ));
@@ -484,18 +538,19 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
         return;
     };
     let service = &gateway.service;
-    match (service.pass_port, any) {
+    match (service.pass_check_port, any) {
         (None, true) => findings.push(Finding::new(
-            "platform.session-runtime.gateway-pass-port-missing",
+            "platform.session-runtime.gateway-pass-check-port-missing",
             "/gateway/service",
-            "the file declares functions, but gateway.service names no passPort",
-            "Name the port of the service's passListener under gateway.service.passPort.",
+            "the file declares functions, but gateway.service names no passCheckPort",
+            "Name the port of the service's passCheckListener under \
+             gateway.service.passCheckPort.",
         )),
         (Some(_), false) => findings.push(Finding::new(
-            "platform.session-runtime.gateway-pass-port-without-function",
-            "/gateway/service/passPort",
-            "gateway.service.passPort is named, but the file declares no function",
-            "Remove passPort, or declare a function.",
+            "platform.session-runtime.gateway-pass-check-port-without-function",
+            "/gateway/service/passCheckPort",
+            "gateway.service.passCheckPort is named, but the file declares no function",
+            "Remove passCheckPort, or declare a function.",
         )),
         (Some(port), true)
             if port.get() == service.public_port.get()
@@ -506,9 +561,10 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
         {
             findings.push(Finding::new(
                 "platform.session-runtime.gateway-ports-equal",
-                "/gateway/service/passPort",
-                "gateway.service.passPort is the same port as publicPort, checkPort or senderPort",
-                "Give the pass door its own port, the one passListener binds.",
+                "/gateway/service/passCheckPort",
+                "gateway.service.passCheckPort is the same port as publicPort, checkPort or \
+                 senderPort",
+                "Give the pass door its own port, the one passCheckListener binds.",
             ));
         }
         _ => {}
@@ -529,11 +585,8 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
         )),
         _ => {}
     }
-    for function in &config.functions {
-        let pointer = format!(
-            "/functions/{}",
-            escape_pointer_segment(function.id.as_str())
-        );
+    for (index, function) in config.functions().iter().enumerate() {
+        let pointer = entry_pointer(index);
         let Some(upstream) = &function.upstream else {
             findings.push(Finding::new(
                 "platform.session-runtime.upstream-missing",
@@ -574,17 +627,19 @@ pub(crate) mod tests {
     use crate::config::tests::{code, document, findings_of, load, refused};
 
     /// [`document`] with one function the citizen may call from a page,
-    /// reaching the BReg and Documents modules, with its pass listener.
+    /// reaching the BReg and Documents modules, with its pass check
+    /// listener.
     pub(crate) fn with_function() -> String {
         document()
             .replace(
                 "checkListener: 10.0.0.5:8121\n",
-                "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
+                "checkListener: 10.0.0.5:8121\npassCheckListener: 127.0.0.1:8124\n",
             )
             .replace(
                 "pages:\n",
-                "functions:\n  renew:\n    modules: [breg, documents]\n    callers:\n      \
-                 page:\n        signIns: [citizen]\npages:\n",
+                "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+                 modules: [breg, documents]\n      callers:\n        page:\n          \
+                 signIns: [citizen]\npages:\n",
             )
     }
 
@@ -598,55 +653,90 @@ pub(crate) mod tests {
         assert!(!function.admits_page("staff"));
         assert!(config.function_reaches("breg"));
         assert!(!config.function_reaches("casework"));
-        assert_eq!(config.call_passes.maximum_per_session.get(), 16);
-        assert_eq!(config.call_passes.maximum_live.get(), 4096);
+        let passes = config.passes();
+        assert_eq!(passes.per_session.get(), 16);
+        assert_eq!(passes.per_function.get(), 64);
+        assert_eq!(passes.total.get(), 1024);
+        let config = load(&with_function().replace(
+            "  entries:\n",
+            "  serviceId: permits\n  passes:\n    perSession: 4\n    perFunction: 8\n    \
+             total: 32\n  entries:\n",
+        ))
+        .expect("loads");
+        let passes = config.passes();
+        assert_eq!(
+            (
+                passes.per_session.get(),
+                passes.per_function.get(),
+                passes.total.get()
+            ),
+            (4, 8, 32)
+        );
+        assert_eq!(
+            config
+                .functions
+                .as_ref()
+                .and_then(|functions| functions.service_id.as_ref())
+                .map(registry_platform_yaml::LocalId::as_str),
+            Some("permits")
+        );
     }
 
     #[test]
     fn function_rules_are_refused_with_their_codes() {
-        let callers = "    callers:\n      page:\n        signIns: [citizen]\n";
+        let callers = "      callers:\n        page:\n          signIns: [citizen]\n";
         let cases = [
             (
                 with_function().replace("[breg, documents]", "[breg, missing]"),
                 "function-module-unknown",
-                "/functions/renew/modules/1",
+                "/functions/entries/0/modules/1",
             ),
             (
-                with_function().replace(callers, "    callers: {}\n"),
+                with_function().replace(callers, "      callers: {}\n"),
                 "function-without-caller",
-                "/functions/renew/callers",
+                "/functions/entries/0/callers",
             ),
             (
                 with_function().replace("signIns: [citizen]\npages", "signIns: [nobody]\npages"),
                 "undeclared-sign-in-kind",
-                "/functions/renew/callers/page/signIns/0",
+                "/functions/entries/0/callers/page/signIns/0",
             ),
             (
-                with_function().replace("passListener: 10.0.0.5:8123\n", ""),
-                "pass-listener-missing",
+                with_function().replace("passCheckListener: 127.0.0.1:8124\n", ""),
+                "pass-check-listener-missing",
                 "/functions",
             ),
             (
                 document().replace(
                     "checkListener: 10.0.0.5:8121\n",
-                    "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
+                    "checkListener: 10.0.0.5:8121\npassCheckListener: 127.0.0.1:8124\n",
                 ),
-                "pass-listener-without-function",
-                "/passListener",
-            ),
-            (
-                with_function()
-                    .replace("passListener: 10.0.0.5:8123", "passListener: 10.0.0.5:8121"),
-                "pass-listener-not-distinct",
-                "/passListener",
+                "pass-check-listener-without-function",
+                "/passCheckListener",
             ),
             (
                 with_function().replace(
-                    "passListener: 10.0.0.5:8123",
-                    "passListener: 203.0.113.9:8123",
+                    "checkListener: 10.0.0.5:8121",
+                    "checkListener: 127.0.0.1:8124",
                 ),
-                "pass-public-bind",
-                "/passListener",
+                "pass-check-listener-not-distinct",
+                "/passCheckListener",
+            ),
+            (
+                with_function().replace(
+                    "prefix: /api/functions/renew\n",
+                    "prefix: /api/functions/renew/\n",
+                ),
+                "function-prefix-not-its-own",
+                "/functions/entries/0/prefix",
+            ),
+            (
+                with_function().replace(
+                    "prefix: /api/functions/renew\n",
+                    "prefix: /api/functions/other\n",
+                ),
+                "function-prefix-not-its-own",
+                "/functions/entries/0/prefix",
             ),
             (
                 with_function().replace("prefix: /apply/", "prefix: /api/functions/apply/"),
@@ -669,7 +759,7 @@ pub(crate) mod tests {
                     "  - id: documents\n    product: breg\n",
                 ),
                 "function-product-repeated",
-                "/functions/renew/modules/1",
+                "/functions/entries/0/modules/1",
             ),
         ];
         for (text, name, pointer) in cases {
@@ -692,7 +782,7 @@ pub(crate) mod tests {
             &code("internal-listener-public-bind"),
             "/gateway/internalListener",
         );
-        for taken in ["10.0.0.5:8120", "10.0.0.5:8121", "10.0.0.5:8123"] {
+        for taken in ["10.0.0.5:8120", "10.0.0.5:8121", "127.0.0.1:8124"] {
             refused(
                 &at(taken),
                 &code("internal-listener-not-distinct"),
@@ -744,7 +834,66 @@ pub(crate) mod tests {
         refused(
             &text,
             &code("function-module-without-product"),
-            "/functions/renew/modules/1",
+            "/functions/entries/0/modules/1",
+        );
+    }
+
+    /// The pass door answers a live pass with the person's token, so only
+    /// the gateway, in the service's own network namespace, may reach it.
+    #[test]
+    fn the_pass_check_listener_binds_loopback_only() {
+        for bind in [
+            "10.0.0.5:8124",
+            "192.168.1.4:8124",
+            "203.0.113.9:8124",
+            "0.0.0.0:8124",
+            "\"[::]:8124\"",
+        ] {
+            refused(
+                &with_function().replace(
+                    "passCheckListener: 127.0.0.1:8124",
+                    &format!("passCheckListener: {bind}"),
+                ),
+                &code("pass-check-listener-not-loopback"),
+                "/passCheckListener",
+            );
+        }
+        for bind in ["127.0.0.1:8124", "127.0.0.2:8124", "\"[::1]:8124\""] {
+            let text = with_function().replace(
+                "passCheckListener: 127.0.0.1:8124",
+                &format!("passCheckListener: {bind}"),
+            );
+            assert_eq!(findings_of(&text), Vec::<(String, String)>::new(), "{bind}");
+        }
+    }
+
+    #[test]
+    fn the_pass_bounds_are_bounded() {
+        let at = |key: &str, value: u32| {
+            with_function().replace(
+                "  entries:\n",
+                &format!("  passes:\n    {key}: {value}\n  entries:\n"),
+            )
+        };
+        refused(
+            &at("perSession", 65),
+            "config.out-of-range",
+            "/functions/passes/perSession",
+        );
+        refused(
+            &at("perFunction", 0),
+            "config.out-of-range",
+            "/functions/passes/perFunction",
+        );
+        refused(
+            &at("total", 0),
+            "config.out-of-range",
+            "/functions/passes/total",
+        );
+        refused(
+            &with_function().replace("  entries:\n", "  callPasses: {}\n  entries:\n"),
+            "config.unknown-key",
+            "/functions/callPasses",
         );
     }
 
@@ -752,17 +901,17 @@ pub(crate) mod tests {
     fn the_function_timeout_is_bounded_to_sixty_seconds() {
         let at = |seconds: u32| {
             with_function().replace(
-                "        signIns: [citizen]\npages",
-                &format!("        signIns: [citizen]\n    timeoutSeconds: {seconds}\npages"),
+                "          signIns: [citizen]\npages",
+                &format!("          signIns: [citizen]\n      timeoutSeconds: {seconds}\npages"),
             )
         };
         refused(
             &at(61),
             "config.out-of-range",
-            "/functions/renew/timeoutSeconds",
+            "/functions/entries/0/timeoutSeconds",
         );
         assert_eq!(
-            load(&at(60)).expect("loads").functions[0]
+            load(&at(60)).expect("loads").functions()[0]
                 .timeout_seconds
                 .get(),
             60

@@ -7,8 +7,8 @@
 //! through the gateway's internal listener with the pass, and the pass door
 //! swaps it for the person's token, one declared module at a time, until the
 //! pass's deadline. The table holds each pass by its digest, so it never holds
-//! a value the host presents, and bounds how many are live per session and in
-//! total: a call over a bound is refused at once.
+//! a value the host presents, and bounds how many are live per session, per
+//! function and in total: a call over a bound is refused at once.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::clock::Clock;
-use crate::config::CallPassesConfig;
+use crate::config::PassesConfig;
 use crate::store::{random_token, SessionKey, TOKEN_LENGTH};
 
 /// The prefix every pass starts with, so a pass is recognisable in a leaked
@@ -193,6 +193,7 @@ pub struct PassTable {
     clock: Arc<dyn Clock>,
     boot: BootId,
     maximum_per_session: usize,
+    maximum_per_function: usize,
     maximum_live: usize,
     inner: Mutex<Inner>,
 }
@@ -250,9 +251,19 @@ impl Inner {
         }
     }
 
-    fn full(&self, session: SessionKey, per_session: usize, live: usize) -> bool {
+    /// Whether the table, the session or the function holds as many passes
+    /// as it may. A pass whose session ended keeps its slot until its
+    /// deadline, as its host may still be running.
+    fn full(&self, session: SessionKey, function: &str, bounds: [usize; 3]) -> bool {
+        let [per_session, per_function, live] = bounds;
         self.grants.len() >= live
             || self.per_session.get(&session).map_or(0, Vec::len) >= per_session
+            || self
+                .grants
+                .values()
+                .filter(|held| held.grant.function == function)
+                .count()
+                >= per_function
     }
 }
 
@@ -267,12 +278,13 @@ impl fmt::Debug for PassTable {
 
 impl PassTable {
     #[must_use]
-    pub fn new(limits: CallPassesConfig, clock: Arc<dyn Clock>, boot: BootId) -> Self {
+    pub fn new(limits: PassesConfig, clock: Arc<dyn Clock>, boot: BootId) -> Self {
         Self {
             clock,
             boot,
-            maximum_per_session: limits.maximum_per_session.get() as usize,
-            maximum_live: limits.maximum_live.get() as usize,
+            maximum_per_session: limits.per_session.get() as usize,
+            maximum_per_function: limits.per_function.get() as usize,
+            maximum_live: limits.total.get() as usize,
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -304,10 +316,15 @@ impl PassTable {
         draw: impl FnOnce() -> Result<String, registry_platform_crypto::RandomTokenError>,
     ) -> Result<Pass, MintError> {
         let session = grant.session();
+        let bounds = [
+            self.maximum_per_session,
+            self.maximum_per_function,
+            self.maximum_live,
+        ];
         let mut inner = self.inner();
-        if inner.full(session, self.maximum_per_session, self.maximum_live) {
+        if inner.full(session, &grant.function, bounds) {
             inner.reap(self.clock.now());
-            if inner.full(session, self.maximum_per_session, self.maximum_live) {
+            if inner.full(session, &grant.function, bounds) {
                 return Err(MintError::Busy);
             }
         }
@@ -420,10 +437,15 @@ mod tests {
     const BOOT: &str = "abcdefg2";
 
     fn table(per_session: u32, live: u32) -> (Arc<ManualClock>, PassTable) {
+        capped(per_session, 64, live)
+    }
+
+    fn capped(per_session: u32, per_function: u32, total: u32) -> (Arc<ManualClock>, PassTable) {
         let clock = Arc::new(ManualClock::new());
-        let limits = CallPassesConfig {
-            maximum_per_session: BoundedU32::new(per_session).expect("bound"),
-            maximum_live: BoundedU32::new(live).expect("bound"),
+        let limits = PassesConfig {
+            per_session: BoundedU32::new(per_session).expect("bound"),
+            per_function: BoundedU32::new(per_function).expect("bound"),
+            total: BoundedU32::new(total).expect("bound"),
         };
         let boot = BootId::parse(BOOT).expect("a boot id");
         (clock.clone(), PassTable::new(limits, clock, boot))
@@ -583,6 +605,25 @@ mod tests {
         assert!(table.mint(grant(&clock, "b", 10)).is_ok());
         assert_eq!(table.live(), 17);
         drop(held);
+    }
+
+    #[test]
+    fn a_function_over_its_bound_is_busy_and_other_functions_are_not() {
+        let (clock, table) = capped(16, 2, 1024);
+        let held: Vec<Pass> = ["a", "b"]
+            .iter()
+            .map(|session| table.mint(grant(&clock, session, 10)).expect("minted"))
+            .collect();
+        assert!(matches!(
+            table.mint(grant(&clock, "c", 10)),
+            Err(MintError::Busy)
+        ));
+        let mut other = grant(&clock, "c", 10);
+        other.function = "apply".to_owned();
+        assert!(table.mint(other).is_ok());
+        // A released pass frees its function's slot.
+        assert!(table.release(held[0].expose()));
+        assert!(table.mint(grant(&clock, "c", 10)).is_ok());
     }
 
     #[test]

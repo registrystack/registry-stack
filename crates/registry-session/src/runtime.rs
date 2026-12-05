@@ -166,7 +166,7 @@ impl Service {
         let sender = source_pair_sender(&config, &secrets, &checker, posture)?
             .map(|sender| sender_router(sender).layer(posture_mark(posture)));
         let pass = config
-            .pass_listener
+            .pass_check_listener
             .map(|_| pass_router(checker.clone()).layer(posture_mark(posture)));
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,

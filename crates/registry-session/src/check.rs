@@ -250,7 +250,7 @@ impl<G: Grants> Checker<G> {
         // A service whose random source fails at start cannot mint a pass;
         // it stops here, before it serves.
         let boot = BootId::random().expect("the operating system random source failed at start");
-        let passes = Arc::new(PassTable::new(config.call_passes, store.clock(), boot));
+        let passes = Arc::new(PassTable::new(config.passes(), store.clock(), boot));
         store.attach_passes(passes.clone());
         Self {
             inner: Arc::new(Inner {

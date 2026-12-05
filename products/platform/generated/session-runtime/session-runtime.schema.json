@@ -117,29 +117,6 @@
       "pattern": "^[a-z0-9._:\\[\\]-]+$",
       "type": "string"
     },
-    "CallPassesConfig": {
-      "additionalProperties": false,
-      "description": "How many call passes may be live at once. A call over either bound is\nrefused busy at once and mints nothing.",
-      "properties": {
-        "maximumLive": {
-          "default": 4096,
-          "description": "The most live passes across every session. Default: 4096.",
-          "format": "uint32",
-          "maximum": 1000000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumPerSession": {
-          "default": 16,
-          "description": "The most live passes one session holds. Default: 16.",
-          "format": "uint32",
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "ClaimName": {
       "maxLength": 64,
       "minLength": 1,
@@ -203,6 +180,53 @@
       },
       "type": "object"
     },
+    "FunctionConfig": {
+      "additionalProperties": false,
+      "description": "One service function.",
+      "properties": {
+        "callers": {
+          "$ref": "#/$defs/FunctionCallersConfig",
+          "description": "Who may call the function."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The function's id. It is reached at `/api/functions/<id>` and below."
+        },
+        "modules": {
+          "default": [],
+          "description": "The modules whose products the function reaches as the person who\ncalled it, by module id. Each has a product, and no two share one.\nDeclaring a module never widens what the person may do: a call reaches\nit only when the module admits the caller's sign-in kind.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "prefix": {
+          "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
+          "maxLength": 256,
+          "pattern": "^/api/functions/[^/]+$",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "default": 10,
+          "description": "How long one call may last: the route's timeout and the pass's\ndeadline. Default: 10.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "upstream": {
+          "$ref": "#/$defs/FunctionUpstreamConfig",
+          "description": "The host's cluster the gateway forwards the function's calls to.\nRequired when the file has a `gateway` block."
+        }
+      },
+      "required": [
+        "id",
+        "prefix",
+        "callers"
+      ],
+      "type": "object"
+    },
     "FunctionUpstreamConfig": {
       "additionalProperties": false,
       "description": "Where the gateway forwards a function's calls. The route's timeout is the\nfunction's `timeoutSeconds`.",
@@ -227,6 +251,32 @@
       },
       "required": [
         "cluster"
+      ],
+      "type": "object"
+    },
+    "FunctionsConfig": {
+      "additionalProperties": false,
+      "description": "The service's functions and the bounds on their call passes.",
+      "properties": {
+        "entries": {
+          "description": "The functions, each with its id.",
+          "items": {
+            "$ref": "#/$defs/FunctionConfig"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "passes": {
+          "$ref": "#/$defs/PassesConfig",
+          "description": "How many call passes may be live at once."
+        },
+        "serviceId": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The id of the service the functions belong to."
+        }
+      },
+      "required": [
+        "entries"
       ],
       "type": "object"
     },
@@ -283,8 +333,8 @@
           "$ref": "#/$defs/HostName",
           "description": "The service's host name or address."
         },
-        "passPort": {
-          "description": "The port of the service's pass listener. Required when the file\ndeclares a function, refused otherwise.",
+        "passCheckPort": {
+          "description": "The port of the service's pass check listener. Required when the\nfile declares a function, refused otherwise.",
           "format": "uint32",
           "maximum": 65535,
           "minimum": 1,
@@ -607,6 +657,37 @@
               }
             }
           }
+        }
+      },
+      "type": "object"
+    },
+    "PassesConfig": {
+      "additionalProperties": false,
+      "description": "How many call passes may be live at once. A call over any bound is\nrefused busy at once and mints nothing. A pass holds its slot until it is\ngiven back or its deadline passes.",
+      "properties": {
+        "perFunction": {
+          "default": 64,
+          "description": "The most live passes of one function. Default: 64.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "perSession": {
+          "default": 16,
+          "description": "The most live passes one session holds. Default: 16.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "total": {
+          "default": 1024,
+          "description": "The most live passes across every session and function. Default:\n1024.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -996,33 +1077,23 @@
       "else": {
         "not": {
           "required": [
-            "passListener"
+            "passCheckListener"
           ]
         }
       },
       "if": {
-        "properties": {
-          "functions": {
-            "minProperties": 1
-          }
-        },
         "required": [
           "functions"
         ]
       },
       "then": {
         "required": [
-          "passListener"
+          "passCheckListener"
         ]
       }
     },
     {
       "if": {
-        "properties": {
-          "functions": {
-            "minProperties": 1
-          }
-        },
         "required": [
           "functions"
         ]
@@ -1047,11 +1118,15 @@
       "else": {
         "properties": {
           "functions": {
-            "additionalProperties": {
-              "not": {
-                "required": [
-                  "upstream"
-                ]
+            "properties": {
+              "entries": {
+                "items": {
+                  "not": {
+                    "required": [
+                      "upstream"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -1075,7 +1150,7 @@
                 "service": {
                   "not": {
                     "required": [
-                      "passPort"
+                      "passCheckPort"
                     ]
                   }
                 }
@@ -1084,11 +1159,6 @@
           }
         },
         "if": {
-          "properties": {
-            "functions": {
-              "minProperties": 1
-            }
-          },
           "required": [
             "functions"
           ]
@@ -1096,17 +1166,21 @@
         "then": {
           "properties": {
             "functions": {
-              "additionalProperties": {
-                "required": [
-                  "upstream"
-                ]
+              "properties": {
+                "entries": {
+                  "items": {
+                    "required": [
+                      "upstream"
+                    ]
+                  }
+                }
               }
             },
             "gateway": {
               "properties": {
                 "service": {
                   "required": [
-                    "passPort"
+                    "passCheckPort"
                   ]
                 }
               },
@@ -1128,56 +1202,13 @@
     "audit": {
       "$ref": "#/$defs/AuditConfig"
     },
-    "callPasses": {
-      "$ref": "#/$defs/CallPassesConfig",
-      "description": "How many call passes may be live at once."
-    },
     "checkListener": {
       "$ref": "#/$defs/ListenerBind",
       "description": "The address the gateway's authorization check calls. It takes the\npublic listener's `tlsTermination` and `networkExposure` and must\ndiffer from `listener.bind`."
     },
     "functions": {
-      "additionalProperties": {
-        "additionalProperties": false,
-        "description": "One service function, keyed by its id.",
-        "properties": {
-          "callers": {
-            "$ref": "#/$defs/FunctionCallersConfig",
-            "description": "Who may call the function."
-          },
-          "modules": {
-            "default": [],
-            "description": "The modules whose products the function reaches as the person who\ncalled it, by module id. Each has a product, and no two share one.\nDeclaring a module never widens what the person may do: a call reaches\nit only when the module admits the caller's sign-in kind.",
-            "items": {
-              "$ref": "#/$defs/LocalId"
-            },
-            "type": "array",
-            "uniqueItems": true
-          },
-          "timeoutSeconds": {
-            "default": 10,
-            "description": "How long one call may last: the route's timeout and the pass's\ndeadline. Default: 10.",
-            "format": "uint32",
-            "maximum": 60,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "upstream": {
-            "$ref": "#/$defs/FunctionUpstreamConfig",
-            "description": "The host's cluster the gateway forwards the function's calls to.\nRequired when the file has a `gateway` block."
-          }
-        },
-        "required": [
-          "callers"
-        ],
-        "type": "object"
-      },
-      "description": "The service functions, keyed by id. A call to one gets a call pass,\nnever a product token.",
-      "propertyNames": {
-        "$ref": "#/$defs/LocalId",
-        "description": "The function's id, the key it is written under. It is reached at\n`/api/functions/<id>` and below."
-      },
-      "type": "object"
+      "$ref": "#/$defs/FunctionsConfig",
+      "description": "The service functions and the bounds on their call passes. A call to\na function gets a call pass, never a product token."
     },
     "gateway": {
       "$ref": "#/$defs/GatewayConfig",
@@ -1216,9 +1247,9 @@
       },
       "type": "array"
     },
-    "passListener": {
+    "passCheckListener": {
       "$ref": "#/$defs/ListenerBind",
-      "description": "The address the gateway's internal listener checks a function's call\npass at. Required when the file declares a function, refused\notherwise. It follows `checkListener`'s rules and differs from every\nother listener."
+      "description": "The loopback address the gateway's internal listener checks a\nfunction's call pass at, in the network namespace the service shares\nwith the gateway. Required when the file declares a function, refused\notherwise. It differs from every other listener."
     },
     "personAudience": {
       "$ref": "#/$defs/ResourceUri",

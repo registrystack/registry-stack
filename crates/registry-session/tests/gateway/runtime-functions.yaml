@@ -4,7 +4,7 @@ listener:
   bind: 10.0.0.5:8120
   tlsTermination: operator-controlled-upstream
 checkListener: 10.0.0.5:8121
-passListener: 10.0.0.5:8123
+passCheckListener: 127.0.0.1:8124
 publicOrigin: https://app.example
 secretProviders:
   file:
@@ -23,7 +23,7 @@ gateway:
     host: registry-session
     publicPort: 8120
     checkPort: 8121
-    passPort: 8123
+    passCheckPort: 8124
   hostFilters:
     - envoy.filters.http.cors
     - envoy.filters.http.basic_auth
@@ -79,18 +79,22 @@ modules:
       keepHostFilters:
         - envoy.filters.http.rbac
 functions:
-  renew:
-    modules: [registry, casework]
-    callers:
-      page:
-        signIns: [citizen, staff]
-    timeoutSeconds: 20
-    upstream:
-      cluster: function-host
-      prefixRewrite: /run/renew
-callPasses:
-  maximumPerSession: 16
-  maximumLive: 4096
+  serviceId: permits
+  passes:
+    perSession: 16
+    perFunction: 64
+    total: 1024
+  entries:
+    - id: renew
+      prefix: /api/functions/renew
+      modules: [registry, casework]
+      callers:
+        page:
+          signIns: [citizen, staff]
+      timeoutSeconds: 20
+      upstream:
+        cluster: function-host
+        prefixRewrite: /run/renew
 pages:
   - prefix: /apply/
     signIn: citizen

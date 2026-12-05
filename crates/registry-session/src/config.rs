@@ -165,16 +165,16 @@ pub struct RuntimeConfig {
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
     pub sender_listener: Option<ListenerBind>,
-    /// The address the gateway's internal listener checks a function's call
-    /// pass at. Required when the file declares a function, refused
-    /// otherwise. It follows `checkListener`'s rules and differs from every
-    /// other listener.
+    /// The loopback address the gateway's internal listener checks a
+    /// function's call pass at, in the network namespace the service shares
+    /// with the gateway. Required when the file declares a function, refused
+    /// otherwise. It differs from every other listener.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
-    pub pass_listener: Option<ListenerBind>,
+    pub pass_check_listener: Option<ListenerBind>,
     /// The browser-facing origin of the gateway, such as
     /// `https://app.example`: an https URL with no path, query, or fragment;
     /// plain http is accepted only on a loopback host under
@@ -194,20 +194,14 @@ pub struct RuntimeConfig {
     pub modules: UniqueIdList<ModuleConfig>,
     /// The page routes that need a session of one kind.
     pub pages: Vec<PageConfig>,
-    /// The service functions, keyed by id. A call to one gets a call pass,
-    /// never a product token.
-    #[serde(
-        default,
-        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id"
-    )]
+    /// The service functions and the bounds on their call passes. A call to
+    /// a function gets a call pass, never a product token.
+    #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<FunctionConfig>")
+        schemars(with = "FunctionsConfig", skip_serializing_if = "Option::is_none")
     )]
-    pub functions: Vec<FunctionConfig>,
-    /// How many call passes may be live at once.
-    #[serde(default)]
-    pub call_passes: CallPassesConfig,
+    pub functions: Option<FunctionsConfig>,
     /// One confidential client per kind of sign-in, keyed by kind.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
     #[cfg_attr(
@@ -490,14 +484,14 @@ pub struct GatewayServiceConfig {
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
     pub sender_port: Option<BoundedU32<1, 65535>>,
-    /// The port of the service's pass listener. Required when the file
-    /// declares a function, refused otherwise.
+    /// The port of the service's pass check listener. Required when the
+    /// file declares a function, refused otherwise.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
-    pub pass_port: Option<BoundedU32<1, 65535>>,
+    pub pass_check_port: Option<BoundedU32<1, 65535>>,
 }
 
 /// Where the gateway forwards the calls of one module or page route.
@@ -974,8 +968,8 @@ mod source_pair;
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
 pub use functions::{
-    CallPassesConfig, FunctionCallersConfig, FunctionConfig, FunctionUpstreamConfig,
-    PageCallerConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
+    FunctionCallersConfig, FunctionConfig, FunctionUpstreamConfig, FunctionsConfig,
+    PageCallerConfig, PassesConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
 };
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;
@@ -1219,7 +1213,7 @@ impl RuntimeConfig {
         // No module or page may sit under the functions' prefix, so a
         // function's own path is never anyone else's.
         if let Some(function) = self
-            .functions
+            .functions()
             .iter()
             .find(|function| prefix_holds(&function.prefix(), path))
         {
@@ -1935,7 +1929,7 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                 .iter()
                 .any(|page| page.sign_in.as_str() == kind)
             || config
-                .functions
+                .functions()
                 .iter()
                 .any(|function| function.admits_page(kind));
         if !reaches {
@@ -2064,7 +2058,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
         "/senderListener" => "127.0.0.1:8082",
-        "/passListener" => "127.0.0.1:8083",
+        "/passCheckListener" => "127.0.0.1:8083",
         "/gateway/internalListener" => "127.0.0.1:8084",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
@@ -2706,8 +2700,8 @@ audit:
     fn deferred_function_members_skip_their_value_checks() {
         let text = include_str!("../tests/gateway/runtime-functions.yaml")
             .replace(
-                "passListener: 10.0.0.5:8123",
-                "passListener: ${SESSION_TEST_UNSET_PASS}",
+                "passCheckListener: 127.0.0.1:8124",
+                "passCheckListener: ${SESSION_TEST_UNSET_PASS}",
             )
             .replace(
                 "internalListener: 127.0.0.1:8130",
