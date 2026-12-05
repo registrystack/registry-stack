@@ -70,9 +70,10 @@
   renewal and business registration example pages use it, and the business
   registration page keeps its key while an outcome is unknown.
 - Under `rstack dev`, each function's call deadline and host timeout follow
-  the function's declared timeout, from 1 to 60 seconds, or 10 seconds when
-  it declares none. A page function the plan restricts to some actors
-  answers any other actor's call with 403 before a pass is minted.
+  the function's declared timeout: at most 60 seconds with a page caller and
+  900 seconds otherwise, or 10 seconds when it declares none. A page function
+  the plan restricts to some actors answers any other actor's call with 403
+  before a pass is minted.
 
 - `rstack service plan` reports a native BReg and Casework review pair from the
   projects in `service.yaml`. The report includes the exact context contract.

@@ -137,8 +137,11 @@ pub(super) struct BuildPlan {
     /// The service products each served function reaches as the person
     /// who calls it.
     function_products: BTreeMap<LocalId, Vec<LocalId>>,
+    /// Each served function's timeout in seconds, from service.yaml.
+    #[serde(default)]
+    function_timeouts: BTreeMap<LocalId, u32>,
     /// The gateway policy: the authored preview, with each function's
-    /// callers, actors and timeout from service.yaml.
+    /// callers and actors from service.yaml.
     pub preview: Value,
     /// Served functions a Coordinator machine client may call.
     machine_functions: BTreeSet<LocalId>,
@@ -619,8 +622,8 @@ impl Preview {
             declaration == read_declaration()?,
             "The service declaration changed while checking the preview. Start again."
         );
-        // The gateway reads the authored preview with the callers, actors and
-        // timeouts service.yaml declares. Secret references stay in the run.
+        // The gateway reads the authored preview with the callers and actors
+        // service.yaml declares. Secret references stay in the run.
         let mut gateway = serde_json::to_value(self)?;
         let policy = gateway
             .as_object_mut()
@@ -632,13 +635,13 @@ impl Preview {
             json!(served.coordinator_only),
         );
         policy.insert("functionActors".into(), json!(served.actors));
-        policy.insert("functionTimeoutSeconds".into(), json!(served.timeouts));
         Ok(BuildPlan {
             file: service.file,
             workspace_root: service.workspace_root,
             ui,
             functions: served.entries,
             function_products: served.products,
+            function_timeouts: served.timeouts,
             preview: gateway,
             machine_functions: served.machine,
             declared_secrets: served.secrets,
@@ -1247,11 +1250,15 @@ functions:
                 "review-and-notify": ["applicant", "officer"]
             })
         );
+        let input = serde_json::to_value(&built).unwrap();
+        // Each served function's timeout sits beside its products. A
+        // function only Coordinator calls may run longer than a page
+        // function.
         assert_eq!(
-            built.preview["functionTimeoutSeconds"],
+            input["functionTimeouts"],
             json!({"assess-permit": 10, "lookup": 10, "notify-applicant": 120, "review-and-notify": 45})
         );
-        let input = serde_json::to_value(&built).unwrap();
+        assert!(built.preview.get("functionTimeoutSeconds").is_none());
         assert_eq!(
             input["functionProducts"],
             json!({
@@ -1423,7 +1430,39 @@ functions:
         assert_eq!(built.preview["functions"], json!([]));
         assert_eq!(built.preview["coordinatorFunctions"], json!([]));
         assert_eq!(built.preview["functionActors"], json!({}));
-        assert_eq!(built.preview["functionTimeoutSeconds"], json!({}));
+        assert_eq!(
+            serde_json::to_value(&built).unwrap()["functionTimeouts"],
+            json!({})
+        );
+    }
+
+    #[test]
+    fn a_page_function_may_not_run_longer_than_a_page_waits() {
+        let (report, found) = service_findings(build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit:
+    callers:
+      page: {}
+      machine: {roles: [flow]}
+    limits: {timeoutSeconds: 120}
+",
+                &["assess-permit"],
+            );
+        }));
+        assert_eq!(
+            found,
+            findings(&[(
+                "rstack.service.function-timeout",
+                "/functions/assess-permit/limits/timeoutSeconds"
+            )])
+        );
+        assert_eq!(
+            message(&report, "/functions/assess-permit/limits/timeoutSeconds"),
+            "A function with a page caller may run at most 60 seconds."
+        );
     }
 
     #[test]

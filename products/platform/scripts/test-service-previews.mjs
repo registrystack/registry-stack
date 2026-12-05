@@ -363,6 +363,17 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     })
     assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
     assert.deepEqual(refused.body, { message: 'Unknown preview route' })
+    // The page function service.yaml opens to officers names the officer from
+    // the run's own records, and refuses the actors without that role.
+    const officerCall = await actorCall(officerUrl, '/api/functions/whoami', { method: 'POST' })
+    assert.equal(officerCall.status, 200)
+    assert.deepEqual(officerCall.body, {
+      caller: 'page', person: { subject: 'officer', issuer: report.issuer, signInKind: 'officer' },
+    })
+    for (const origin of [applicantUrl, neighbourUrl]) {
+      const other = await actorCall(origin, '/api/functions/whoami', { method: 'POST' })
+      assert.equal(other.status, 403, 'Only an officer may call the officer page function.')
+    }
   }
   for (const path of ['/', '/app.js', '/service.css']) {
     const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
@@ -851,8 +862,19 @@ async function main() {
       if (!managed) {
         const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
         await replaceIn(digest, 'async (request) => handleDigest(request)',
-          'async (request, _clients, context) => context.caller === "coordinator" && !request.headers.has("authorization")'
-            + ' ? handleDigest(request) : new Response(null, { status: 403 })')
+          'async (request, _clients, context) => context.caller === "coordinator" && context.person === undefined'
+            + ' && !request.headers.has("authorization") ? handleDigest(request) : new Response(null, { status: 403 })')
+        // A page function beside the two Coordinator functions, open to officers.
+        await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
+          '\n  whoami:\n    callers:\n      page:\n        roles: [officer]\nroles:\n')
+        await mkdir(join(permitProject, 'functions', 'whoami'))
+        await writeFile(join(permitProject, 'functions', 'whoami', 'index.ts'), [
+          "import { defineFunction } from '../../generated/server.js'",
+          '',
+          'export default defineFunction(async (_request, _clients, context) =>',
+          '  Response.json({ caller: context.caller, person: context.person }))',
+          '',
+        ].join('\n'))
       }
       permit = await runProject(permitProject, 'assess-permit', null, undefined,
         (browser, url, _journey, report) => permitReview(browser, url, report, !managed))

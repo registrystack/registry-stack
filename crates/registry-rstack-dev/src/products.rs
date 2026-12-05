@@ -957,6 +957,7 @@ impl<'a> ProductRunner<'a> {
             });
             self.add_preview_function_host(&mut run_preview)?;
             self.add_preview_function_secrets(&mut run_preview)?;
+            self.add_preview_people(&mut run_preview)?;
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
@@ -2216,6 +2217,33 @@ impl<'a> ProductRunner<'a> {
                 (function, own)
             })
             .collect::<BTreeMap<_, _>>());
+        Ok(())
+    }
+
+    /// The person the run signs in as each preview actor: the subject of the
+    /// actor's tokens and the run issuer. The gateway names this person to a
+    /// function from these facts, never from a credential.
+    fn add_preview_people(&self, run_preview: &mut Value) -> Result<()> {
+        let preview = self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .context("missing preview")?;
+        let mut people = serde_json::Map::new();
+        for actor in preview.actor_names() {
+            let person = self
+                .input
+                .plan
+                .people
+                .get(actor)
+                .context("missing preview actor")?;
+            people.insert(
+                actor.to_owned(),
+                json!({"subject": person.subject, "issuer": self.input.plan.issuer}),
+            );
+        }
+        run_preview["people"] = Value::Object(people);
         Ok(())
     }
 
@@ -7815,20 +7843,20 @@ exit 1
         let project = tempfile::tempdir().unwrap();
         let project_root = project.path().canonicalize().unwrap();
         fs::create_dir(project_root.join("fixture")).unwrap();
-        for (name, value) in [("smskey", "sms-value\n"), ("mapkey", "map-value")] {
+        for (name, value) in [("sms-api-key", "sms-value\n"), ("mapkey", "map-value")] {
             let file = project_root.join("fixture").join(name);
             fs::write(&file, value).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         }
         let build = crate::preview::BuildPlan::serving(&["lookup", "plain"], &["notify"])
-            .declaring_secrets("notify", &["smskey"])
-            .declaring_secrets("lookup", &["smskey", "mapkey"]);
+            .declaring_secrets("notify", &["sms-api-key"])
+            .declaring_secrets("lookup", &["sms-api-key", "mapkey"]);
         let mut input = function_preview_input(Some(build));
         input.project = project_root;
         input.plan.preview = Some(
             serde_json::from_value(json!({
                 "actor": "tester", "page": "/", "breg": {},
-                "secrets": {"smskey": "secret:file/smskey", "mapkey": "secret:file/mapkey"}
+                "secrets": {"sms-api-key": "secret:file/sms-api-key", "mapkey": "secret:file/mapkey"}
             }))
             .unwrap(),
         );
@@ -7846,11 +7874,11 @@ exit 1
         assert_eq!(
             run_preview["functionSecrets"],
             json!({
-                "lookup": {"mapkey": file("mapkey"), "smskey": file("smskey")},
-                "notify": {"smskey": file("smskey")}
+                "lookup": {"mapkey": file("mapkey"), "sms-api-key": file("sms-api-key")},
+                "notify": {"sms-api-key": file("sms-api-key")}
             })
         );
-        for (name, value) in [("smskey", "sms-value\n"), ("mapkey", "map-value")] {
+        for (name, value) in [("sms-api-key", "sms-value\n"), ("mapkey", "map-value")] {
             assert_eq!(fs::read_to_string(file(name)).unwrap(), value);
             assert_eq!(
                 fs::metadata(file(name)).unwrap().permissions().mode() & 0o777,
@@ -7870,6 +7898,31 @@ exit 1
             .add_preview_function_secrets(&mut run_preview)
             .unwrap();
         assert!(run_preview.get("functionSecrets").is_none());
+    }
+
+    #[test]
+    fn the_run_names_the_person_behind_each_preview_actor() {
+        let mut input =
+            function_preview_input(Some(crate::preview::BuildPlan::serving(&["lookup"], &[])));
+        input.plan.issuer = "http://127.0.0.1:41000".to_owned();
+        input.plan.people.insert(
+            "officer".to_owned(),
+            serde_json::from_value(json!({
+                "subject": "officer-7", "client": "console",
+                "grants": {"breg": {"profile": "reader", "scopes": ["read"]}}
+            }))
+            .unwrap(),
+        );
+        let run = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+        let mut run_preview = json!({});
+        runner.add_preview_people(&mut run_preview).unwrap();
+        // Only the preview's own actor, never another person in dev.yaml.
+        assert_eq!(
+            run_preview["people"],
+            json!({"tester": {"subject": "tester", "issuer": "http://127.0.0.1:41000"}})
+        );
     }
 
     #[test]
