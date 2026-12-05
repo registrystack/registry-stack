@@ -193,6 +193,22 @@ test('a page gets 502 for a function answer that does not end within the deadlin
   assert.deepEqual(outcomes.map(outcome => outcome.status), [502])
 })
 
+// A stream that hands out empty chunks at once never yields to a timer. The host refuses it
+// after a bounded run of empty chunks, whatever its deadline, and keeps serving.
+test('a page gets 502 at once for a function answer of endless empty chunks', { timeout: 10_000 }, async t => {
+  const module = `
+    export default () => async request => (await request.text()) === 'empty'
+      ? new Response(new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(0)) } }))
+      : new Response('served')
+  `
+  const { host, outcomes } = await start(t, await fixture(t, { module }), { pageAnswerTimeout: 60_000 })
+  const empty = await post(host.functionsOrigin, { body: 'empty' })
+  assert.equal(empty.status, 502)
+  assert.deepEqual(await empty.json(), { message: 'Preview service unavailable' })
+  assert.equal(await (await post(host.functionsOrigin, { body: 'other' })).text(), 'served')
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [502, 200])
+})
+
 test('the pinned export bundle serves register-business through its own default export', async t => {
   const bundle = fileURLToPath(new URL('./bundle', import.meta.url))
   const { host } = await start(t, bundle)

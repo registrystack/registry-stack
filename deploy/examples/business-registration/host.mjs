@@ -489,13 +489,20 @@ function stopAnswer(stream) {
   stream.cancel().catch(() => { console.error('The reference host could not stop a function answer.') })
 }
 
+// A stream that hands out empty chunks at once resolves each read as a microtask, so neither the
+// deadline timer nor the size limit ever stops it. A run this long of empty chunks is refused:
+// no real answer needs it, and the bound alone ends the read.
+const maxEmptyAnswerChunks = 1024
+
 // A function's whole answer stream, read as the rstack dev gateway reads it: at most 4 MiB,
-// before its deadline. Any other end stops the stream and refuses the answer.
+// before its deadline, and no more than maxEmptyAnswerChunks empty chunks in a row. Any other
+// end stops the stream and refuses the answer.
 async function answerBytes(stream, timeout) {
   if (stream === null) return Buffer.alloc(0)
   const reader = stream.getReader()
   const chunks = []
   let length = 0
+  let emptyChunks = 0
   let failed = false
   let timer
   const expired = new Promise((_resolve, reject) => {
@@ -510,6 +517,12 @@ async function answerBytes(stream, timeout) {
       const { done, value } = await Promise.race([read, expired])
       if (done) return Buffer.concat(chunks, length)
       if (!(value instanceof Uint8Array)) throw new TypeError('A function answer streams bytes.')
+      if (value.byteLength === 0) {
+        emptyChunks += 1
+        if (emptyChunks > maxEmptyAnswerChunks) throw new RangeError('The function answer streams too many empty chunks.')
+        continue
+      }
+      emptyChunks = 0
       length += value.byteLength
       if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
       chunks.push(value)
