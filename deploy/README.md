@@ -318,10 +318,10 @@ python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-ses
   --output "$PWD/one-host"
 ```
 
-Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key such as `openssl rand -hex 32 | tr -d '\n'`. Add `https-ca.pem` when the issuer's certificate chains to a private CA. Put them in `session-secrets/`, and copy everything to the server as for BReg:
+Copy the bundle and the generated files to the server as for BReg. The archive holds no secrets: you create them on the server below.
 
 ```bash
-COPYFILE_DISABLE=1 tar --no-xattrs -cf session-inputs.tar bundle one-host session-secrets
+COPYFILE_DISABLE=1 tar --no-xattrs -cf session-inputs.tar bundle one-host
 scp session-inputs.tar admin@server.example.org:
 ```
 
@@ -375,7 +375,21 @@ EOF
 done
 ```
 
-`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name. Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin. Save that certificate's chain and key as `apply.crt` and `apply.key` in `$SESSION_IN`, from a CA your clients trust, as for BReg's `ingress.crt`. For a test, make a self-signed one as root with `umask 077` and `subjectAltName=DNS:apply.example.org`, like the BReg command above:
+`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name.
+
+Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key. Add `https-ca.pem`, the issuer's CA certificate, when the issuer's certificate chains to a private CA. Create them on the server, as for BReg's secrets. Run the block as root, for example from `sudo -i`, so that only root can read the files. `read -rs` takes the client secret without echoing it or keeping it in the shell history:
+
+```bash
+SESSION_IN=/srv/registry-directory/session
+umask 077
+install -d -m 0700 "$SESSION_IN/session-secrets"
+read -rs -p 'business-registrar client secret: ' CLIENT_SECRET
+printf '%s' "$CLIENT_SECRET" > "$SESSION_IN/session-secrets/registrar-client"
+unset CLIENT_SECRET
+openssl rand -hex 32 | tr -d '\n' > "$SESSION_IN/session-secrets/audit-key"
+```
+
+Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin. Save that certificate's chain and key as `apply.crt` and `apply.key` in `$SESSION_IN`, from a CA your clients trust, as for BReg's `ingress.crt`. For a test, make a self-signed one as root with `umask 077` and `subjectAltName=DNS:apply.example.org`, like the BReg command above:
 
 ```bash
 sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
