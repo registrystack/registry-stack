@@ -54,6 +54,8 @@ const DEV_FORMAT: FormatSpec = FormatSpec {
     removed_keys: &[],
 };
 
+const CONNECTION_NAME_MAXIMUM: usize = 30;
+
 // Client fields reserved by generate-service.ts that can be derived from a LocalId.
 const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "adapter",
@@ -92,6 +94,13 @@ struct ServiceFile {
         schemars(schema_with = "local_index::<FunctionDeclaration>")
     )]
     functions: BTreeMap<LocalId, FunctionDeclaration>,
+    /// Private connections by name. The deployment supplies locations and credentials.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "connections_schema"))]
+    connections: BTreeMap<LocalId, ConnectionDeclaration>,
+    /// Reserved for the service store.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    store: Option<IgnoredAny>,
     /// Path to the Session configuration, relative to this service file.
     session: Option<PathBuf>,
     /// Service role declarations shared with the identity deployment checker.
@@ -119,6 +128,12 @@ struct FunctionDeclaration {
         ))
     )]
     secrets: Option<UniqueList<String>>,
+    /// Names from the service's connections map that the function receives.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("minItems" = 1))
+    )]
+    connections: Option<UniqueList<LocalId>>,
     /// Host names the function calls outside the service, such as `api.example.org`, without scheme, port or path. Documentation only in this release: nothing enforces it. Omit when the function calls no outside host.
     #[cfg_attr(
         feature = "schema",
@@ -143,6 +158,40 @@ struct FunctionDeclaration {
     /// Reserved for a function's own store.
     #[cfg_attr(feature = "schema", schemars(skip))]
     store: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ConnectionDeclaration {
+    kind: ConnectionKind,
+    /// Reserved for SQL migrations.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    migrations: Option<IgnoredAny>,
+}
+
+/// The private connection protocols a service can declare.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ConnectionKind {
+    Postgres,
+    Tcp,
+}
+
+/// A declaration projected into the plan and the bundle's manifest.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledConnection {
+    pub kind: ConnectionKind,
+}
+
+/// A function's connection in the bundle manifest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestConnection {
+    pub name: LocalId,
+    pub kind: ConnectionKind,
 }
 
 /// Who may invoke a function. Declare at least one caller.
@@ -259,6 +308,8 @@ pub struct CompiledFunction {
     pub as_service: Option<CompiledServiceIdentity>,
     /// Names of the secrets it receives.
     pub secrets: Vec<LocalId>,
+    /// Declared service connections that this function receives.
+    pub connections: Vec<LocalId>,
     /// Host names it calls outside the service. Documentation only.
     pub outbound: Vec<String>,
     pub callers: CompiledCallers,
@@ -457,6 +508,20 @@ fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 #[cfg(feature = "schema")]
+fn connections_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut name = generator.subschema_for::<LocalId>();
+    name.insert(
+        "pattern".to_owned(),
+        format!("^[a-z][a-z0-9-]{{0,{}}}$", CONNECTION_NAME_MAXIMUM - 1).into(),
+    );
+    schemars::json_schema!({
+        "type": "object",
+        "propertyNames": name,
+        "additionalProperties": generator.subschema_for::<ConnectionDeclaration>(),
+    })
+}
+
+#[cfg(feature = "schema")]
 fn local_index<T: schemars::JsonSchema>(
     generator: &mut schemars::SchemaGenerator,
 ) -> schemars::Schema {
@@ -530,6 +595,12 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
+    /// All declared private connections, including unused ones.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<LocalId, CompiledConnection>,
+    /// What each function receives from this service.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    function_access: BTreeMap<LocalId, Value>,
     /// Each function compiled from its declaration, sorted by ID.
     #[serde(skip)]
     pub compiled_functions: Vec<CompiledFunction>,
@@ -568,6 +639,18 @@ impl ServicePlan {
     /// service with functions always does.
     pub fn service_id(&self) -> Option<&LocalId> {
         self.service.as_ref().map(|service| &service.public_service)
+    }
+
+    /// Project validated names to the descriptors the function host reads.
+    pub fn manifest_connections(&self, function: &CompiledFunction) -> Vec<ManifestConnection> {
+        function
+            .connections
+            .iter()
+            .map(|name| ManifestConnection {
+                name: name.clone(),
+                kind: self.connections[name].kind,
+            })
+            .collect()
     }
 }
 
@@ -640,8 +723,36 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         })?;
         functions.insert(id.clone(), entry);
     }
-    let (compiled_functions, warnings) =
-        resolve_functions(doc, input.functions, service.is_some(), &products, &roles)?;
+    let connections = resolve_connections(doc, input.connections, input.store.is_some())?;
+    let (compiled_functions, warnings) = resolve_functions(
+        doc,
+        input.functions,
+        service.is_some(),
+        &products,
+        &roles,
+        &connections,
+    )?;
+    let function_access = compiled_functions
+        .iter()
+        .map(|function| {
+            let names = |products: &[ProductRef]| {
+                products
+                    .iter()
+                    .map(|product| product.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            let mut access = json!({
+                "asCaller": names(&function.as_caller),
+                "secrets": function.secrets,
+                "connections": function.connections,
+            });
+            if let Some(identity) = &function.as_service {
+                access["asService"] =
+                    json!({"role": identity.role, "products": names(&identity.products)});
+            }
+            (function.id.clone(), access)
+        })
+        .collect();
     let session = input
         .session
         .map(|path| resolve(doc, directory, &workspace, &path, "/session", false))
@@ -718,6 +829,8 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         review_wiring,
         ui,
         functions,
+        connections,
+        function_access,
         compiled_functions,
         warnings,
         session,
@@ -931,6 +1044,7 @@ fn resolve_functions(
     has_service: bool,
     products: &[Product],
     roles: &ServiceRoles,
+    connections: &BTreeMap<LocalId, CompiledConnection>,
 ) -> Result<(Vec<CompiledFunction>, Vec<Diagnostic>), Report> {
     let mut findings = FunctionFindings {
         doc,
@@ -949,10 +1063,30 @@ fn resolve_functions(
         .iter()
         .any(|product| product.product == "coordinator");
     let mut compiled = Vec::new();
+    let mut used_connections = BTreeSet::new();
     for (id, declaration) in declarations {
         findings.function = format!("/functions/{}", id.as_str());
         findings.reserved("/schedule", declaration.schedule.is_some());
         findings.reserved("/store", declaration.store.is_some());
+        let function_connections = findings
+            .list(
+                "/connections",
+                declaration.connections,
+                "Leave connections out, or list the connection names the function receives.",
+            )
+            .unwrap_or_default();
+        for (index, name) in function_connections.iter().enumerate() {
+            if connections.contains_key(name) {
+                used_connections.insert(name.clone());
+            } else {
+                findings.add(
+                    &format!("/connections/{index}"),
+                    "rstack.service.function-unknown-connection",
+                    &format!("{name} is not a connection of this service."),
+                    "Use a name declared under connections in service.yaml.",
+                );
+            }
+        }
         let as_caller = findings
             .list(
                 "/asCaller",
@@ -1192,6 +1326,7 @@ fn resolve_functions(
             as_caller,
             as_service,
             secrets,
+            connections: function_connections,
             outbound,
             callers,
             limits: CompiledLimits {
@@ -1202,6 +1337,18 @@ fn resolve_functions(
             },
         });
     }
+    findings.function.clear();
+    for name in connections
+        .keys()
+        .filter(|name| !used_connections.contains(*name))
+    {
+        findings.warn(
+            &format!("/connections/{name}"),
+            "rstack.service.connection-unused",
+            &format!("No function lists the connection {name}."),
+            "Remove the unused connection or list it in a function that uses it.",
+        );
+    }
     if findings
         .found
         .iter()
@@ -1210,6 +1357,48 @@ fn resolve_functions(
         Err(doc.report_with(findings.found))
     } else {
         Ok((compiled, findings.found))
+    }
+}
+
+fn resolve_connections(
+    doc: &Document,
+    declarations: BTreeMap<LocalId, ConnectionDeclaration>,
+    store: bool,
+) -> Result<BTreeMap<LocalId, CompiledConnection>, Report> {
+    let mut findings = FunctionFindings {
+        doc,
+        function: String::new(),
+        found: Vec::new(),
+    };
+    findings.reserved("/store", store);
+    let mut compiled = BTreeMap::new();
+    for (name, declaration) in declarations {
+        let at = format!("/connections/{name}");
+        // LocalId checks the first character and the shared bounds. The
+        // derived PostgreSQL names also need hyphens rather than underscores.
+        if name.as_str().len() > CONNECTION_NAME_MAXIMUM || name.as_str().contains('_') {
+            findings.add(
+                &at,
+                "rstack.service.connection-name",
+                "This is not a valid connection name.",
+                "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter.",
+            );
+        }
+        findings.reserved(
+            &format!("{at}/migrations"),
+            declaration.migrations.is_some(),
+        );
+        compiled.insert(
+            name,
+            CompiledConnection {
+                kind: declaration.kind,
+            },
+        );
+    }
+    if findings.found.is_empty() {
+        Ok(compiled)
+    } else {
+        Err(doc.report_with(findings.found))
     }
 }
 

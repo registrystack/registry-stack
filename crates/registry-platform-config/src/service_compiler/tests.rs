@@ -484,6 +484,106 @@ fn compiled<'a>(plan: &'a ServicePlan, name: &str) -> &'a CompiledFunction {
 }
 
 #[test]
+fn fd11_connections_validate_names_and_kinds() {
+    for name in ["ledger_db".to_owned(), "a".repeat(31)] {
+        let report = function_plan(&format!("connections:\n  {name}: {{kind: postgres}}\n"))
+            .err()
+            .expect("invalid connection name");
+        assert!(codes_and_paths(&report).contains(&(
+            "rstack.service.connection-name".to_owned(),
+            format!("/connections/{name}"),
+        )));
+    }
+    for name in ["A-ledger", "1-ledger"] {
+        assert!(function_plan(&format!("connections:\n  {name}: {{kind: postgres}}\n")).is_err());
+    }
+    let report = function_plan("connections: {ledger: {kind: redis}}\n")
+        .err()
+        .expect("unknown connection kind");
+    let finding = report
+        .diagnostics()
+        .iter()
+        .find(|finding| finding.path == "/connections/ledger/kind")
+        .unwrap();
+    let guidance = format!("{} {}", finding.message, finding.suggested_action);
+    assert!(
+        guidance.contains("postgres") && guidance.contains("tcp"),
+        "{guidance}"
+    );
+}
+
+#[test]
+fn fd11_connections_are_resolved_and_reserved_fields_refused() {
+    for (input, code, path) in [
+        (
+            "functions: {review-inbox: {connections: [missing]}}\n",
+            "rstack.service.function-unknown-connection",
+            "/functions/review-inbox/connections/0",
+        ),
+        (
+            "store: {}\n",
+            "rstack.service.function-not-available",
+            "/store",
+        ),
+        (
+            "functions: {review-inbox: {store: {}}}\n",
+            "rstack.service.function-not-available",
+            "/functions/review-inbox/store",
+        ),
+        (
+            "connections: {ledger: {kind: postgres, migrations: {}}}\n",
+            "rstack.service.function-not-available",
+            "/connections/ledger/migrations",
+        ),
+    ] {
+        let report = function_plan(input).err().expect("refused");
+        assert!(
+            codes_and_paths(&report).contains(&(code.to_owned(), path.to_owned())),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn fd11_connections_are_projected_and_unused_names_warn() {
+    let maximum = "a".repeat(30);
+    let plan = function_plan(&format!("connections:\n  {maximum}: {{kind: postgres}}\n  mainframe: {{kind: tcp}}\nfunctions:\n  review-inbox:\n    asCaller: [permits]\n    secrets: [sms-api-key]\n    connections: [{maximum}]\n"))
+        .expect("service with connections compiles");
+    let serialized = serde_json::to_value(&plan).unwrap();
+    assert_eq!(
+        serialized["connections"],
+        serde_json::json!({(maximum.clone()): {"kind": "postgres"}, "mainframe": {"kind": "tcp"}})
+    );
+    assert_eq!(
+        serialized["functionAccess"]["review-inbox"]["connections"],
+        serde_json::json!([maximum])
+    );
+    assert_eq!(
+        serialized["functionAccess"]["review-inbox"]["asCaller"],
+        serde_json::json!(["permits"])
+    );
+    assert_eq!(
+        serialized["functionAccess"]["review-inbox"]["secrets"],
+        serde_json::json!(["sms-api-key"])
+    );
+    let function = compiled(&plan, "review-inbox");
+    assert_eq!(function.connections, [id(&maximum)]);
+    let manifest = serde_json::json!({
+        "connections": plan.connections,
+        "functions": [{"connections": plan.manifest_connections(function)}],
+    });
+    assert_eq!(manifest["connections"], serialized["connections"]);
+    assert_eq!(
+        manifest["functions"][0]["connections"],
+        serde_json::json!([{"name": maximum, "kind": "postgres"}]),
+    );
+    assert!(warnings(&plan).contains(&(
+        "rstack.service.connection-unused".to_owned(),
+        "/connections/mainframe".to_owned()
+    )));
+}
+
+#[test]
 fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
     let plan = function_plan(
         "functions:
@@ -547,6 +647,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             ],
             as_service: None,
             secrets: Vec::new(),
+            connections: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers {
@@ -569,6 +670,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 products: vec![permits.clone()],
             }),
             secrets: vec![id("sms-api-key")],
+            connections: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
@@ -589,6 +691,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 products: vec![permits],
             }),
             secrets: Vec::new(),
+            connections: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: None,
@@ -609,6 +712,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             as_caller: Vec::new(),
             as_service: None,
             secrets: Vec::new(),
+            connections: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: None,
@@ -637,6 +741,7 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
             as_caller: Vec::new(),
             as_service: None,
             secrets: Vec::new(),
+            connections: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
