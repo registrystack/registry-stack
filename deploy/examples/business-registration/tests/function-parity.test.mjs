@@ -42,8 +42,6 @@ const cases = [
   ['page', 'unknown', '{}'],
   ['coordinator', 'digest-application', json(application)],
   ['coordinator', 'digest-application', json({ ...application, revisionId: '' })],
-  // A page function no machine caller declares, which a Coordinator never reaches.
-  ['coordinator', 'assess-permit', json({ activity: 'Road closure', site: 'Harbour road' })],
   ['coordinator', 'unknown', '{}'],
   ['coordinator', 'digest-application', json(application), person],
   ['coordinator', 'digest-application', json(application), null],
@@ -323,6 +321,25 @@ test('a page function answer of 4 MiB answers alike', { skip }, async () => {
   assert.equal(ref.status, 200)
 })
 
+// Past 4 MiB once decoded, or in a content coding that does not decode, an answer is the
+// function's failure on both hosts: 500 with the function problem and the call's ID.
+test('a page function answer past 4 MiB or that does not decode answers alike', { skip }, async t => {
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
+  for (const [name, call, code] of [
+    ['sized-answer', { size: answerLimit + 1 }, 'function.answer-too-large'],
+    ['encoded-answer', { size: answerLimit + 1, codings: 'gzip' }, 'function.answer-too-large'],
+    ['encoded-answer', { size: 64, codings: 'gzip', corrupt: true }, 'function.failed'],
+  ]) {
+    const body = json(call)
+    const dev = await throughGateway(name, body)
+    const ref = await throughSession(name, body)
+    assert.deepEqual(ref, dev, body)
+    const problem = JSON.parse(ref.body)
+    assert.deepEqual([ref.status, problem.code, problem.traceId], [500, code, '<call id>'], body)
+  }
+})
+
 // The rstack dev gateway's HTTP client decodes the content codings it supports before the
 // 4 MiB limit applies, and passes an answer naming any other coding as it is. The reference
 // host decodes the same codings.
@@ -385,6 +402,12 @@ test('the reference host differs from rstack dev only where it means to', { skip
   const coordinatorOnly = await both('page', 'digest-application', json(application))
   assert.deepEqual(coordinatorOnly.map(answer => answer.status), [404, 200])
 
+  // The Coordinator listener leaves the callers a function declares to Session's machine door,
+  // so it runs a page function no Coordinator caller declares. The rstack dev function host
+  // refuses one.
+  const pageOnly = await both('coordinator', 'assess-permit', json({ activity: 'Road closure', site: 'Harbour road' }))
+  assert.deepEqual(pageOnly.map(answer => answer.status), [404, 200])
+
   // The page listener has no bearer check: it hands a call without the platform's headers to
   // the binding, which refuses it. The rstack dev function host answers 401 to a call without
   // its key.
@@ -412,22 +435,18 @@ test('the reference host differs from rstack dev only where it means to', { skip
   assert.deepEqual(machine.map(answer => answer.status), [500, 413])
   assert.equal(JSON.parse(machine[1].body).code, 'function.body-too-large')
 
-  // Past 4 MiB, once decoded, the reference host answers 500 function.answer-too-large, and the
-  // rstack dev gateway 502.
-  const large = [await throughGateway('sized-answer', json({ size: answerLimit + 1 })),
-    await throughSession('sized-answer', json({ size: answerLimit + 1 }))]
-  assert.deepEqual(large.map(answer => answer.status), [502, 500])
-  assert.equal(JSON.parse(large[1].body).code, 'function.answer-too-large')
-  const encoded = [await throughGateway('encoded-answer', json({ size: answerLimit + 1, codings: 'gzip' })),
-    await throughSession('encoded-answer', json({ size: answerLimit + 1, codings: 'gzip' }))]
-  assert.deepEqual(encoded.map(answer => answer.status), [502, 500])
-
-  // An answer whose content coding does not decode is 500 function.failed on the reference
-  // host, and 502 from the rstack dev gateway.
-  const corrupt = json({ size: 64, codings: 'gzip', corrupt: true })
-  const undecoded = [await throughGateway('encoded-answer', corrupt), await throughSession('encoded-answer', corrupt)]
-  assert.deepEqual(undecoded.map(answer => answer.status), [502, 500])
-  assert.equal(JSON.parse(undecoded[1].body).code, 'function.failed')
+  // An answer body that has not ended by the call's deadline is cut there by the binding. The
+  // rstack dev gateway answers that call 504, and the reference host 500 function.failed.
+  const cut = []
+  for (const through of [throughGateway, throughSession]) {
+    try {
+      cut.push(await through('endless-answer', '{}'))
+    } finally {
+      globalThis.referenceEndAnswer?.()
+    }
+  }
+  assert.deepEqual(cut.map(answer => answer.status), [504, 500])
+  assert.equal(JSON.parse(cut[1].body).code, 'function.failed')
 
   // The reference host reads an answer whole before it decodes it, so it refuses one whose
   // encoded bytes pass 4 MiB, where rstack dev decodes as it reads.
@@ -441,9 +460,8 @@ test('the reference host differs from rstack dev only where it means to', { skip
   assert.deepEqual(errors.mock.calls.map(call => call.arguments.map(withoutId)), [
     ['Function fail-always call <call id> [error]: The function failed: synthetic failure'],
     ['Function list-records call <call id> [error]: The function failed: A coordinator call has no person for asCaller to act as.'],
-    ['Function sized-answer call <call id> could not complete.'],
-    ['Function encoded-answer call <call id> could not complete.'],
-    ['Function encoded-answer call <call id> could not complete.'],
+    ['Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'],
+    ['Function endless-answer call <call id> did not answer in time.'],
   ])
   assert.deepEqual(logged.mock.calls.map(call => {
     const { callId, ...line } = JSON.parse(call.arguments[0])
@@ -452,5 +470,6 @@ test('the reference host differs from rstack dev only where it means to', { skip
   }), [
     { level: 'error', function: 'assess-permit', message: 'The call came without the platform\'s call headers, so the function did not run.' },
     { level: 'error', function: 'fail-always', message: 'The function failed: synthetic failure' },
+    { level: 'error', function: 'endless-answer', message: 'The function\'s answer did not end by the call\'s deadline.' },
   ])
 })

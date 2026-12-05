@@ -505,13 +505,16 @@ function hostAnswer(status, headers = {}) {
 }
 
 // The host's own answer to a call, in the shape the binding gives its problems, with the call
-// id the request carries. It holds no error text.
+// id the request carries and the headers every function problem carries. It holds no error text.
 function problem(status, suffix, title, detail, callId, { outcomeUnknown = true, headers = {} } = {}) {
   const traceId = callIdHex.test(callId ?? '') ? callId : undefined
   const body = { type: problemType + suffix, title, status, code: 'function.' + suffix, detail, traceId, outcomeUnknown }
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/problem+json', ...traceId && { 'registry-call-id': traceId }, ...headers },
+    headers: {
+      'content-type': 'application/problem+json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      ...traceId && { 'registry-call-id': traceId }, ...headers,
+    },
   })
 }
 
@@ -621,7 +624,8 @@ async function decodedAnswer(bytes, contentEncoding) {
 
 // The caller gets the function's answer as the function gave it: its status, its headers, its
 // cookies and redirects included, and its body, decoded. Past 4 MiB once decoded, the answer
-// is 500 function.answer-too-large.
+// is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
+// the rstack dev gateway answers both.
 async function functionAnswer(response, method, callId) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
@@ -630,12 +634,16 @@ async function functionAnswer(response, method, callId) {
   if (emptyStatuses.has(response.status) || method === 'HEAD') {
     if (response.body !== null) stopAnswer(response.body)
   } else {
+    let bytes
     try {
-      body = await decodedAnswer(await answerBytes(response.body), response.headers.get('content-encoding'))
+      bytes = await answerBytes(response.body)
+      body = await decodedAnswer(bytes, response.headers.get('content-encoding'))
     } catch (error) {
-      if (!(error instanceof AnswerTooLarge)) throw error
-      return problem(500, 'answer-too-large', 'Function answer too large',
-        'The function answered with more than 4 MiB.', callId)
+      if (error instanceof AnswerTooLarge) {
+        return problem(500, 'answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB.", callId)
+      }
+      if (bytes === undefined) throw error
+      return problem(500, 'failed', 'Function failed', "The function's answer could not be decoded.", callId)
     }
   }
   const headers = new Headers(response.headers)
