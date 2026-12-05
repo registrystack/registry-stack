@@ -92,15 +92,21 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
   never the bytes. An entry is acknowledged only after its batch is synced, so
   no acknowledged entry is lost. An existing side file holding other bytes is
   never overwritten; open refuses until it is archived.
-  Opening a stream reclaims its stale `<path>.torn-stage-<uuid>` copies under
-  its writer lock. The writer removes a legacy `.audit-torn-<uuid>` name only
-  when it is the extra hard link to that stream's canonical `.torn` archive.
-  It warns about other legacy staging names and leaves them for inspection.
+  Always reopen the stream with the exact spelling of its active path, even
+  on a filesystem that accepts another spelling. At open, the writer repairs
+  a staged publication only when the staging name is the extra hard link to
+  that stream's canonical `.torn` archive. It leaves other
+  `<path>.torn-stage-<uuid>` and legacy `.audit-torn-<uuid>` files in place
+  and warns with their names and sizes. To free space, stop the affected
+  writers and inspect the named files alongside the active journal and
+  archive. Preserve any unique or uncertain bytes with the audit records.
+  Remove a staging file only after confirming it is a redundant copy.
 - `AuditSegments` names the files a stream owns beside its active file (sealed
   segments, `.lock`, `.seq`, `.seq.tmp`, `.torn`) and lists sealed segments
   oldest first, read-only, so inspection tooling reads the namespace the writer
-  manages. Active file names are limited to 207 bytes and cannot use the
-  companion or staging names.
+  manages. Active file names are limited to 207 bytes and use ASCII letters,
+  digits, dots, underscores, and hyphens. They cannot start with a hyphen or
+  two dots or use the reserved companion or staging names.
 - `stdout` is best-effort by nature: a flush does not prove the entry reached
   durable storage.
 

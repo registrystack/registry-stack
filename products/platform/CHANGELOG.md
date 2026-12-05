@@ -3,12 +3,14 @@
 ## Unreleased
 
 - BREAKING: Audit journal basenames, including names derived for companion
-  commands, are limited to 207 bytes. They cannot contain `.torn-stage-`,
-  start with `.audit-torn-`, or end with a reserved companion suffix such as
-  `.torn`, `.lock`, `.seq`, `.seq.tmp`, or an eight-digit segment suffix.
-  These checks ignore ASCII case. Reopening a stream reclaims its stale
-  stages and any legacy staging hard link to its canonical archive. The
-  writer warns about other legacy staging names and leaves them for inspection.
+  commands, are limited to 207 bytes and use ASCII letters, digits, dots,
+  underscores, and hyphens. They cannot start with a hyphen or two dots,
+  contain `.torn-stage-`, start with `.audit-torn-`, or end with a reserved
+  companion suffix such as `.torn`, `.lock`, `.seq`, `.seq.tmp`, or an
+  eight-digit segment suffix. The reserved-name checks ignore ASCII case.
+  Reopen a stream with the exact spelling of its active path. Recovery
+  repairs an extra staging hard link to the stream's canonical archive and
+  reports other staging files by name and size for operator inspection.
 
 - BREAKING: Configure deployed Casework in session mode for live source reads.
   Set `sourceReads` on the Session module. Casework receives the reviewer's
