@@ -359,10 +359,12 @@ class FunctionHostNetwork(unittest.TestCase):
         self.assertEqual({name for name, spec in model["services"].items()
                           if "tcp-outbound" in spec.get("networks", {})}, {"function-tcp"})
         self.assertEqual(relay["command"][0], "--config-yaml")
-        with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "envoy.yaml"
-            config.write_text(relay["command"][1])
-            [rendered] = parse_yaml([config])
+        # Deployment checks already supply yq, even without the preview client's
+        # npm dependencies. Read the rendered Envoy command in that job too.
+        config = subprocess.run(["yq", "-o=json", "."], input=relay["command"][1],
+                                capture_output=True, text=True)
+        self.assertEqual(config.returncode, 0, config.stderr)
+        rendered = json.loads(config.stdout)
         self.assertEqual(sorted(rendered), ["static_resources"])
         routes = relay_routes({"tcp": [rendered["static_resources"], None]})
         self.assertEqual(routes, {"tcp": {"routes": [["destination", "172.30.51.4:5432", "10.205.14.21:5432"]]}})
