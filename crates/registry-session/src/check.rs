@@ -1323,15 +1323,21 @@ pub(crate) mod tests {
         }
 
         fn sign_in_with(&self, kind: &str, refreshable: bool) -> String {
-            self.sign_in_for(kind, refreshable, None)
+            self.sign_in_for(kind, refreshable, None, None)
         }
 
         /// A session whose tokens last `lifetime` instead of the issuer's.
         pub(crate) fn sign_in_short(&self, kind: &str, lifetime: Duration) -> String {
-            self.sign_in_for(kind, true, Some(lifetime))
+            self.sign_in_for(kind, true, Some(lifetime), None)
         }
 
-        fn sign_in_for(&self, kind: &str, refreshable: bool, lifetime: Option<Duration>) -> String {
+        fn sign_in_for(
+            &self,
+            kind: &str,
+            refreshable: bool,
+            lifetime: Option<Duration>,
+            person: Option<(String, Map<String, Value>)>,
+        ) -> String {
             let cookie = random_token().expect("random");
             let audiences = self
                 .config
@@ -1350,11 +1356,13 @@ pub(crate) mod tests {
                 })
                 .collect();
             let lifetime = self.config.session.absolute_lifetime_seconds.get();
+            let (subject, claims) =
+                person.unwrap_or_else(|| (format!("subject-{cookie}"), Map::new()));
             let session = Session::new(
                 kind.to_owned(),
                 "https://id.example".to_owned(),
-                format!("subject-{cookie}"),
-                Map::new(),
+                subject,
+                claims,
                 audiences,
                 self.clock.now() + Duration::from_secs(lifetime),
             );
@@ -2786,19 +2794,27 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn page_caller_header_matches_the_golden_fixture() {
+    #[tokio::test]
+    async fn page_caller_header_matches_the_golden_fixture() {
         let fixture: Value =
             serde_json::from_str(include_str!("../tests/fixtures/caller-headers.json")).unwrap();
         let person = &fixture["person"];
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
         let claims = serde_json::json!({"name": "Fixture Person"});
-        let header = caller_header(
-            "https://id.example",
-            "fixture-person",
+        let cookie = harness.sign_in_for(
             "citizen",
-            claims.as_object().unwrap().clone(),
+            true,
+            None,
+            Some((
+                "fixture-person".to_owned(),
+                claims.as_object().unwrap().clone(),
+            )),
         );
-        assert_eq!(Some(header.as_str()), person["header"].as_str());
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let header = reply.header("registry-call-caller").expect("caller header");
+        assert_eq!(Some(header), person["header"].as_str());
         let decoded: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
         assert_eq!(decoded, person["decoded"]);
