@@ -266,7 +266,8 @@ When the handler throws, the binding answers 500 with the `function.failed` prob
 `rstack dev` the problem names the error and holds its stack. When the handler has not answered
 by the deadline, the binding answers 504 with `function.timeout`. Each problem carries the call ID
 as `traceId`, and `outcomeUnknown` is true, because the function may have written before it
-stopped.
+stopped. An answer whose body has not ended by the deadline is cut there. Its body ends with an
+error, and the call ends.
 
 Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID in
 the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.

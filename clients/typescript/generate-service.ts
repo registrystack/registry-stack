@@ -646,6 +646,47 @@ function notStarted(request: Request): Response {
     id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
 }
 
+// The function's answer body as its caller reads it: the same bytes, until the call's hard
+// deadline. A body that has not ended by then errors there, so the call ends on time.
+function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>, log: CallContext["log"]): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  let open = true
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      void ended.then(() => {
+        if (!open) return
+        open = false
+        log.error("The function's answer did not end by the call's deadline.")
+        controller.error(new DOMException("The answer did not end by the call's deadline.", "TimeoutError"))
+        reader.cancel().catch(error => log.warn("The answer's body did not stop: " + failureText(error)))
+      })
+    },
+    async pull(controller) {
+      let next: ReadableStreamReadResult<Uint8Array>
+      try {
+        next = await reader.read()
+      } catch (error) {
+        if (open) {
+          open = false
+          controller.error(error)
+        }
+        return
+      }
+      if (!open) return
+      if (next.done) {
+        open = false
+        controller.close()
+      } else {
+        controller.enqueue(next.value)
+      }
+    },
+    cancel(reason) {
+      open = false
+      return reader.cancel(reason)
+    },
+  })
+}
+
 async function serveCall(name: string, declared: DeclaredFunction, handler: Handler, request: Request, host: HostCall): Promise<Response> {
   const read = (header: string) => request.headers.get(header)
   const id = read(functionCallHeaders.id)
@@ -726,7 +767,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, true)
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
-      answer = new Response(result.body, { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+      answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
+        { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
     }
   } catch (error) {
     log.error("The function failed: " + failureText(error))

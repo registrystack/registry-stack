@@ -92,6 +92,8 @@
   `Registry-Call-Id` and, unless it sets its own, `Cache-Control: private,
   no-store` and `nosniff`. A handler that throws gets 500 `function.failed`,
   and one that has not answered by the deadline gets 504 `function.timeout`.
+  An answer body that has not ended by the deadline is cut there with an
+  error, so the call still ends on time.
 - Under `rstack dev`, the gateway removes every `Registry-Call-*` header a
   page sends or a function answers, and sets the call's own: the pass, a
   call ID of 32 lowercase hex characters that is also the trace ID of the

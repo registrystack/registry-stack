@@ -449,6 +449,42 @@ assert.deepEqual([timedOut.code, timedOut.traceId, timedOut.outcomeUnknown], ['f
 assert.deepEqual(logs.map(line => line.message), ["The function did not answer by the call's deadline."])
 logs.length = 0
 
+// An answer whose body has not ended by the deadline is cut there: the body errors and the call
+// ends then, so the host never waits on it.
+await settle()
+calls.length = 0
+const endless = defineFunction('review-queue', () => new Response(new ReadableStream({
+  start(controller) { controller.enqueue(new TextEncoder().encode('first')) },
+}), { headers: { 'content-type': 'text/plain' } }))
+const cutStartedAt = performance.now()
+const cut = await endless.handle(request('review-queue', { 'registry-call-timeout': '300' }),
+  hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 1 } }))
+assert.equal(cut.status, 200)
+const cutReader = cut.body.getReader()
+assert.equal(new TextDecoder().decode((await cutReader.read()).value), 'first')
+const cutError = await Promise.race([
+  cutReader.read().then(() => new Error('The body went on past the deadline.'), error => error),
+  new Promise(resolve => setTimeout(resolve, 3_000, new Error('The body was not cut at the deadline.'))),
+])
+assert.equal(cutError.name, 'TimeoutError', cutError.message)
+const cutAfter = performance.now() - cutStartedAt
+assert.ok(cutAfter >= 290 && cutAfter < 3_000, String(cutAfter))
+await settle()
+assert.deepEqual(calls, [['DELETE', '/registry-call-pass', 'Bearer ' + pass]])
+assert.deepEqual(logs.map(line => line.message), ["The function's answer did not end by the call's deadline."])
+logs.length = 0
+
+// A body that ends in time reaches the caller byte for byte, in the chunks the function wrote.
+const bytes = Uint8Array.from({ length: 70_000 }, (_, index) => index % 251)
+const chunked = defineFunction('review-queue', () => new Response(new ReadableStream({
+  start(controller) {
+    for (const [start, end] of [[0, 1], [1, 40_000], [40_000, 70_000]]) controller.enqueue(bytes.slice(start, end))
+    controller.close()
+  },
+})))
+assert.deepEqual(new Uint8Array(await (await chunked.handle(request('review-queue'), hostCall())).arrayBuffer()), bytes)
+await settle()
+
 // The internal door may be a Unix socket.
 const socket = join(process.argv[3], 'door.sock')
 const reached = []
