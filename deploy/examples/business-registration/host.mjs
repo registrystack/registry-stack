@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
 
@@ -26,11 +26,20 @@ const relayedRequestHeaders = ['accept', 'content-type', 'if-match', 'idempotenc
 const relayedAnswerHeaders = ['content-type', 'etag', 'retry-after']
 const traceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
 const pageAnswerSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
-const pages = new Map([
-  ['/index.html', 'text/html; charset=utf-8'],
-  ['/app.js', 'text/javascript; charset=utf-8'],
-  ['/service.css', 'text/css; charset=utf-8'],
+// The static files the rstack dev preview gateway serves: every file of these types below the
+// static output whose path segments are all plain names.
+const contentTypes = new Map([
+  ['.css', 'text/css; charset=utf-8'],
+  ['.html', 'text/html; charset=utf-8'],
+  ['.ico', 'image/x-icon'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.svg', 'image/svg+xml'],
+  ['.woff2', 'font/woff2'],
 ])
+const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
+const htmlPage = /^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*[A-Za-z0-9][A-Za-z0-9_-]*\.html$/u
 
 // A refusal whose message names no file content, request value or credential, so the command
 // line prints it as it is.
@@ -68,6 +77,22 @@ function functionSelection(manifest) {
   return { all, page: new Set(page), coordinatorOnly: new Set(coordinatorOnly) }
 }
 
+// The page a browser gets at /, as rstack dev selects it.
+function previewPage(preview) {
+  const page = preview?.page === '/' ? '/index.html' : preview?.page
+  return typeof page === 'string' && htmlPage.test(page) ? page : undefined
+}
+
+// The static files the bundle serves, by route, from the bundle's paths below its static output.
+function staticRoutes(paths, staticOutput) {
+  const prefix = staticOutput + '/'
+  return paths.filter(path => path.startsWith(prefix)).flatMap(path => {
+    const route = '/' + path.slice(prefix.length)
+    const served = route.slice(1).split('/').every(part => segment.test(part)) && contentTypes.has(extname(route))
+    return served ? [[route, path]] : []
+  })
+}
+
 async function readBundle(directory) {
   if (!isAbsolute(directory ?? '')) throw new HostError('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
@@ -76,14 +101,16 @@ async function readBundle(directory) {
   const manifestBytes = await withBundleFile(root, manifestPath, file => file.readFile())
   const manifest = JSON.parse(manifestBytes)
   const selection = functionSelection(manifest)
-  if (typeof manifest.product?.id !== 'string' || !localId.test(manifest.product.id) || !selection
+  const page = previewPage(manifest.preview)
+  if (typeof manifest.product?.id !== 'string' || !localId.test(manifest.product.id) || !selection || !page
     || typeof manifest.staticOutput !== 'string' || !manifest.staticOutput || isAbsolute(manifest.staticOutput)) {
     throw new HostError('Use a preview bundle from rstack dev export-preview.')
   }
   const modulePaths = selection.all.map(name => [name, 'functions/' + name + '.mjs'])
-  const assetPaths = Array.from(pages.keys(), name => [name, join(manifest.staticOutput, name)])
+  const assetPaths = staticRoutes(paths, manifest.staticOutput)
   const retained = new Map()
   const required = new Set([...modulePaths, ...assetPaths].map(([, path]) => path))
+  if (!assetPaths.some(([route]) => route === page)) required.add(join(manifest.staticOutput, page))
   // Use only the bytes hashed here for the manifest, modules and served assets.
   const hashes = []
   for (const path of paths) {
@@ -112,8 +139,9 @@ async function readBundle(directory) {
     productId: manifest.product.id,
     page: selection.page,
     coordinatorOnly: selection.coordinatorOnly,
+    pagePath: page,
     modules: new Map(modulePaths.map(([name, path]) => [name, retained.get(path)])),
-    assets: new Map(assetPaths.map(([name, path]) => [name, retained.get(path)])),
+    assets: new Map(assetPaths.map(([route, path]) => [route, retained.get(path)])),
   }
 }
 
@@ -343,9 +371,9 @@ async function coordinatorCall(request, handlers, admits, outcome) {
   return invoke(handlers.get(name), name, called, 'coordinator', outcome)
 }
 
-function requestPage(request, assets) {
+function requestPage(request, assets, page) {
   const pathname = new URL(request.url).pathname
-  const path = pathname === '/' ? '/index.html' : pathname
+  const path = pathname === '/' ? page : pathname
   const bytes = assets.get(path)
   if (!bytes) return new Response(null, { status: 404 })
   if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -353,7 +381,7 @@ function requestPage(request, assets) {
   }
   return new Response(request.method === 'GET' ? bytes : null, {
     headers: {
-      'content-type': pages.get(path),
+      'content-type': contentTypes.get(extname(path)),
       'x-content-type-options': 'nosniff',
       // The same policy the rstack dev preview gateway sends with the page.
       'content-security-policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -389,7 +417,7 @@ export async function startHost(directory, expectedDigest, {
   }
   const listeners = [
     serve({ ...options, port: functionsPort, error, fetch: request => pageCall(request, handlers, bundle.page, outcome) }),
-    serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets) }),
+    serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
   if (hostKey !== undefined) {
     const admits = coordinatorAuthorizer(hostKey)
