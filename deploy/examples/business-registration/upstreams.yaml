@@ -3,7 +3,7 @@ static_resources:
     - name: from_registry
       address:
         pipe:
-          path: /run/relay/registry.sock
+          path: /run/products-relay/registry.sock
           mode: 384
       filter_chains:
         - filters:
@@ -11,18 +11,6 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
                 stat_prefix: from_registry
-                cluster: registry
-    - name: from_function_host
-      address:
-        pipe:
-          path: /run/relay/function-registry.sock
-          mode: 384
-      filter_chains:
-        - filters:
-            - name: envoy.filters.network.tcp_proxy
-              typed_config:
-                "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
-                stat_prefix: from_function_host
                 cluster: registry
     - name: to_function_host
       address:

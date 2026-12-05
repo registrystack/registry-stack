@@ -53,7 +53,7 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
-    # Checked Envoy reaches these three private, distinct first hops.
+    # Checked Envoy reaches these private, distinct first hops.
     - name: to_registry
       address:
         socket_address:
@@ -78,18 +78,6 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
                 stat_prefix: to_pages
                 cluster: pages_socket
-    - name: to_functions
-      address:
-        socket_address:
-          address: 127.0.0.1
-          port_value: 8300
-      filter_chains:
-        - filters:
-            - name: envoy.filters.network.tcp_proxy
-              typed_config:
-                "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
-                stat_prefix: to_functions
-                cluster: functions_socket
   clusters:
     - name: app_tls
       type: STATIC
@@ -125,7 +113,7 @@ static_resources:
               - endpoint:
                   address:
                     pipe:
-                      path: /run/relay/registry.sock
+                      path: /run/products-relay/registry.sock
     - name: pages_socket
       type: STATIC
       connect_timeout: 2s
@@ -137,14 +125,3 @@ static_resources:
                   address:
                     pipe:
                       path: /run/relay/pages.sock
-    - name: functions_socket
-      type: STATIC
-      connect_timeout: 2s
-      load_assignment:
-        cluster_name: functions_socket
-        endpoints:
-          - lb_endpoints:
-              - endpoint:
-                  address:
-                    pipe:
-                      path: /run/relay/functions.sock

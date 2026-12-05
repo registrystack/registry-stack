@@ -29,7 +29,7 @@ services:
     command: [-c, /run/reference/backend-relay.yaml]
     volumes: !override
       - ${REFERENCE_CONFIG}/casework/backend-relay.yaml:/run/reference/backend-relay.yaml:ro
-      - ${REFERENCE_CONFIG}/relay:/run/relay:ro
+      - ${REFERENCE_CONFIG}/products-relay:/run/products-relay:ro
   gateway-check:
     volumes:
       - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro

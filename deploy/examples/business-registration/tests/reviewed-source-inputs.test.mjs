@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, socketRoutes,
+  allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, socketRoutes,
 } from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
@@ -77,11 +77,11 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
     'operator-pages', 'review-admin', 'review-tasks', 'to_pages', 'to_registry'])
   const peer = edge.listeners.find(item => item.name === 'review-tasks').address
   assert.deepEqual(peer, { socket_address: { address: '127.0.0.1', port_value: 8500 } })
-  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_function_host', 'from_registry', 'review-tasks'])
+  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_registry', 'review-tasks'])
   // The desk reaches only BReg from the function host's namespace.
-  assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages', 'to_registry'])
-  assert.deepEqual(functionHostRoutes(functionRelay), allowedFunctionHostRoutes)
-  assert.deepEqual(socketRoutes(upstreams, functionRegistrySocket), allowedFunctionRegistryRoutes)
+  assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages'])
+  assert.deepEqual(functionHostRoutes(functionRelay), [])
+  assert.deepEqual(socketRoutes(upstreams, gatewayRegistrySocket), allowedGatewayRegistryRoutes)
   for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }

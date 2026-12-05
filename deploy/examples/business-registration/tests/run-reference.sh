@@ -277,7 +277,7 @@ BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest |
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
-install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors}
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
 issue() {
@@ -332,7 +332,7 @@ digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scrat
 cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
 identity_extra=()
-upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300)
+upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200)
 if [[ "$profile" == casework ]]; then
   identity_extra=(--casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml")
   upstreams+=(--upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501)

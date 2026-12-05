@@ -6,10 +6,10 @@ import assert from 'node:assert/strict'
 import { posix } from 'node:path'
 
 // Each route as [where the host connects, where its relay forwards].
-export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock']]
+export const allowedFunctionHostRoutes = [['127.0.0.1:8130', 'pipe:/run/registry/doors/functions.sock']]
 // The products' relay forwards that socket to BReg only.
-export const functionRegistrySocket = '/run/relay/function-registry.sock'
-export const allowedFunctionRegistryRoutes = [[`pipe:${functionRegistrySocket}`, '127.0.0.1:8100']]
+export const gatewayRegistrySocket = '/run/products-relay/registry.sock'
+export const allowedGatewayRegistryRoutes = [[`pipe:${gatewayRegistrySocket}`, '127.0.0.1:8100']]
 
 // Envoy picks each filter by the type of its typed_config. Its name is free text.
 const TCP_PROXY = 'type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy'
@@ -129,7 +129,7 @@ function assertTcpOnly({ listeners }) {
   }
 }
 
-const inRelayDirectory = listen => listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length))
+const inRelayDirectory = listen => listen.startsWith('pipe:') && (relaySocket.test(listen.slice('pipe:'.length)) || listen === 'pipe:/run/registry/functions/host.sock')
 
 // Each route through every address of a function relay the host's namespace can reach: every
 // address but a socket file in the relay directory.

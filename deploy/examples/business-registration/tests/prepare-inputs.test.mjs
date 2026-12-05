@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, relayRoutes,
+  allowedFunctionHostRoutes, allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, relayRoutes,
   socketRoutes,
 } from './function-host-routes.mjs'
 
@@ -54,11 +54,11 @@ test('the Casework profile relays pages through the function host and seeding ap
   const read = await stage(t, 'casework')
   const names = file => read(file).static_resources.listeners.map(item => item.name).sort()
   assert.deepEqual(names('casework/function-relay.yaml'),
-    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_registry'])
+    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_functions_door'])
   // Casework adds no route out of the function host.
   assert.deepEqual(functionHostRoutes(read('casework/function-relay.yaml').static_resources),
     allowedFunctionHostRoutes)
-  assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework', 'from_function_host',
+  assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework',
     'from_registry', 'reviewer-tasks', 'to_function_host'])
   // The seeding client's relay listens only on its own loopback and reaches
   // Casework through its own owner-only socket, never the function host's.
@@ -66,13 +66,13 @@ test('the Casework profile relays pages through the function host and seeding ap
   assert.deepEqual(backend.listeners.map(item => [item.name, item.address]),
     [['to_casework', { socket_address: { address: '127.0.0.1', port_value: 8500 } }]])
   assert.deepEqual(relayRoutes(backend),
-    [['to_casework', '127.0.0.1:8500', 'pipe:/run/relay/backend-casework.sock']])
+    [['to_casework', '127.0.0.1:8500', 'pipe:/run/products-relay/backend-casework.sock']])
   const upstreams = read('casework/upstreams.yaml').static_resources
   const from = upstreams.listeners.find(item => item.name === 'from_backend_casework')
-  assert.deepEqual(from.address, { pipe: { path: '/run/relay/backend-casework.sock', mode: 0o600 } })
+  assert.deepEqual(from.address, { pipe: { path: '/run/products-relay/backend-casework.sock', mode: 0o600 } })
   // On the products' side, the seeding client's socket reaches only Casework
   // and the function host's reaches only BReg.
-  assert.deepEqual(socketRoutes(upstreams, '/run/relay/backend-casework.sock'),
-    [['pipe:/run/relay/backend-casework.sock', '127.0.0.1:8500']])
-  assert.deepEqual(socketRoutes(upstreams, functionRegistrySocket), allowedFunctionRegistryRoutes)
+  assert.deepEqual(socketRoutes(upstreams, '/run/products-relay/backend-casework.sock'),
+    [['pipe:/run/products-relay/backend-casework.sock', '127.0.0.1:8500']])
+  assert.deepEqual(socketRoutes(upstreams, gatewayRegistrySocket), allowedGatewayRegistryRoutes)
 })

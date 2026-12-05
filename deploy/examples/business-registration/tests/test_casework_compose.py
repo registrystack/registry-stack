@@ -64,7 +64,7 @@ class CaseworkOverlay(unittest.TestCase):
         self.assertEqual({(mount["target"], mount["source"], mount.get("read_only", False))
                           for mount in backend["volumes"]}, {
             ("/run/reference/backend-relay.yaml", "/reference/config/casework/backend-relay.yaml", True),
-            ("/run/relay", "/reference/config/relay", True),
+            ("/run/products-relay", "/reference/config/products-relay", True),
         })
 
 

@@ -139,8 +139,7 @@ await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/i
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
 // Session and the relays carry exactly the BReg, desk page and Casework first
-// hops. The desk runs in the function host's namespace, which reaches only
-// BReg. Session's sender reaches Casework on the edge's review-tasks relay,
+// hops. The desk runs in the function host's namespace with no product route. Session's sender reaches Casework on the edge's review-tasks relay,
 // the same loopback hop the gateway's ordinary Casework route takes.
 await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
 const edge = await read(new URL('edge.yaml', base))
@@ -148,7 +147,7 @@ const upstreams = await read(new URL('upstreams.yaml', base))
 const functionRelay = await read(new URL('function-relay.yaml', base))
 const keep = new Set([
   'app_tcp', 'issuer_https', 'to_registry', 'to_pages', 'app_tls', 'issuer_front', 'registry_socket', 'pages_socket',
-  'from_registry', 'from_function_host', 'registry', 'from_pages', 'pages',
+  'from_registry', 'registry', 'from_pages', 'pages',
 ])
 for (const config of [edge, upstreams, functionRelay]) {
   config.static_resources.listeners = config.static_resources.listeners.filter(item => keep.has(item.name))
@@ -172,7 +171,7 @@ function addRelay(config, name, listen, target) {
   })
   config.static_resources.clusters.push(cluster(name, target))
 }
-const relay = name => `/run/relay/${name}.sock`
+const relay = name => `${name === 'review-tasks' ? '/run/products-relay' : '/run/relay'}/${name}.sock`
 addRelay(edge, 'review-tasks', loopback(8500), { pipe: { path: relay('review-tasks') } })
 addRelay(edge, 'admin-pages', loopback(8501), { pipe: { path: relay('admin-pages') } })
 // Each checked route has its own gateway cluster, so the operator's page and

@@ -139,14 +139,14 @@ network. Treat any process that can join these networks as able to read issuer
 traffic. A deployment across hosts needs TLS on both hops.
 
 The function host runs in its own network namespace, held by the
-`function-relay` Envoy, which joins no network. It does not share BReg's
-namespace and cannot reach PostgreSQL. Its relay serves the host's page and
-function ports to Session's Envoy over owner-only Unix sockets, and forwards
-`127.0.0.1:8100` in the host's namespace to BReg, the address each function's
-product client uses. A third owner-only socket carries the products'
-namespace's `127.0.0.1:8301` to the host's Coordinator listener, which admits
-only the function host key. With the Casework overlay, the namespace still
-joins no network and gains no route to Casework.
+`function-relay` Envoy, which joins no network. The gateway reaches the
+function listener at `/run/registry/functions/host.sock`. The host's relay
+forwards `127.0.0.1:8130` to the gateway's internal functions door at
+`/run/registry/doors/functions.sock`. The gateway checks each product call
+with Session on `127.0.0.1:8124` before forwarding it. Product sockets live in
+a separate directory mounted by the edge and the products' relay. The
+products' namespace still reaches the key-protected Coordinator listener over
+its own relay.
 
 The overlay's machine clients stand in for an institution's backends:
 `casework-seed`, and `intake` with the reviewed-notice overlay. They fetch

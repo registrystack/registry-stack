@@ -102,7 +102,7 @@ class ComposeReference(unittest.TestCase):
         self.assertNotIn("networks", relay)
         self.assertEqual(relay["command"], ["-c", "/run/reference/function-relay.yaml"])
         self.assertEqual({mount["target"] for mount in relay["volumes"]},
-                         {"/run/reference/function-relay.yaml", "/run/relay"})
+                         {"/run/reference/function-relay.yaml", "/run/relay", "/run/registry/functions", "/run/registry/doors"})
 
     def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
         gateway = self.services["gateway"]

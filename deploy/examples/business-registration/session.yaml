@@ -4,6 +4,7 @@ listener:
   bind: 127.0.0.1:8120
   tlsTermination: operator-controlled-upstream
 checkListener: 127.0.0.1:8121
+passCheckListener: 127.0.0.1:8124
 publicOrigin: https://127.0.0.1:8443
 secretProviders:
   file:
@@ -21,6 +22,11 @@ gateway:
     host: 127.0.0.1
     publicPort: 8120
     checkPort: 8121
+    passCheckPort: 8124
+  functionHost:
+    address: unix:/run/registry/functions/host.sock
+  internalDoors:
+    functions: unix:/run/registry/doors/functions.sock
 modules:
   - id: businesses
     product: breg
@@ -30,14 +36,18 @@ modules:
     upstream:
       cluster: registry
       prefixRewrite: /
-  - id: functions
-    product: breg
-    prefix: /api/functions/register-business
-    audience: person
-    signIns: [registrar]
-    upstream:
-      cluster: functions
-      prefixRewrite: /functions/register-business
+functions:
+  serviceId: register-business
+  declarationDigest: sha256:d22e1bbc173ef89adcebd22c1cfbd5b9baa7581ec8a2d0d8adb0210e905b7088
+  entries:
+    register-business:
+      prefix: /api/functions/register-business
+      asCaller:
+        - product: businesses
+          module: businesses
+      callers:
+        page:
+          signIns: [registrar]
 pages:
   - prefix: /apply/
     signIn: registrar

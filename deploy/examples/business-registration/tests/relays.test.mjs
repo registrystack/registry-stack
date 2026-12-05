@@ -1,5 +1,5 @@
-// Check the recipe's Envoy relays: the function host's namespace reaches only
-// BReg, the products' side of that route forwards only to BReg, and the
+// Check the recipe's Envoy relays: the function host reaches the gateway's functions
+// door, the gateway's BReg relay forwards only to BReg, and the
 // products' namespace reaches only the host's Coordinator listener, which
 // admits only the function host key.
 // REFERENCE_YAML_MODULE names the yaml package entry point, as for the other
@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import {
-  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, relayRoutes,
+  allowedFunctionHostRoutes, allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, relayRoutes,
   socketRoutes,
 } from './function-host-routes.mjs'
 
@@ -25,21 +25,20 @@ function relays(parse, file) {
   return relayRoutes(resources)
 }
 
-test('the function host reaches BReg through its own relay only', { skip: !yamlModule }, async () => {
+test('the function host reaches only the gateway’s functions door', { skip: !yamlModule }, async () => {
   const { parse } = await import(pathToFileURL(yamlModule))
   assert.deepEqual(relays(parse, 'function-relay.yaml'), [
     ['from_pages', 'pipe:/run/relay/pages.sock', '127.0.0.1:8200'],
-    ['from_functions', 'pipe:/run/relay/functions.sock', '127.0.0.1:8300'],
+    ['from_functions', 'pipe:/run/registry/functions/host.sock', '127.0.0.1:8300'],
     ['from_coordinator', 'pipe:/run/relay/coordinator-functions.sock', '127.0.0.1:8301'],
-    ['to_registry', '127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock'],
+    ['to_functions_door', '127.0.0.1:8130', 'pipe:/run/registry/doors/functions.sock'],
   ])
   const functionRelay = parse(readFileSync(new URL('../function-relay.yaml', import.meta.url), 'utf8'))
   assert.deepEqual(functionHostRoutes(functionRelay.static_resources), allowedFunctionHostRoutes)
   assert.deepEqual(relays(parse, 'upstreams.yaml'), [
-    ['from_registry', 'pipe:/run/relay/registry.sock', '127.0.0.1:8100'],
-    ['from_function_host', 'pipe:/run/relay/function-registry.sock', '127.0.0.1:8100'],
+    ['from_registry', 'pipe:/run/products-relay/registry.sock', '127.0.0.1:8100'],
     ['to_function_host', '127.0.0.1:8301', 'pipe:/run/relay/coordinator-functions.sock'],
   ])
   const upstreams = parse(readFileSync(new URL('../upstreams.yaml', import.meta.url), 'utf8'))
-  assert.deepEqual(socketRoutes(upstreams.static_resources, functionRegistrySocket), allowedFunctionRegistryRoutes)
+  assert.deepEqual(socketRoutes(upstreams.static_resources, gatewayRegistrySocket), allowedGatewayRegistryRoutes)
 })

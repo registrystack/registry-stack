@@ -372,7 +372,7 @@ test('each runner removes the copied issuer secrets once the agent bootstrap has
 // The guide's count of relay sockets is the number the base recipe's relays use.
 test('the guide counts the relay sockets the base recipe uses', () => {
   const sockets = new Set(['edge.yaml', 'function-relay.yaml', 'upstreams.yaml'].flatMap(file =>
-    readFileSync(join(recipe, file), 'utf8').match(/\/run\/relay\/[a-z-]+\.sock/gu) ?? []))
+    readFileSync(join(recipe, file), 'utf8').match(/\/run\/(?:relay|products-relay|registry\/(?:doors|functions))\/[a-z-]+\.sock/gu) ?? []))
   const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8').replaceAll(/\s+/gu, ' ')
   assert.match(readme, new RegExp(`over ${words[sockets.size]} private owner-only Unix sockets`, 'u'))

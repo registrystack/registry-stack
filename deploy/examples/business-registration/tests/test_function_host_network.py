@@ -2,8 +2,8 @@
 
 Function code is adopter code. Its namespace holds no network: the relay that
 owns it joins none, and only the host or its stand-in shares it. The host
-reaches products only through that relay's listeners, whose routes the Node
-relay tests check against function-host-routes.mjs, and mounts nothing but its
+reaches the gateway's functions door through the relay. The Node relay tests
+check the routes against function-host-routes.mjs. The host mounts only its
 own read-only inputs, so it cannot reach the relay sockets directly. Each relay
 config holds static resources only, so those listeners are all there is.
 """
@@ -49,6 +49,9 @@ HOSTS = ("application", "desk")
 RELAY_ENTRYPOINT = ["envoy", "--disable-hot-restart"]
 RELAY_CONFIG_TARGET = "/run/reference/function-relay.yaml"
 RELAY_SOCKETS = ("/reference/config/relay", "/run/relay", False)
+HOST_SOCKET = ("/reference/config/functions", "/run/registry/functions", False)
+DOOR_SOCKET = ("/reference/config/doors", "/run/registry/doors", True)
+OUTBOUND_DOOR = [["127.0.0.1:8130", "pipe:/run/registry/doors/functions.sock"]]
 # The relay reads one of these. relays.test.mjs checks the base file, and the
 # Casework, reviewed-notice and reviewed-source input tests check the file
 # each profile generates.
@@ -62,17 +65,16 @@ GENERATED_UPSTREAMS = "/reference/config/casework/upstreams.yaml"
 BACKEND_RELAY = "backend-relay"
 BACKEND_TARGET = "/run/reference/backend-relay.yaml"
 GENERATED_BACKEND = "/reference/config/casework/backend-relay.yaml"
-# The function host's one route out, and the one product the products' side
-# of it reaches: BReg.
-FUNCTION_REGISTRY = "/run/relay/function-registry.sock"
-FUNCTION_REGISTRY_ROUTES = [[f"pipe:{FUNCTION_REGISTRY}", "127.0.0.1:8100"]]
+# The gateway's own BReg socket in the products' namespace.
+GATEWAY_REGISTRY = "/run/products-relay/registry.sock"
+GATEWAY_REGISTRY_ROUTES = [[f"pipe:{GATEWAY_REGISTRY}", "127.0.0.1:8100"]]
 # Each machine client socket with the one product the products' side of it
 # reaches. The Casework seeding client files review work at Casework; the
 # reviewed-notice intake backend files at BReg and starts its run at
 # Coordinator.
-SEEDING_CLIENT = (("/run/relay/backend-casework.sock", "127.0.0.1:8500"),)
-INTAKE_CLIENT = (("/run/relay/backend-registry.sock", "127.0.0.1:8100"),
-                 ("/run/relay/backend-coordinator.sock", "127.0.0.1:8108"))
+SEEDING_CLIENT = (("/run/products-relay/backend-casework.sock", "127.0.0.1:8500"),)
+INTAKE_CLIENT = (("/run/products-relay/backend-registry.sock", "127.0.0.1:8100"),
+                 ("/run/products-relay/backend-coordinator.sock", "127.0.0.1:8108"))
 
 # Each member's host mounts, as (source, target, read-only).
 BUNDLE = ("/reference/bundle", "/run/bundle", True)
@@ -83,10 +85,9 @@ DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs",
 # Each function relay's listeners on its relay sockets, as [where it listens,
 # where it forwards]. Session's Envoy reaches the host's page and function
 # ports, Coordinator its function port, and Casework's admin pages the host's
-# pages or the reviewed desk. No listener binds a socket the products' side
-# serves, such as function-registry.sock or registry.sock.
+# pages or the reviewed desk. The relay binds no product socket.
 BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
-                ["pipe:/run/relay/functions.sock", "127.0.0.1:8300"],
+                ["pipe:/run/registry/functions/host.sock", "127.0.0.1:8300"],
                 ["pipe:/run/relay/coordinator-functions.sock", "127.0.0.1:8301"]]
 CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
@@ -318,7 +319,10 @@ class FunctionHostNetwork(unittest.TestCase):
         relay = services[RELAY]
         self.assertEqual(relay.get("entrypoint"), RELAY_ENTRYPOINT)
         self.assertEqual(relay.get("command"), ["-c", RELAY_CONFIG_TARGET])
-        self.assertEqual(mounts(relay), {(composition.relay_config, RELAY_CONFIG_TARGET, True), RELAY_SOCKETS})
+        expected_relay = {(composition.relay_config, RELAY_CONFIG_TARGET, True), RELAY_SOCKETS}
+        if "application" in composition.members:
+            expected_relay.update({HOST_SOCKET, DOOR_SOCKET})
+        self.assertEqual(mounts(relay), expected_relay)
         self.assertNotIn("volumes_from", relay)
         for name, expected in composition.members.items():
             self.assertEqual(mounts(services[name]), expected, name)
@@ -610,8 +614,8 @@ class FunctionRelayConfig(unittest.TestCase):
                 with self.subTest(composition=name, relay=BACKEND_RELAY):
                     self.assert_relay_keys(backend)
 
-    def assert_function_relay(self, config, inbound):
-        """The host's namespace reaches only BReg, and each relay socket only its own port.
+    def assert_function_relay(self, config, inbound, outbound):
+        """The host's outbound relay is exact, and each inbound socket reaches only its own port.
 
         functionHostRoutes reads every address the host's namespace can reach.
         relaySocketRoutes reads every other address, each a socket file in the
@@ -620,15 +624,15 @@ class FunctionRelayConfig(unittest.TestCase):
         resources = config["static_resources"]
         results = run_helper({"host": ["functionHostRoutes", resources],
                               "sockets": ["relaySocketRoutes", resources]})
-        self.assertEqual(results["host"], {"routes": ALLOWED_ROUTES})
+        self.assertEqual(results["host"], {"routes": outbound})
         self.assertIn("routes", results["sockets"], results["sockets"])
         self.assertEqual(sorted(results["sockets"]["routes"]), sorted(inbound))
 
-    def test_each_function_relay_reaches_only_breg_and_its_own_ports(self):
+    def test_each_function_relay_reaches_only_the_door_and_its_own_ports(self):
         self.assertEqual(set(INBOUND), set(COMPOSITIONS))
         for name, config in self.relays.items():
             with self.subTest(composition=name):
-                self.assert_function_relay(config, INBOUND[name])
+                self.assert_function_relay(config, INBOUND[name], OUTBOUND_DOOR if "application" in COMPOSITIONS[name].members else [])
 
     def test_the_function_relay_check_refuses_another_socket(self):
         def bind(socket, cluster_name):
@@ -647,8 +651,8 @@ class FunctionRelayConfig(unittest.TestCase):
             return edit
 
         for label, name, edit in (
-            ("a listener binds the function host's products socket", "breg",
-             bind(FUNCTION_REGISTRY, "pages")),
+            ("a listener binds the gateway's BReg socket", "breg",
+             bind(GATEWAY_REGISTRY, "pages")),
             ("a listener binds BReg's products socket", "casework", bind("/run/relay/registry.sock", "functions")),
             ("a listener binds another relay socket", "reviewed-notice", bind("/run/relay/other.sock", "pages")),
             ("a listener binds the function host's products socket through a dot", "casework candidate",
@@ -662,22 +666,22 @@ class FunctionRelayConfig(unittest.TestCase):
             config = copy.deepcopy(self.relays[name])
             edit(config["static_resources"])
             with self.subTest(label), self.assertRaises(AssertionError):
-                self.assert_function_relay(config, INBOUND[name])
+                self.assert_function_relay(config, INBOUND[name], OUTBOUND_DOOR if "application" in COMPOSITIONS[name].members else [])
 
     def assert_products_routes(self, upstreams, backend, machine_clients):
         """The products' side of each relay socket reaches exactly its one product.
 
-        The function host's socket reaches only BReg. Each machine client
+        The gateway's BReg socket reaches only BReg. Each machine client
         socket the machine clients' relay reaches leads only to that client's
         declared product.
         """
         resources = upstreams["static_resources"]
-        jobs = {FUNCTION_REGISTRY: [resources, FUNCTION_REGISTRY]}
+        jobs = {GATEWAY_REGISTRY: [resources, GATEWAY_REGISTRY]}
         if backend is not None:
             jobs["machine clients"] = [backend["static_resources"], None]
         jobs.update({socket: [resources, socket] for socket, _ in machine_clients})
         results = relay_routes(jobs)
-        self.assertEqual(results[FUNCTION_REGISTRY], {"routes": FUNCTION_REGISTRY_ROUTES})
+        self.assertEqual(results[GATEWAY_REGISTRY], {"routes": GATEWAY_REGISTRY_ROUTES})
         if backend is None:
             self.assertEqual(machine_clients, ())
             return
@@ -709,20 +713,20 @@ class FunctionRelayConfig(unittest.TestCase):
             return upstreams, backend
 
         def casework_behind_function_host(upstreams, backend):
-            cluster_behind(upstreams, FUNCTION_REGISTRY)["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
+            cluster_behind(upstreams, GATEWAY_REGISTRY)["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
                 endpoint(8500))
 
         def second_listener_on_function_host(upstreams, backend):
             resources = upstreams["static_resources"]
             resources["listeners"].append({"name": "also_from_function_host",
-                                           "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+                                           "address": {"pipe": {"path": GATEWAY_REGISTRY, "mode": 384}},
                                            "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
             resources["clusters"].append(cluster("casework_private", loopback(8500)))
 
         def second_listener_through_a_dot(upstreams, backend):
             resources = upstreams["static_resources"]
             resources["listeners"].append({"name": "also_from_function_host",
-                                           "address": {"pipe": {"path": "/run/relay/./function-registry.sock",
+                                           "address": {"pipe": {"path": "/run/products-relay/./registry.sock",
                                                                 "mode": 384}},
                                            "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
             resources["clusters"].append(cluster("casework_private", loopback(8500)))
@@ -730,7 +734,7 @@ class FunctionRelayConfig(unittest.TestCase):
         def logged_to_casework(upstreams, backend):
             resources = upstreams["static_resources"]
             listener = next(item for item in resources["listeners"]
-                            if item["address"].get("pipe", {}).get("path") == FUNCTION_REGISTRY)
+                            if item["address"].get("pipe", {}).get("path") == GATEWAY_REGISTRY)
             listener["filter_chains"][0]["filters"][0]["typed_config"]["access_log"] = [
                 grpc_access_log("casework_logs")]
             resources["clusters"].append(cluster("casework_logs", loopback(8500)))
@@ -752,7 +756,7 @@ class FunctionRelayConfig(unittest.TestCase):
             resources = backend["static_resources"]
             resources["listeners"].append({"name": "to_function_host_socket", "address": loopback(8101),
                                            "filter_chains": [{"filters": [tcp("extra", "extra")]}]})
-            resources["clusters"].append(cluster("extra", pipe(FUNCTION_REGISTRY)))
+            resources["clusters"].append(cluster("extra", pipe(GATEWAY_REGISTRY)))
 
         for label, name, edit in (
             ("Casework behind the function host's socket", "casework", casework_behind_function_host),
@@ -835,7 +839,7 @@ def cluster(name, *addresses, **extra):
 
 
 ALLOWED_ROUTES = [["127.0.0.1:8100", "pipe:/run/relay/function-registry.sock"]]
-CASEWORK_SOCKET = pipe("/run/relay/backend-casework.sock")
+CASEWORK_SOCKET = pipe("/run/products-relay/backend-casework.sock")
 # A relay with the host's one route out and one inbound socket.
 GOOD_RELAY = {
     "listeners": [
@@ -854,7 +858,7 @@ CASEWORK_CLUSTER = cluster("casework", CASEWORK_SOCKET)
 # client's socket reaches Casework.
 GOOD_PRODUCTS = {
     "listeners": [
-        {"name": "from_function_host", "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+        {"name": "from_function_host", "address": {"pipe": {"path": GATEWAY_REGISTRY, "mode": 384}},
          "filter_chains": [{"filters": [tcp("from_function_host", "registry")]}]},
         {"name": "from_backend_casework", "address": {"pipe": {"path": SEEDING_CLIENT[0][0], "mode": 384}},
          "filter_chains": [{"filters": [tcp("from_backend_casework", "casework")]}]},
@@ -1059,16 +1063,16 @@ console.log(JSON.stringify(results))
                 self.assertNotEqual(result, {"routes": ALLOWED_ROUTES})
 
     def test_socket_routes_read_every_listener_on_the_socket(self):
-        sockets = {"function host": FUNCTION_REGISTRY, "seeding client": SEEDING_CLIENT[0][0]}
-        expected = {"function host": FUNCTION_REGISTRY_ROUTES,
+        sockets = {"function host": GATEWAY_REGISTRY, "seeding client": SEEDING_CLIENT[0][0]}
+        expected = {"function host": GATEWAY_REGISTRY_ROUTES,
                     "seeding client": [[f"pipe:{SEEDING_CLIENT[0][0]}", SEEDING_CLIENT[0][1]]]}
         good = relay_routes({label: [GOOD_PRODUCTS, socket] for label, socket in sockets.items()})
         self.assertEqual(good, {label: {"routes": routes} for label, routes in expected.items()})
         # The same route through an HTTP connection manager and its router.
         http = copy.deepcopy(GOOD_PRODUCTS)
         http["listeners"][0]["filter_chains"][0]["filters"] = [http_manager("from_function_host", "registry")]
-        self.assertEqual(relay_routes({"http": [http, FUNCTION_REGISTRY]}),
-                         {"http": {"routes": FUNCTION_REGISTRY_ROUTES}})
+        self.assertEqual(relay_routes({"http": [http, GATEWAY_REGISTRY]}),
+                         {"http": {"routes": GATEWAY_REGISTRY_ROUTES}})
 
         def second_endpoint(index, port):
             def edit(relay):
@@ -1080,11 +1084,11 @@ console.log(JSON.stringify(results))
             relay["listeners"][0]["default_filter_chain"] = {"filters": [tcp("other", "casework")]}
 
         def second_listener(relay):
-            relay["listeners"].append({"name": "also", "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+            relay["listeners"].append({"name": "also", "address": {"pipe": {"path": GATEWAY_REGISTRY, "mode": 384}},
                                        "filter_chains": [{"filters": [tcp("also", "casework")]}]})
 
         def additional_address(relay):
-            relay["listeners"][1]["additional_addresses"] = [{"address": pipe(FUNCTION_REGISTRY)}]
+            relay["listeners"][1]["additional_addresses"] = [{"address": pipe(GATEWAY_REGISTRY)}]
 
         # Envoy binds the path as the kernel resolves it, so each spelling of the socket counts.
         def second_listener_spelled(path):
@@ -1169,9 +1173,9 @@ console.log(JSON.stringify(results))
             ("a second listener on the function host's socket", "function host", second_listener),
             ("the function host's socket as another listener's address", "function host", additional_address),
             ("a second listener on the function host's socket through a dot", "function host",
-             second_listener_spelled("/run/relay/./function-registry.sock")),
+             second_listener_spelled("/run/products-relay/./registry.sock")),
             ("a second listener on the function host's socket through a double slash", "function host",
-             second_listener_spelled("/run/relay//function-registry.sock")),
+             second_listener_spelled("/run/products-relay//registry.sock")),
             ("an authorization filter named as the router", "function host", http_filter_named_router),
             ("a filter named as the HTTP connection manager", "function host", manager_named_otherwise_typed),
             ("an HTTP filter named as the router", "function host", router_named_otherwise_typed),

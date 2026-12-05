@@ -189,7 +189,7 @@ if (profile === 'casework') {
   for (const [name, front, target, config] of [
     ['reviewer-tasks', 8500, 8500, upstreams], ['admin-pages', 8501, 8200, functionRelay],
   ]) {
-    const path = '/run/relay/' + name + '.sock'
+    const path = (config === upstreams ? '/run/products-relay/' : '/run/relay/') + name + '.sock'
     addRelay(edge, name, loopback(front), { pipe: { path } })
     addRelay(config, name, { pipe: { path, mode: 0o600 } }, loopback(target))
   }
@@ -197,7 +197,7 @@ if (profile === 'casework') {
   // function host, and files review work at Casework's private address
   // through that namespace's own relay.
   const backendRelay = { static_resources: { listeners: [], clusters: [] } }
-  const backendPath = '/run/relay/backend-casework.sock'
+  const backendPath = '/run/products-relay/backend-casework.sock'
   addRelay(backendRelay, 'to_casework', loopback(8500), { pipe: { path: backendPath } })
   addRelay(upstreams, 'from_backend_casework', { pipe: { path: backendPath, mode: 0o600 } }, loopback(8500))
   await yaml('casework/edge.yaml', edge)
