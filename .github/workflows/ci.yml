@@ -4658,8 +4658,6 @@ jobs:
             node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" \
             "$recipe/tests/relays.test.mjs" "$recipe/tests/prepare-inputs.test.mjs" \
             "$recipe/tests/operator-steps.test.mjs"
-          REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
-            node --test "$recipe/tests/build-host-client.test.mjs"
           # Service functions on the reference host, and their parity with rstack dev.
           REFERENCE_CLIENT_PACKAGE="$client" \
             python3 -B -m unittest discover -s "$recipe/tests" -p test_host_node.py

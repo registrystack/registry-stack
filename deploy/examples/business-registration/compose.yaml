@@ -54,7 +54,8 @@ services:
   # The function host's own namespace. It holds no network, so adopter code
   # cannot bind or read the products' loopback hops or reach PostgreSQL. Its
   # relay serves the host's page and function ports to Session's Envoy and
-  # reaches BReg at 127.0.0.1:8100, the address the holder binding uses.
+  # reaches BReg at 127.0.0.1:8100, the address the host gives each function's
+  # product client.
   function-relay:
     <<: *envoy
     network_mode: none
@@ -110,9 +111,6 @@ services:
   application:
     build:
       context: .
-      # The register-business client the recipe step generated, never the function bundle.
-      additional_contexts:
-        host-client: ${REFERENCE_HOST_CLIENT:?Set REFERENCE_HOST_CLIENT}
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     network_mode: service:function-relay
     read_only: true

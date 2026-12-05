@@ -132,7 +132,6 @@ REFERENCE_UID=$REFERENCE_UID
 REFERENCE_GID=$REFERENCE_GID
 BUSINESS_BUNDLE=/nonexistent/unused
 BUSINESS_BUNDLE_SHA256=unused
-REFERENCE_HOST_CLIENT=/nonexistent/unused
 EOF
 compose=(docker compose --project-name reviewed-notice --env-file "$REFERENCE_ENV"
   --file "$RECIPE/compose.yaml" --file "$RECIPE/casework/compose.yaml"
@@ -462,7 +461,7 @@ delete it with root.
 Back up the three project volumes and `REFERENCE_CONFIG` together, from one
 stopped instance, for the reasons the base recipe gives in
 [Back up and restore the instance](../README.md#back-up-and-restore-the-instance).
-This overlay has no preview bundle, host client or application image, so its
+This overlay has no preview bundle or application image, so its
 only inputs outside `REFERENCE_CONFIG` are `REFERENCE_ARTIFACTS` and
 `REFERENCE_ENV`. Both archives use `--dereference`, so a link is stored as its
 contents: `identity/service.yaml`, which links into `WORK` or the source

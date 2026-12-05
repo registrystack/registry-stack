@@ -117,7 +117,6 @@ fi
 scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 8)
 export REFERENCE_CONFIG="$scratch/input"
-export REFERENCE_HOST_CLIENT="$scratch/host-client"
 export BUSINESS_BUNDLE="$scratch/bundle"
 export BUSINESS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
@@ -134,7 +133,7 @@ if [[ "$profile" == coordinator ]]; then
   if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
 fi
 if "$candidate"; then
-  export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"
+  export REFERENCE_HOST="$scratch/host"
   export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
   export PLAYWRIGHT_BROWSERS_PATH="$scratch/chromium"
   compose_files+=("$repo/release/scripts/candidate-host.compose.yaml")
@@ -289,9 +288,6 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
 node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
-# The host's register-business client, generated from the sealed project with the same bregctl.
-node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
-node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
 
 if "$candidate"; then
   node_image=$(jq -er '.services.application.image' <<<"$model")
