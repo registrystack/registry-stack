@@ -69,8 +69,8 @@ release=reference
 scratch=$(realpath -- "$(mktemp -d)")
 export REFERENCE_ARTIFACTS="$artifacts"
 export REFERENCE_CONFIG="$scratch/input"
-export BUSINESS_BUNDLE="$scratch/bundle"
-export BUSINESS_BUNDLE_SHA256=preparing
+export REGISTRY_FUNCTIONS_BUNDLE="$scratch/bundle"
+export REGISTRY_FUNCTIONS_BUNDLE_SHA256=preparing
 # Compose interpolates the Session digest. The cluster run never starts the
 # Compose Session; the chart runs the CI-profile executable in its own image.
 REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
@@ -141,8 +141,8 @@ const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
 await stagePreviewClient(preview, await previewClientArchive(path), { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
-"$artifacts/rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"
-BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+"$artifacts/rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
 
 phase 'prepare synthetic inputs as the Compose recipe does'
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
@@ -260,9 +260,9 @@ native_image breg bregctl
 native_image registry-session
 docker build --quiet --tag "one-host-host-$suffix" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
-host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
-[[ "$host_digest" == "$BUSINESS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
+[[ "$host_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
 breg_digest=$(push breg "one-host-breg-$suffix")
 session_digest=$(push session "one-host-registry-session-$suffix")
 host_image_digest=$(push host "one-host-host-$suffix")
@@ -289,7 +289,7 @@ kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restrict
 volume_root=/var/lib/one-host
 docker exec "$node_container" mkdir -p "$volume_root"
 docker cp "$REFERENCE_CONFIG/breg/admin/package" "$node_container:$volume_root/breg-package"
-docker cp "$BUSINESS_BUNDLE" "$node_container:$volume_root/bundle"
+docker cp "$REGISTRY_FUNCTIONS_BUNDLE" "$node_container:$volume_root/bundle"
 docker exec "$node_container" sh -ec "
   mkdir -m 0700 $volume_root/breg-audit $volume_root/session-audit
   chown -R 65532:65532 $volume_root/breg-package $volume_root/breg-audit $volume_root/session-audit
@@ -355,7 +355,7 @@ jq -n \
   --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
   --arg registry "k3d-$registry:$registry_port/one-host" \
   --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
-  --arg package_digest "$package_digest" --arg bundle_digest "$BUSINESS_BUNDLE_SHA256" \
+  --arg package_digest "$package_digest" --arg bundle_digest "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
   --arg edge "$edge_ip" --arg postgres "$postgres_ip" '
   def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
   def egress($ip; $port): {to: {ipBlock: {cidr: ($ip + "/32")}}, ports: [{protocol: "TCP", port: $port}]};
@@ -391,7 +391,7 @@ jq -n \
       networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
     },
     application: {
-      enabled: true, serve: true,
+      enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
       image: {repository: ($registry + "/host"), digest: $host_digest},
       bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest}
     }
@@ -419,7 +419,7 @@ done
 # The Compose recipe's own probe: issuer routes, signed-out refusals (401
 # session.expired), the sign-in redirect and the undeclared function.
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
-node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$BUSINESS_BUNDLE" >"$scratch/browser.json"
+node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REGISTRY_FUNCTIONS_BUNDLE" >"$scratch/browser.json"
 
 phase 'the application Pod reaches products only through the functions door'
 # A TCP connect from the host container, which runs Node. Exit 0 when the
@@ -451,7 +451,7 @@ done
 
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
-jq --arg bundle "$BUSINESS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
+jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
   --arg k3s "$k3s_image" '{
     cluster: {k3s: $k3s},
     sessionRuntimeFromCompose: true,

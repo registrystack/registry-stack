@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
+import { setGlobalProxyFromEnv } from 'node:http'
 import { isBuiltin, registerHooks } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -781,10 +782,33 @@ function checkedProductsUrl(value) {
   return value
 }
 
+function listenOptions(address, port) {
+  if (address === undefined) return { port }
+  if (/^unix:\/[^\0]+$/u.test(address)) return { node: { path: address.slice(5) } }
+  const tcp = /^([A-Za-z0-9][A-Za-z0-9.-]*):([0-9]{1,5})$/u.exec(address)
+  if (tcp && Number(tcp[2]) >= 1 && Number(tcp[2]) <= 65_535) {
+    return { hostname: tcp[1], port: Number(tcp[2]) }
+  }
+  throw new HostError('Give the function listener as unix:<path> or <host>:<port>.')
+}
+
+function useEgressProxy(proxy, productsUrl) {
+  if (!proxy) return
+  if (!URL.canParse(proxy) || !['http:', 'https:'].includes(new URL(proxy).protocol)) {
+    throw new HostError('Give the function egress proxy as an HTTP or HTTPS URL.')
+  }
+  setGlobalProxyFromEnv({
+    HTTP_PROXY: proxy,
+    HTTPS_PROXY: proxy,
+    NO_PROXY: productsUrl.startsWith('unix:') ? 'localhost' : productsUrl,
+  })
+}
+
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile, publicOrigin, productsUrl,
-  secretsDir = defaultSecretsDir, report = logOutcome,
+  secretsDir = defaultSecretsDir, functionsListen, report = logOutcome,
 } = {}) {
+  const functionListener = listenOptions(functionsListen, functionsPort)
   const origin = checkedPublicOrigin(publicOrigin)
   const door = checkedProductsUrl(productsUrl)
   const bundle = await readBundle(directory)
@@ -819,7 +843,7 @@ export async function startHost(directory, expectedDigest, {
     return new Response(null, { status: 500 })
   }
   const listeners = [
-    serve({ ...options, port: functionsPort, error, fetch: request => pageCall(request, host) }),
+    serve({ ...options, ...functionListener, error, fetch: request => pageCall(request, host) }),
     serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
   if (hostKey !== undefined) {
@@ -851,7 +875,7 @@ export async function startHost(directory, expectedDigest, {
   }
   const [functions, staticPages, coordinator] = listeners
   return {
-    functionsOrigin: new URL(functions.url).origin,
+    functionsOrigin: functionListener.node ? undefined : new URL(functions.url).origin,
     pagesOrigin: new URL(staticPages.url).origin,
     coordinatorOrigin: coordinator && new URL(coordinator.url).origin,
     close,
@@ -864,10 +888,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     try {
       // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
-      const host = await startHost(process.env.BUSINESS_BUNDLE, process.env.BUSINESS_BUNDLE_SHA256, {
+      const productsUrl = checkedProductsUrl(process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL)
+      useEgressProxy(process.env.REGISTRY_FUNCTIONS_EGRESS_PROXY, productsUrl)
+      process.umask(0o077)
+      const host = await startHost(process.env.REGISTRY_FUNCTIONS_BUNDLE, process.env.REGISTRY_FUNCTIONS_BUNDLE_SHA256, {
         hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
         publicOrigin: process.env.REGISTRY_FUNCTIONS_PUBLIC_ORIGIN,
-        productsUrl: process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL,
+        productsUrl,
+        functionsListen: process.env.REGISTRY_FUNCTIONS_LISTEN,
         secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
       })
       const stop = () => host.close().catch(() => {

@@ -280,14 +280,14 @@ ports 8443 and 9443 are fixed.
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
 | `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
-| `BUSINESS_BUNDLE` | Build output of the business-registration preview |
-| `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
+| `REGISTRY_FUNCTIONS_BUNDLE` | Build output of the business-registration preview |
+| `REGISTRY_FUNCTIONS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
 of the release source. Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
-`BUSINESS_BUNDLE` to a path that does not exist yet. The commands set
+`REGISTRY_FUNCTIONS_BUNDLE` to a path that does not exist yet. The commands set
 `RSTACK_BREGCTL_BIN` to `$REFERENCE_ARTIFACTS/bregctl` for running without a
 managed rstack installation. The command checks and builds the preview
 without starting a service, and refuses an existing output path.
@@ -295,9 +295,9 @@ without starting a service, and refuses an existing output path.
 ```bash
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 npm --prefix "$PREVIEW" ci
-rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
+rstack --format json dev export-preview "$PREVIEW" --output "$REGISTRY_FUNCTIONS_BUNDLE" \
   | tee export.json
-BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
 ```
 
 The host image holds only `host.mjs` and its locked dependencies. Every
@@ -322,7 +322,7 @@ bundle that differs from it:
 ```bash
 bundle_host=$(docker build --quiet "$RECIPE")
 docker run --rm --network none \
-  --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+  --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "$bundle_host" --digest /run/bundle
 ```
 
@@ -640,7 +640,7 @@ browser_edge=$!
 until [[ -f "$ready" ]]; do sleep 0.1; done
 install -m 0600 /dev/null "$REFERENCE_CONFIG/browser-authorization.jsonl"
 node "$RECIPE/tests/browser.mjs" "$PLAYWRIGHT_MODULE" "$REFERENCE_CONFIG" \
-  "$REFERENCE_CONFIG/browser-passwords" "$BUSINESS_BUNDLE" >browser-receipt.json
+  "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" >browser-receipt.json
 kill -TERM "$browser_edge"
 wait "$browser_edge"
 node "$RECIPE/tests/receipt.mjs" breg browser-receipt.json "$REFERENCE_CONFIG/browser-authorization.jsonl"
@@ -782,7 +782,7 @@ databases, the issuer's keys and the audit files describe the same moment.
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
 | Relay sockets and the checked gateway file | `relay/`, `products-relay/`, `functions/`, `doors/` and `gateway-checked/` | Recreated at start |
-| The preview bundle and the executables | `BUSINESS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
+| The preview bundle and the executables | `REGISTRY_FUNCTIONS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
 | The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
 
 The backup below archives the three inputs outside `REFERENCE_CONFIG` with
@@ -812,7 +812,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
-sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" \
+sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REGISTRY_FUNCTIONS_BUNDLE#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 "${compose[@]}" up --detach --wait --no-build
@@ -821,7 +821,7 @@ sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-c
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
 path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the
 same release. Set `RECIPE`, `REFERENCE_CONFIG` and the three input paths,
-`BUSINESS_BUNDLE`, `REFERENCE_ARTIFACTS` and `REFERENCE_ENV`, as
+`REGISTRY_FUNCTIONS_BUNDLE`, `REFERENCE_ARTIFACTS` and `REFERENCE_ENV`, as
 before, and the `compose` array as in the manual steps. Stop any other copy of
 the instance first, so two copies never serve the same databases. Keep the
 audit files of an instance you replace: they can hold entries newer than the
@@ -840,7 +840,7 @@ databases are already provisioned and activated, and PostgreSQL skips its
 initialization scripts on a restored data directory.
 
 ```bash
-for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+for dir in "${REGISTRY_FUNCTIONS_BUNDLE%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
   [[ -d "$dir" ]] || sudo install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
 done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
@@ -901,7 +901,7 @@ under `breg/audit/` and `session/audit/`, relay sockets under `relay/`, the
 checked `gateway-checked/envoy.json`, and the staged `postgres/schema/` files.
 Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
-`BUSINESS_BUNDLE` and the identity work directory.
+`REGISTRY_FUNCTIONS_BUNDLE` and the identity work directory.
 
 To replay the BReg, Casework, or Coordinator proof with an attested candidate,
 follow the [candidate reference-host replay](../../../release/OPERATIONS.md#replay-the-candidate-reference-host-locally).

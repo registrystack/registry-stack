@@ -117,8 +117,8 @@ fi
 scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 8)
 export REFERENCE_CONFIG="$scratch/input"
-export BUSINESS_BUNDLE="$scratch/bundle"
-export BUSINESS_BUNDLE_SHA256=preparing
+export REGISTRY_FUNCTIONS_BUNDLE="$scratch/bundle"
+export REGISTRY_FUNCTIONS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
@@ -269,11 +269,11 @@ if (version) assert.equal(client.version, version)
 await stagePreviewClient(preview, client, { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
-if ! "$rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"; then
+if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"; then
   jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
   exit 1
 fi
-BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
@@ -299,9 +299,9 @@ if "$candidate"; then
   host_bundle_digest=$(docker run --rm --pull never --network none \
     --user "$REFERENCE_UID:$REFERENCE_GID" \
     --mount "type=bind,source=$REFERENCE_HOST,target=/app,readonly" \
-    --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+    --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
     "$node_image" node /app/host.mjs --digest /run/bundle)
-  [[ "$host_bundle_digest" == "$BUSINESS_BUNDLE_SHA256" ]] ||
+  [[ "$host_bundle_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] ||
     refuse 'The host bundle digest differs from the preview export.'
 else
   "${compose[@]}" build application
@@ -538,7 +538,7 @@ writeFileSync(join(process.argv[2], 'browser-authorization.jsonl'), '', { flag: 
 JS
 phase 'run browser proof'
 browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
-  "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
+  "$REGISTRY_FUNCTIONS_BUNDLE" "$profile" "${compose[@]:1}")
 if [[ "$profile" != casework ]] && ! "$candidate"; then
   # Bound the browser phase within the reference-host step's 15-minute budget.
   browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
@@ -554,8 +554,8 @@ stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 phase 'browser receipt validated'
 phase 'prove the call pass doors from the function host and products positions'
-node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$BUSINESS_BUNDLE" \
-  "$BUSINESS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
+node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
+  "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
   refuse 'The call pass door proof failed.'
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
@@ -570,7 +570,7 @@ if "$candidate"; then
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
   jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
-    --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
+    --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
     . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
          gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}
     | if .profile == "coordinator" then

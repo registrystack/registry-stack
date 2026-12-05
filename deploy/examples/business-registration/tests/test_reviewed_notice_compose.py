@@ -14,7 +14,7 @@ FILES = ("compose.yaml", "compose.local.yaml", "casework/compose.yaml", "reviewe
 PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 # Compose interpolates the base file before the overlay drops the function
 # host, so the runner names its business inputs with these placeholders.
-UNUSED_BUSINESS_INPUTS = {"BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused"}
+UNUSED_BUSINESS_INPUTS = {"REGISTRY_FUNCTIONS_BUNDLE": "/nonexistent/unused", "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "unused"}
 
 
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")

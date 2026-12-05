@@ -80,6 +80,7 @@ session:
             port: 443
 
 application:
+  publicOrigin: https://apply.registry.example
   enabled: true
   serve: true
   image:

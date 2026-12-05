@@ -282,7 +282,7 @@ class FunctionHostNetwork(unittest.TestCase):
     def render(files):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                    REFERENCE_SESSION_DIGEST="sha256:" + "a" * 64, REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64,
-                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
+                   REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
                    REFERENCE_HOST="/reference/host", CANDIDATE_BREG_ADMIN_DIR="/reference/config/breg/admin")
         for name in ("SESSION", "BREG", "CASEWORK", "COORDINATOR", "MESSAGING"):
             env[f"CANDIDATE_{name}_IMAGE"] = f"registry.invalid/{name.lower()}@sha256:" + "c" * 64

@@ -3,5 +3,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY host.mjs ./
+ENV REGISTRY_FUNCTIONS_BUNDLE=/run/bundle REGISTRY_FUNCTIONS_LISTEN=127.0.0.1:8300
 USER node
 ENTRYPOINT ["node", "/app/host.mjs"]

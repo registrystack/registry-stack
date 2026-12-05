@@ -459,6 +459,7 @@ Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already
   "application": {
     "enabled": true,
     "serve": true,
+    "publicOrigin": "https://apply.example.org",
     "image": {"repository": "registry.example.org/directory/business-host", "digest": "sha256:<host image digest>"},
     "nodeSelector": {"kubernetes.io/arch": "amd64"},
     "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<BUNDLE_SHA256>"}

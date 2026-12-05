@@ -127,7 +127,7 @@ function outsideInputCommands(readme) {
 // Each recipe's outside inputs: the base recipe mounts a bundle; reviewed-notice
 // has none.
 const outsideInputs = {
-  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+  'README.md': ['REGISTRY_FUNCTIONS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
   'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
 }
 
@@ -245,7 +245,7 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
     "The base recipe's backup archives a bundle this overlay does not have.")
   const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
   assert.match(section, /\nPROJECT=reviewed-notice\n/)
-  assert.doesNotMatch(section, /BUSINESS_BUNDLE|--build/,
+  assert.doesNotMatch(section, /REGISTRY_FUNCTIONS_BUNDLE|--build/,
     'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
   for (const command of [backup, restore,
@@ -384,7 +384,7 @@ test('the restore names the outside inputs the backup archives', () => {
   const archived = /outside-inputs\.tgz" ([^\n]+)\n\s+([^\n]+)\n/u.exec(readme)
   assert.ok(archived, 'The backup archives the outside inputs.')
   const inputs = [...(archived[1] + archived[2]).matchAll(/\$\{([A-Z_]+)#\/\}/gu)].map(match => match[1])
-  assert.deepEqual(inputs, ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'])
+  assert.deepEqual(inputs, ['REGISTRY_FUNCTIONS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'])
   const restore = /Set `RECIPE`, `REFERENCE_CONFIG`([^.]*)as\s+before/u.exec(readme)
   assert.ok(restore, 'The restore says which paths to set.')
   assert.deepEqual([...restore[1].matchAll(/`([A-Z_]+)`/gu)].map(match => match[1]), inputs)

@@ -596,6 +596,8 @@ session:
 application:
   enabled: false
   serve: false
+  # The same public origin as in the Session runtime file.
+  publicOrigin: ""
   image:
     repository: ""
     digest: ""

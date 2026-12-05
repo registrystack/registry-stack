@@ -117,6 +117,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "publicOrigin": {"type": "string", "pattern": "^$|^https?://[^/?#]+$"},
         "enabled": {"type": "boolean"},
         "serve": {"type": "boolean"},
         "image": {"$ref": "#/definitions/digestImageWithPolicy"},
@@ -809,7 +810,9 @@
     },
     "requiredApplication": {
       "type": "object",
+      "required": ["publicOrigin"],
       "properties": {
+        "publicOrigin": {"minLength": 1},
         "image": {
           "required": ["repository", "digest"],
           "properties": {

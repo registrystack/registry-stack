@@ -115,7 +115,7 @@ project=reviewed-source-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
 # Compose interpolates the base file before the overlay drops its function
 # host, so its business inputs carry placeholders that nothing reads.
-export BUSINESS_BUNDLE=/nonexistent/unused BUSINESS_BUNDLE_SHA256=unused
+export REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 unset COMPOSE_PROFILES
 if "$candidate"; then
   export REFERENCE_HOST=/nonexistent/unused CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"

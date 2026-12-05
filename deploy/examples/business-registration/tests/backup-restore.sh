@@ -88,8 +88,8 @@ REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS
 REFERENCE_SESSION_DIGEST=${REFERENCE_SESSION_DIGEST:?}
 REFERENCE_UID=${REFERENCE_UID:?}
 REFERENCE_GID=${REFERENCE_GID:?}
-BUSINESS_BUNDLE=/nonexistent/unused
-BUSINESS_BUNDLE_SHA256=unused
+REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 EOF
 before_outside=$(outside_digests)
 [[ "$before_outside" == *'artifacts/registry-session '* ]] || refuse 'The outside inputs hold no executables.'

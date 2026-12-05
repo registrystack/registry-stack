@@ -379,6 +379,7 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 | `session.runtimeSecrets.secretName` | Client secrets, audit hash key and optional CA bundle | `/run/session-secrets/*` |
 | `session.gateway.tls.secretName` | Optional gateway certificate and key | `/run/tls/*` |
 | `session.audit.existingClaim` | Retained audit claim | `/var/lib/session` read-write |
+| `application.publicOrigin` | Public origin matching Session | `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` |
 | `application.bundle.existingClaim` | Frozen preview bundle from `rstack dev export-preview` | `/run/bundle` read-only |
 
 Each `session.upstreams` entry names a gateway cluster, its loopback port and

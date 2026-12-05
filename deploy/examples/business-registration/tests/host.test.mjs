@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
@@ -116,6 +116,31 @@ async function assertProblem(response, status, code, message) {
   assert.equal(response.headers.get('content-type'), 'application/problem+json', message)
   assert.equal((await response.json()).code, code, message)
 }
+
+test('the host CLI only reads the Registry Functions bundle and digest names', async t => {
+  const bundle = await fixture(t)
+  const cli = fileURLToPath(new URL('../host.mjs', import.meta.url))
+  const env = {
+    TMPDIR: tmpdir(),
+    BUSINESS_BUNDLE: bundle,
+    BUSINESS_BUNDLE_SHA256: 'invalid',
+    REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: publicOrigin,
+    REGISTRY_FUNCTIONS_PRODUCTS_URL: productsUrl,
+  }
+  const run = values => spawnSync(process.execPath, [cli], {
+    env: { ...env, ...values }, encoding: 'utf8', timeout: 3_000,
+  })
+  const legacyOnly = run({})
+  assert.equal(legacyOnly.status, 1, legacyOnly.error)
+  assert.match(legacyOnly.stderr, /absolute preview bundle directory/u)
+  const currentNames = run({
+    BUSINESS_BUNDLE: 'ignored',
+    REGISTRY_FUNCTIONS_BUNDLE: bundle,
+    REGISTRY_FUNCTIONS_BUNDLE_SHA256: 'invalid',
+  })
+  assert.equal(currentNames.status, 1, currentNames.error)
+  assert.match(currentNames.stderr, /digest differs from the deployment pin/u)
+})
 
 test('the host builds each function from its default export and serves it to a page', async t => {
   const { host, outcomes } = await start(t, await fixture(t))

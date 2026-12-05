@@ -17,7 +17,7 @@ def render():
          "--profile", "setup", "config", "--format", "json"],
         env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                  REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64,
-                 BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64),
+                 REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64),
         capture_output=True, check=True, text=True,
     )
     return json.loads(rendered.stdout)["services"]

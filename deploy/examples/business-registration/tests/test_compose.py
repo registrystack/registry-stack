@@ -25,7 +25,7 @@ class ComposeReference(unittest.TestCase):
     @staticmethod
     def run_config(*overlays, session_digest=SESSION_DIGEST):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
+                   REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
                    REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64)
         env.pop("REFERENCE_SESSION_IMAGE", None)
         env.pop("REFERENCE_SESSION_DIGEST", None)
@@ -118,7 +118,7 @@ class ComposeReference(unittest.TestCase):
         app = self.services["application"]
         self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
         self.assertTrue(app["volumes"][0]["read_only"])
-        self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
+        self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_BUNDLE_SHA256"], "0" * 64)
         # The image holds the host and its locked dependencies. Every function comes from the bundle.
         self.assertNotIn("additional_contexts", app["build"])
 

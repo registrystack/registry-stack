@@ -1209,8 +1209,11 @@ class OneHostTest(ChartTest):
         self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1000, 1000))
         host = container(app, "application")
         self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
-        self.assertEqual(env(host), {"BUSINESS_BUNDLE": "/run/bundle",
-                                     "BUSINESS_BUNDLE_SHA256": "7" * 64})
+        self.assertEqual(env(host), {"REGISTRY_FUNCTIONS_BUNDLE": "/run/bundle",
+                                     "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "7" * 64,
+                                     "REGISTRY_FUNCTIONS_LISTEN": "127.0.0.1:8300",
+                                     "REGISTRY_FUNCTIONS_PRODUCTS_URL": "127.0.0.1:8130",
+                                     "REGISTRY_FUNCTIONS_PUBLIC_ORIGIN": "https://apply.registry.example"})
         self.assertEqual({k: v["mountPath"] for k, v in mounts(host).items()}, {"bundle": "/run/bundle"})
         self.assertTrue(mounts(host)["bundle"]["readOnly"])
         self.assertEqual(claims(app), {"bundle": "business-bundle"})

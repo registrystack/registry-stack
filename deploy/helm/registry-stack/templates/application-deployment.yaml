@@ -52,10 +52,16 @@ spec:
           image: {{ include "registry-stack.image" .Values.application.image | quote }}
           imagePullPolicy: {{ .Values.application.image.pullPolicy }}
           env:
-            - name: BUSINESS_BUNDLE
+            - name: REGISTRY_FUNCTIONS_BUNDLE
               value: {{ .Values.application.bundle.mountPath | quote }}
-            - name: BUSINESS_BUNDLE_SHA256
+            - name: REGISTRY_FUNCTIONS_BUNDLE_SHA256
               value: {{ .Values.application.bundle.expectedDigest | quote }}
+            - name: REGISTRY_FUNCTIONS_LISTEN
+              value: "127.0.0.1:8300"
+            - name: REGISTRY_FUNCTIONS_PRODUCTS_URL
+              value: "127.0.0.1:8130"
+            - name: REGISTRY_FUNCTIONS_PUBLIC_ORIGIN
+              value: {{ .Values.application.publicOrigin | quote }}
           # The page listener answers through the relay.
           readinessProbe:
             httpGet:
