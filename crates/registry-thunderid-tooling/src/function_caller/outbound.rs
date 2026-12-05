@@ -27,7 +27,42 @@ pub struct Call<'a> {
 
 pub struct Answer {
     pub status: u16,
-    pub body: Vec<u8>,
+    pub outcome_unknown: bool,
+    pub body: Result<Vec<u8>, CallError>,
+}
+
+impl Answer {
+    pub async fn read(response: reqwest::Response, credential: &[u8]) -> Self {
+        let outcome_unknown = response
+            .headers()
+            .get_all("registry-function-outcome")
+            .iter()
+            .any(|value| value == "unknown");
+        let status = response.status().as_u16();
+        // Keep the outcome even if the body cannot be read or safely printed.
+        let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES)
+            .await
+            .map_err(|_| {
+                Operational("the function answer could not be read within the 4 MiB response bound")
+            })
+            .and_then(|body| {
+                if !credential.is_empty()
+                    && body
+                        .windows(credential.len())
+                        .any(|part| part == credential)
+                {
+                    return Err(Operational(
+                        "the function answer contained the caller credential",
+                    ));
+                }
+                Ok(body)
+            });
+        Self {
+            status,
+            outcome_unknown,
+            body,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -178,22 +213,8 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
             .execute(request)
             .await
             .map_err(|_| Operational("the machine door did not answer"))?;
-        let status = response.status().as_u16();
-        let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES)
-            .await
-            .map_err(|_| {
-                Operational("the function answer could not be read within the 4 MiB response bound")
-            })?;
         let credential = &authorization.as_bytes()[b"Bearer ".len()..];
-        if body
-            .windows(credential.len())
-            .any(|window| window == credential)
-        {
-            return Err(Operational(
-                "the function answer contained the caller credential",
-            ));
-        }
-        Ok(Answer { status, body })
+        Ok(Answer::read(response, credential).await)
     })
 }
 

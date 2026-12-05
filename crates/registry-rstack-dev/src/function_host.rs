@@ -109,15 +109,29 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
                     .map_err(|_| CallError::Operational("the function call thread failed"))?
             })?
         };
+        let code = if answer.outcome_unknown {
+            if !generated {
+                writeln!(stderr, "Idempotency-Key: {key}")
+                    .map_err(|_| CallError::Operational("cannot write the idempotency key"))?;
+            }
+            writeln!(
+                stderr,
+                "rstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above."
+            )
+            .map_err(|_| CallError::Operational("cannot write the function outcome"))?;
+            3
+        } else {
+            match answer.status {
+                200..=399 => 0,
+                400..=499 => 1,
+                _ => 3,
+            }
+        };
         stdout
-            .write_all(&answer.body)
+            .write_all(&answer.body?)
             .and_then(|()| stdout.flush())
             .map_err(|_| CallError::Operational("cannot write the function answer"))?;
-        Ok(match answer.status {
-            200..=299 => 0,
-            400..=499 => 1,
-            _ => 3,
-        })
+        Ok(code)
     })();
     match outcome {
         Ok(code) => ExitCode::from(code),
@@ -316,23 +330,7 @@ fn invoke_preview(
             .execute(request)
             .await
             .map_err(|_| CallError::Operational("the machine door did not answer"))?;
-        let status = response.status().as_u16();
-        let body = registry_platform_httputil::read_bounded(response, 4 * 1024 * 1024)
-            .await
-            .map_err(|_| {
-                CallError::Operational(
-                    "the function answer could not be read within the 4 MiB response bound",
-                )
-            })?;
-        if body
-            .windows(token.len())
-            .any(|window| window == token.as_bytes())
-        {
-            return Err(CallError::Operational(
-                "the function answer contained the caller credential",
-            ));
-        }
-        Ok(Answer { status, body })
+        Ok(Answer::read(response, token.as_bytes()).await)
     })
 }
 

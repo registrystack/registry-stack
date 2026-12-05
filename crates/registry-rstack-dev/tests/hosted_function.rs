@@ -108,21 +108,25 @@ fn next_request(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<u8>
     (reader.into_inner(), headers, body)
 }
 
-fn reply(mut socket: std::net::TcpStream, status: &str, body: &str) {
+fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, body: &str) {
     write!(socket,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     ).unwrap();
 }
 
 #[test]
 fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer() {
-    for (status, expected, reflected, generated_key) in [
-        ("200 OK", 0, false, false),
-        ("200 OK", 0, false, true),
-        ("403 Forbidden", 1, false, false),
-        ("503 Service Unavailable", 3, false, false),
-        ("200 OK", 3, true, false),
+    for (status, expected, reflected, generated_key, unknown) in [
+        ("200 OK", 0, false, false, false),
+        ("200 OK", 0, false, true, false),
+        ("403 Forbidden", 1, false, false, false),
+        ("403 Forbidden", 3, false, false, true),
+        ("403 Forbidden", 3, false, true, true),
+        ("403 Forbidden", 3, true, false, true),
+        ("307 Temporary Redirect", 0, false, false, false),
+        ("503 Service Unavailable", 3, false, false, false),
+        ("200 OK", 3, true, false, false),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -165,6 +169,7 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             reply(
                 socket,
                 "200 OK",
+                "",
                 &format!(r#"{{"access_token":"{BEARER}","token_type":"Bearer","expires_in":300}}"#),
             );
             let (socket, headers, body) = next_request(&listener);
@@ -186,6 +191,13 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             reply(
                 socket,
                 status,
+                if unknown {
+                    "Registry-Function-Outcome: unknown\r\n"
+                } else if status.starts_with("307") {
+                    "Location: /other\r\n"
+                } else {
+                    ""
+                },
                 if reflected {
                     BEARER
                 } else {
@@ -222,7 +234,7 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
         assert_eq!(
             outcome,
             ExitCode::from(expected),
-            "{}",
+            "{status}, outcome unknown: {unknown}: {}",
             String::from_utf8_lossy(&stderr)
         );
         if reflected {
@@ -230,10 +242,27 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
         } else {
             assert_eq!(stdout, br#"{"answer":"ready"}"#);
         }
-        assert!(!String::from_utf8_lossy(&stderr).contains(BEARER));
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(!stderr.contains(BEARER));
         let sent_key = server.join().unwrap();
-        if generated_key {
-            assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n").as_bytes());
+        let keys: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("Idempotency-Key: "))
+            .collect();
+        if generated_key || unknown {
+            assert_eq!(keys, [sent_key], "{stderr}");
+        } else {
+            assert!(keys.is_empty(), "{stderr}");
+        }
+        if unknown {
+            assert!(stderr.contains("outcome unknown"), "{stderr}");
+            assert!(stderr.contains("write may have happened"), "{stderr}");
+            assert!(
+                stderr.contains("Retry the same command with --key"),
+                "{stderr}"
+            );
+        } else if !generated_key && !reflected {
+            assert!(stderr.is_empty(), "{stderr}");
         }
     }
 }
