@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use axum::middleware::map_response;
 use axum::Router;
-use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter};
 use registry_platform_config::LoadedRuntimeConfig;
 use registry_platform_httpsec::posture_mark;
 use registry_platform_httputil::PeerPolicy;
+use registry_platform_posture::Posture;
 use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -74,6 +75,18 @@ fn limiter(rate: RateLimitConfig) -> Result<TokenBucketLimiter, RuntimeError> {
     .map_err(|_| RuntimeError::Limits)
 }
 
+fn audit_reopener(destination: AuditDestination, posture: Posture) -> Option<OpenWriter> {
+    // A stalled stream recovers when it can write again. Keep its writer
+    // attached so subsequent probes never start competing stream threads.
+    if !matches!(destination, AuditDestination::File(_)) {
+        return None;
+    }
+    Some(Arc::new(move || {
+        let destination = destination.clone();
+        Box::pin(AuditWriter::open(destination, posture))
+    }))
+}
+
 impl Service {
     /// Resolve the secrets, open the audit journal and build both routers. A
     /// `writer` replaces the configured audit destination, for tests, and is
@@ -132,13 +145,7 @@ impl Service {
                 let writer = AuditWriter::open(destination.clone(), posture)
                     .await
                     .map_err(|error| RuntimeError::Audit(error.operator_description()))?;
-                // The same destination and posture, opened again after the
-                // writer stops.
-                let reopen: OpenWriter = Arc::new(move || {
-                    let destination = destination.clone();
-                    Box::pin(AuditWriter::open(destination, posture))
-                });
-                (writer, Some(reopen))
+                (writer, audit_reopener(destination, posture))
             }
         };
         let journal = Journal::new(
@@ -319,5 +326,100 @@ pub async fn serve(
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+    use std::sync::mpsc;
+    use std::thread::{self, ThreadId};
+
+    use super::*;
+    use crate::clock::ManualClock;
+    use crate::journal::{Action, Outcome};
+
+    struct StallOnce {
+        release: Option<mpsc::Receiver<()>>,
+        writes: tokio::sync::mpsc::UnboundedSender<ThreadId>,
+    }
+
+    impl Write for StallOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes
+                .send(thread::current().id())
+                .map_err(io::Error::other)?;
+            if let Some(release) = self.release.take() {
+                release.recv().map_err(io::Error::other)?;
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_stdout_stays_on_one_writer_across_readiness_probes() {
+        let (release, stall) = mpsc::channel();
+        let (writes, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let writer = AuditWriter::from_line_sink_without_posture(Box::new(StallOnce {
+            release: Some(stall),
+            writes,
+        }));
+        let clock = Arc::new(ManualClock::new());
+        let journal = Journal::new(
+            writer,
+            AuditProfile::unkeyed_dev_only().key_hasher(),
+            "https://issuer.example",
+            [("citizen", "citizen-app")],
+        )
+        .expect("journal");
+        let journal = Arc::new(
+            match audit_reopener(AuditDestination::Stdout, Posture::Development) {
+                Some(_) => journal.with_reopen(
+                    Arc::new(|| {
+                        panic!("a readiness probe attempted to spawn another audit writer")
+                    }),
+                    clock.clone(),
+                ),
+                None => journal,
+            },
+        );
+
+        let stalled = tokio::spawn({
+            let journal = journal.clone();
+            async move {
+                journal
+                    .record(Action::SignOut, "citizen", None, Outcome::Ok)
+                    .await
+            }
+        });
+        let original = tokio::time::timeout(Duration::from_secs(2), observed.recv())
+            .await
+            .expect("the writer starts")
+            .expect("the writer thread ID");
+        // Readiness uses the real stream's five-second write deadline.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(stalled.await.expect("record attempt").is_err());
+        for _ in 0..3 {
+            assert_eq!(journal.state().await, "unavailable");
+            clock.advance(Duration::from_secs(1));
+        }
+
+        release.send(()).expect("unblock the writer");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !journal.ready().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("readiness recovers");
+        journal
+            .record(Action::SignOut, "citizen", None, Outcome::Ok)
+            .await
+            .expect("the original writer accepts new records");
+        assert_eq!(observed.recv().await, Some(original));
     }
 }
