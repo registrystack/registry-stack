@@ -5260,10 +5260,17 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     );
     assert!(!state.exists());
 
-    // A preview takes its products from service.yaml, not from dev.yaml.
+    // Put the inventory in dev.yaml while keeping the service's function valid.
     let products = "products:\n  breg:\n    projects:\n      demo: {path: .}\n";
     assert!(original.contains(products), "{original}");
-    fs::write(&service, original.replace(products, "")).unwrap();
+    fs::write(
+        &service,
+        original.replace(products, "").replace(
+            restricted,
+            "{renew: {callers: {page: {roles: [operator]}}}}",
+        ),
+    )
+    .unwrap();
     fs::write(
         project.join("dev.yaml"),
         format!(
@@ -5278,7 +5285,10 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     let refused = check(project, &state, true);
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
-    let diagnostic = &report["diagnostics"][0];
+    let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("Expected only the preview product inventory refusal: {report}");
+    };
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
     assert_eq!(diagnostic["path"], "/products", "{report}");
     assert_eq!(
         diagnostic["source"]["file"],
