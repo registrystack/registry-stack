@@ -34,6 +34,17 @@ pub(super) struct TcpAddress {
     port: BoundedU32<1, 65535>,
 }
 
+#[cfg(feature = "schema")]
+pub(super) fn tcp_addresses_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut name = generator.subschema_for::<LocalId>();
+    name.insert("pattern".to_owned(), "^[a-z][a-z0-9-]{0,29}$".into());
+    schemars::json_schema!({
+        "type": "object",
+        "propertyNames": name,
+        "additionalProperties": generator.subschema_for::<TcpAddress>(),
+    })
+}
+
 impl TcpAddress {
     fn valid_host(&self) -> bool {
         let host = &self.host;

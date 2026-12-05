@@ -954,8 +954,8 @@
       },
       "description": "Addresses for the service's declared TCP connections when running a preview.",
       "propertyNames": {
-        "pattern": "^[a-z][a-z0-9-]{0,29}$",
-        "type": "string"
+        "$ref": "#/$defs/LocalId",
+        "pattern": "^[a-z][a-z0-9-]{0,29}$"
       },
       "type": "object"
     },

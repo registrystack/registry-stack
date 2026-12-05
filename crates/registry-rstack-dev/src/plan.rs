@@ -431,10 +431,10 @@ pub(super) struct Plan<Person = TestPerson> {
     pub function_identities: BTreeMap<String, TestPerson>,
     /// Addresses for the service's declared TCP connections when running a preview.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(
-        schema_with = "keyed_schema::<LocalId, super::connections::TcpAddress>",
-        extend("propertyNames" = {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,29}$"})
-    ))]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::connections::tcp_addresses_schema")
+    )]
     pub connections: BTreeMap<LocalId, super::connections::TcpAddress>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
