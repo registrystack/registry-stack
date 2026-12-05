@@ -214,7 +214,12 @@ class GeneratorTest(unittest.TestCase):
         for flag in ("--public-origin", "--issuer-origin"):
             for origin in ("https://bad\\1", "https://bad\\g<0>.example", "https://Apply.example.org",
                            "https://identity.example.org:65536", "https://identity.example.org:0",
-                           "https://identity..example.org", "https://-identity.example.org"):
+                           "https://identity..example.org", "https://-identity.example.org",
+                           "https://tenant.123", "https://tenant.1.2.3", "https://127.000.0.1"):
+                with self.subTest(flag=flag, origin=origin, source="missing"):
+                    result = self.generate("--source", str(missing), flag, origin)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"{flag} must be", result.stderr)
                 for companion in (str(drifted), str(missing)):
                     with self.subTest(flag=flag, origin=origin, companion=companion):
                         result = self.generate("--breg-runtime", companion, "--identity-deployment", companion,

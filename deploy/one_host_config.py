@@ -50,12 +50,16 @@ class ConfigError(Exception):
 
 
 def valid_authority(host, port):
-    """A host name of at most 253 characters, a dotted IPv4 address if all numeric, and a port from 1 to 65535."""
+    """A host name of at most 253 characters, and a port from 1 to 65535.
+
+    A URL parser reads a host whose last label is numeric as an IPv4 address,
+    so such a host must be a canonical dotted IPv4 address.
+    """
     if len(host) > 253 or (port is not None and not 1 <= int(port) <= 65535):
         return False
-    if all(label.isdigit() for label in host.split(".")):
+    if host.rsplit(".", 1)[-1].isdigit():
         try:
-            ipaddress.IPv4Address(host)
+            return str(ipaddress.IPv4Address(host)) == host
         except ValueError:
             return False
     return True
