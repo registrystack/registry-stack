@@ -676,21 +676,28 @@ it does not try to model the rest of Envoy.
   in a separate Envoy process. No HTTP tap filter or tap transport socket may
   appear either, wrapped or not: a tap writes whole requests and answers,
   cookies and bearers included, to a sink.
-- **Formats that read unnamed headers.** In every assembly, a `%CEL(...)%`,
-  `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or
-  `%FILE_CONTENT(...)%` command (in any letter case)
-  counts as copying a credential wherever the checks read a format: access
-  and upstream log formats (text or JSON), the local reply body format and a
-  mapper's override, header values and host filter configurations. CEL and
+- **Formats that read unnamed headers.** A `%CEL(...)%`, `%TYPED_CEL(...)%`,
+  `%COALESCE(...)%`, `%SECRET(...)%` or `%FILE_CONTENT(...)%` command (in
+  any letter case) counts as copying a credential wherever the checks read a
+  format: `access_log` and `upstream_log` formats (text or JSON) anywhere in
+  the file and, in a manager serving the public authority, local reply
+  mappers and the body format, host HTTP filter configurations, per-route
+  filter configurations, and request and response headers added above the
+  generated routes. No other format is checked in a listener or manager that
+  does not serve the public authority. CEL and
   typed CEL read by an expression, and `COALESCE` names its headers inside
-  JSON, which can escape them. `SECRET` and `FILE_CONTENT` write out a secret
-  or a file, refused as defence in depth. A `formatters` entry is refused there too,
-  unless it is the metadata formatter (`envoy.extensions.formatter.metadata.`)
-  or the query-less request header formatter
-  (`envoy.extensions.formatter.req_without_query.`), which name what they
-  read. The CEL formatter, dynamic modules, and the secret and file content
+  JSON, which can escape them. `SECRET` and `FILE_CONTENT` read no header:
+  they write out a secret or a file, and are refused as defence in depth. A `formatters` entry is refused there too,
+  unless it is the metadata formatter
+  (`envoy.extensions.formatter.metadata.v3.Metadata`) or the query-less
+  request header formatter
+  (`envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery`), which
+  name what they read. The CEL formatter, dynamic modules, and the secret and file content
   formatters are refused. Every other built-in operator names what it reads
-  and is refused when it names a credential header. The CEL access-log filter
+  and is refused when it names a credential header. `%ENVIRONMENT(NAME)%`
+  stays allowed: it prints the named variable of the Envoy process, and
+  keeping secrets out of Envoy's environment is the operator's duty. The CEL
+  access-log filter
   (`ExpressionFilter`) stays allowed. `%DYNAMIC_METADATA%`, `%FILTER_STATE%`,
   `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state,
   which can come from static configuration (route metadata, for one) or from

@@ -160,7 +160,11 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    A refused virtual host member belongs on a separate virtual host.
    A refused route configuration, manager or router member, a host local reply mapper or a `body_format` belongs on a separate listener.
    Anywhere in the file, it refuses a Lua, Wasm, Go or dynamic-module extension, in any category, wrapped or not, and any tap.
-   In every assembly, it reads a `CEL`, `TYPED_CEL`, `COALESCE`, `SECRET` or `FILE_CONTENT` format, or an unlisted formatter extension, as one that copies a credential.
+   It reads a `CEL`, `TYPED_CEL` or `COALESCE` format, or an unlisted formatter extension, as one that copies a credential, and refuses `SECRET` and `FILE_CONTENT` formats too.
+   It checks `access_log` and `upstream_log` formats anywhere in the file.
+   It checks reply formats, host filter configurations and added headers only in a manager serving the public authority.
+   A format on the separate listener that holds a moved local reply mapper or `body_format` is yours to keep free of credentials and secrets.
+   `%ENVIRONMENT(NAME)%` stays allowed and prints a variable of the Envoy process, so keep secrets out of Envoy's environment.
    Host code and any tap belong in a separate Envoy process.
    The gateway seals the sender's answers and its six generated sender mappers with `nosniff` and the sender's content security policy.
    The generated routes and mappers do not seal other answers on a sender route, none of which carries data from Casework.

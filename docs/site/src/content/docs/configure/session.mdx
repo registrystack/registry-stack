@@ -447,15 +447,21 @@ The specific checks below still apply. The verifier also refuses each of these:
 - `upstream_http_filters` on any router
 - with a source pair, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
 - with a source pair, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
-- a `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or `%FILE_CONTENT(...)%` command, in any letter case, in a log format, a reply format, a header value or a host filter's configuration.
+- a `%CEL(...)%`, `%TYPED_CEL(...)%` or `%COALESCE(...)%` command, in any letter case, in a format the verifier inspects.
   These read a header without naming it where the check can see.
-- a `formatters` entry in those places other than the metadata or query-less request header formatter, which name what they read
+- a `%SECRET(...)%` or `%FILE_CONTENT(...)%` command in such a format, which writes out a secret or a file
+- a `formatters` entry in such a format other than the metadata or query-less request header formatter, which name what they read
 - with a source pair, a local reply mapper after the generated ones, or a local reply `body_format`
 - a `listener.bind`, `checkListener` or `senderListener` still written as an environment expression.
   The check compares cluster endpoints with those addresses.
   `--standalone-out` and checked route export refuse one too, and fragment generation accepts one.
 - with a source pair, a request header added or removed above the routes that the sender reads, such as `if-match`, `idempotency-key`, `content-type` or `traceparent`
 - with a source pair, a connection manager `stream_idle_timeout`, `request_timeout` or `max_stream_duration` shorter than the sender routes' timeout, or written in a form the verifier cannot read
+
+The verifier inspects `access_log` and `upstream_log` formats anywhere in the file.
+In a connection manager that serves the public authority, it also inspects local reply mappers and the body format, and host HTTP filter configurations.
+It also inspects per-route filter configurations, and request and response headers added above the generated routes.
+It inspects no other format in a listener or manager that does not serve the public authority.
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
@@ -796,6 +802,7 @@ Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_forma
 Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and `%FILE_CONTENT(...)%`.
 It refuses any formatter extension except the metadata and query-less request header formatters.
 A CEL access-log filter is allowed.
+`%ENVIRONMENT(NAME)%` stays allowed: it prints the named variable of the Envoy process, so keeping secrets out of Envoy's environment is your duty.
 `%DYNAMIC_METADATA%`, `%FILTER_STATE%`, `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state.
 That can come from static configuration, such as route metadata, or from filters at runtime.
 The generated configuration and filters put no credential there.
