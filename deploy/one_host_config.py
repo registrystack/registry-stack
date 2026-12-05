@@ -161,6 +161,9 @@ def walk(lines):
             dash = indent
             item = body[1:].lstrip(" \t")
             body, indent = item, indent + len(body) - len(item)
+            # A comment after the dash leaves the item empty.
+            if body.startswith("#"):
+                body = ""
             key = KEY.match(body)
             if not key:
                 path = tuple(name for _, name in stack)

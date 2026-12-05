@@ -448,6 +448,18 @@ class GeneratorTest(unittest.TestCase):
                     self.refused("--identity-deployment", text,
                                  f"line {dash}, write a URI after the dash of this sessionApps.{member} item.")
 
+    def test_a_comment_only_item_is_an_empty_item(self):
+        identity = COMPOSE_IDENTITY.read_text()
+        for member, uri in (("redirectUris", "https://127.0.0.1:8443/session/callback"),
+                            ("postLogoutRedirectUris", "https://127.0.0.1:8443/session/signed-out")):
+            for comment in ("- # add another callback", "-\t# add another callback"):
+                with self.subTest(member=member, comment=comment):
+                    text = identity.replace(f"    {member}: [{uri}]\n",
+                                            f"    {member}:\n      - {uri}\n      {comment}\n")
+                    dash = 1 + text.split("\n").index(f"      {comment}")
+                    self.refused("--identity-deployment", text,
+                                 f"line {dash}, write a URI after the dash of this sessionApps.{member} item.")
+
     def test_a_mapping_item_in_a_redirect_list_is_refused_by_line(self):
         identity = COMPOSE_IDENTITY.read_text()
         for member, line in (
