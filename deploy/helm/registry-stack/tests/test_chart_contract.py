@@ -1327,6 +1327,16 @@ class OneHostTest(ChartTest):
         self.assertIn('casework_reaches "$session_ip" 8131 ||', script)
         self.assertIn('if casework_reaches "$session_ip" 8130', script)
 
+    def test_cluster_run_drives_current_source_context_through_the_review_service(self):
+        cluster = CHART / "tests" / "cluster"
+        script = (cluster / "run-one-host.sh").read_text()
+        self.assertIn('node "$here/prepare-review.mjs"', script)
+        self.assertIn('caseworkctl" provider pair', script)
+        self.assertIn('"$release-registry-stack-session:8131"', script)
+        self.assertIn('record.action === "source-swap"', script)
+        self.assertIn('unauthenticatedRead: 403', script)
+        self.assertIn('review.body.context.projection.display', (cluster / "browser.mjs").read_text())
+
     def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
         """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
@@ -1619,6 +1629,14 @@ class CaseworkReviewDoorTest(ChartTest):
         docs = render(values=self.VALUES)
         ports = named(docs, "Service", self.SESSION)["spec"]["ports"]
         self.assertNotIn(self.REVIEW_DOOR, [port["port"] for port in ports])
+
+    def test_casework_uses_the_fixture_issuer_and_database_aliases(self):
+        aliases = [{"ip": "192.0.2.5", "hostnames": ["identity.example.test"]},
+                   {"ip": "192.0.2.6", "hostnames": ["postgres"]}]
+        docs = render(self.ENABLE_REVIEW + ("--set-json", "casework.hostAliases=" + json.dumps(aliases)),
+                      values=self.VALUES)
+        spec = named(docs, "Deployment", self.CASEWORK)["spec"]["template"]["spec"]
+        self.assertEqual(spec["hostAliases"], aliases)
 
     def test_review_door_is_private_to_casework(self):
         docs = render(self.ENABLE_REVIEW, values=self.VALUES)

@@ -219,6 +219,7 @@ casework:
     dependencyEgress: []
     # Optional current-source paths to BReg and its token endpoint.
     bregContextEgress: []
+  hostAliases: []
   nodeSelector: {}
   tolerations: []
   affinity: {}

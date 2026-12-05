@@ -570,7 +570,8 @@ Evidence and extension Pods do not carry it.
 A bounded test environment may lack real TLS names in cluster DNS, and an
 issuer served by the same cluster's ingress is reached at the ingress
 controller's ClusterIP. In those cases, `breg.hostAliases` applies standard
-Pod host aliases to BReg serving and operation Pods. `appKit.hostAliases` and
+Pod host aliases to BReg serving and operation Pods. `casework.hostAliases`
+does the same for Casework. `appKit.hostAliases` and
 `session.hostAliases` apply them to App Kit and Session. The
 [deployment guide](../../README.md) shows the host alias, CA key and egress
 rule an in-cluster issuer needs together.

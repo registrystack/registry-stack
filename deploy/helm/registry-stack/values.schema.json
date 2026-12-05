@@ -307,6 +307,7 @@
           }
         },
         "networkPolicy": {"$ref": "#/definitions/caseworkNetworkPolicy"},
+        "hostAliases": {"$ref": "#/definitions/hostAliases"},
         "nodeSelector": {"$ref": "#/definitions/stringMap"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "affinity": {"type": "object"}
