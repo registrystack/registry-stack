@@ -615,8 +615,9 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
 // project at different paths and from state directories at different depths,
 // and require identical bytes, one digest, no host path in any exported file,
 // a refused existing output, and a reference host that serves the bundle as
-// exported under the digest rstack printed.
-export async function exportPreview({ rstack, devArgs, env, project, copy, scratch }) {
+// exported under the digest rstack printed. The same host also serves the
+// medical-renewal export, whose page is /check.html rather than index.html.
+export async function exportPreview({ rstack, devArgs, env, project, copy, medical, scratch }) {
   const before = await treeDigest(project)
   const exports = []
   for (const [name, source, state] of [
@@ -676,6 +677,33 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
     assert.equal(anonymous.status, 401, 'The exported function must require a caller in the reference host.')
   } finally {
     await served.close()
+  }
+
+  const medicalOutput = join(scratch, 'export-medical-renewal')
+  const medicalReport = await exportBundle({
+    rstack, devArgs, env, project: medical, output: medicalOutput, state: join(scratch, 'export-medical-state'),
+  })
+  const medicalManifest = JSON.parse(await readFile(join(medicalOutput, 'manifest.json'), 'utf8'))
+  assert.equal(medicalManifest.preview.page, '/check.html')
+  const medicalHost = await startHost(medicalOutput, medicalReport.bundleDigest,
+    { functionsPort: 0, pagesPort: 0, report: () => {} })
+  try {
+    const page = await fetch(medicalHost.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
+    assert.equal(page.status, 200)
+    const pageBytes = await readFile(join(medicalOutput, medicalManifest.staticOutput, 'check.html'))
+    assert.ok(Buffer.from(await page.arrayBuffer()).equals(pageBytes), 'The host must serve the preview page at /.')
+    for (const path of ['/confirmation.html', '/assets/govbb.css']) {
+      const asset = await fetch(medicalHost.pagesOrigin + path, { signal: AbortSignal.timeout(2_000) })
+      assert.equal(asset.status, 200, path)
+      await asset.body?.cancel()
+    }
+    const anonymous = await fetch(new URL('/functions/renew', medicalHost.functionsOrigin), {
+      method: 'POST',
+      signal: AbortSignal.timeout(2_000),
+    })
+    assert.equal(anonymous.status, 401, 'The exported renew function must require a caller in the reference host.')
+  } finally {
+    await medicalHost.close()
   }
   return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
 }
@@ -797,7 +825,9 @@ async function main() {
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
     const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
-    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch })
+    const exported = await exportPreview({
+      rstack, devArgs, env, project: businessProject, copy: businessCopy, medical: medicalProject, scratch,
+    })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
