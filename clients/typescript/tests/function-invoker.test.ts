@@ -51,7 +51,7 @@ function functionAnswer(code: string, status: number, outcomeUnknown: boolean, f
   })
 }
 
-test('a page attempt retains its key until a successful or known-outcome answer', async t => {
+test('a page attempt retains its uncertain key until a successful replay', async t => {
   const { functions, seen } = invoker(t, [
     () => functionAnswer('not-started', 503, false),
     () => functionAnswer('failed', 500, true),
@@ -68,11 +68,58 @@ test('a page attempt retains its key until a successful or known-outcome answer'
   assert.equal((await renew(options)).status, 204)
   const keys = seen.map(call => call.headers.get('idempotency-key'))
   assert.match(keys[0] ?? '', uuid)
-  assert.deepEqual(keys.slice(0, 3), Array(3).fill(keys[0]))
-  assert.equal(new Set(keys).size, 3)
+  assert.deepEqual(keys.slice(0, 4), Array(4).fill(keys[0]))
+  assert.notEqual(keys[4], keys[0])
   assert.ok(seen.every(call => call.headers.get('registry-client') === 'page' && call.credentials === 'same-origin'))
   assert.equal(seen[0]!.url, origin + '/api/functions/renew/item?existing=1&mode=dry+run')
   assert.equal(seen[0]!.body, JSON.stringify(options.body))
+})
+
+test('a correlated refusal about a retry cannot settle the earlier write', async t => {
+  for (const [code, status] of [['product-refused', 422], ['busy', 503]] as const) {
+    const { functions, seen } = invoker(t, [
+      () => { throw new TypeError('The answer was lost.') },
+      () => functionAnswer(code, status, false),
+      () => new Response(null, { status: 204 }),
+      () => new Response(null, { status: 204 }),
+    ])
+    const renew = functions.attempt('renew')
+    const request = { body: { licence: 'sample' } }
+    assert.equal((await renew(request)).status, 0)
+    assert.equal((await renew(request)).problem?.outcomeUnknown, false)
+    assert.equal((await renew(request)).ok, true)
+    assert.equal((await renew(request)).ok, true)
+    const keys = seen.map(call => call.headers.get('idempotency-key'))
+    assert.match(keys[0] ?? '', uuid)
+    assert.deepEqual(keys.slice(0, 3), Array(3).fill(keys[0]))
+    assert.notEqual(keys[3], keys[0])
+  }
+})
+
+test('a success on another method or path cannot settle an unresolved request', async t => {
+  const write = { method: 'POST', path: '/record', body: { licence: 'sample' } }
+  for (const [label, other] of [
+    ['method', { method: 'GET', path: '/record' }],
+    ['subpath', { ...write, path: '/other' }],
+    ['query', { ...write, query: { mode: 'dry-run' } }],
+  ] as const) {
+    await t.test(label, async t => {
+      const { functions, seen } = invoker(t, [
+        () => { throw new TypeError('The answer was lost.') },
+        () => new Response(null, { status: 204 }),
+      ])
+      const renew = functions.attempt('renew')
+      assert.equal((await renew(write)).status, 0)
+      assert.equal((await renew(other)).ok, true)
+      assert.equal((await renew(write)).ok, true)
+      assert.equal((await renew(write)).ok, true)
+      const keys = seen.map(call => call.headers.get('idempotency-key'))
+      assert.match(keys[0] ?? '', uuid)
+      assert.equal(keys[2], keys[0])
+      assert.notEqual(keys[1], keys[0])
+      assert.notEqual(keys[3], keys[0])
+    })
+  }
 })
 
 test('a page attempt retries a network failure on GET and HEAD only', async t => {

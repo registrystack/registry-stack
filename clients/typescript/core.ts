@@ -1066,6 +1066,7 @@ const invokerHeaders = ['authorization', 'cookie', 'idempotency-key', registryCl
 const functionPathPattern = /^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u
 const functionCallTimeoutMs = 65_000
 const readMethods = ['GET', 'HEAD']
+const fetchNormalizedMethods = [...readMethods, 'DELETE', 'OPTIONS', 'POST', 'PUT']
 const functionProblemBase = 'https://id.registrystack.org/problems/registry-platform/function/'
 // A call ID as the session service or the preview gateway writes one: 32 lower-case hex, or none.
 const callIdPattern = /^[0-9a-f]{32}$/u
@@ -1087,21 +1088,6 @@ interface FunctionAttempt {
   idempotencyKey: string | undefined
 }
 
-class FunctionInvocationError extends RegistryError {
-  readonly #functionOutcome: boolean | undefined
-
-  constructor(info: ErrorInfo, functionOutcome: boolean | undefined) {
-    super(info)
-    this.#functionOutcome = functionOutcome
-  }
-
-  get settlesAttempt(): boolean {
-    // These problems can also come from the gateway before the function runs.
-    return this.#functionOutcome === false &&
-      !['function.not-started', 'function.body-too-large', 'function.timeout'].includes(this.code ?? '')
-  }
-}
-
 /** One attempt of a page's function call, read as the page client reads its own calls. */
 async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const { url, method, headers, body, budget, signal: callerSignal, limit, fetcher, mayWrite, idempotencyKey } = attempt
@@ -1115,14 +1101,14 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
-    return new FunctionInvocationError({
+    return new RegistryError({
       kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
       outcomeUnknown: functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
         status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))),
-    }, functionOutcome)
+    })
   }
   try {
     signal.throwIfAborted()
@@ -1177,9 +1163,7 @@ function isFunctionProblem(error: RegistryError, code: string, status: number): 
     && error.callId !== undefined && error.problem.traceId === error.callId
 }
 
-type PageAttemptOutcome = 'settled' | 'unknown' | 'unconfirmed'
-
-async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcome: PageAttemptOutcome }> {
+async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcomeUnknown: boolean }> {
   const deadline = performance.now() + attempt.budget
   const send = async (budget: number) => {
     try {
@@ -1209,7 +1193,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
     }
   }
   if (!(answer instanceof RegistryError)) {
-    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcome: 'settled' }
+    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcomeUnknown: false }
   }
   const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
   let signedOut = false
@@ -1232,8 +1216,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
   return {
     result: { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
       ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) },
-    outcome: answer.outcomeUnknown ? 'unknown' :
-      answer instanceof FunctionInvocationError && answer.settlesAttempt ? 'settled' : 'unconfirmed',
+    outcomeUnknown: answer.outcomeUnknown,
   }
 }
 
@@ -1258,7 +1241,7 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
   const limit = options.maxResponseBytes ?? 8 * 1024 * 1024
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > longestTimer
       || !Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid function invoker bounds')
-  const prepare = (name: Name, call: FunctionCallOptions): FunctionAttempt => {
+  const prepare = (name: Name, call: FunctionCallOptions, includeKey = true): FunctionAttempt => {
     const base = known.get(name)
     if (base === undefined) throw new TypeError('Unknown function: ' + name)
     const page = (globalThis as { location?: { origin?: unknown } }).location?.origin
@@ -1292,7 +1275,7 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
       if (value !== undefined) headers.set(key, value)
     }
     headers.set(registryClientHeader.name, registryClientHeader.value)
-    const idempotencyKey = call.idempotencyKey ?? (mayWrite ? crypto.randomUUID() : undefined)
+    const idempotencyKey = includeKey ? call.idempotencyKey ?? (mayWrite ? crypto.randomUUID() : undefined) : undefined
     if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[\x21-\x7e]{1,255}$/u.test(idempotencyKey))) {
       throw new TypeError('Invalid idempotency key')
     }
@@ -1313,31 +1296,44 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
   return {
     attempt(name) {
       if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
-      let key: string | undefined
-      let active = 0
-      let unresolved = false
-      let uncertain = false
-      let settled = false
+      const attempts = new Map<string, {
+        key: string
+        active: number
+        unresolved: boolean
+        uncertain: boolean
+        succeeded: boolean
+      }>()
       return async (call = {}) => {
-        const selected = key ?? crypto.randomUUID()
-        const request = prepare(name, { ...call, idempotencyKey: selected })
-        key = selected
-        if (active++ === 0) {
-          uncertain = false
-          settled = false
+        const request = prepare(name, call, false)
+        const upper = request.method.toUpperCase()
+        const method = fetchNormalizedMethods.includes(upper) ? upper : request.method
+        const identity = JSON.stringify([method, request.url.href])
+        const state = attempts.get(identity) ?? {
+          key: crypto.randomUUID(), active: 0, unresolved: false, uncertain: false, succeeded: false,
         }
-        let outcome: PageAttemptOutcome = 'unknown'
+        attempts.set(identity, state)
+        request.idempotencyKey = state.key
+        request.headers.set('idempotency-key', state.key)
+        state.active++
+        let uncertain = true
+        let succeeded = false
         try {
           const answer = await runPageAttempt(request)
-          outcome = answer.outcome
+          uncertain = answer.outcomeUnknown
+          succeeded = answer.result.ok
           return answer.result
         } finally {
-          uncertain ||= outcome === 'unknown'
-          settled ||= outcome === 'settled'
-          if (--active === 0) {
-            // An answer that establishes nothing about a previous write cannot settle it.
-            unresolved = uncertain || (unresolved && !settled)
-            if (!unresolved) key = undefined
+          state.uncertain ||= uncertain
+          state.succeeded ||= succeeded
+          if (--state.active === 0) {
+            // Only a successful replay can settle a previous uncertain write.
+            if (state.uncertain || state.unresolved && !state.succeeded) {
+              state.unresolved = true
+              state.uncertain = false
+              state.succeeded = false
+            } else {
+              attempts.delete(identity)
+            }
           }
         }
       }

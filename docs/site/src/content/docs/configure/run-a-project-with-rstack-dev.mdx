@@ -156,9 +156,8 @@ const renew = functions.attempt("renew")
 const answer = await renew({ body: { licenceId } })
 ```
 
-Call the same `renew` again after an uncertain outcome. It keeps its `Idempotency-Key` until
-the function succeeds or returns a problem that confirms its outcome. A refusal before the
-function starts, or an error without a confirmed outcome, keeps the earlier write unresolved.
+After an uncertain outcome, call the same `renew` again with the same inputs.
+It keeps its `Idempotency-Key` until that request succeeds. Other methods and URLs use separate keys.
 
 The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
 (default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and
