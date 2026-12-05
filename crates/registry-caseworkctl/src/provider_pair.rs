@@ -377,8 +377,10 @@ mod tests {
         for (description, display, allowed) in [
             ("REVISION", None, false),
             ("REVISION/provider.json", None, false),
+            ("revision/provider.json", None, false),
             ("SHA256SUMS", None, false),
             ("SHA256SUMS/provider.json", None, false),
+            ("sha256sums/provider.json", None, false),
             (
                 "context-providers/Facility-proposal-context.json",
                 None,
@@ -450,6 +452,20 @@ mod tests {
                     display.unwrap(),
                     relative.as_str(),
                 ];
+                expected.sort_unstable();
+                assert_eq!(packaged["files"], json!(expected));
+
+                // Explicit bindings may retain a single authored export used
+                // by two providers when the owner validates it for both.
+                let mut shared = crate::project::read_project(&project)
+                    .unwrap()
+                    .document
+                    .to_json_value();
+                shared["contextProviders"]["retained"]["description"] = json!(relative);
+                fs::write(&policy_file, serde_norway::to_string(&shared).unwrap()).unwrap();
+                crate::project::check_review_package(&project, provider).unwrap();
+                let packaged = crate::project::package_dry_run(&project, None).unwrap();
+                let mut expected = ["casework.yaml", display.unwrap(), relative.as_str()];
                 expected.sort_unstable();
                 assert_eq!(packaged["files"], json!(expected));
             }

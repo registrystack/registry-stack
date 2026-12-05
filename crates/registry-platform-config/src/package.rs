@@ -349,9 +349,10 @@ fn plan_sum_file(
     let mut entries = BTreeMap::new();
     let mut folded = BTreeMap::new();
     for (path, bytes) in files {
-        // The writer reserves these root entries before writing either
-        // envelope file. A directory at either name also occupies the entry.
-        if path.split('/').next().is_some_and(is_envelope_file) {
+        // A file or directory at either envelope name prevents the writer
+        // from finishing, including on a case-insensitive filesystem.
+        let root = path.split_once('/').map_or(path.as_str(), |(root, _)| root);
+        if root.eq_ignore_ascii_case(SUM_FILE) || root.eq_ignore_ascii_case(REVISION_FILE) {
             return Err(PackageErrorKind::Reserved { path: path.clone() });
         }
         entries.insert(path.as_str(), bytes.as_slice());
