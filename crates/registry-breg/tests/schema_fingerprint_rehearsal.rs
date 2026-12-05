@@ -7,8 +7,8 @@
 mod postgres_harness;
 
 use postgres_harness::TestDatabase;
-use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::{parse_project_json, parse_project_yaml};
+use registry_breg::compiler::{compile_project, CompileProfile, AUTHORING_API_VERSION};
+use registry_breg::contract::parse_project_json;
 use registry_breg::diagnostics::DiagnosticSeverity;
 use registry_breg::package::{
     load_package, load_predecessor_rehearsal_baseline, prepare_package, PackageBuildRequest,
@@ -105,9 +105,14 @@ async fn successor_rehearses_over_a_v051_writable_reference() {
         posture: registry_platform_config::Posture::Production,
     };
     let prior_source = std::fs::read(root.join("source/registry.yaml")).unwrap();
-    let prior_project = parse_project_yaml(&prior_source).expect("archived source parses");
+    let mut successor: Value = serde_json::from_slice(&prior_source).unwrap();
+    // Use the current authoring version to isolate reference authority diagnostics.
+    successor["apiVersion"] = json!(AUTHORING_API_VERSION);
+    let ungranted_source = serde_json::to_vec(&successor).unwrap();
+    let ungranted_project =
+        parse_project_json(&ungranted_source).expect("ungranted successor source parses");
     for profile in [CompileProfile::Authoring, CompileProfile::Production] {
-        let failure = compile_project(&prior_project, &[], profile)
+        let failure = compile_project(&ungranted_project, &[], profile)
             .expect_err("current authoring requires target authority");
         let errors = failure
             .diagnostics()
@@ -125,7 +130,6 @@ async fn successor_rehearses_over_a_v051_writable_reference() {
     let (prior, predecessor) = load_predecessor_rehearsal_baseline(&root, &context)
         .expect("the verified v0.51.0 package can be reconstructed for rehearsal");
 
-    let mut successor: Value = serde_json::from_slice(&prior_source).unwrap();
     successor["package"]["sourceRevision"] = json!(SOURCE_REVISION);
     successor["accessProfiles"]["editor"]["permissions"]["records"]
         .as_array_mut()
