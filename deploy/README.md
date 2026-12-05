@@ -4,7 +4,7 @@ This folder is a public reference. It is not a supported product and has not bee
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-The example values pin the product images by digest from the Registry Stack v0.52.0 release manifest. That release predates this guide. Its tools refuse the stable-format (`v1`) project and runtime files this commit's examples declare, and it has no `one_host_config.py` or Session chart templates. To follow this guide, use `bregctl`, `registry-session`, `rstack` and the product images built from the commit that carries it, or from the first release that includes it, and pin each image you build by digest. Use `deploy/` from that same commit or release tag, and record it with the installation.
+The example values pin the product images by digest from the Registry Stack v0.52.0 release manifest. That release predates this guide. Its tools refuse the stable-format (`v1`) project and runtime files this commit's examples declare, and it has no `one_host_config.py` or Session chart templates. To follow this guide, use `bregctl`, `registry-session`, `rstack` and the product images built from the commit that carries it, or from the first release that includes it. Push each image you build to a registry the cluster can pull from, and set both its `repository` and its `digest` in the values. The examples name the published Registry Stack repositories, which do not hold your builds. Use `deploy/` from that same commit or release tag, and record it with the installation.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -165,7 +165,7 @@ rm breg-inputs.tar
 sudo sh -c 'cd /srv/registry-directory/inputs/package && sha256sum -c --quiet SHA256SUMS'
 ```
 
-Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the BReg image digest to the image you built or the matching release's, and the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
+Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. For the BReg image, use the matching release's digest, or set `repository` and `digest` to the registry you pushed your build to and its digest. `prepare_local.py` uses this layout.
 
 | Path inside the private input directory | Contents |
 | --- | --- |
@@ -412,7 +412,7 @@ sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
 sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert="$SESSION_IN/apply.crt" --key="$SESSION_IN/apply.key"
 ```
 
-Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the `registry-session` digest from the image you built or the matching release manifest, and the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
+Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). For `session.image`, use the `registry-session` digest from the matching release manifest, or set `repository` and `digest` to the registry you pushed your build to and its digest. Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
 
 ```json
 {
