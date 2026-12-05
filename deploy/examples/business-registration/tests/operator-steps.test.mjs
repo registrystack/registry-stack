@@ -209,7 +209,7 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
 test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
-  assert.doesNotMatch(readme, /Back up and restore with the base recipe's commands/,
+  assert.doesNotMatch(readme, /base recipe's\s+commands/i,
     "The base recipe's backup archives a bundle and host client this overlay does not have.")
   const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
   assert.match(section, /\nPROJECT=reviewed-notice\n/)

@@ -72,8 +72,9 @@ The journey checks, in order:
    Messaging for the notice. The run finishes `notice-accepted` and the sink
    holds exactly one message, to the address on record.
 6. Service logs and every product's audit file carry no bearer token.
-7. The instance is backed up while stopped, destroyed and restored with the
-   [base recipe's commands](../README.md#back-up-and-restore-the-instance).
+7. The instance is backed up while stopped, destroyed and restored with this
+   overlay's commands in
+   [Back up and restore the instance](#back-up-and-restore-the-instance).
    The issuer keeps its signing keys, BReg its activation ledger and the run
    its state, and the restored instance files one more application.
 
