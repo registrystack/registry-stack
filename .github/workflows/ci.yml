@@ -334,6 +334,18 @@ jobs:
         with:
           node-version: 24.11.0
 
+      - name: Lint the source proof scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck shfmt
+          scripts=(
+            deploy/examples/business-registration/tests/run-reviewed-source.sh
+            deploy/helm/registry-stack/tests/cluster/run-one-host.sh
+          )
+          shellcheck "${scripts[@]}"
+          shfmt -i 2 -d "${scripts[@]}"
+
       - name: Test deployment contracts
         shell: bash
         run: |
