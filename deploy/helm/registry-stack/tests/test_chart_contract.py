@@ -1641,7 +1641,8 @@ class OperatorRenderTest(OperatorValues):
 class OperatorCommandTest(OperatorValues):
     """install, status, claim-status, stop and reopen run their own code paths against the real chart.
 
-    upgrade runs only as far as its serving render check; adopt-restored is not covered here.
+    upgrade and adopt-restored run only as far as their serving render check,
+    which refuses before any Job, apply or checkpoint.
 
     A fake cluster answers kubectl and Helm's release store. Every Job render
     and every release apply goes through the chart with ``helm template``, so
