@@ -549,38 +549,12 @@ fn owner_report(
 }
 
 fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
-    let Some(fields) = report.as_object() else {
-        return false;
-    };
     let Some(diagnostics) = report["diagnostics"].as_array() else {
         return false;
     };
-    fields.keys().all(|field| {
-        matches!(
-            field.as_str(),
-            "apiVersion"
-                | "kind"
-                | "command"
-                | "status"
-                | "ok"
-                | "version"
-                | "posture"
-                | "diagnostics"
-        )
-    }) && report["version"]
+    report["version"]
         .as_str()
         .is_some_and(|version| !version.trim().is_empty())
-        && fields.get("posture").is_none_or(|posture| {
-            posture.as_object().is_some_and(|fields| fields.len() == 2)
-                && matches!(
-                    posture["value"].as_str(),
-                    Some("development" | "production")
-                )
-                && matches!(
-                    posture["source"].as_str(),
-                    Some("flag" | "environment" | "default")
-                )
-        })
         && diagnostics.iter().any(|entry| entry["severity"] == "error")
         && diagnostics
             .iter()
@@ -588,54 +562,13 @@ fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
 }
 
 fn valid_owner_diagnostic(diagnostic: &Value, breg: bool) -> bool {
-    let Some(fields) = diagnostic.as_object() else {
-        return false;
-    };
     let severity = diagnostic["severity"].as_str();
+    // Classification uses only the common diagnostic members and never
+    // forwards the owner's message, source location or additional fields.
     (matches!(severity, Some("error" | "warning")) || (breg && severity == Some("finding")))
         && ["code", "path", "message", "suggestedAction"]
             .into_iter()
             .all(|key| diagnostic[key].is_string())
-        && fields.iter().all(|(field, value)| match field.as_str() {
-            "severity" | "code" | "path" | "message" | "suggestedAction" => true,
-            "artifact" | "acceptedReason" => value.is_string(),
-            "source" => valid_owner_location(value, false, breg),
-            "related" => value.as_array().is_some_and(|notes| {
-                notes
-                    .iter()
-                    .all(|note| valid_owner_location(note, true, breg))
-            }),
-            "scope" => value.as_object().is_some_and(|scope| {
-                scope.len() == 2
-                    && value["file"].as_str().is_some_and(|file| !file.is_empty())
-                    && value["path"].is_string()
-            }),
-            // BReg document diagnostics may rank warnings. Its command
-            // diagnostics use the compiler's `finding` severity without a rank.
-            "rank" => {
-                breg && severity == Some("warning")
-                    && matches!(
-                        value.as_str(),
-                        Some("widens-access" | "performance" | "hygiene")
-                    )
-            }
-            _ => false,
-        })
-}
-
-fn valid_owner_location(location: &Value, related: bool, breg: bool) -> bool {
-    let Some(fields) = location.as_object() else {
-        return false;
-    };
-    // BReg command diagnostics can cite another field without a source file.
-    (location["file"].is_string() || (related && breg && !fields.contains_key("file")))
-        && (!related || (location["path"].is_string() && location["message"].is_string()))
-        && fields.iter().all(|(field, value)| match field.as_str() {
-            "file" => value.is_string(),
-            "line" | "column" => value.as_u64().is_some_and(|position| position > 0),
-            "path" | "message" => related,
-            _ => false,
-        })
 }
 
 fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {

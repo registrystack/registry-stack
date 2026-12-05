@@ -816,7 +816,7 @@ fn distinguishes_missing_owner_tools_from_authored_project_refusals() {
     let response = json!({
         "apiVersion": "id.registrystack.org/formats/casework/report/v1",
         "kind": "CaseworkReport", "command": "explain", "status": "domain-refusal",
-        "ok": false, "version": "0.53.0", "posture": {"value":"development","source":"default"},
+        "ok": false, "version": "0.53.0", "additionalReportDetail": "discarded-owner-detail",
         "diagnostics": [{
             "severity": "error", "code": "casework.synthetic", "path": "/reviewPolicies",
             "message": "discarded-owner-detail", "suggestedAction": "Correct the project."
@@ -841,11 +841,6 @@ fn distinguishes_missing_owner_tools_from_authored_project_refusals() {
                 "message": "discarded-owner-detail", "suggestedAction": "Correct the project."
             }]),
         ),
-        (
-            "posture",
-            json!({"value":"development","source":"synthetic"}),
-        ),
-        ("unexpected", json!("discarded-owner-detail")),
     ] {
         let mut malformed = response.clone();
         malformed[field] = invalid;
