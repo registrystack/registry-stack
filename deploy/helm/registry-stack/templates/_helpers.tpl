@@ -225,17 +225,23 @@ imagePullSecrets:
 {{- end }}
 
 
-{{- define "registry-stack.connectionName" -}}
-{{- $base := include "registry-stack.fullname" .root -}}
-{{- $name := printf "%s-conn-%s" $base .name -}}
-{{- if le (len $name) 63 -}}
-{{- $name -}}
-{{- else -}}
-{{- printf "%s-%s-conn-%s" ($base | trunc 18 | trimSuffix "-") ($base | sha256sum | trunc 8) .name -}}
+{{- define "registry-stack.connectionRevision" -}}
+{{- dict "release" (include "registry-stack.fullname" .root) "name" .name "mapping" .mapping | toJson | sha256sum | trunc 16 -}}
 {{- end -}}
+
+{{- define "registry-stack.connectionName" -}}
+{{- $stem := printf "%s-conn-%s" (include "registry-stack.fullname" .root) .name -}}
+{{- printf "%s-%s" ($stem | trunc 46 | trimSuffix "-") (include "registry-stack.connectionRevision" .) -}}
 {{- end -}}
 
 {{- define "registry-stack.connectionSelector" -}}
 {{ include "registry-stack.selectorLabels" (dict "Chart" .root.Chart "Release" .root.Release "Values" .root.Values "component" "connection") }}
 registrystack.org/connection: {{ .name | quote }}
+registrystack.org/connection-revision: {{ include "registry-stack.connectionRevision" . | quote }}
+{{- end -}}
+
+{{- define "registry-stack.connectionsConfigName" -}}
+{{- $name := include "registry-stack.applicationName" . -}}
+{{- $revision := dict "application" $name "mappings" .Values.functions.connections | toJson | sha256sum | trunc 16 -}}
+{{- printf "%s-connections-%s" ($name | trunc 34 | trimSuffix "-") $revision -}}
 {{- end -}}

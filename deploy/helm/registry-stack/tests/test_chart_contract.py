@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -1101,12 +1102,58 @@ class FunctionsConnectionsTest(ChartTest):
                 self.assertIn(path, result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def test_mapping_names_end_in_a_letter_or_digit(self):
+        for name, valid in (("a", True), ("a" + "-" * 28 + "9", True), ("a" + "-" * 29, False)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                manifest = Path(tmp) / "manifest.json"
+                manifest.write_text(json.dumps({"functions": [], "connections": {name: {"kind": "tcp"}}}))
+                result = helm_template([
+                    "--set-file", f"functions.manifest={manifest}",
+                    "--set-json", f"functions.connections={json.dumps({name: self.MAPPINGS['unused-tcp']})}",
+                ], values=(ONE_HOST,))
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("functions/connections", result.stderr)
+
+    def addresses(self, docs):
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        config_name = next(volume["configMap"]["name"] for volume in pod_spec(app)["volumes"]
+                           if volume["name"] == "connections")
+        config = named(docs, "ConfigMap", config_name)
+        return config_name, {name: json.loads(value) for name, value in config["data"].items()}
+
+    def test_retargeting_never_selects_the_old_relay(self):
+        old = render_one_host(self.arguments(self.MAPPINGS))
+        new = render_one_host(self.arguments(dict(self.MAPPINGS, ledger=dict(
+            self.MAPPINGS["ledger"], host="10.205.14.22",
+        ))))
+        old_config, old_addresses = self.addresses(old)
+        new_config, new_addresses = self.addresses(new)
+        old_name = old_addresses["ledger.json"]["host"]
+        new_name = new_addresses["ledger.json"]["host"]
+        self.assertNotEqual(new_name, old_name)
+        self.assertNotEqual(new_config, old_config)
+        self.assertEqual(new_addresses["unused-tcp.json"], old_addresses["unused-tcp.json"])
+        old_labels = pod_labels(named(old, "Deployment", old_name))
+        new_labels = pod_labels(named(new, "Deployment", new_name))
+        service = named(new, "Service", new_name)
+        selector = service["spec"]["selector"]
+        self.assertEqual(selector, new_labels)
+        self.assertFalse(all(old_labels.get(key) == value for key, value in selector.items()))
+        app_policy = named(new, "NetworkPolicy", "pilot-registry-stack-application")["spec"]
+        self.assertFalse(any(rule_may_admit(rule, old_labels, direction="egress")
+                             for rule in app_policy["egress"]))
+        self.assertTrue(any(rule_may_admit(rule, new_labels, direction="egress")
+                            for rule in app_policy["egress"]))
+
     def test_dns_relay_has_one_target_and_denies_metadata_ranges(self):
         mappings = dict(self.MAPPINGS, **{
             "unused-tcp": {"host": "mainframe.example.test", "port": 3270},
         })
         docs = render_one_host(self.arguments(mappings))
-        name = "pilot-registry-stack-conn-unused-tcp"
+        name = self.addresses(docs)[1]["unused-tcp.json"]["host"]
         spec = named(docs, "NetworkPolicy", name)["spec"]
         exclusions = {peer["ipBlock"]["cidr"]: peer["ipBlock"]["except"] for peer in spec["egress"][1]["to"]}
         self.assertIn("169.254.0.0/16", exclusions["0.0.0.0/0"])
@@ -1124,7 +1171,7 @@ class FunctionsConnectionsTest(ChartTest):
         docs = render_one_host(self.arguments(self.MAPPINGS))
         host = "pilot-registry-stack-application"
         app_policy = named(docs, "NetworkPolicy", host)["spec"]
-        config = named(docs, "ConfigMap", host + "-connections")["data"]
+        _, config = self.addresses(docs)
         app = named(docs, "Deployment", host)
         self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
         self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
@@ -1147,11 +1194,11 @@ class FunctionsConnectionsTest(ChartTest):
                          "items": [{"key": "credentials.json", "path": "connection-ledger"}]}}])
         for name, mapping in self.MAPPINGS.items():
             with self.subTest(name=name):
-                relay_name = f"pilot-registry-stack-conn-{name}"
+                relay_name = config[f"{name}.json"]["host"]
                 relay = named(docs, "Deployment", relay_name)
                 service = named(docs, "Service", relay_name)
                 policy = named(docs, "NetworkPolicy", relay_name)["spec"]
-                address = json.loads(config[f"{name}.json"])
+                address = config[f"{name}.json"]
                 self.assertEqual(address["host"], relay_name)
                 self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
                 self.assertEqual(service["spec"]["selector"], pod_labels(relay))

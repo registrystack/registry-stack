@@ -17,20 +17,24 @@ MAPPINGS = {
 
 
 class ConnectionsTest(unittest.TestCase):
-    def render(self, mappings):
+    def render(self, mappings, manifest=None):
         return self.render_yaml(json.dumps({
             "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
             "kind": "PlatformConnectionsConfig",
             "connections": mappings,
-        }))
+        }), manifest)
 
-    def render_yaml(self, source):
+    def render_yaml(self, source, manifest=None):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "connections.yaml"
             path.write_text(source)
+            manifest_path = MANIFEST
+            if manifest is not None:
+                manifest_path = Path(tmp) / "manifest.json"
+                manifest_path.write_text(json.dumps(manifest))
             return subprocess.run([
                 "python3", "-B", str(RECIPE / "render-connections.py"),
-                "--manifest", str(MANIFEST), "--mapping", str(path),
+                "--manifest", str(manifest_path), "--mapping", str(path),
                 "--credential-directory", tmp,
             ], capture_output=True, text=True)
 
@@ -46,6 +50,18 @@ class ConnectionsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("connections.extra", result.stderr)
         self.assertIn("undeclared", result.stderr)
+
+    def test_mapping_names_end_in_a_letter_or_digit(self):
+        for name, valid in (("a", True), ("a" + "-" * 28 + "9", True), ("a" + "-" * 29, False)):
+            with self.subTest(name=name):
+                manifest = {"functions": [], "connections": {name: {"kind": "tcp"}}}
+                result = self.render({name: MAPPINGS["unused-tcp"]}, manifest)
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"connection-{name}", json.loads(result.stdout)["services"])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
 
     def test_mapping_refuses_unknown_and_wrong_kind_fields(self):
         for key in ("password", "migrations", "database", "credentialRef"):

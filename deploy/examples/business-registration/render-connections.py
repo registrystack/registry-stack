@@ -12,7 +12,7 @@ import sys
 
 
 RECIPE = Path(__file__).resolve().parent
-NAME = re.compile(r"[a-z][a-z0-9-]{0,29}")
+NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?")
 CREDENTIAL = re.compile(r"secret:file/([a-z][a-z0-9._-]{0,127})")
 DNS_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 RELAY_PORT = 15432
@@ -158,7 +158,7 @@ def compose_overlay(manifest, digest, mappings, credential_directory):
     declared = declarations(manifest)
     for name in mappings:
         if not NAME.fullmatch(name):
-            raise InvalidInput("connections: use names of at most 30 lowercase letters, digits and hyphens, starting with a letter.")
+            raise InvalidInput("connections: use names of at most 30 lowercase letters, digits and hyphens, starting with a letter and ending in a letter or digit.")
         if name not in declared:
             raise InvalidInput(f"connections.{name}: mapping for an undeclared connection.")
     for name in declared:

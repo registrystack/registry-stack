@@ -11,7 +11,7 @@
 {{- end }}
 {{- $declared := $manifest.connections | default dict }}
 {{- range $name, $ref := $declared }}
-{{- if or (not (regexMatch "^[a-z][a-z0-9-]{0,29}$" $name)) (not (kindIs "map" $ref))
+{{- if or (not (regexMatch "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$" $name)) (not (kindIs "map" $ref))
           (not (has (get $ref "kind") (list "postgres" "tcp"))) (ne (len $ref) 1) }}
 {{- fail "functions.manifest has an invalid connection declaration." }}
 {{- end }}
@@ -58,7 +58,7 @@
 {{- fail (printf "functions.connections.%s.host: use a destination outside loopback, link-local and metadata ranges." $name) }}
 {{- end }}
 {{- $dns := not (or $ipv4 $ipv6) }}
-{{- $ctx := dict "root" $root "name" $name }}
+{{- $ctx := dict "root" $root "name" $name "mapping" $mapping }}
 {{- $service := include "registry-stack.connectionName" $ctx }}
 {{- $port := 15432 }}
 {{- $info := dict "kind" $kind "host" $service "port" $port }}
@@ -187,8 +187,9 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "registry-stack.applicationName" . }}-connections
+  name: {{ include "registry-stack.connectionsConfigName" . }}
   namespace: {{ .Release.Namespace }}
+immutable: true
 data:
   {{- toYaml $config | nindent 2 }}
 {{- end }}

@@ -141,11 +141,11 @@ spec:
       ports:
         - protocol: TCP
           port: 8130
-    {{- range $name, $_ := .Values.functions.connections }}
+    {{- range $name, $mapping := .Values.functions.connections }}
     - to:
         - podSelector:
             matchLabels:
-              {{- include "registry-stack.connectionSelector" (dict "root" $ "name" $name) | nindent 14 }}
+              {{- include "registry-stack.connectionSelector" (dict "root" $ "name" $name "mapping" $mapping) | nindent 14 }}
       ports:
         - protocol: TCP
           port: 15432

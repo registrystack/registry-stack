@@ -611,6 +611,10 @@ application container. Restart the application after rotating a credential.
 The chart creates a separate relay Pod and headless Service per mapping.
 The application can reach the relays on their listen port. A numeric
 destination gives its relay an egress rule for that address and port.
+When a mapping changes, the chart gives the relay a new endpoint and mounts
+the matching connection file for the application. The new endpoint selects only
+Pods for that mapping revision.
+
 For a DNS destination, the relay resolves one configured name and the policy
 allows the configured port outside reserved ranges. Use a network plugin
 that enforces these policies and DNS you trust for your destinations.
