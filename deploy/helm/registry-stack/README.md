@@ -384,6 +384,15 @@ with a relay, and reaches BReg at `127.0.0.1:8100` through the same relay.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
 
+Preload both claims before the release serves them. `prepare_local.py`
+prepares only BReg's claims. Provision the `session.audit` claim root as a
+real directory owned by UID/GID 65532 with mode `0700`, as for BReg's audit
+claim. Copy the exported bundle into the `application.bundle` claim, owned by
+UID 1000 and not writable by others, and give that claim a versioned name,
+because a changed bundle needs a new claim. On a single K3s server,
+[Serve a service project through Session](../../README.md#serve-a-service-project-through-session)
+creates both claims and copies the bundle.
+
 ### Generate the runtime file and gateway from the Compose source
 
 The Compose reference host's `session.yaml` is the one source. Generate the
