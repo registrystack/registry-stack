@@ -414,10 +414,11 @@ export type FunctionPerson = {
   /** The sign-in claims the platform keeps for the person. */
   readonly claims: Readonly<Record<string, unknown>>
 }
-/** Who called: a person on a page, or a service. Later releases add callers, so treat both unions as open. */
+type FutureCallerVia = string & Record<never, never>
+/** Who called: a person or a service. Each kind can gain more ways to call. */
 export type Caller =
-  | { readonly kind: "person"; readonly via: "page"; readonly person: FunctionPerson }
-  | { readonly kind: "service"; readonly via: "machine" | "coordinator"; readonly role: string | null }
+  | { readonly kind: "person"; readonly via: "page" | FutureCallerVia; readonly person: FunctionPerson }
+  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | FutureCallerVia; readonly role: string | null }
 export type FunctionLog = (message: string) => void
 type CallContext = {
   /** Who called. */
@@ -501,8 +502,8 @@ function failureText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-// The caller as the platform sends it: base64url, without padding, of the caller's JSON. Undefined
-// when the value is missing or names no caller this binding knows.
+// The caller as the platform sends it: base64url, without padding, of the caller's JSON.
+// Each caller kind has a fixed shape and accepts future via tokens.
 function readCaller(value: string | null): Caller | undefined {
   if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
   let caller: unknown
@@ -512,17 +513,16 @@ function readCaller(value: string | null): Caller | undefined {
   } catch {
     return undefined
   }
-  if (!plainObject(caller)) return undefined
-  if (caller.kind === "person" && caller.via === "page" && exactly(caller, ["kind", "via", "person"])) {
+  if (!plainObject(caller) || typeof caller.via !== "string" || !/^[a-z0-9-]{1,64}$/u.test(caller.via)) return undefined
+  if (caller.kind === "person" && exactly(caller, ["kind", "via", "person"])) {
     const { person } = caller
     if (!plainObject(person) || !exactly(person, ["subject", "issuer", "signInKind", "claims"]) || !isFact(person.subject)
       || !isFact(person.issuer) || !isFact(person.signInKind) || !plainObject(person.claims)) return undefined
-    return deepFreeze({ kind: "person", via: "page", person: {
+    return deepFreeze({ kind: "person", via: caller.via, person: {
       subject: person.subject, issuer: person.issuer, signInKind: person.signInKind, claims: person.claims,
     } })
   }
-  if (caller.kind === "service" && (caller.via === "machine" || caller.via === "coordinator")
-    && exactly(caller, ["kind", "via", "role"]) && (caller.role === null || isFact(caller.role))) {
+  if (caller.kind === "service" && exactly(caller, ["kind", "via", "role"]) && (caller.role === null || isFact(caller.role))) {
     return Object.freeze({ kind: "service", via: caller.via, role: caller.role })
   }
   return undefined

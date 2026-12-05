@@ -250,7 +250,6 @@ for (const headers of [
   { 'registry-call-timeout': undefined }, { 'registry-call-timeout': 'soon' }, { 'registry-call-timeout': '-1' },
   { 'registry-call-caller': undefined }, { 'registry-call-caller': 'page' }, { 'registry-call-caller': encode('not json') },
   { 'registry-call-caller': encode({ ...person, roles: ['holder'] }) },
-  { 'registry-call-caller': encode({ ...coordinator, via: 'robot' }) },
   { 'registry-call-caller': encode({ ...person, person: { ...person.person, claims: [] } }) },
   { 'registry-call-caller': encode({ ...person, person: { ...person.person, subject: 'a\nb' } }) },
   { 'registry-call-caller': encode({ kind: 'person', via: 'page', person: { subject: 's', issuer: 'i', signInKind: 'k' } }) },
@@ -266,7 +265,7 @@ for (const headers of [
   const sentId = 'registry-call-id' in headers ? headers['registry-call-id'] : callId
   assert.equal(problem.traceId, /^[0-9a-f]{32}$/u.test(sentId ?? '') ? sentId : undefined)
 }
-assert.equal(logs.length, 17)
+assert.equal(logs.length, 16)
 assert.ok(logs.every(line => line.level === 'error' && /call headers/u.test(line.message)))
 logs.length = 0
 assert.equal(calls.length, beforeRefusals)
@@ -363,6 +362,55 @@ assert.deepEqual([invokedUrl, invokedMethod, invokedHeaders.get('registry-client
 assert.match(invokedHeaders.get('idempotency-key'), /^[0-9a-f-]{36}$/u)
 await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
+})
+
+test('the handler receives valid future via values for person and service callers', async t => {
+  const { generate, compile, generated } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const typed = join(generated, 'future-caller.ts')
+  writeFileSync(typed, [
+    "import type { Caller } from './server.js'",
+    'export function disposition(caller: Caller) {',
+    "  if (caller.kind === 'person') return caller.via === 'webhook' ? caller.person.subject : caller.via",
+    "  if (caller.via === 'coordinator') return caller.role",
+    "  return caller.via === 'robot' || caller.via === 'schedule' ? caller.via : null",
+    '}',
+  ].join('\n'))
+  const compiled = compile()
+  await t.test('the generated type keeps both via unions open', () => { compile(typed) })
+  await t.test('the binding preserves valid via tokens and refuses malformed caller shapes', () => runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const handled = []
+const renew = defineFunction('renew', (_request, ctx) => {
+  handled.push(ctx.caller)
+  return Response.json(ctx.caller)
+})
+const call = caller => renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-caller': encode(caller) }),
+}), hostCall())
+for (const caller of [
+  { ...coordinator, via: 'robot' },
+  { ...person, via: 'webhook' },
+  { ...coordinator, via: 'schedule' },
+]) {
+  const answer = await call(caller)
+  assert.equal(answer.status, 200)
+  assert.deepEqual(await answer.json(), caller)
+}
+for (const caller of [
+  { ...coordinator, kind: undefined },
+  { ...coordinator, kind: 'SERVICE' },
+  { ...person, via: '' },
+  { ...coordinator, via: 'some_robot' },
+  { ...person, via: 'Webhook' },
+  { ...coordinator, via: 'a'.repeat(65) },
+]) assert.equal((await call(caller)).status, 500)
+assert.equal(handled.length, 3)
+`, compiled))
 })
 
 test('the function binding rejects an oversized declared answer and stops incomplete uploads', async t => {

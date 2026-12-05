@@ -23,6 +23,9 @@
   file selected by `--caller` or `RSTACK_FUNCTION_CALLER`. It prints the
   function response body and maps the HTTP result to the launcher exit codes.
 
+- TypeScript function handlers receive valid future caller `via` tokens unchanged.
+  The generated person and service types allow comparisons with new tokens.
+
 - The local preview enforces each function's declared request size, timeout,
   and concurrency limits from the bundle manifest. Overlapping calls above
   either concurrency limit receive `function.not-started` with `Retry-After: 1`.
