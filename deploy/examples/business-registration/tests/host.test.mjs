@@ -571,7 +571,7 @@ test('a function imports no other bundle file, at start or during a call', async
   await writeFile(join(atStart, 'functions', 'helper.mjs'), helper)
   await assert.rejects(
     startHost(atStart, await bundleDigest(atStart), { functionsPort: 0, pagesPort: 0 }),
-    /A function imports a bundle file the host did not check\./,
+    /A function imports a module other than a Node builtin\./,
   )
   const duringCall = await fixture(t, {
     module: `export default () => async () => Response.json(await import('./helper.mjs'))`,
@@ -601,8 +601,8 @@ test('a host runs the bytes it checked, whatever the process imported from the s
   assert.equal(await (await post(second.host.functionsOrigin)).text(), 'second')
 })
 
-// Node resolves a link to its target before loading, so the host checks the path a function
-// asks for as well as the file it resolves to.
+// Node resolves a link to its target before loading. A function's import is refused before
+// Node resolves it, so a link in the bundle never leads it outside.
 test('a link swapped into the bundle after start never loads', async t => {
   const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
   t.after(() => rm(outside, { recursive: true }))
@@ -649,7 +649,7 @@ test('a function imports only Node builtins, however it names a bundle file', as
   await writeFile(join(root, 'functions/addon.node'), 'not a native addon')
   await writeFile(join(root, 'functions/helper.mjs'), 'globalThis.referenceOutside = true\n')
   const { host } = await start(t, root)
-  const refused = 'A function imports a bundle file the host did not check.'
+  const refused = 'A function imports a module other than a Node builtin.'
   const call = async body => (await post(host.functionsOrigin, { body })).json()
   delete globalThis.referenceOutside
   assert.equal(await call('addon'), refused)
