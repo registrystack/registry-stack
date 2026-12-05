@@ -37,7 +37,7 @@ fn rejects_unknown_service_members_and_requires_roles_when_resolving() {
 #[test]
 fn recognizes_the_service_compilers_inventory_keys() {
     let decoded = roles(
-        "service: {}\nproducts: {}\nui: {}\nfunctions: {}\nsession: config.yaml\nroles: {reader: {actorKind: human, accessProfiles: {breg: [read]}}}\n",
+        "service: {}\nproducts: {}\nui: {}\nfunctions: {}\nconnections: {ledger: {kind: postgres}}\nsession: config.yaml\nroles: {reader: {actorKind: human, accessProfiles: {breg: [read]}}}\n",
     )
     .unwrap();
     assert!(decoded.contains_key("reader"));
