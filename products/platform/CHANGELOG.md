@@ -19,7 +19,8 @@
   `rstack service plan` reports every finding at once under a
   `rstack.service.function-*` code. `callers.webhook`, `schedule`, `store`,
   `limits.stream`, `limits.rounds` and `limits.serviceCallsPerMinute` are
-  reserved and refused with `rstack.service.function-not-available`.
+  reserved and refused with `rstack.service.function-not-available`. A
+  function may not call Discovery.
 - BREAKING: `preview.functions` and `preview.coordinatorFunctions` are
   removed from `dev.yaml`. The preview serves every function with a page,
   machine or Coordinator caller. A function with a page caller is the
