@@ -129,6 +129,11 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
@@ -198,6 +203,10 @@
       "additionalProperties": false,
       "description": "The service's functions and the bounds on their call passes.",
       "properties": {
+        "declarationDigest": {
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of the service declaration the functions were built from.\nA swap names it in bare hex and is refused when it differs."
+        },
         "entries": {
           "additionalProperties": {
             "additionalProperties": false,
@@ -255,6 +264,7 @@
         }
       },
       "required": [
+        "declarationDigest",
         "entries"
       ],
       "type": "object"

@@ -649,7 +649,7 @@ fn functions_standalone_runtime() -> String {
         )
         .replace(
             "pages:\n",
-            "functions:\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+            "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
              asCaller: [{product: permits, module: breg}]\n      \
              callers: {page: {signIns: [citizen]}}\npages:\n",
         )

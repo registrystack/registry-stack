@@ -15,7 +15,7 @@
 //! function host is and where its internal door listens.
 
 use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
-use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueList};
+use registry_platform_yaml::{BoundedU32, Digest, Identified, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 
 use super::{clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig, SESSION_PREFIX};
@@ -69,6 +69,9 @@ pub struct FunctionsConfig {
         schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
     )]
     pub service_id: Option<LocalId>,
+    /// The digest of the service declaration the functions were built from.
+    /// A swap names it in bare hex and is refused when it differs.
+    pub declaration_digest: Digest,
     /// How many call passes may be live at once.
     #[serde(default)]
     pub passes: PassesConfig,
@@ -246,6 +249,15 @@ impl RuntimeConfig {
         self.functions
             .as_ref()
             .map_or(&[], |functions| &functions.entries[..])
+    }
+
+    /// The hex of the declaration digest the functions were built from,
+    /// none without a `functions` block.
+    #[must_use]
+    pub fn declaration_digest(&self) -> Option<&str> {
+        self.functions
+            .as_ref()
+            .map(|functions| functions.declaration_digest.hex())
     }
 
     /// The bounds on live call passes.
@@ -739,7 +751,7 @@ pub(crate) mod tests {
             )
             .replace(
                 "pages:\n",
-                "functions:\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+                "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
                  asCaller: [{product: permits, module: breg}, {product: documents, \
                  module: documents}]\n      callers:\n        page:\n          \
                  signIns: [citizen]\npages:\n",
@@ -1173,6 +1185,29 @@ pub(crate) mod tests {
             );
             assert_eq!(findings_of(&text), Vec::<(String, String)>::new(), "{bind}");
         }
+    }
+
+    /// The block names the declaration its functions were built from, as a
+    /// `sha256:` digest. The pass door compares its hex with the one a swap
+    /// sends.
+    #[test]
+    fn the_declaration_digest_is_a_sha256_digest() {
+        let config = load(&with_function()).expect("loads");
+        assert_eq!(
+            config.declaration_digest(),
+            Some("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+        );
+        let digest = "  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n";
+        refused(
+            &with_function().replace(digest, "  declarationDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n"),
+            "config.invalid-value",
+            "/functions/declarationDigest",
+        );
+        refused(
+            &with_function().replace(digest, ""),
+            "config.missing-key",
+            "/functions",
+        );
     }
 
     /// Entries are written as a mapping from each function's id to the rest

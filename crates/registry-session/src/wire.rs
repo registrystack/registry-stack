@@ -127,11 +127,12 @@ pub enum ProblemKind {
     RequestTimeout,
     CallEnded,
     Restarted,
+    DeclarationMismatch,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -146,6 +147,7 @@ impl ProblemKind {
         Self::RequestTimeout,
         Self::CallEnded,
         Self::Restarted,
+        Self::DeclarationMismatch,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
@@ -153,6 +155,7 @@ impl ProblemKind {
     pub const fn http_status(self) -> u16 {
         match self {
             Self::Refused | Self::CallEnded => 403,
+            Self::DeclarationMismatch => 409,
             Self::Expired => 401,
             Self::Unavailable | Self::Busy | Self::Restarted => 503,
             Self::ReturnRefused => 400,
@@ -176,6 +179,7 @@ impl ProblemKind {
             Self::Refused => &[403, 400, 413, 415],
             Self::Expired => &[401],
             Self::CallEnded => &[403],
+            Self::DeclarationMismatch => &[409],
             Self::Unavailable | Self::Busy | Self::Restarted => &[503],
             Self::ReturnRefused => &[400],
             Self::RateLimited => &[429],
@@ -219,6 +223,11 @@ impl ProblemKind {
                 "The call pass is from before the session service restarted. Retry the call after \
                  the seconds Retry-After gives."
             }
+            Self::DeclarationMismatch => {
+                "The function was built from another declaration of the service than the session \
+                 service holds. Deploy the function and the session service's configuration from \
+                 one build."
+            }
         }
     }
 
@@ -240,6 +249,7 @@ impl ProblemKind {
             Self::RequestTimeout => "request-timeout",
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
+            Self::DeclarationMismatch => "declaration-mismatch",
         }
     }
 
@@ -273,6 +283,7 @@ impl ProblemKind {
             Self::RequestTimeout => "Request timeout",
             Self::CallEnded => "Call ended",
             Self::Restarted => "Session service restarted",
+            Self::DeclarationMismatch => "Declaration mismatch",
         }
     }
 }
@@ -425,6 +436,11 @@ mod tests {
             (ProblemKind::RequestTimeout, "request-timeout", 408),
             (ProblemKind::CallEnded, "call-ended", 403),
             (ProblemKind::Restarted, "restarted", 503),
+            (
+                ProblemKind::DeclarationMismatch,
+                "declaration-mismatch",
+                409,
+            ),
         ] {
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
@@ -455,7 +471,7 @@ mod tests {
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 14);
+        assert_eq!(seen.len(), 15);
     }
 
     /// A busy answer, and a pass from before a restart, say when to try

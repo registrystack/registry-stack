@@ -87,6 +87,7 @@ functions:
     perSession: 16
     perFunction: 64
     total: 1024
+  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
   entries:
     renew:
       prefix: /api/functions/renew

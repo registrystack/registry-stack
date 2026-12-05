@@ -36,7 +36,8 @@ use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{Lookup, PassGrant, PassHolder, Release};
 use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 use crate::wire::{
-    BUNDLE_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER, FUNCTION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+    BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER,
+    FUNCTION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
 };
 
 /// The path prefix the internal listener adds to the original path.
@@ -169,15 +170,30 @@ fn swapped(allowed: Decision, call_id: &str) -> Answer {
     }
 }
 
+/// The declaration digest a swap sent, as the log names it: 64 lower-case
+/// hex, or what was wrong with it.
+fn sent_digest(sent: Result<Option<&str>, ()>) -> &str {
+    match sent {
+        Ok(Some(digest)) if is_hex_digest(digest) => digest,
+        Ok(Some(_)) => "malformed",
+        Ok(None) => "absent",
+        Err(()) => "repeated",
+    }
+}
+
+/// Whether `digest` is 64 lower-case hex digits.
+fn is_hex_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The bundle digest the binding sent, when it sent one, once, of the shape
 /// the binding writes: 64 lower-case hex.
 fn bundle_digest(headers: &HeaderMap) -> Option<&str> {
     let digest = single_header(headers, BUNDLE_DIGEST_HEADER).ok()??;
-    (digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    .then_some(digest)
+    is_hex_digest(digest).then_some(digest)
 }
 
 /// The status the function answered, sent once on release as three digits
@@ -315,6 +331,23 @@ impl<G: Grants> Checker<G> {
         // sent.
         if authority != Ok(Some(CALLER_AUTHORITY)) {
             return self.refuse_swap(grant, facts, refused).await;
+        }
+        // The bundle was built from the declaration the runtime file was
+        // generated from, or the call is refused.
+        let expected = config.declaration_digest();
+        let sent = single_header(headers, DECLARATION_DIGEST_HEADER);
+        if expected.is_none() || sent != Ok(expected) {
+            tracing::warn!(
+                expected = expected.unwrap_or("none"),
+                sent = sent_digest(sent),
+                "a pass swap was refused: the declaration digest differs"
+            );
+            let mismatch = SwapRefusal {
+                outcome: Outcome::Refused,
+                problem: ProblemKind::DeclarationMismatch,
+                answer: Decision::DeclarationMismatch,
+            };
+            return self.refuse_swap(grant, facts, mismatch).await;
         }
         let Some(module) = module else {
             return self.refuse_swap(grant, facts, refused).await;
@@ -491,6 +524,10 @@ mod tests {
 
     const CASEWORK: &str = "https://casework.example/api";
 
+    /// The declaration digest the runtime file holds, as the binding sends
+    /// it: bare hex.
+    const DECLARATION: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
     /// No allow leaves the pass door without the person's token: an allow
     /// without one would send the pass itself on to the product.
     #[test]
@@ -607,6 +644,7 @@ mod tests {
                 &[
                     ("authorization", &bearer),
                     ("registry-function-authority", "caller"),
+                    ("registry-declaration-digest", DECLARATION),
                 ],
             )
             .await
@@ -688,6 +726,7 @@ mod tests {
                 &[
                     ("authorization", &bearer),
                     ("registry-function-authority", "caller"),
+                    ("registry-declaration-digest", DECLARATION),
                     ("registry-bundle-digest", &digest),
                 ],
             )
@@ -712,6 +751,7 @@ mod tests {
                     &[
                         ("authorization", &bearer),
                         ("registry-function-authority", "caller"),
+                        ("registry-declaration-digest", DECLARATION),
                         ("registry-bundle-digest", sent),
                     ],
                 )
@@ -795,6 +835,56 @@ mod tests {
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.code(), "session.unavailable");
         assert_eq!(reply.authorization(), None);
+    }
+
+    /// A swap names the declaration its bundle was built from. A digest
+    /// other than the runtime file's, or none, is refused as a mismatch,
+    /// and journaled on the live pass.
+    #[tokio::test]
+    async fn a_swap_from_another_declaration_is_refused_as_a_mismatch() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let bearer = format!("Bearer {pass}");
+        let target = "/pass/products/permits/records";
+        let other = "e".repeat(64);
+        let prefixed = format!("sha256:{DECLARATION}");
+        let upper = DECLARATION.to_uppercase();
+        let authority = ("registry-function-authority", "caller");
+        let digest = "registry-declaration-digest";
+        let cases: [&[(&str, &str)]; 5] = [
+            &[("authorization", &bearer), authority, (digest, &other)],
+            &[("authorization", &bearer), authority, (digest, &prefixed)],
+            &[("authorization", &bearer), authority, (digest, &upper)],
+            &[
+                ("authorization", &bearer),
+                authority,
+                (digest, DECLARATION),
+                (digest, DECLARATION),
+            ],
+            &[("authorization", &bearer), authority],
+        ];
+        for headers in cases {
+            let reply = harness.door("GET", target, headers).await;
+            assert_eq!(reply.status, StatusCode::CONFLICT, "{headers:?}");
+            assert_eq!(reply.code(), "session.declaration-mismatch", "{headers:?}");
+            assert_eq!(reply.authorization(), None, "{headers:?}");
+            assert_eq!(
+                reply.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE),
+                "{headers:?}"
+            );
+        }
+        let refused = lines.responses("function-swap");
+        assert_eq!(refused.len(), cases.len(), "{refused:?}");
+        for record in &refused {
+            assert_eq!(record["outcome"], "refused", "{record}");
+            assert_eq!(record["reason"], "declaration-mismatch", "{record}");
+        }
+        // The digest the runtime file holds, in bare hex, is let through.
+        let reply = harness.swap(&pass, target).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.authorization().is_some());
     }
 
     /// A pass the host gave back ends as released at its deadline, counting
@@ -1253,6 +1343,7 @@ mod tests {
                     &[
                         ("authorization", &bearer),
                         ("registry-function-authority", "caller"),
+                        ("registry-declaration-digest", DECLARATION),
                     ],
                 )
                 .await;

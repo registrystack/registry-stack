@@ -73,6 +73,9 @@ pub enum Decision {
     CallEnded,
     /// 503 `session.restarted`: the pass is from before a restart.
     Restarted,
+    /// 409 `session.declaration-mismatch`: the swap names another
+    /// declaration than the runtime file's.
+    DeclarationMismatch,
     /// 404 `session.not-found`: a path under the functions' prefix that no
     /// declared function holds. It is no function call.
     NotFound,
@@ -156,6 +159,9 @@ impl Decision {
                 return problem(ProblemKind::Restarted, StatusCode::SERVICE_UNAVAILABLE);
             }
             Self::NotFound => return problem(ProblemKind::NotFound, StatusCode::NOT_FOUND),
+            Self::DeclarationMismatch => {
+                return problem(ProblemKind::DeclarationMismatch, StatusCode::CONFLICT);
+            }
             Self::CallRefused { call_id, answer } => {
                 let mut response = answer.into_response();
                 response.headers_mut().insert(
@@ -214,6 +220,7 @@ impl Decision {
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
             Self::NotFound => "not-found",
+            Self::DeclarationMismatch => "declaration-mismatch",
             Self::CallRefused { answer, .. } => answer.outcome(),
         }
     }

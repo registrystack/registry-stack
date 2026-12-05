@@ -669,8 +669,8 @@ mod tests {
             ("  entries:\n", "  serviceId: permits\n  entries:\n", true),
             ("  entries:\n", "  serviceId: Permits\n  entries:\n", false),
             (
-                "functions:\n  entries:\n    renew:\n",
-                "functions:\n  entries: {}\nunused:\n    renew:\n",
+                "  entries:\n    renew:\n",
+                "  entries: {}\nunused:\n    renew:\n",
                 false,
             ),
         ] {

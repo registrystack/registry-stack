@@ -47,7 +47,11 @@ impl Harness {
         if let Some(pass) = pass {
             request = request
                 .header("authorization", format!("Bearer {pass}"))
-                .header("registry-function-authority", "caller");
+                .header("registry-function-authority", "caller")
+                .header(
+                    "registry-declaration-digest",
+                    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                );
         }
         support::page(request.send().await.expect("response")).await
     }

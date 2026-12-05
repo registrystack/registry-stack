@@ -108,6 +108,7 @@ code.
 | `session.upstream-unavailable` | 502 | The sender could not reach Casework, or Casework answered something the sender does not pass on (see below). |
 | `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
+| `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
 | `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |
@@ -310,6 +311,7 @@ functions:
     perSession: 16
     perFunction: 64
     total: 1024
+  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
   entries:
     renew:
       prefix: /api/functions/renew
@@ -332,6 +334,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | Member | Meaning |
 | --- | --- |
 | `functions.serviceId` | The id of the service the functions belong to. Optional. |
+| `functions.declarationDigest` | The digest of the service declaration the functions were built from, `sha256:` and 64 lower-case hex. Required. A swap sends the 64 hex in `registry-declaration-digest`, and any other value is refused. |
 | `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A pass holds its slot until it is given back or its deadline passes. |
 | `functions.entries` | The functions, a mapping keyed by each function's id, a local id. A repeated id is refused. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
@@ -400,7 +403,10 @@ call reached through the product's path. A pass of this start that is
 unknown, given back or past its deadline is 403 `session.call-ended`,
 whatever authority the host sent, one whose session ended is 401
 `session.expired`, and one from before a restart is 503
-`session.restarted`. Otherwise it reads the person's token
+`session.restarted`. A swap whose `registry-declaration-digest` is not
+the hex of `functions.declarationDigest` is 409
+`session.declaration-mismatch`, and the log line names both digests.
+Otherwise it reads the person's token
 for the product's module, renews it when due as the check does, records the swap in
 the audit journal, and answers with the token, which the gateway puts in
 place of the pass, and a `traceparent` with the call id as its trace id, in
