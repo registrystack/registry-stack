@@ -516,7 +516,7 @@ test('a run gives each function only its own secrets and the products it declare
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
     product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
-    routeProducts: [{ id: 'review', kind: 'casework', audience: 'urn:review', sourcePair: false }],
+    routeProducts: [{ id: 'review', kind: 'casework', audience: 'urn:review' }],
     ui: { project: ui, output: join(ui, 'dist') }, functions,
     preview: {
       page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'officer', breg: {},

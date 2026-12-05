@@ -196,7 +196,7 @@ function servedFunctions(service) {
   return { functions, coordinatorFunctions }
 }
 
-async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) {
+async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {}) {
   const project = join(examples, name)
   const service = parse(await readFile(join(project, 'service.yaml'), 'utf8'))
   const preview = { ...parse(await readFile(join(project, 'dev.yaml'), 'utf8')).preview, ...servedFunctions(service) }
@@ -208,8 +208,7 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
   const artifact = {
     preview,
     product: { id: ids.breg },
-    // rstack dev marks a Casework project bound as a context provider.
-    routeProducts: Object.entries(ids).map(([kind, id]) => ({ kind, id, ...(kind === 'casework' && sourcePair ? { sourcePair } : {}) })),
+    routeProducts: Object.entries(ids).map(([kind, id]) => ({ kind, id })),
   }
 
   // The real rstack dev actor inputs are assembled during startup from product
@@ -218,11 +217,11 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
   // cover declared routes across actors. Undeclared routes and per-actor
   // authorization are outside this check's scope.
   const observedTargets = []
-  const observedPairs = []
+  const observedCredentials = []
   const upstream = createServer((request, response) => {
     observedTargets.push(request.url)
-    observedPairs.push(request.headers['registry-source-authorization'] !== undefined)
-    // JSON, because a Casework source-pair route passes only a JSON answer.
+    observedCredentials.push([request.headers.authorization, request.headers['registry-source-authorization'],
+      request.headers['registry-source-profile']])
     response.writeHead(200, {
       'content-type': 'application/json',
       'x-content-type-options': 'nosniff',
@@ -248,7 +247,7 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     name: actor,
     port: 0,
     products: Object.fromEntries(Object.entries(ids).map(([kind, id]) => [
-      id, { baseUrl: origin, profile: kind === 'breg' ? actor : null, authorizationFile },
+      id, { baseUrl: origin, profile: ['breg', 'casework'].includes(kind) ? actor : null, authorizationFile },
     ])),
   }])[0]
   // The person a gateway signs in as, whom its page functions act for.
@@ -282,7 +281,7 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     for (const [entry, upstreamPath, body] of admitted) {
       const label = actor + ': ' + describeRoute(entry)
       await probe(gateway, headers, entry, upstreamPath, body, label)
-      observedPairs.pop()
+      observedCredentials.pop()
       routes.push(entry)
     }
   }
@@ -298,20 +297,12 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     assert.equal(observedTargets.length, 1, label)
     assert.equal(new URL(observedTargets.pop(), origin).pathname, expand(upstreamPath), label)
   }
-  // The routes the preview sends with the actor's source pair: every Casework
-  // route a page could declare, probed through one actor's gateway.
-  const pairedRoutes = []
-  if (sourcePair) {
-    const declarable = operations.filter(({ method, path }) => {
-      try {
-        compileRoutes({ [method.toLowerCase()]: [path] })
-        return true
-      } catch {
-        return false
-      }
-    })
+  if (caseworkShapes.length) {
     const casework = {}
-    for (const { method, path } of declarable) (casework[method.toLowerCase()] ??= []).push(path)
+    for (const { method, path } of caseworkShapes) {
+      (casework[method.toLowerCase()] ??= []).push(path)
+      assert.ok(operations.some(operation => operation.method === method && operation.path === path), method + ' ' + path)
+    }
     const prober = 'prober'
     const probing = { ...preview, actors: { [prober]: { casework } } }
     const gateway = await startPreviewGateway({
@@ -320,15 +311,15 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     })
     t.after(() => gateway.close())
     const headers = { origin: gateway.origin, 'registry-client': 'page' }
-    for (const { method, path, body } of declarable) {
+    for (const { method, path } of caseworkShapes) {
       const entry = route(method, '/registry/' + ids.casework + path)
-      await probe(gateway, headers, entry, path, body, 'probe: ' + describeRoute(entry))
-      if (observedPairs.pop()) pairedRoutes.push(method + ' ' + entry.path)
+      await probe(gateway, headers, entry, path, takesBody('casework', method, path), describeRoute(entry))
+      assert.deepEqual(observedCredentials.pop(), ['Bearer synthetic', undefined, undefined], describeRoute(entry))
     }
   }
   const exceptions = new Map(developmentOnly)
   if (!preview.actors) exceptions.delete('GET /_rstack/actor')
-  return { routes, exceptions, pairedRoutes }
+  return { routes, exceptions }
 }
 
 test('shipped development routes agree with their declared browser API contracts under checked Session prefixes', async t => {
@@ -348,17 +339,12 @@ test('shipped development routes agree with their declared browser API contracts
   }
 })
 
-// The preview is a pair-mode caller. Exercise all Casework shapes against
-// the Casework contract, independently of the deployed Session routing.
-test('the current-source preview sends a pair on exactly the Casework source-pair routes', async t => {
+test('all 25 Casework review calls use ordinary module routing and one credential', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
   try {
     const { shapes } = JSON.parse(await readFile(join(root, 'products/casework/contracts/source-pair-routes.json'), 'utf8'))
-    const development = await developmentRoutes(t, scratch, 'permit-review', { sourcePair: true })
-    const casework = deployments['permit-review'].modules.find(module => module.product === 'casework')
-    assert(casework, 'The permit review example declares Casework.')
-    const expected = shapes.map(({ method, path }) => method + ' ' + casework.prefix.replace(/\/$/u, '') + path)
-    assert.deepEqual(development.pairedRoutes.sort(), expected.sort())
+    assert.equal(shapes.length, 25)
+    await developmentRoutes(t, scratch, 'permit-review', { caseworkShapes: shapes })
   } finally {
     await rm(scratch, { recursive: true })
   }

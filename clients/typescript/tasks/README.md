@@ -149,8 +149,7 @@ Only the members each command names reach the query or the body.
 In a deployment, configure Casework in session mode for live source reads. Session gives
 Casework the reviewer's Casework bearer. Casework presents it at the private review door,
 where Session supplies the reviewer's Base Registry Engine (BReg) token for the source read.
-In an `rstack dev` actors preview, the gateway supplies both actor credentials and the BReg
-profile to the local pair-mode provider.
+An `rstack dev` actors preview uses the run's private review door to supply the same actor's BReg token.
 
 ```ts
 const reviews = registry.casework.reviews

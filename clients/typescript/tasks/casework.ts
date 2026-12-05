@@ -60,7 +60,7 @@ export type CaseworkClient = Pick<Client, 'call'>
 /**
  * Commands a staff page runs on review tasks. The page supplies no credentials or source profile.
  * With deployed Session, Casework receives the reviewer's Casework bearer and uses the private
- * review door for live source reads. An actors preview supplies the credential pair locally.
+ * review door for live source reads. An actors preview uses the run's private review door.
  */
 export interface CaseworkCommands {
   /** The reviewer's list. Follow `nextCursor` unchanged for the next page. */

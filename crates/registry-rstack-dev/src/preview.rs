@@ -125,12 +125,6 @@ pub(super) struct RouteProduct {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_reference: Option<LocalId>,
     pub audience: String,
-    /// Whether the gateway sends the actor's BReg credential and profile as
-    /// the source pair on this product's Casework review routes. Only a
-    /// Casework project the plan binds as a context provider reads current
-    /// source data with the reviewer's own credential; a submitted-only
-    /// project's lists refuse the pair.
-    pub source_pair: bool,
 }
 
 impl RouteProduct {
@@ -796,8 +790,6 @@ impl Preview {
                 kind: entry.product.name().to_owned(),
                 function_reference,
                 audience: entry.audience.clone(),
-                source_pair: entry.product == Product::Casework
-                    && native.bindings.casework_context_provider.is_some(),
             });
         }
         route_products.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
@@ -2112,35 +2104,10 @@ functions:
         assert_eq!(
             serde_json::to_value(&build.route_products).unwrap(),
             json!([
-                {"id": "casework", "kind": "casework", "audience": "urn:review", "sourcePair": false},
-                {"id": "permit-flow", "kind": "coordinator", "functionReference": "coordinator", "audience": "urn:flow", "sourcePair": false}
+                {"id": "casework", "kind": "casework", "audience": "urn:review"},
+                {"id": "permit-flow", "kind": "coordinator", "functionReference": "coordinator", "audience": "urn:flow"}
             ])
         );
-    }
-
-    #[test]
-    fn a_casework_context_provider_binding_pairs_the_casework_route_product() {
-        // With the binding, Casework reads current source data with the
-        // reviewer's own BReg credential, so the gateway sends the source pair
-        // on its review routes. A submitted-only project gets none.
-        let root = tempfile::tempdir().unwrap();
-        project(root.path());
-        let plan = native_with(
-            actors(),
-            json!({"caseworkContextProvider": {"id": "registry", "identity": "officer", "action": "review"}}),
-        );
-        let build = plan
-            .preview
-            .as_ref()
-            .unwrap()
-            .build_plan(root.path(), &plan, &people_roles())
-            .unwrap();
-        let paired = build
-            .route_products
-            .iter()
-            .map(|product| (product.kind.as_str(), product.source_pair))
-            .collect::<Vec<_>>();
-        assert_eq!(paired, [("casework", true), ("coordinator", false)]);
     }
 
     #[test]

@@ -127,7 +127,7 @@ async function run() {
       audiences.set(artifact.product.id, artifact.product.audience)
       shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
         .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
-          [id, { ...product, sourcePair: !reviewDoor && product.sourcePair, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
+          [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
       shared.functionLimits = functionLimits
       shared.functionTimeouts = timeouts
     }
@@ -147,11 +147,7 @@ async function run() {
       // bytes, carrying only that actor's credentials and routes.
       // The run checks readiness on the first actor's origin, so that
       // gateway starts last, once every other actor's gateway listens.
-      const routes = reviewDoor ? {
-        ...artifact,
-        routeProducts: artifact.routeProducts.map(product => ({ ...product, sourcePair: false })),
-      } : artifact
-      for (const options of actorGatewayOptions(routes, actors).reverse()) {
+      for (const options of actorGatewayOptions(artifact, actors).reverse()) {
         const review = reviewCredentials.get(options.actor)
         if (review) options.products[casework.id].authorization = review.read
         listeners.push(await startPreviewGateway({ ...shared, ...options, person: functionPerson(config.preview, options.actor) }))

@@ -849,13 +849,13 @@ The gateway sends the authorised read to BReg with the reviewer's BReg bearer.
 Set `humanSourceReads.mode` to `session`. Give the provider its own `readUrl` for the review door and keep `baseUrl` for service status reads.
 Keep the provider's `accessProfile` in sync with the sign-in kind's source profile in Session.
 
-The local `rstack dev` preview uses the provider's pair mode.
+The local `rstack dev` preview configures session mode and starts a loopback review door for current source reads.
 A submitted-context-only project can use the ordinary Casework route.
 
 {/* Evidence: crates/registry-session/src/check/review_door.rs decide_review;
     crates/registry-session/src/gateway.rs review_listener;
     deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
-    clients/typescript/preview/source-pair.mjs. */}
+    clients/typescript/preview/review-door.mjs. */}
 
 ### Read decided and settled work
 

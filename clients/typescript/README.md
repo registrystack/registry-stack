@@ -85,7 +85,7 @@ commands for a staff page: the inbox, the next task, holdings, own decisions and
 one task and its context, claim, release, delegate, assign, decide, ask, and the private draft. The
 commands send no credential. A deployed Casework provider in session mode receives the
 reviewer's Casework bearer and uses Session's private review door for live source reads.
-An `rstack dev` actors preview supplies the actor's credential pair to the local provider.
+An `rstack dev` actors preview uses its run-private review door for live source reads.
 `registry.casework.call` stays as it was. A server client has no `reviews` member.
 See [tasks/README.md](tasks/README.md).
 

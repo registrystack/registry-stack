@@ -478,11 +478,8 @@ Casework receives the reviewer's Casework bearer and presents it to the private 
 Session swaps that bearer for the reviewer's BReg token and checks the configured source profile.
 See [Configure Casework source reads](../../configure/session/#configure-casework-source-reads).
 
-In an `rstack dev` actors preview, the gateway supplies the actor's Casework and BReg credentials to the local pair-mode provider.
-It pins the actor's BReg profile and leaves the Casework access profile to the page.
-The preview pairs the routes that take a source credential, including the review commands below except `release`.
-It passes back an empty answer, or one declared as JSON or problem JSON.
-It forwards `traceparent` only when Casework sends exactly one well-formed value.
+In an `rstack dev` actors preview, Casework uses the run's loopback review door for current source reads.
+The door checks the actor's Casework credential and sends the read with that actor's BReg credential.
 
 ```ts
 const reviews = registry.casework.reviews

@@ -1135,7 +1135,6 @@ impl<'a> ProductRunner<'a> {
                         };
                         products.insert(reference.clone(), json!({
                             "origin": urls[entry.key()], "kind": entry.product.name(), "profile": profile, "authorizationFile": file,
-                            "sourcePair": entry.product == Product::Casework && self.input.plan.bindings.casework_context_provider.is_some(),
                         }));
                     }
                     credentials.insert(role.clone(), Value::Object(products));

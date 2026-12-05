@@ -16,8 +16,10 @@
   Set `sourceReads` on the Session module. Casework receives the reviewer's
   Casework bearer and presents it to the private review door. Session
   validates the live session and supplies the reviewer's BReg token for
-  the configured profile. The `rstack dev` actors preview uses its own
-  credential-pair gateway for local pair-mode providers.
+  the configured profile. The `rstack dev` actors preview configures current-source
+  Casework in session mode and starts a run-private loopback review door.
+  Casework presents the actor's Casework credential and the door uses the
+  same actor's BReg credential on the three profile-bound source reads.
   Session rejects `sourcePair`, `senderListener` and `gateway.service.senderPort`.
   The chart rejects `session.caseworkSender`.
   The sender problems `session.request-timeout`, `session.upstream-unavailable`
@@ -214,8 +216,7 @@
   `session.call-ended`, `session.restarted` or `session.refused` problem.
   It refuses a `Cookie` or `Registry-Source-Profile` header and a product
   path with an empty, `.` or `..` segment, a backslash, or an encoded `/`,
-  `\`, `.` or `%`. In a pair-mode preview, Casework's paired review routes
-  remain page-only. Each actor holds at most 16
+  `\`, `.` or `%`. Each actor holds at most 16
   live passes, and the preview answers busy above that. The handler never
   sees the pass or a credential, nor a `Registry-*` or `X-Envoy-*` header.
   Function calls take any method, subpaths under `/api/functions/<name>/`
@@ -304,7 +305,7 @@
 
 - In `dev.yaml`, a preview actor's product routes take `put` and `delete`
   lists beside `get` and `post`, and a path may hold one `{requestId}`
-  segment, as the preview gateway's Casework source-pair routes need.
+  segment for Casework review requests.
 
 - Tightened: `--verify-assembled` reads `%CEL(...)%`, `%TYPED_CEL(...)%`
   and `%COALESCE(...)%` (in any letter case) as copying a credential,

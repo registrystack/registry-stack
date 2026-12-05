@@ -820,7 +820,7 @@ test('a function answer keeps its own headers and cookies, but cannot set a sess
   assert.deepEqual(answer.headers.getSetCookie(), ['theme=dark; Path=/'])
 })
 
-test('a pass covers a paired Casework product\'s ordinary calls, and never the review calls the sender sends', async t => {
+test("a pass reaches Casework review routes with only the caller's Casework credential", async t => {
   const casework = await product(t, () => ({ status: 200, body: '{"items":[],"nextCursor":null}' }))
   const statuses = []
   const run = await functionRun(t, {
@@ -839,19 +839,19 @@ test('a pass covers a paired Casework product\'s ordinary calls, and never the r
         return new Response(null, { status: 204 })
       },
     },
-    products: officerProducts('http://127.0.0.1:9', casework.origin, {
-      sourcePair: { profile: 'permit-reviewer', authorization: () => 'Bearer officer.breg' },
-    }),
+    products: officerProducts('http://127.0.0.1:9', casework.origin),
     functionProducts: { reviews: ['casework'] },
   })
   assert.equal((await run.page('/api/functions/reviews')).status, 204)
-  assert.deepEqual(statuses.map(([, , status]) => status), [200, 403, 403, 403, 403])
-  // The ordinary call went with the Casework credential alone and the pinned profile.
+  assert.deepEqual(statuses.map(([, , status]) => status), [200, 200, 200, 200, 200])
   assert.deepEqual(casework.seen.map(call => [call.method, call.url, call.headers.authorization,
     call.headers['registry-source-authorization']]), [
     ['GET', '/v1/review-results?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
+    ['GET', '/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
+    ['HEAD', '/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
+    ['GET', '/v1/review-tasks/7E1A8F1C-0000-4000-8000-000000000001/context?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
+    ['POST', '/v1/review-tasks/7e1a8f1c-0000-4000-8000-000000000001/claim?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
   ])
-  assert.equal(run.logs.filter(line => /^Function reviews call [0-9a-f]{32}: a call to casework was refused\.$/u.test(line)).length, 4)
 })
 
 test('a gateway holds at most 16 live passes, and answers busy above that until one is released', async t => {
