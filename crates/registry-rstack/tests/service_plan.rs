@@ -801,8 +801,11 @@ fn refuses_a_casework_schema_that_collides_with_the_projected_package() {
     );
     let project = fixture.root().join("casework");
     let project_file = project.join("casework.yaml");
-    let mut authored: Value =
-        serde_norway::from_str(&fs::read_to_string(&project_file).unwrap()).unwrap();
+    let mut authored = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(&fs::read(&project_file).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     let display = &mut authored["reviewPolicies"]["repair-approval"]["displaySchema"];
     let obstruction = "Context-Providers/retained-schema.json";
     fs::create_dir(project.join("Context-Providers")).unwrap();
@@ -837,8 +840,11 @@ fn refuses_an_implicit_description_over_a_casework_display_schema() {
     let fixture = strict_review_fixture();
     let relative = "context-providers/job-summary.json";
     let project_file = fixture.root().join("casework/casework.yaml");
-    let mut project: Value =
-        serde_norway::from_str(&fs::read_to_string(&project_file).unwrap()).unwrap();
+    let mut project = registry_platform_yaml::Reader::new("casework.yaml")
+        .scan(&fs::read(&project_file).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
     let display = &mut project["reviewPolicies"]["repair-approval"]["displaySchema"];
     let file = fixture.root().join("casework").join(relative);
     fs::create_dir(file.parent().unwrap()).unwrap();

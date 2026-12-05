@@ -4725,8 +4725,11 @@ impl AcceptanceRun {
             &project,
         );
         let plan_path = project.join("dev.yaml");
-        let mut plan: serde_json::Value =
-            serde_norway::from_str(&fs::read_to_string(&plan_path).unwrap()).unwrap();
+        let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
+            .scan(&fs::read(&plan_path).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
         let expected_issuer = plan["issuer"].as_str().unwrap().to_owned();
         plan["issuer"] = serde_json::json!("run");
         let authority = plan
