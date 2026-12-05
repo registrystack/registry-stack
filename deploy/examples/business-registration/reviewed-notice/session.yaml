@@ -1,0 +1,68 @@
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+listener:
+  bind: 127.0.0.1:8120
+  tlsTermination: operator-controlled-upstream
+checkListener: 127.0.0.1:8121
+publicOrigin: https://127.0.0.1:8443
+secretProviders:
+  file:
+    root: /run/session-secrets
+issuer:
+  id: https://identity.reference.test:9443
+  authorization: https://identity.reference.test:9443/oauth2/authorize
+  endSession: https://identity.reference.test:9443/oauth2/logout
+  token: https://identity.reference.test:9443/oauth2/token
+  revocation: https://identity.reference.test:9443/oauth2/revoke
+  jwks: https://identity.reference.test:9443/oauth2/jwks
+personAudience: urn:example:applications
+gateway:
+  service:
+    host: 127.0.0.1
+    publicPort: 8120
+    checkPort: 8121
+# The staff desk pages people sign in to. Each checked route has its own
+# cluster, so the desk serves the same fixed page on two private ports; the
+# staff application replaces it.
+pages:
+  - prefix: /review/
+    signIn: reviewer
+    upstream:
+      cluster: pages
+      prefixRewrite: /
+  - prefix: /admin/
+    signIn: review-admin
+    upstream:
+      cluster: admin-pages
+      prefixRewrite: /
+modules:
+  # The reviewer reads the reviewed facts of an application in BReg.
+  - id: applications
+    product: breg
+    prefix: /registry/applications/
+    audience: person
+    signIns: [reviewer]
+    upstream:
+      cluster: registry
+      prefixRewrite: /
+  # Reviewers decide and the administrator staffs the queue in Casework.
+  - id: review-tasks
+    product: casework
+    prefix: /casework/
+    audience: urn:example:casework
+    signIns: [reviewer, review-admin]
+    upstream:
+      cluster: review-tasks
+      prefixRewrite: /
+signIns:
+  reviewer:
+    clientId: review-desk
+    clientSecretRef: secret:file/review-desk-client
+    scopes: ["registry:applications:review", casework:staff]
+  review-admin:
+    clientId: review-admin
+    clientSecretRef: secret:file/review-admin-client
+    scopes: [casework:admin]
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: /var/lib/session/audit.jsonl

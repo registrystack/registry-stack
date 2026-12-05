@@ -1,0 +1,126 @@
+{{- if and .Values.session.enabled .Values.session.serve .Values.session.networkPolicy.enabled }}
+{{- $root := . }}
+{{- /* Egress to each served component the Session upstreams name, at its Pod port. */}}
+{{- $targets := dict }}
+{{- range .Values.session.upstreams }}
+{{- $target := include "registry-stack.oneHostTarget" (dict "root" $root "target" .target "owner" (printf "session.upstreams %s" .cluster)) | fromJson }}
+{{- $ports := get $targets $target.component | default list }}
+{{- $_ := set $targets $target.component (uniq (append $ports (int $target.podPort))) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.sessionName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: session
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- if .Values.session.networkPolicy.ingress }}
+  ingress:
+    - from:
+      {{- range .Values.session.networkPolicy.ingress }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8080
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- if .Values.session.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.session.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.session.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range $component := list "breg" "casework" "application" }}
+    {{- with get $targets $component }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $root.Chart "Release" $root.Release "Values" $root.Values "component" $component) | nindent 14 }}
+      ports:
+        {{- range sortAlpha (. | toStrings) }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- $egress := .Values.session.networkPolicy.dependencyEgress }}
+    {{- if .Values.session.caseworkSender.enabled }}
+    {{- $egress = concat $egress .Values.session.caseworkSender.egress }}
+    {{- end }}
+    {{- range $egress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+---
+{{- end }}
+{{- if and .Values.application.enabled .Values.application.serve .Values.application.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.applicationName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: application
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- /* Only the Session gateway reaches the page and function listeners. */}}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+  ingress:
+    {{- range $port := list 9200 9300 }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $.Chart "Release" $.Release "Values" $.Values "component" "session") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- if .Values.application.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.application.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.application.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "breg") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}

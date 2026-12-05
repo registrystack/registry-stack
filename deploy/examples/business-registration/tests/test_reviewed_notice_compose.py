@@ -1,0 +1,95 @@
+"""Check the reviewed-notice overlay keeps the reference host's boundaries."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+
+RECIPE = Path(__file__).resolve().parents[1]
+DOCKER = shutil.which("docker")
+FILES = ("compose.yaml", "compose.local.yaml", "casework/compose.yaml", "reviewed-notice/compose.yaml")
+PRODUCTS = ("breg", "casework", "coordinator", "messaging")
+# Compose interpolates the base file before the overlay drops the function
+# host, so the runner names its business inputs with these placeholders.
+UNUSED_BUSINESS_INPUTS = {"BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
+                          "REFERENCE_HOST_CLIENT": "/nonexistent/unused"}
+
+
+@unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
+class ReviewedNoticeOverlay(unittest.TestCase):
+    @staticmethod
+    def render(**extra):
+        env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
+                   REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64, **UNUSED_BUSINESS_INPUTS, **extra)
+        for name in ("REFERENCE_APP_PORT", "REFERENCE_ISSUER_PORT", "COMPOSE_PROFILES"):
+            if name not in extra:
+                env.pop(name, None)
+        files = [arg for path in FILES for arg in ("-f", str(RECIPE / path))]
+        rendered = subprocess.run([DOCKER, "compose", "--env-file", "/dev/null", *files, "config", "--format", "json"],
+                                  env=env, capture_output=True, text=True)
+        if rendered.returncode:
+            raise AssertionError(rendered.stderr)
+        return json.loads(rendered.stdout)["services"]
+
+    def test_runs_no_business_registration_function_host(self):
+        services = self.render()
+        self.assertNotIn("application", services)
+        for product in PRODUCTS:
+            self.assertIn(product, services)
+
+    def test_only_the_loopback_edge_publishes_on_the_chosen_ports(self):
+        services = self.render(REFERENCE_APP_PORT="18443", REFERENCE_ISSUER_PORT="19443")
+        bindings = {name: service["ports"] for name, service in services.items() if service.get("ports")}
+        self.assertEqual(list(bindings), ["edge"])
+        self.assertEqual({(row["host_ip"], row["published"], row["target"]) for row in bindings["edge"]},
+                         {("127.0.0.1", "18443", 8080), ("127.0.0.1", "19443", 9443)})
+
+    def test_products_serve_in_production_posture_on_the_private_namespace(self):
+        services = self.render()
+        for product in (*PRODUCTS, "mail-relay"):
+            service = services[product]
+            self.assertEqual(service["network_mode"], "service:upstreams", product)
+            self.assertTrue(service["read_only"], product)
+            self.assertEqual(service["cap_drop"], ["ALL"], product)
+        for product in PRODUCTS:
+            command = services[product]["command"]
+            self.assertEqual(command[command.index("--posture") + 1], "production", product)
+
+    def test_adopter_code_runs_outside_the_products_namespace(self):
+        services = self.render(COMPOSE_PROFILES="setup")
+        members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
+        self.assertEqual(members, {*PRODUCTS, "mail-relay", "issuer-ready"})
+        for name in ("desk", "intake"):
+            self.assertEqual(services[name]["network_mode"], "service:function-relay", name)
+        relay = services["function-relay"]
+        self.assertEqual(list(relay["networks"]), ["issuer"])
+        config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
+        self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
+
+    def test_admin_tools_and_the_intake_backend_run_only_in_setup(self):
+        services = self.render(COMPOSE_PROFILES="setup")
+        for name in ("breg-admin", "casework-admin", "coordinator-admin", "messaging-admin", "intake"):
+            self.assertEqual(services[name]["profiles"], ["setup"], name)
+        serving = self.render()
+        for name in ("coordinator-admin", "messaging-admin", "intake"):
+            self.assertNotIn(name, serving)
+        for product in PRODUCTS:
+            sources = [mount["source"] for mount in serving[product]["volumes"]]
+            self.assertFalse(any(source.endswith("/admin") for source in sources), product)
+
+    def test_the_mail_sink_listens_only_on_private_loopback(self):
+        relay = self.render()["mail-relay"]
+        self.assertEqual(relay["environment"]["MP_SMTP_BIND_ADDR"], "127.0.0.1:1025")
+        self.assertEqual(relay["environment"]["MP_UI_BIND_ADDR"], "127.0.0.1:8025")
+
+    def test_gateway_check_exports_the_applications_route(self):
+        check = self.render()["gateway-check"]
+        self.assertEqual(check["command"][-1], "applications")
+        self.assertEqual(check["network_mode"], "none")
+
+
+if __name__ == "__main__":
+    unittest.main()

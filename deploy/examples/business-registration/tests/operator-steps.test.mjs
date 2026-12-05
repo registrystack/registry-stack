@@ -1,0 +1,355 @@
+// The manual path and the runners share these operator steps, so the README's
+// commands are the ones the automated proofs run. REFERENCE_YAML_MODULE names
+// the yaml package entry point, as for the other recipe tests.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const recipe = fileURLToPath(new URL('../', import.meta.url))
+const yamlModule = process.env.REFERENCE_YAML_MODULE
+
+function scratch(t) {
+  const root = mkdtempSync(join(tmpdir(), 'reference-operator-steps-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+test('the ThunderID merge keeps the supplied blocks and adds the generated stores', { skip: !yamlModule }, async t => {
+  const { parse, stringify } = await import(pathToFileURL(yamlModule))
+  const root = scratch(t)
+  writeFileSync(join(root, 'bootstrap.yaml'), stringify({
+    server: { hostname: '0.0.0.0', port: 8090 }, jwt: { issuer: 'base' }, crypto: { keys: 'base' },
+    database: { config: { host: 'postgres' } },
+  }))
+  writeFileSync(join(root, 'generated.yaml'), stringify({
+    server: { public_url: 'https://identity.reference.test:9443' }, user: { store: 'generated' },
+  }))
+  const merged = spawnSync('node', [join(recipe, 'merge-thunderid-deployment.mjs'), yamlModule,
+    join(root, 'bootstrap.yaml'), join(root, 'generated.yaml'), join(root, 'deployment.yaml')], { encoding: 'utf8' })
+  assert.equal(merged.status, 0, merged.stderr)
+  assert.equal(merged.stdout, '')
+  assert.deepEqual(parse(readFileSync(join(root, 'deployment.yaml'), 'utf8')), {
+    server: { hostname: '0.0.0.0', port: 8090, public_url: 'https://identity.reference.test:9443' },
+    jwt: { issuer: 'base' }, crypto: { keys: 'base' }, database: { config: { host: 'postgres' } },
+    user: { store: 'generated' },
+  })
+  assert.equal(statSync(join(root, 'deployment.yaml')).mode & 0o777, 0o600)
+  const refused = spawnSync('node', [join(recipe, 'merge-thunderid-deployment.mjs'), yamlModule,
+    join(root, 'bootstrap.yaml'), join(root, 'generated.yaml'), join(root, 'deployment.yaml')], { encoding: 'utf8' })
+  assert.notEqual(refused.status, 0, 'The merge refuses to overwrite a deployment file.')
+})
+
+test('staging a serving copy takes the runtime, the package and only the serving secrets', t => {
+  const root = scratch(t)
+  const admin = join(root, 'breg/admin')
+  mkdirSync(join(admin, 'package'), { recursive: true })
+  mkdirSync(join(admin, 'secrets'))
+  writeFileSync(join(admin, 'runtime.yaml'), 'runtime\n')
+  writeFileSync(join(admin, 'package/manifest.json'), '{}\n')
+  for (const name of ['runtime-database-url', 'database-ca', 'audit-key', 'cursor-key', 'admin-database-url',
+    'migration-database-url']) {
+    writeFileSync(join(admin, 'secrets', name), name, { mode: 0o600 })
+  }
+  const staged = spawnSync('bash', [join(recipe, 'stage-runtime.sh'), root, 'breg', 'cursor-key'], { encoding: 'utf8' })
+  assert.equal(staged.status, 0, staged.stderr)
+  const runtime = join(root, 'breg/runtime')
+  assert.equal(readFileSync(join(runtime, 'package/manifest.json'), 'utf8'), '{}\n')
+  assert.equal(statSync(join(runtime, 'runtime.yaml')).mode & 0o777, 0o600)
+  for (const name of ['runtime-database-url', 'database-ca', 'audit-key', 'cursor-key']) {
+    assert.equal(statSync(join(runtime, 'secrets', name)).mode & 0o777, 0o600, name)
+  }
+  for (const name of ['admin-database-url', 'migration-database-url']) {
+    assert.equal(existsSync(join(runtime, 'secrets', name)), false, name)
+  }
+  const again = spawnSync('bash', [join(recipe, 'stage-runtime.sh'), root, 'breg'], { encoding: 'utf8' })
+  assert.notEqual(again.status, 0, 'Staging refuses an existing serving copy.')
+})
+
+test('the reviewed-notice runner proves backup and restore after the token check and before the receipt', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
+  const call = runner.indexOf('bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" ' +
+    '"$REFERENCE_ISSUER_PORT" \\\n  "${compose[@]}" >"$scratch/backup-restore.log" 2>&1')
+  assert.notEqual(call, -1, 'The runner calls backup-restore.sh with its project, inputs, scratch, issuer port and Compose.')
+  assert.ok(runner.indexOf("phase 'check logs and audit files carry no token'") < call,
+    'The token check reads the journey logs before the restore replaces the containers.')
+  assert.ok(call < runner.indexOf('>"$proof" <<\'JS\''), 'A failed restore leaves no receipt.')
+})
+
+test('the restore check reads and writes the private inputs as root on Linux, as the README does', () => {
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
+  assert.ok(readme.includes('\nsudo ' + backup + '\n'), 'The README stores a linked input as its contents.')
+  assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
+  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --numeric-owner -xpzf "\$backup\/reference-config\.tgz"\n/)
+  assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
+})
+
+// The archives hold every credential of the instance.
+const archivesPrivate =
+  'chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz'
+
+// A new host can give a system user's name another ID, so every host archive
+// keeps and restores numeric owners, and the archives are owner-only.
+for (const readmePath of ['README.md', 'reviewed-notice/README.md']) {
+  test(readmePath + ' keeps numeric owners in its host archives and makes them owner-only', () => {
+    const readme = readFileSync(join(recipe, readmePath), 'utf8')
+    const section = readme.slice(readme.indexOf('ack up and restore the instance\n'))
+    const tars = [...section.matchAll(/\nsudo tar -C [^\n]*/g)].map(match => match[0].slice(1))
+    assert.equal(tars.length, 4, 'The section archives and restores REFERENCE_CONFIG and the outside inputs.')
+    for (const command of tars) assert.match(command, / --numeric-owner -[cx]pzf /, command)
+    const backup = section.slice(0, section.indexOf('To restore'))
+    const made = backup.indexOf('\nsudo ' + archivesPrivate + '\n')
+    assert.ok(made > backup.indexOf('outside-inputs.tgz'), 'The backup makes every archive owner-only once written.')
+  })
+}
+
+// The README's archive and restore commands for the inputs outside
+// REFERENCE_CONFIG, without their `sudo`, so they run as this user in a scratch
+// directory.
+function outsideInputCommands(readme) {
+  const command = direction => {
+    const found = new RegExp('\\nsudo (tar -C / [^\\n]*-' + direction + 'pzf "\\$backup/outside-inputs\\.tgz"(?:[^\\n]*\\\\\\n)*[^\\n]*)\\n')
+      .exec(readme)
+    assert.ok(found, 'The README ' + (direction == 'c' ? 'archives' : 'restores') + ' the outside inputs.')
+    return found[1]
+  }
+  return { backup: command('c'), restore: command('x') }
+}
+
+// Each recipe's outside inputs: the base recipe mounts a bundle and builds the
+// application from a host client; reviewed-notice has neither.
+const outsideInputs = {
+  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_HOST_CLIENT', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+  'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+}
+
+for (const [readmePath, names] of Object.entries(outsideInputs)) {
+  test(readmePath + ' archives its outside inputs by contents, so the restore needs no link target', t => {
+    const root = scratch(t)
+    const { backup, restore } = outsideInputCommands(readFileSync(join(recipe, readmePath), 'utf8'))
+    assert.deepEqual([...backup.matchAll(/"\$\{(\w+)#\/\}"/g)].map(match => match[1]), names,
+      'The backup archives exactly the inputs this recipe has outside REFERENCE_CONFIG.')
+    const live = join(root, 'live')
+    const release = join(live, 'releases/v1')
+    mkdirSync(release, { recursive: true })
+    writeFileSync(join(release, 'bregctl'), 'bregctl executable\n', { mode: 0o755 })
+    const inputs = Object.fromEntries(names.map(name => [name, join(live, name)]))
+    for (const name of names) {
+      if (name == 'REFERENCE_ARTIFACTS') {
+        symlinkSync(release, inputs[name])
+      } else if (name == 'REFERENCE_ENV') {
+        writeFileSync(inputs[name], 'REFERENCE_UID=1000\n', { mode: 0o600 })
+      } else {
+        mkdirSync(inputs[name])
+        writeFileSync(join(inputs[name], 'index.mjs'), name + '\n')
+      }
+    }
+    const env = { ...process.env, ...inputs, backup: root }
+    const archived = spawnSync('bash', ['-c', 'set -euo pipefail\n' + backup], { env, encoding: 'utf8' })
+    assert.equal(archived.status, 0, archived.stderr)
+
+    // A new host: neither the inputs nor the link's target exist.
+    renameSync(live, join(root, 'old-host'))
+    const restored = spawnSync('bash', ['-c', 'set -euo pipefail\n' + restore], { env, encoding: 'utf8' })
+    assert.equal(restored.status, 0, restored.stderr)
+    const artifacts = inputs.REFERENCE_ARTIFACTS
+    assert.ok(lstatSync(artifacts).isDirectory(), 'The linked input comes back as a directory.')
+    assert.equal(readFileSync(join(artifacts, 'bregctl'), 'utf8'), 'bregctl executable\n')
+    assert.equal(statSync(join(artifacts, 'bregctl')).mode & 0o777, 0o755)
+    assert.equal(readFileSync(inputs.REFERENCE_ENV, 'utf8'), 'REFERENCE_UID=1000\n')
+    for (const name of names.filter(name => !['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'].includes(name))) {
+      assert.equal(readFileSync(join(inputs[name], 'index.mjs'), 'utf8'), name + '\n')
+    }
+  })
+}
+
+// The restore's step that makes the missing parents of the outside inputs,
+// owned by the operator, before root's tar would make them root-owned.
+function parentsStep(text) {
+  const found = /\n(for dir in [^\n]*; do\n  \[\[ -d "\$dir" \]\] \|\| sudo install -d -m 0700 -o "\$\{REFERENCE_UID:-1000\}" -g "\$\{REFERENCE_GID:-1000\}" "\$dir"\ndone)\n/
+    .exec(text)
+  assert.ok(found, 'The restore makes the missing parents of the outside inputs as the operator.')
+  return found[1]
+}
+
+for (const [readmePath, names] of Object.entries(outsideInputs)) {
+  test(readmePath + ' restores the outside inputs under parents the operator owns, and leaves existing ones', t => {
+    const readme = readFileSync(join(recipe, readmePath), 'utf8')
+    const restoreText = readme.slice(readme.indexOf('To restore, start from no instance'))
+    const step = parentsStep(restoreText)
+    assert.ok(restoreText.indexOf(step) < restoreText.indexOf(outsideInputCommands(readme).restore),
+      'The parents exist before the outside inputs are restored.')
+    assert.deepEqual([...step.split('\n')[0].matchAll(/"\$\{(\w+)%\/\*\}"/g)].map(match => match[1]), names)
+    assert.match(restoreText, /the same `REFERENCE_UID` and `REFERENCE_GID`/)
+
+    const root = scratch(t)
+    const existing = join(root, 'existing')
+    mkdirSync(existing, { mode: 0o755 })
+    const inputs = Object.fromEntries(names.map((name, index) =>
+      [name, join(index % 2 ? existing : join(root, 'new-' + index), name)]))
+    const env = { ...process.env, ...inputs, REFERENCE_UID: String(process.getuid()), REFERENCE_GID: String(process.getgid()) }
+    const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
+    assert.equal(made.status, 0, made.stderr)
+    for (const [index, name] of names.entries()) {
+      const parent = statSync(join(inputs[name], '..'))
+      assert.equal(parent.uid, process.getuid(), name)
+      assert.equal(parent.mode & 0o777, index % 2 ? 0o755 : 0o700, name + ': an existing parent keeps its mode.')
+    }
+  })
+}
+
+test('the base restore makes the parents for owner 1000 when REFERENCE_UID and REFERENCE_GID are unset', t => {
+  const root = scratch(t)
+  const step = parentsStep(readFileSync(join(recipe, 'README.md'), 'utf8'))
+  const calls = join(root, 'install-calls')
+  const env = { ...process.env, CALLS: calls }
+  delete env.REFERENCE_UID
+  delete env.REFERENCE_GID
+  for (const name of outsideInputs['README.md']) env[name] = join(root, 'new-' + name, name)
+  // A stand-in install records what root would be asked to create.
+  const stub = 'install() { printf "%s\\n" "$*" >>"$CALLS"; }\n'
+  const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + stub + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const lines = readFileSync(calls, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 4)
+  for (const line of lines) assert.match(line, /^-d -m 0700 -o 1000 -g 1000 \//)
+})
+
+test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
+  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  assert.doesNotMatch(readme, /base recipe's\s+commands/i,
+    "The base recipe's backup archives a bundle and host client this overlay does not have.")
+  const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
+  assert.match(section, /\nPROJECT=reviewed-notice\n/)
+  assert.doesNotMatch(section, /build-host-client|BUSINESS_BUNDLE|REFERENCE_HOST_CLIENT|--build/,
+    'The overlay has no host client to check and no application image to build.')
+  const { backup, restore } = outsideInputCommands(section)
+  for (const command of [backup, restore,
+    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
+    'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"']) {
+    assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
+    assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
+  }
+  assert.ok(script.includes('\nas_root ' + archivesPrivate + '\n'), 'The restore check makes the archives owner-only.')
+  const parents = parentsStep(section).replace('sudo install', 'as_root install')
+  const restoring = script.indexOf('\nas_root_' + restore + '\n')
+  assert.ok(script.includes('\n' + parents + '\n') && script.indexOf(parents) < restoring,
+    'The restore check makes the missing parents as the section does, before the restore.')
+  const unprivileged = script.indexOf('[[ -O "$outside" && -r "$REFERENCE_ENV" && -x "$REFERENCE_ARTIFACTS/bregctl" ]]')
+  assert.ok(unprivileged > restoring, 'The restore check reads the restored inputs as the operator, not as root.')
+  assert.ok(script.indexOf('mv "$outside" "$scratch/replaced-outside"') < script.indexOf(parents),
+    'The parents do not exist when the restore check makes them.')
+  const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
+  assert.ok(create, 'The section restore creates the project.')
+  assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')
+  assert.doesNotMatch(script, /build-host-client|create --build/)
+  // The outside inputs are gone, link target included, before the restore.
+  const removed = script.indexOf('mv "$outside" "$scratch/replaced-outside"')
+  assert.ok(removed != -1 && removed < script.indexOf('\nas_root_' + restore + '\n'),
+    'The restore check removes the outside inputs before restoring them.')
+  assert.match(script, /\nln -s releases\/current "\$outside\/artifacts"\n/,
+    'The restore check keeps REFERENCE_ARTIFACTS as a link to a release directory.')
+})
+
+// On Linux the runner hands some inputs to a service's user with owner-only
+// modes. From then on its own unprivileged shell cannot list or read them, so a
+// host-side glob or read of those paths fails there while OrbStack, which
+// ignores host ownership, passes.
+function readsOfServiceOwnedPaths(script) {
+  const lines = script.split('\n')
+  const unquote = text => text.replace(/"/g, '')
+  const braces = text => {
+    const match = /^(.*?)\{([^{}]*)\}(.*)$/.exec(text)
+    return match ? match[2].split(',').flatMap(part => braces(match[1] + part + match[3])) : [text]
+  }
+  const resolve = word => {
+    const array = /^"\$\{(\w+)\[@\]\}"$/.exec(word)
+    if (array) {
+      const definition = lines.find(line => line.startsWith(array[1] + '=('))
+      return definition.slice(array[1].length + 2, -1).split(/\s+/).flatMap(item => braces(unquote(item)))
+    }
+    const scalar = /^"\$(\w+)"$/.exec(word)
+    if (scalar) {
+      const definition = lines.find(line => line.startsWith(scalar[1] + '='))
+      if (definition) return [unquote(definition.slice(scalar[1].length + 1))]
+    }
+    return [unquote(word)]
+  }
+  const owned = []
+  const findings = new Set()
+  lines.forEach((line, index) => {
+    const words = line.trim().split(/\s+/)
+    if (words[0] === 'own') {
+      owned.push(...words.slice(2).flatMap(resolve))
+      return
+    }
+    const named = line.split(/\s+/).flatMap(word => braces(unquote(word)))
+    for (const path of owned) {
+      for (const word of named) {
+        if (!(word === path || word.startsWith(path + '/') || word.startsWith(path + ':'))) continue
+        // A Compose or Docker mount names the path as SOURCE:TARGET; the daemon reads it.
+        const mount = word.startsWith(path + ':')
+        if (word.includes('*') || (!mount && !line.includes('sudo -n'))) findings.add(`${index + 1}: ${line.trim()}`)
+      }
+    }
+  })
+  return [...findings]
+}
+
+test('the service-owned check catches a host-side glob of an owned directory', () => {
+  const script = [
+    'paths=("$CONFIG/issuer/"{secrets,keys})',
+    'own 10001:10001 "${paths[@]}"',
+    'sudo -n cp "$CONFIG/issuer/"{keys/a,secrets/*} "$out/"',
+    'cat "$CONFIG/issuer/keys/a"',
+    'run --volume "$CONFIG/issuer/keys:/run/keys:ro" issuer',
+    'sudo -n sh -c \'cp "$1"/secrets/* "$2/"\' sh "$CONFIG/issuer" "$out"',
+  ].join('\n')
+  assert.deepEqual(readsOfServiceOwnedPaths(script), [
+    '3: sudo -n cp "$CONFIG/issuer/"{keys/a,secrets/*} "$out/"',
+    '4: cat "$CONFIG/issuer/keys/a"',
+  ])
+})
+
+test('the reviewed-notice runner never globs or reads a directory it handed to a service user', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
+  assert.deepEqual(readsOfServiceOwnedPaths(runner), [])
+})
+
+test('the restore check tears down the instance with the README command', () => {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  const teardown = '"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local'
+  assert.ok(readme.includes('\n' + teardown + '\n'), 'The README removes the instance with this command.')
+  assert.ok(script.includes('\n' + teardown + '\n'),
+    'The restore check removes the locally built image as the README does, so a restore must rebuild it.')
+  const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/
+  const restored = create.exec(readme.slice(readme.indexOf('To restore, start from no instance')))
+  assert.ok(restored, 'The README restore creates the project.')
+  assert.equal(restored[1], '"${compose[@]}" create --build',
+    'A restore on a new host has no application image to reuse, so the base recipe builds it.')
+})
+
+test('each runner removes the copied issuer secrets once the agent bootstrap has read them', () => {
+  for (const [name, directory] of [
+    ['run-reviewed-notice.sh', '"$agent_secrets"'],
+    ['run-reviewed-source.sh', '"$agent_secrets"'],
+    ['run-reference.sh', '"$REFERENCE_CONFIG/thunderid/agent-secrets"'],
+  ]) {
+    const runner = readFileSync(join(recipe, 'tests', name), 'utf8')
+    const bootstrap = runner.search(/:\/run\/identity-secrets:ro"[^\n]*\n?[^\n]*thunderid-setup setup/)
+    assert.notEqual(bootstrap, -1, name + ' runs the agent bootstrap.')
+    const removal = runner.indexOf('sudo -n rm -r -- ' + directory)
+    assert.ok(removal > bootstrap, name + ' removes the copied issuer secrets after the agent bootstrap.')
+    assert.doesNotMatch(runner.slice(runner.indexOf('\n', removal)), /agent[-_]secrets/, name + ' uses no copied issuer secret afterwards.')
+  }
+})

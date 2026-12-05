@@ -266,6 +266,8 @@ If you declare several, use `registry.facility.proposalsAs(profile)` to select o
 Each profile keeps its own command object and write queue within that client, and TypeScript accepts only the declared profile names.
 `registry.documents` is `documentCommands` over the Document Store client when that product is installed, and it keeps the client's typed `call` and page methods.
 A service without the Document Store has no `documents` member, in the type and at run time.
+When Casework is installed, a page client adds `registry.casework.reviews`, the [review task commands](#review-tasks-in-a-staff-page).
+`registry.casework` keeps its typed `call`, and a server client has no `reviews` member.
 {/* Evidence: clients/typescript/generate-service.ts; clients/typescript/tests/service.test.ts. */}
 
 For each protected server call, the client reads the current token from the `token` function.
@@ -367,7 +369,7 @@ An operation whose success answer is read as bytes, such as a download, is one t
   The client logs a fixed message once per call if a callback throws, and the transfer continues.
 - Set a per-call `maxResponseBytes` to bound a transfer answer.
   Larger answers fail with the reason `too-large`.
-  Page-mode 401 and 503 answers are read up to the client's cap, or the call's cap if that is larger.
+  Page-mode 401, 408, 502, 503 and 504 answers are read up to the client's cap, or the call's cap if that is larger.
 
 ```ts
 const file = input.files?.[0]
@@ -405,6 +407,8 @@ See [byte transfers](#byte-transfers) for how the browser upload path handles re
 For protected calls in a page:
 
 - The client sends no `Authorization` header.
+- A call that sets `Registry-Source-Authorization` or `Registry-Source-Profile`, in any case, throws a `TypeError` before anything is sent.
+  The session part adds both. The server entry sends them.
 - Fetch sends cookies with `credentials: 'same-origin'`, so they go to the page's own origin only.
   The server entry sends `'omit'` instead.
 - The client sends one fixed header, `Registry-Client: page`, on every call.
@@ -426,6 +430,26 @@ For protected calls in a page:
   A small cap does not hide an expiry.
 - These session and configuration failures have `outcomeUnknown: false`.
   A bare 403 still means the person is not allowed.
+- The session part sends some calls itself, such as the [review task commands](#review-tasks-in-a-staff-page) that need the reviewer's second token.
+  When it cannot complete one, it answers with its own marked problem, with the same header and a `type` under `https://id.registrystack.org/problems/registry-platform/session/`:
+
+  | Code | Status | Meaning | A write's outcome |
+  | --- | --- | --- | --- |
+  | `session.busy` | 503, with `Retry-After` | Too many calls at once | Not sent on |
+  | `session.request-timeout` | 408 | The request body did not arrive in time, or the time ran out before the call was sent | Not sent on |
+  | `session.upstream-unavailable` | 502 | The product could not be reached or gave an answer the session part refuses | Unknown |
+  | `session.upstream-timeout` | 504 | The product did not answer in time | Unknown |
+
+  The client reports each as `kind: 'unreachable'` and `reason: 'busy'`, keeps the problem, and sets `retryAfterSeconds` from `Retry-After`.
+  `describeError` says the service is busy or unavailable.
+- A read answered with a `Retry-After` is tried once more after that delay, at most 2 seconds later.
+  The wait and the second attempt count against the same `timeoutMs` as the first, and the read is not tried again when its wait would use up the time left, or ended after it.
+  The call's `signal` ends the wait.
+- A write is not tried again by the client.
+  Retry it under the same `idempotencyKey`, which the task helpers keep.
+- An unmarked 502, 503 or 504 is a product failure, as before.
+- The session part gives up on such a call after 9 seconds by default, below the client's 10-second `timeoutMs`.
+  If the operator raises that deadline, raise `timeoutMs` above it.
 
 In a page and on a server:
 
@@ -437,7 +461,60 @@ Operations authenticated by a signature never send cookies.
 
 {/* Evidence: clients/typescript/core.ts registryClientHeader, ClientOptions, isSessionProblem, Transport, describeError;
     clients/typescript/tests/page.test.ts; clients/typescript/tests/service.test.ts;
+    clients/typescript/tests/session-sender.test.ts;
     products/platform/scripts/check-no-cross-origin.sh; products/platform/scripts/check-client-assumptions.py. */}
+
+## Review tasks in a staff page
+
+`registry.casework.reviews` gives a staff page the review queue: the reviewer's list, the next task, holdings, own decisions, the supervisor's list, one task and its context, claim, release, delegate, assign, decide, ask, and the private decision draft.
+The page holds no token.
+The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
+The session part adds the reviewer's tokens and source profile when it forwards the call to Casework.
+Every route below except `release` takes that source credential.
+In an `rstack dev` actors preview of a Casework project bound as a context provider, the gateway does the same on those routes.
+It adds the actor's Casework credential, BReg credential and BReg profile, and leaves the access profile to the page.
+It passes back an empty answer, or one declared as JSON or problem JSON.
+It forwards `traceparent` only when Casework sends exactly one well-formed value.
+
+```ts
+const reviews = registry.casework.reviews
+
+const { items, nextCursor, status } = await reviews.inbox({ queue: 'licensing', ownership: 'unclaimed', limit: 25 })
+const task = await reviews.next({ queue: 'licensing' })
+if (task) {
+  let held = await reviews.claim(task)
+  const context = await reviews.context(held.taskId)
+  ;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note: 'Diploma checked.' }))
+  await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason: 'All documents are in order.' })
+}
+```
+
+| Command | Casework route | Returns |
+| --- | --- | --- |
+| `inbox`, `holdings` | `GET /v1/review-tasks`, `/holdings` | A page of tasks |
+| `next` | `GET /v1/review-tasks/next` | One task, or `null` |
+| `ownDecisions` | `GET /v1/review-tasks/own-decisions` | A page of the reviewer's decision receipts |
+| `supervision` | `GET /v1/review-tasks/supervision` | A page of task references in served queues |
+| `get`, `context` | `GET /v1/review-tasks/{taskId}`, `/context` | The task; its review context |
+| `claim`, `release`, `delegate`, `assign` | `POST /v1/review-tasks/{taskId}/claim`, `/release`, `/delegate`, `/assign` | The task |
+| `ask` | `POST /v1/review-tasks/{taskId}/asks` | The ask and the task |
+| `decide` | `POST /v1/review-tasks/{taskId}/decisions` | Nothing |
+| `draft`, `saveDraft`, `deleteDraft` | `GET`, `PUT`, `DELETE /v1/review-tasks/{taskId}/draft` | The draft or `null`; the draft and the task; the task |
+
+- Lists return `items`, `nextCursor` and Casework's page `status`. Pass `nextCursor` back unchanged for the next page. `next` sends no sort, page size or cursor, because Casework ignores them there.
+- Each write sends the revision of the task copy you pass as `If-Match`, and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, that revision and the body. The commands keep no state, so a retry on the same copy, also after a reload, sends the same request under the same key.
+- Once a retry passes the command's current checks, such as access, Casework replays the answer it kept for a first attempt that landed. If the first attempt did not land, Casework handles the retry as a new request. Either way Casework may refuse it, for example when access has changed, the kept answer has expired, or the task has moved on, so a page that gets a refusal reads the task again.
+- To chain writes, pass the task the last write returned. Writes on one task run one at a time, in call order.
+- A command takes a task or a supervision row: it needs only `taskId` and `revision`.
+- Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Read the task again to go on. Retrying the same save or deletion on the same copy sends the same request, so it is not saved twice.
+- `draft` returns `null` for Casework's empty `404`. A `404` with a problem document throws.
+- `reviewTaskStatus(task)` names a task `open`, `held` or `decided`, the words of the supervisor's list.
+- Without an `accessProfile`, Casework chooses the profile. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })` from `@registrystack/client/tasks`.
+- History, notes, clocks and task grants stay on `registry.casework.call`.
+
+{/* Evidence: clients/typescript/tasks/casework.ts caseworkCommands, reviewTaskStatus;
+    clients/typescript/tests/tasks-casework.test.ts; clients/typescript/generate-service.ts;
+    clients/typescript/tests/service.test.ts. */}
 
 ## Errors
 
@@ -448,12 +525,12 @@ Every other failure throws one class, `RegistryError`.
 | Member | Meaning |
 | --- | --- |
 | `kind` | `refused` for a validated product refusal, a page's `configuration` refusal or the session's `sign-in-expired`, `unreachable` for a failed exchange, `unexpected` for a response the contract does not describe. |
-| `reason` | `token`, `input`, `network`, `timeout`, `aborted`, `too-large`, `media`, `schema`, `unsafe-integer`, `status`, `stale`, `sign-in-expired` or `configuration`. |
+| `reason` | `token`, `input`, `network`, `timeout`, `aborted`, `too-large`, `media`, `schema`, `unsafe-integer`, `status`, `stale`, `sign-in-expired`, `configuration` or `busy`. |
 | `status` | The HTTP status, when a response arrived. |
 | `code`, `detail`, `traceId` | Members of a validated problem response, when there was one. |
 | `problem` | The validated problem object. |
 | `outcomeUnknown` | `true` when a mutation was sent and its result could not be established. |
-| `retryAfterSeconds` | Set for a validated Messaging `429` that carries a delay of 1 to 86,400 seconds. |
+| `retryAfterSeconds` | Set for a validated Messaging `429`, and for a session part's busy answer, that carries a delay of 1 to 86,400 seconds. |
 | `idempotencyKey` | The key the call used or would have sent, for an operation that sends one. |
 | `raw` | A copy of the response body. It can reflect request data. |
 
@@ -465,7 +542,7 @@ The reply must carry a valid `traceparent` and omit the body and `Content-Type`.
 It chooses the sentence by `reason` and `status`.
 An error the client raised itself with a `client.` code shows that code's sentence from `clientSentences`, the one table a programme replaces through `describeError(error, { clientSentences })`.
 A code the table lacks gets a generic sentence, and the error's `detail` stays on the error for developers.
-The task helpers for Proposals and documents raise their refusals this way, with one sentence for each of their `client.` codes.
+The task helpers for Proposals, documents and review tasks raise their refusals this way, with one sentence for each of their `client.` codes.
 The `can.*` reason sentences of the Proposals helper sit in the same table, with `available`, `unavailable` and `client.fallback`.
 A page that replaces the table passes the same `clientSentences` to `proposalCommands` and to `describeError`, because each `can.*` message is chosen when the Proposal is read.
 A step refused because it is no longer offered (`client.command-unavailable`) shows the sentence for the served reason, such as `package-changed`.

@@ -1,0 +1,72 @@
+# Production data for the reviewed-source service: the people, the browser
+# sign-ins and the machine clients. Roles come from the service's own
+# service.yaml, which the runner places beside a copy of this file. BReg and
+# Casework read the principal from registry_principal, so every person and
+# client carries one.
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: reviewed-source
+  name: Record review
+personAudience: urn:example:registry
+sessionApps:
+  # The reviewer's desk. BReg's reviewer profile admits this client.
+  - id: staff
+    clientSecretRef: secret:env/STAFF_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [breg, casework]
+    tokenAttributes: [registry_actor_kind, registry_principal]
+    roles: [reviewer, staff]
+  - id: registry-operator
+    clientSecretRef: secret:env/OPERATOR_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [breg]
+    tokenAttributes: [registry_actor_kind, registry_principal]
+    roles: [operator]
+  - id: review-admin
+    clientSecretRef: secret:env/REVIEW_ADMIN_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [casework]
+    tokenAttributes: [registry_actor_kind, registry_principal]
+    roles: [administrator]
+users:
+  - id: reference-reviewer
+    username: reference-reviewer
+    email: reference-reviewer@example.invalid
+    passwordRef: secret:env/REVIEWER_PASSWORD
+    claims:
+      registry_principal: reference-reviewer
+    roles: [reviewer, staff]
+  - id: reference-operator
+    username: reference-operator
+    email: reference-operator@example.invalid
+    passwordRef: secret:env/OPERATOR_PASSWORD
+    claims:
+      registry_principal: reference-operator
+    roles: [operator]
+  - id: reference-review-admin
+    username: reference-review-admin
+    email: reference-review-admin@example.invalid
+    passwordRef: secret:env/REVIEW_ADMIN_PASSWORD
+    claims:
+      registry_principal: reference-review-admin
+    roles: [administrator]
+clients:
+  # BReg files each submitted proposal with Casework as this producer.
+  - id: registry-producer
+    publicJwksFile: clients/registry-producer.jwks.json
+    roles: [requester]
+    claims:
+      registry_principal: registry-producer
+  # Casework reads a proposal's review status from BReg as this client.
+  - id: context-status
+    publicJwksFile: clients/context-status.jwks.json
+    roles: [review-status]
+    claims:
+      registry_principal: context-status

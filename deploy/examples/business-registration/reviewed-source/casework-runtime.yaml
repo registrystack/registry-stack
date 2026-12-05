@@ -1,0 +1,43 @@
+apiVersion: id.registrystack.org/formats/casework/runtime/v1
+kind: CaseworkRuntimeConfig
+identity:
+  databaseId: reviewed-source-casework
+package:
+  root: /run/casework/package
+listener:
+  bind: 127.0.0.1:8500
+  tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/casework/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:casework
+        allowedClients: [staff, review-admin, registry-producer]
+audit:
+  path: /var/lib/casework/audit.jsonl
+  hashKeyRef: secret:file/audit-key
+# BReg shares the private upstream namespace, so Casework reads the live
+# record on loopback: with the reviewer's own BReg token for what a person
+# sees, and as the context-status machine client for a proposal's status.
+contextProviders:
+  registry:
+    humanSourceAuthentication:
+      audience: urn:example:registry
+    baseUrl: http://127.0.0.1:8100
+    statusProfile: review-status
+    tokenEndpoint: https://identity.reference.test:9443/oauth2/token
+    clientAssertionAudience: https://identity.reference.test:9443
+    resource: urn:example:registry
+    scopes: [registry:review-status]
+    clientIdRef: secret:file/context-client-id
+    clientAssertionKeyRef: secret:file/context-client-key

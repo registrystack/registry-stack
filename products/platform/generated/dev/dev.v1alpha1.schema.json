@@ -709,6 +709,14 @@
     "Routes": {
       "additionalProperties": false,
       "properties": {
+        "delete": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "get": {
           "default": [],
           "items": {
@@ -718,6 +726,14 @@
           "uniqueItems": true
         },
         "post": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "put": {
           "default": [],
           "items": {
             "type": "string"

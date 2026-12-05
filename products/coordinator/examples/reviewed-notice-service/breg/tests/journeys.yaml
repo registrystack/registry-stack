@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: application-intake
+    steps:
+      - id: intake-files-application
+        actor: intake
+        recordType: application
+        accessProfile: intake
+        claims:
+          principal: 00000000-0000-4000-8000-000000000301
+          scopes: ["registry:applications:file"]
+          actorKind: service
+          requesterClient: application-intake
+        request:
+          type: create
+          data:
+            applicantName: Journey Applicant
+            benefitProgram: housing-support
+            requestedAmount: 900
+            email: journey@example.invalid
+            noticeAllowed: true
+        expect:
+          outcome: success
+          status: 201
+        capture: application
+      - id: intake-reads-application
+        actor: intake
+        recordType: application
+        accessProfile: intake
+        claims:
+          principal: 00000000-0000-4000-8000-000000000301
+          scopes: ["registry:applications:file"]
+          actorKind: service
+          requesterClient: application-intake
+        request:
+          type: get
+          recordCapture: application
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            applicantName: Journey Applicant
+            requestedAmount: 900
+            noticeAllowed: true

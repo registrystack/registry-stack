@@ -80,6 +80,7 @@ env:
     identifiers
     ci_binaries
     reference_host_smoke
+    chart_cluster
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -115,6 +116,7 @@ jobs:
       platform_hygiene: ${{ steps.filter.outputs.platform_hygiene }}
       deployment: ${{ steps.filter.outputs.deployment }}
       reference_host_smoke: ${{ steps.filter.outputs.reference_host_smoke }}
+      chart_cluster: ${{ steps.filter.outputs.chart_cluster }}
       config_conformance: ${{ steps.filter.outputs.config_conformance }}
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
@@ -4541,9 +4543,10 @@ jobs:
           set -euo pipefail
           cargo build --locked --profile ci --bins --features registry-breg/runtime \
             -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
-            -p registry-casework -p registry-caseworkctl
+            -p registry-casework -p registry-caseworkctl \
+            -p registry-coordinator -p registry-messaging -p registry-messagingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          for binary in rstack registry-session breg bregctl casework caseworkctl; do
+          for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl; do
             install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
@@ -4562,14 +4565,17 @@ jobs:
     needs: [changes, ci-binaries]
     if: needs.changes.outputs.reference_host_smoke == 'true'
     runs-on: ubuntu-24.04
-    # Both profiles run the binaries the ci-binaries job built once, so
-    # neither compiles. Release-profile binaries are proven by the release
-    # workflows.
+    # Every profile runs the binaries the ci-binaries job built once, so
+    # none compiles. Release-profile binaries are proven by the release
+    # workflows. The workflow profile runs the reviewed-notice service
+    # (BReg, Casework, Coordinator and Messaging) and drives no browser.
+    # The source profile runs Casework reading BReg live through Session's
+    # sender, and drives no browser either.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework]
+        profile: [breg, casework, workflow, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4605,6 +4611,7 @@ jobs:
           node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
 
       - name: Run the reference host and verify its browser receipt
+        if: matrix.profile == 'breg' || matrix.profile == 'casework'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -4613,11 +4620,37 @@ jobs:
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           client="$GITHUB_WORKSPACE/clients/typescript"
           REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
-            node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs"
+            node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" \
+            "$recipe/tests/relays.test.mjs" "$recipe/tests/prepare-inputs.test.mjs" \
+            "$recipe/tests/operator-steps.test.mjs"
           REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
             node --test "$recipe/tests/build-host-client.test.mjs"
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Run the reviewed-notice workflow journey
+        if: matrix.profile == 'workflow'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
+          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-notice-inputs.test.mjs" \
+            "$recipe/tests/jwks-diff.test.mjs"
+          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Run the reviewed-source journey
+        if: matrix.profile == 'source'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
+          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-source-inputs.test.mjs" \
+            "$recipe/tests/token-scan.test.mjs" "$recipe/tests/source-pairs.test.mjs"
+          bash "$recipe/tests/run-reviewed-source.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt
@@ -4625,6 +4658,64 @@ jobs:
         with:
           name: reference-host-${{ matrix.profile }}-receipt
           path: ${{ runner.temp }}/reference-host-receipt.json
+          if-no-files-found: error
+
+  chart-cluster:
+    name: Chart cluster run
+    needs: [changes, ci-binaries]
+    if: needs.changes.outputs.chart_cluster == 'true'
+    runs-on: ubuntu-24.04
+    # Serves the business-registration preview from the Helm chart on a k3d
+    # cluster with the shared CI-profile binaries, so it compiles nothing.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Download the shared CI-profile binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
+
+      - name: Build the preview client and install Chromium
+        run: |
+          set -euo pipefail
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
+          npm --prefix "$client" run build
+          node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+      - name: Serve the preview from the chart on a k3d cluster
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          bash deploy/helm/registry-stack/tests/cluster/run-one-host.sh "$RUNNER_TEMP/ci-binaries" \
+            "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/chart-cluster-receipt.json"
+
+      - name: Upload the cluster receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart-cluster-receipt
+          path: ${{ runner.temp }}/chart-cluster-receipt.json
           if-no-files-found: error
 
   ci-result:
@@ -4682,6 +4773,7 @@ jobs:
       - release-linux-node-clients
       - deployment
       - reference-host-smoke
+      - chart-cluster
       - ci-binaries
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -4735,6 +4827,7 @@ jobs:
               "adapter-openbao": "adapter_openbao",
               "deployment": "deployment",
               "reference-host-smoke": "reference_host_smoke",
+              "chart-cluster": "chart_cluster",
               "ci-binaries": "ci_binaries",
           }
           selection = jobs["changes"].get("outputs", {})

@@ -200,6 +200,7 @@ class InstallReferenceTest(unittest.TestCase):
         installation.releases = Mock(return_value=[{"revision": "2"}] if deployed is not None else [])
         installation.values = Mock(return_value=deployed)
         installation.require_no_upgrade_record = Mock()
+        installation.check_serving_render = Mock()
         installation.stop = Mock()
         installation.apply_release = Mock()
         pending = active_digest != DIGEST
@@ -575,6 +576,31 @@ class RenderJobTest(unittest.TestCase):
                 self.assertNotIn("--set", command)
                 self.assertNotIn("--set-string", command)
 
+    def test_operation_jobs_render_with_the_other_product_jobs_off(self):
+        # A values file may leave another product's operation on; the chart
+        # validates the whole values document, even for one template.
+        for module in ("coordinator", "messaging", "casework", "evidence"):
+            self.target[module] = {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}}
+        self.args.values.write_text(json.dumps(self.target))
+        _, values = self.render("status")
+        for module in ("coordinator", "messaging", "casework", "evidence"):
+            with self.subTest(module=module):
+                self.assertIs(values[module]["operation"]["enabled"], False)
+                self.assertEqual(values[module]["operation"]["kind"], "apply")
+        self.assertEqual((values["breg"]["operation"]["enabled"], values["breg"]["operation"]["kind"]), (True, "status"))
+        self.assertIs(values["breg"]["serve"], False)
+
+    def test_operation_jobs_render_with_the_front_not_serving(self):
+        # Session routes to BReg, and the chart refuses a serving front whose
+        # upstream BReg does not serve, as it never does for a Job render.
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.args.values.write_text(json.dumps(self.target))
+        _, values = self.render("plan")
+        self.assertIs(values["session"]["serve"], False)
+        self.assertIs(values["application"]["serve"], False)
+        self.assertTrue(values["appKit"]["serve"])
+
     def test_only_package_activations_carry_the_operator_reference(self):
         candidate = {"existingClaim": "candidate", "expectedDigest": OTHER_DIGEST}
         overrides = {"breg": {"package": {"existingClaim": "previous", "expectedDigest": DIGEST}, "operation": {"candidate": candidate}}}
@@ -635,7 +661,9 @@ class StopTest(unittest.TestCase):
         return ""
 
     def kubectl(self, command, *args, **kwargs):
-        self.assertEqual((command, *args), ("get", "pods", "-l", "app.kubernetes.io/instance=directory", "-o", "json"))
+        self.assertEqual((command, *args[:4]), ("get", "pods", "-l", "app.kubernetes.io/instance=directory", "-o"))
+        self.assertEqual(args[4], "json")
+        self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
         return json.dumps({"items": self.pods})
 
     def installation(self, releases=({"name": "directory"},)):
@@ -685,12 +713,443 @@ class StopTest(unittest.TestCase):
             self.installation().stop()
         self.assertEqual(self.recorded, release_values(self.target, serve=False))
 
+    def test_a_pod_poll_keeps_within_the_stop_budget(self):
+        # A slow API answers an empty list only after the budget has run out.
+        self.args.timeout = 5
+        self.recorded = release_values(self.target, serve=False)
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        polls = []
+
+        def slow(command, *args, **kwargs):
+            polls.append((5 - now[0], args[5], kwargs.get("timeout")))
+            now[0] += 1.25 if len(polls) == 1 else 40
+            return json.dumps({"items": [{"status": {"phase": "Running"}}] if len(polls) == 1 else []})
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=slow)
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)),
+            self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"),
+        ):
+            installation.stop()
+        # Each poll's kubectl process gets no more than the budget left.
+        self.assertEqual(polls, [(5, "--request-timeout=5s", 5), (1.75, "--request-timeout=2s", 1.75)])
+
+    def test_a_poll_that_fails_after_the_deadline_reports_the_wait_state(self):
+        # kubectl outlives the budget, so the stop names the state it left.
+        self.args.timeout = 5
+        self.recorded = release_values(self.target, serve=False)
+        now = [0.0]
+
+        def stalled(command, *args, **kwargs):
+            now[0] += kwargs["timeout"]
+            raise OperationError("kubectl get timed out. Inspect its state before retrying.")
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=stalled)
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: None)),
+            self.assertRaisesRegex(
+                OperationError,
+                r"^Serving Pods did not terminate\. The release is held in maintenance\. kubectl get timed out",
+            ),
+        ):
+            installation.stop()
+
+    def test_a_poll_answer_that_is_not_a_list_reports_the_wait_state(self):
+        # A kubectl wrapper can succeed after printing something else first.
+        self.recorded = release_values(self.target, serve=False)
+        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}", "{\"items\": [{\"status\": null}]}",
+                       "{\"items\": [{\"status\": {\"phase\": []}}]}"):
+            with self.subTest(answer=answer):
+                installation = self.installation()
+                installation.kubectl = Mock(return_value=answer)
+                with (
+                    patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+                    self.assertRaisesRegex(
+                        OperationError,
+                        r"^Serving Pods did not terminate\. The release is held in maintenance\. pods did not ",
+                    ),
+                ):
+                    installation.stop()
+
+    def test_a_poll_that_fails_within_the_budget_reports_the_wait_state(self):
+        self.recorded = release_values(self.target, serve=False)
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=OperationError("kubectl get failed with exit 1."))
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+            self.assertRaisesRegex(
+                OperationError,
+                r"^Serving Pods did not terminate\. The release is held in maintenance\. kubectl get failed with exit 1\.$",
+            ),
+        ):
+            installation.stop()
+
+    def test_a_poll_that_cannot_start_or_decode_reports_the_wait_state(self):
+        self.recorded = release_values(self.target, serve=False)
+        for failure in (PermissionError(13, "Permission denied"),
+                        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")):
+            with self.subTest(failure=type(failure).__name__):
+                installation = self.installation()
+                installation.kubectl = Mock(side_effect=failure)
+                with (
+                    patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+                    self.assertRaisesRegex(
+                        OperationError,
+                        r"^Serving Pods did not terminate\. The release is held in maintenance\. pods could not be read: ",
+                    ),
+                ):
+                    installation.stop()
+
+    def test_a_pod_poll_sleeps_no_longer_than_the_budget_left(self):
+        self.args.timeout = 3
+        self.recorded = release_values(self.target, serve=False)
+        self.pods = [{"status": {"phase": "Running"}}]
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def answer(command, *args, **kwargs):
+            now[0] += 2
+            return self.kubectl(command, *args, **kwargs)
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=answer)
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)),
+            self.assertRaisesRegex(OperationError, "Serving Pods did not terminate"),
+        ):
+            installation.stop()
+        self.assertEqual(sleeps, [1])
+
     def test_stop_requires_a_helm_release(self):
         installation = self.installation(releases=())
         with self.assertRaisesRegex(OperationError, "no release to stop"):
             installation.stop()
         self.assertFalse(self.helm_calls)
         installation.kubectl.assert_not_called()
+
+
+class FrontStopStartTest(StopTest):
+    """Session and the application host stop first and start last."""
+
+    def setUp(self):
+        super().setUp()
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.args.values.write_text(json.dumps(self.target))
+        self.recorded = release_values(self.target, serve=True)
+        self.applied = []
+        # fake_clock advances on every reading, and each poll reads it three times.
+        self.args.timeout = 30
+
+    def helm(self, args, label, data=None, timeout=60):
+        values = json.loads(data)
+        self.applied.append({name: values[name]["serve"] for name in ("breg", "appKit", "session", "application")})
+        return super().helm(args, label, data, timeout)
+
+    def test_stop_records_the_stopped_state_in_the_helm_release(self):
+        # The inherited checks hold with one Helm apply for the front and one for the products.
+        self.installation().stop()
+        self.assertEqual(len(self.helm_calls), 2)
+        for args, _ in self.helm_calls:
+            self.assertIn("--wait", args)
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+
+    def test_stop_takes_the_front_down_before_the_products(self):
+        self.installation().stop()
+        self.assertEqual(self.applied, [
+            {"breg": True, "appKit": True, "session": False, "application": False},
+            {"breg": False, "appKit": False, "session": False, "application": False},
+        ])
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+        require_install_retry(self.target, self.recorded)
+
+    def test_a_stop_interrupted_after_the_front_can_be_retried(self):
+        self.recorded = release_values(self.target, serve=True)
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        require_install_retry(self.target, self.recorded)
+        self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_start_brings_the_front_up_after_the_products(self):
+        self.recorded = release_values(self.target, serve=False)
+        self.installation().apply_release(serve=True)
+        self.assertEqual(self.applied, [
+            {"breg": True, "appKit": True, "session": False, "application": False},
+            {"breg": True, "appKit": True, "session": True, "application": True},
+        ])
+
+    FRONT_SELECTOR = "app.kubernetes.io/instance=directory,app.kubernetes.io/component in (session,application)"
+    OWNED = {"meta.helm.sh/release-name": "directory", "meta.helm.sh/release-namespace": "pilot"}
+    FOREIGN = {"meta.helm.sh/release-name": "other", "meta.helm.sh/release-namespace": "pilot"}
+
+    # Front Deployments as (name, annotations) and ReplicaSet names that
+    # Kubernetes still has.
+    front_deployments = ()
+    front_replicasets = ()
+    # Names of front Deployments Kubernetes is already deleting.
+    deleting = ()
+    # Replaces the Deployment list answer when set.
+    deployments_answer = None
+
+    def kubectl(self, command, *args, **kwargs):
+        self.assertNotEqual(command, "delete", "The operator deletes no front workload.")
+        if args[2] != self.FRONT_SELECTOR:
+            return super().kubectl(command, *args, **kwargs)
+        if args[0] == "deployments":
+            self.assertEqual((command, *args[:5]), ("get", "deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
+            self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
+            self.assertLessEqual(kwargs["timeout"], self.args.timeout)
+            if self.deployments_answer is not None:
+                return self.deployments_answer()
+            items = [{"metadata": {"name": name, "annotations": annotations}} for name, annotations in self.front_deployments]
+            for item in items:
+                if item["metadata"]["name"] in self.deleting:
+                    item["metadata"]["deletionTimestamp"] = "2026-12-05T00:00:00Z"
+            return json.dumps({"items": items})
+        self.assertEqual((command, args[1], *args[3:5]), ("get", "-l", "-o", "json"))
+        self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
+        if args[0] == "replicasets":
+            return json.dumps({"items": [{"metadata": {"name": name}} for name in self.replicasets()]})
+        self.assertEqual(args[0], "pods")
+        return json.dumps({"items": self.front_pods()})
+
+    def replicasets(self):
+        return self.front_replicasets
+
+    def front_pods(self):
+        return []
+
+    def hold_front_pod(self, polls):
+        """Keep one front Pod Running, as during its termination, for the first polls."""
+        self.front_polls = []
+
+        def front_pods():
+            self.front_polls.append(copy.deepcopy(self.applied))
+            running = len(self.front_polls) <= polls
+            return [{"status": {"phase": "Running"}}] if running else []
+
+        self.front_pods = front_pods
+
+    def front_off_recorded(self):
+        # The first stop recorded front-off values before it was interrupted.
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+
+    def test_a_retried_stop_refuses_an_owned_front_deployment_that_survived(self):
+        # An API error during the first apply left the Session Deployment,
+        # which the front-off values no longer render.
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED),)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError,
+                r"Deployment directory-registry-stack-session .*The products still serve\..*"
+                r"`kubectl --context test-only --namespace pilot delete deployment "
+                r"directory-registry-stack-session`",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [])
+
+    def test_the_surviving_front_command_quotes_the_operator_context(self):
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED),)
+        self.args.kube_context = "staging east"
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, r"`kubectl --context 'staging east' --namespace pilot delete"),
+        ):
+            self.installation().stop()
+
+    def test_a_failed_front_deployment_list_says_the_products_still_serve(self):
+        self.front_off_recorded()
+
+        def failed():
+            raise OperationError("kubectl get failed with exit 1.")
+
+        for answer, cause in (
+            (failed, "kubectl get failed"), (lambda: "banner", "deployments did not produce JSON"),
+            (lambda: '{"items": [{}]}', "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": "x", "annotations": []}}]}',
+             "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": ""}}]}', "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": "x", "deletionTimestamp": {}}}]}',
+             "deployments did not produce usable items"),
+        ):
+            with self.subTest(cause=cause):
+                self.deployments_answer = answer
+                with (
+                    patch("stack_operator.time", fake_clock()),
+                    self.assertRaisesRegex(
+                        OperationError, rf"^Could not check the front Deployments\. The products still serve\. {cause}",
+                    ),
+                ):
+                    self.installation().stop()
+                self.assertEqual(self.applied, [])
+
+    def test_an_owned_front_deployment_being_deleted_is_waited_on(self):
+        # Helm's deletion is under way, so its Pod's exit is what the stop waits for.
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED),)
+        self.deleting = ("directory-registry-stack-session",)
+        self.hold_front_pod(2)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(len(self.front_polls), 3)
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_front_deployment_of_another_owner_is_left_alone(self):
+        # The same grouping labels on running workloads this release does not
+        # own. The stop neither deletes nor names them, and their Pods hold the
+        # front wait, so the products keep serving until an operator acts.
+        self.front_off_recorded()
+        self.front_deployments = (("other-app", self.FOREIGN), ("hand-made", {}))
+        self.front_replicasets = ("other-app-5d9", "hand-made-7c4")
+        self.front_pods = lambda: [{"status": {"phase": "Running"}}, {"status": {"phase": "Running"}}]
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\.$",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [])
+
+    def test_the_front_wait_holds_while_a_replicaset_remains(self):
+        # Helm's background deletion removed the Deployment, but its
+        # ReplicaSet can still start a Pod while the Pod list is empty.
+        self.front_off_recorded()
+        polls = []
+
+        def replicasets():
+            polls.append(copy.deepcopy(self.applied))
+            return () if len(polls) > 2 else ("directory-registry-stack-session-7c4",)
+
+        self.replicasets = replicasets
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(polls, [[], [], []])
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_replicaset_that_stays_holds_the_products_serving(self):
+        self.front_off_recorded()
+        self.front_replicasets = ("directory-registry-stack-session-7c4",)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, "Session and application host Pods did not terminate"),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [])
+
+    def test_stop_waits_for_the_front_pods_before_stopping_the_products(self):
+        self.args.timeout = 30
+        self.hold_front_pod(polls=2)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        front_off = {"breg": True, "appKit": True, "session": False, "application": False}
+        # While the front Pod still runs, BReg and the other products keep serving.
+        self.assertEqual(self.front_polls, [[front_off]] * 3)
+        self.assertEqual(self.applied[1], {"breg": False, "appKit": False, "session": False, "application": False})
+
+    def test_a_retried_stop_waits_for_the_front_pods_too(self):
+        self.args.timeout = 30
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        self.hold_front_pod(polls=1)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(self.front_polls, [[], []])
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_failed_front_poll_says_the_products_still_serve(self):
+        self.front_pods = Mock(side_effect=OperationError("kubectl get timed out."))
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. kubectl get timed out\.$",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_a_front_poll_that_cannot_start_or_decode_says_the_products_still_serve(self):
+        for failure in (PermissionError(13, "Permission denied"),
+                        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")):
+            with self.subTest(failure=type(failure).__name__):
+                self.recorded = release_values(self.target, serve=True)
+                self.applied = []
+                self.front_pods = Mock(side_effect=failure)
+                with (
+                    patch("stack_operator.time", fake_clock()),
+                    self.assertRaisesRegex(
+                        OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. "
+                        r"pods could not be read: ",
+                    ),
+                ):
+                    self.installation().stop()
+                self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_a_front_pod_with_an_unusable_phase_says_the_products_still_serve(self):
+        self.front_pods = lambda: [{"status": {"phase": []}}]
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. "
+                r"pods did not produce usable items\.$",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_front_pods_that_do_not_exit_hold_the_products_serving(self):
+        self.hold_front_pod(polls=10**6)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, "Session and application host Pods did not terminate"),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_reapplying_a_serving_release_keeps_the_front_up(self):
+        # An exact re-apply, such as an upgrade retry after the final Helm apply
+        # succeeded, must not recreate Session and sign everyone out.
+        self.installation().apply_release(serve=True)
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": True, "application": True}])
+
+    def test_a_held_install_keeps_the_front_down(self):
+        self.installation().apply_release(serve=False)
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_release_values_keep_coordinator_and_messaging_jobs_off(self):
+        # Their Jobs render whenever operation.enabled is set, serving or not.
+        target = {
+            "breg": {"enabled": True, "serve": True},
+            "coordinator": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+            "messaging": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+        }
+        for serve in (True, False):
+            values = release_values(target, serve=serve)
+            self.assertIs(values["coordinator"]["operation"]["enabled"], False)
+            self.assertIs(values["messaging"]["operation"]["enabled"], False)
+            self.assertEqual(values["coordinator"]["operation"]["kind"], "apply")
+        # Values without them, such as a recorded release, gain no keys.
+        values = release_values({"breg": {"enabled": True, "serve": True}}, serve=True)
+        self.assertNotIn("coordinator", values)
+        self.assertNotIn("messaging", values)
+
+    def test_a_release_without_the_front_is_unchanged(self):
+        target = {"breg": {"enabled": True, "serve": True}, "session": {"enabled": False, "serve": True}}
+        self.assertEqual(release_values(target, serve=False)["session"], {"enabled": False, "serve": True})
+        self.assertNotIn("session", release_values({"breg": {"enabled": True, "serve": True}}, serve=False))
 
 
 class CommandOutputTest(unittest.TestCase):
@@ -764,6 +1223,8 @@ class UpgradeRetryTest(unittest.TestCase):
         self.helm_inputs = []
         self.fail_helm = True
         self.record_helm_before_failure = False
+        self.helm_labels = ("Apply Helm release",)
+        self.serving_renders = []
         helm = patch("stack_operator.command_output", side_effect=self.helm)
         helm.start()
         self.addCleanup(helm.stop)
@@ -822,7 +1283,14 @@ class UpgradeRetryTest(unittest.TestCase):
         return {"ok": True}, digest
 
     def helm(self, args, label, data=None, timeout=60):
-        self.assertEqual(label, "Apply Helm release")
+        if label == "Render the serving release":
+            self.assertEqual(args[5], "template")
+            # Serving release values: no operation Job and nothing held.
+            values = json.loads(data)
+            self.assertEqual(values, release_values(values, serve=True))
+            self.serving_renders.append(Path(args[7]))
+            return ""
+        self.assertIn(label, self.helm_labels)
         values = json.loads(data)
         chart = Path(args[args.index("--install") + 2])
         chart_file = chart / "Chart.yaml" if chart.is_dir() else chart
@@ -958,6 +1426,25 @@ class UpgradeRetryTest(unittest.TestCase):
         retry.stop.assert_not_called()
         self.assertEqual(self.helm_inputs[0], self.helm_inputs[1])
 
+    def test_retry_after_the_final_apply_keeps_a_serving_front_up(self):
+        # Re-creating Session would sign everyone out, so an exact serving
+        # release is applied as it is.
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.helm_labels = ("Apply Helm release", "Apply Helm release before Session and the application host")
+        self.fail_helm = False
+        first = self.installation()
+        first.remove_upgrade_record = Mock(side_effect=OperationError("Lost the delete response"))
+        with self.assertRaisesRegex(OperationError, "Lost the delete response"):
+            first.apply()
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+        applied = len(self.helm_inputs)
+        retry = self.installation()
+        self.assertEqual(retry.apply()["activationId"], "successor-activation")
+        retry.stop.assert_not_called()
+        self.assertEqual([values for _, values in self.helm_inputs[applied:]], [release_values(self.target, serve=True)])
+        self.assertIsNone(self.record)
+
     def test_resume_stops_while_helm_records_the_predecessor(self):
         self.interrupt()
         retry = self.installation()
@@ -1010,6 +1497,9 @@ class UpgradeRetryTest(unittest.TestCase):
         with self.assertRaisesRegex(OperationError, "Interrupted before Helm completed"):
             upgrade.apply()
         self.assertEqual(self.helm_inputs[0][0], b"reviewed chart")
+        # The serving render checked the staged copy, not the source directory.
+        self.assertEqual(len(self.serving_renders), 1)
+        self.assertNotEqual(self.serving_renders[0], directory)
         self.assert_changed_retry_refused()
 
 
@@ -1088,6 +1578,10 @@ class CommandLineTest(unittest.TestCase):
         if verb == "get":
             self.events.append("helm get values")
             return json.dumps(self.deployed)
+        if verb == "template" and "--show-only" not in args:
+            self.assertIs(json.loads(data)["breg"]["serve"], True)
+            self.events.append("helm template serving")
+            return ""
         if verb == "template":
             values = json.loads(data)
             operation = values["breg"]["operation"]
@@ -1161,7 +1655,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout), self.report("status"))
@@ -1175,7 +1669,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")

@@ -166,8 +166,8 @@ function requestFunction(request, handle, reportHost) {
     reportHost(405)
     return new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } })
   }
-  // This listener is private loopback inside the upstream namespace. Only Session's Envoy
-  // reaches it, through the owner-only relay socket, and the gateway supplies the caller's
+  // This listener is private loopback inside the function host's namespace. Only Session's
+  // Envoy reaches it, through the owner-only relay socket, and the gateway supplies the caller's
   // bearer. The binding checks the browser-facing path, so hand it that path.
   return handle(new Request(new URL(bindingPath, url), {
     method: request.method,

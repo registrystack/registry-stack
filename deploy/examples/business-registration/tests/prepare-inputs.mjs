@@ -101,7 +101,10 @@ await yaml('breg/rehearsal/credentials.yaml', {
 })
 
 const identity = await read(new URL('identity-deployment.yaml', recipe))
-const service = await read(new URL('service.yaml', recipe))
+// Identity generation reads the roles beside identity-deployment.yaml. They
+// come from the preview's own service.yaml, so the issuer cannot drift from it.
+const { apiVersion, kind, roles } = await read(join(previewProject, '..', 'service.yaml'))
+const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
 const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'dev.yaml')))
 if (routeDifferences.length) {
@@ -180,11 +183,22 @@ if (profile === 'casework') {
       load_assignment: { cluster_name: name, endpoints: [{ lb_endpoints: [{ endpoint: { address: target } }] }] },
     })
   }
-  for (const [name, front, target] of [['reviewer-tasks', 8500, 8500], ['admin-pages', 8501, 8200]]) {
+  const functionRelay = await read(new URL('function-relay.yaml', recipe))
+  // Session reaches Casework in the products' namespace and the administrator
+  // page the function host serves in its own namespace.
+  for (const [name, front, target, config] of [
+    ['reviewer-tasks', 8500, 8500, upstreams], ['admin-pages', 8501, 8200, functionRelay],
+  ]) {
     const path = '/run/relay/' + name + '.sock'
     addRelay(edge, name, loopback(front), { pipe: { path } })
-    addRelay(upstreams, name, { pipe: { path, mode: 0o600 } }, loopback(target))
+    addRelay(config, name, { pipe: { path, mode: 0o600 } }, loopback(target))
   }
+  // The seeding client runs beside the function host and files review work at
+  // Casework's private address through its own relay.
+  const seedPath = '/run/relay/function-casework.sock'
+  addRelay(functionRelay, 'to_casework', loopback(8500), { pipe: { path: seedPath } })
+  addRelay(upstreams, 'from_function_casework', { pipe: { path: seedPath, mode: 0o600 } }, loopback(8500))
   await yaml('casework/edge.yaml', edge)
   await yaml('casework/upstreams.yaml', upstreams)
+  await yaml('casework/function-relay.yaml', functionRelay)
 }

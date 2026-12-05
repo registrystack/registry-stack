@@ -4052,7 +4052,13 @@ mod preview_tests {
             "/v1/records/licences/{recordId}",
             true
         ));
-        for id in ["{recordId}", "{record_id}", "{taskId}", "{runId}"] {
+        for id in [
+            "{recordId}",
+            "{record_id}",
+            "{taskId}",
+            "{runId}",
+            "{requestId}",
+        ] {
             let path = format!("/v1/records/applications/{id}/revisions/{{revision}}");
             assert!(super::super::preview::valid_path(&path, true), "{path}");
         }

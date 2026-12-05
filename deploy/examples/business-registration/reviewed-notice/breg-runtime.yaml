@@ -1,0 +1,43 @@
+apiVersion: id.registrystack.org/formats/breg/runtime/v1
+kind: BRegRuntimeConfig
+listener:
+  bind: 127.0.0.1:8100
+  publicOrigin: https://127.0.0.1:8443/registry/applications
+identity:
+  environment: reference
+  instanceId: reviewed-notice-applications
+  databaseId: reviewed-notice-applications
+secretProviders:
+  file:
+    root: /run/breg/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+  pool:
+    maximumConnections: 4
+  roles:
+    runtime: breg_runtime
+    migration: breg_migration
+package:
+  root: /run/breg/package
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:applications
+        allowedAlgorithm: RS256
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [application-intake, coordinator-application-reader, review-desk]
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 30000
+  authorityClaims:
+    principal: sub
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: /var/lib/breg/audit.jsonl
+cursor:
+  secretRef: secret:file/cursor-key

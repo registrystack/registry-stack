@@ -1203,6 +1203,10 @@ Rust and Python use snake case; Node uses the corresponding camel case.
 | Supervisor | `supervisory_review_tasks`, `review_accountability` | Currently served queues; accountability is a separate audited read |
 | Administrator | Directory, absence, holiday, caseload and clock preview/apply operations | Administration grants no review or external write authority |
 
+A staff page built on the generated TypeScript client uses its
+[review task commands](../typescript-clients/#review-tasks-in-a-staff-page) instead. They send no
+token or source profile: the session part in front of the page adds them.
+
 Retained decided-task and terminal-history reads use current Casework authority and result
 retention. They do not require current source disclosure and never release source context.
 Own-decisions and supervision lists still require current source disclosure.

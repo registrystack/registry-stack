@@ -1,0 +1,37 @@
+apiVersion: id.registrystack.org/formats/casework/runtime/v1
+kind: CaseworkRuntimeConfig
+identity:
+  databaseId: reviewed-notice-casework
+package:
+  root: /run/casework/package
+listener:
+  bind: 127.0.0.1:8500
+  tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/casework/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+authentication:
+  oidc:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:casework
+        allowedClients: [review-desk, review-admin, coordinator-review-producer]
+audit:
+  path: /var/lib/casework/audit.jsonl
+  hashKeyRef: secret:file/audit-key
+# Coordinator shares the private upstream namespace, so the completion wake
+# stays on loopback.
+destinations:
+  hooks:
+    coordinator:
+      url: http://127.0.0.1:8108/v1/review-completions
+      hmacSha256KeyRef: secret:file/review-completion-key
+      attemptTimeoutMilliseconds: 5000
+      maximumAttempts: 10

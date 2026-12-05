@@ -1,0 +1,50 @@
+# Production data for the reviewed-notice service: the people, the browser
+# sign-ins and the machine clients. Roles come from the service's own
+# service.yaml, which the runner places beside a copy of this file.
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: reviewed-notice
+  name: Application review
+personAudience: urn:example:applications
+sessionApps:
+  - id: review-desk
+    clientSecretRef: secret:env/REVIEW_DESK_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [breg, casework]
+    tokenAttributes: [registry_actor_kind]
+    roles: [reviewer]
+  - id: review-admin
+    clientSecretRef: secret:env/REVIEW_ADMIN_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [casework]
+    tokenAttributes: [registry_actor_kind]
+    roles: [review-administrator]
+users:
+  - id: reference-reviewer
+    username: reference-reviewer
+    email: reference-reviewer@example.invalid
+    passwordRef: secret:env/REVIEWER_PASSWORD
+    roles: [reviewer]
+  - id: reference-review-admin
+    username: reference-review-admin
+    email: reference-review-admin@example.invalid
+    passwordRef: secret:env/REVIEW_ADMIN_PASSWORD
+    roles: [review-administrator]
+clients:
+  - id: application-intake
+    publicJwksFile: clients/application-intake.jwks.json
+    roles: [intake]
+  - id: coordinator-application-reader
+    publicJwksFile: clients/coordinator-application-reader.jwks.json
+    roles: [application-reader]
+  - id: coordinator-review-producer
+    publicJwksFile: clients/coordinator-review-producer.jwks.json
+    roles: [review-producer]
+  - id: coordinator-notices
+    publicJwksFile: clients/coordinator-notices.jwks.json
+    roles: [notice-sender]

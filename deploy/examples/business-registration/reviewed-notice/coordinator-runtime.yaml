@@ -1,0 +1,85 @@
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+secretProviders:
+  file:
+    root: /run/coordinator/secrets
+database:
+  transport: verified-tls
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+  caBundleRef: secret:file/database-ca
+namespace: coordinator_review
+# Each product listens on the private upstream namespace's loopback.
+connections:
+  applications:
+    type: breg
+    # BReg's public path on the private namespace; see prepare-inputs.mjs.
+    baseUrl: http://127.0.0.1:8110/registry/applications
+    profile: follow-up-reader
+    authorization:
+      tokenEndpoint: https://identity.reference.test:9443/oauth2/token
+      clientAssertionAudience: https://identity.reference.test:9443
+      clientId: coordinator-application-reader
+      signingKeyRef: secret:file/application-reader-jwk
+      resource: urn:example:applications
+      scopes: ["registry:applications:read"]
+  review:
+    type: casework-review-producer
+    baseUrl: http://127.0.0.1:8500
+    profile: coordinator-producer
+    producer: coordinator
+    authorization:
+      tokenEndpoint: https://identity.reference.test:9443/oauth2/token
+      clientAssertionAudience: https://identity.reference.test:9443
+      clientId: coordinator-review-producer
+      signingKeyRef: secret:file/review-producer-jwk
+      resource: urn:example:casework
+      scopes: [casework:review]
+    completion:
+      recipientBinding: coordinator-v1
+      hmacSha256KeyRef: secret:file/review-completion-key
+    resultCheckSeconds: 900
+  notices:
+    type: messaging
+    baseUrl: http://127.0.0.1:8107
+    authorization:
+      tokenEndpoint: https://identity.reference.test:9443/oauth2/token
+      clientAssertionAudience: https://identity.reference.test:9443
+      clientId: coordinator-notices
+      signingKeyRef: secret:file/notices-jwk
+      resource: urn:example:messaging
+      scopes: [messaging:send]
+deployment:
+  databaseId: reviewed-notice-coordinator
+  runtimeRole: coordinator_runtime
+  packages:
+    - root: /run/coordinator/package
+      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  listener:
+    bind: 127.0.0.1:8108
+    tlsTermination: operator-controlled-upstream
+  authentication:
+    issuers:
+      thunderid:
+        issuer: https://identity.reference.test:9443
+        audience: urn:example:coordinator
+        scopeClaim: scope
+        jwksSource:
+          type: discovery
+        allowedClients: from-access-profiles
+    # The intake backend starts runs and reads their status. Its subject is
+    # the generated machine client's, set from the identity receipt.
+    accessProfiles:
+      intake-starter:
+        requesterClients: [application-intake]
+        subjects: [application-intake]
+        requiredScopes: ["coordinator:start"]
+        workflows: [reviewed-notice]
+        actions: [start, status]
+  auditFile: /var/lib/coordinator/audit.jsonl
+  auditKeyRef: secret:file/audit-key
+  activeStateKey: 1
+  stateKeys:
+    "1":
+      keyRef: secret:file/state-key-1
+  admissionKeyRef: secret:file/admission-key

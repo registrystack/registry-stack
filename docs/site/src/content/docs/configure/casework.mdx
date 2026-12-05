@@ -818,6 +818,30 @@ There is no generic Proposal read or source synchronisation in this integration.
 {/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
     crates/registry-casework-core/src/http.rs registry-source-authorization */}
 
+### Reviewer pages behind the session service
+
+A reviewer page behind [the session service](../session/#send-casework-staff-calls-with-a-source-pair) needs no second token handling.
+With a `sourcePair` on the Casework module, the session service sends the calls that take a source credential to Casework itself.
+It attaches the reviewer's Casework token, their source-audience token and the source profile the runtime file sets for their sign-in kind.
+The page sends neither token nor the profile header.
+The session service refuses a page's own `Authorization` or `Registry-Source-Profile`.
+The generated gateway removes a page's `Registry-Source-Authorization` on every route, so the call goes on with the session's pair.
+The preview gateway refuses that header instead.
+Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
+The session service refuses another spelling of the same call, and a `HEAD` on its `GET` path, with 403 `session.refused`.
+
+Configure the source pair only for a Casework project with exactly one current-source provider.
+Casework resolves one provider for a list call that carries the pair, and refuses the call when the project has none or more than one.
+A project that reviews submitted context only keeps an ordinary Casework module, without the pair.
+Casework accepts and ignores a well-formed pair on a single submitted-context task.
+So a project that mixes both kinds of policy works with one current-source provider.
+
+{/* Evidence: crates/registry-casework/src/review.rs collection_human_source_provider;
+    crates/registry-casework/tests/review_http.rs well_formed_source_pair_is_ignored_on_every_admitted_submitted_context_route;
+    products/casework/contracts/source-pair-routes.json;
+    crates/registry-session/src/sender/browser.rs no_credentials;
+    crates/registry-session/src/sender/shapes.rs identifier_segment. */}
+
 ### Read decided and settled work
 
 Decided tasks and settled requests release their retained Casework-owned task, decision, history and existing notes under current Casework authority and retention.

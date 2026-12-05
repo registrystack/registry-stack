@@ -53,11 +53,24 @@ pub(super) struct Routes {
     get: UniqueList<String>,
     #[serde(default)]
     post: UniqueList<String>,
+    #[serde(default)]
+    put: UniqueList<String>,
+    #[serde(default)]
+    delete: UniqueList<String>,
 }
 
 impl Routes {
     fn is_empty(&self) -> bool {
-        self.get.is_empty() && self.post.is_empty()
+        self.by_method().iter().all(|(_, routes)| routes.is_empty())
+    }
+
+    fn by_method(&self) -> [(&'static str, &UniqueList<String>); 4] {
+        [
+            ("get", &self.get),
+            ("post", &self.post),
+            ("put", &self.put),
+            ("delete", &self.delete),
+        ]
     }
 }
 
@@ -93,6 +106,12 @@ pub(super) struct RouteProduct {
     pub id: LocalId,
     pub kind: String,
     pub audience: String,
+    /// Whether the gateway sends the actor's BReg credential and profile as
+    /// the source pair on this product's Casework review routes. Only a
+    /// Casework project the plan binds as a context provider reads current
+    /// source data with the reviewer's own credential; a submitted-only
+    /// project's lists refuse the pair.
+    pub source_pair: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -325,6 +344,8 @@ impl Preview {
                     id: product.id.clone(),
                     kind: kind.name().to_owned(),
                     audience: native.product(kind).audience.clone(),
+                    source_pair: kind == Product::Casework
+                        && native.bindings.casework_context_provider.is_some(),
                 })
             })
             .collect();
@@ -381,7 +402,7 @@ impl Preview {
 
 /// Bounded literal /v1/ paths with at most one product ID placeholder.
 fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
-    for (method, routes) in [("get", &routes.get), ("post", &routes.post)] {
+    for (method, routes) in routes.by_method() {
         if routes.len() > 64
             || routes
                 .iter()
@@ -390,7 +411,7 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
             return plan::refuse(
                 &format!("{field}/{method}"),
                 "Preview routes need bounded literal product paths.",
-                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId} or {runId} segment and at most one {revision} segment, without query strings.",
+                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} segment and at most one {revision} segment, without query strings.",
             );
         }
     }
@@ -466,8 +487,12 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
-    let placeholder =
-        |part: &str| matches!(part, "{recordId}" | "{record_id}" | "{taskId}" | "{runId}");
+    let placeholder = |part: &str| {
+        matches!(
+            part,
+            "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}"
+        )
+    };
     let mut identifier = false;
     let mut revision = false;
     path.len() <= 256
@@ -753,6 +778,10 @@ functions: [assess-permit]
 
     /// An applicant and an officer, each on its own origin.
     fn native(preview: Value) -> plan::Plan {
+        native_with(preview, json!({}))
+    }
+
+    fn native_with(preview: Value, bindings: Value) -> plan::Plan {
         serde_json::from_value(json!({
             "issuer": "run",
             "products": [
@@ -770,6 +799,7 @@ functions: [assess-permit]
                 }}
             },
             "journeyFile": "dev-journeys.yaml",
+            "bindings": bindings,
             "preview": preview
         }))
         .unwrap()
@@ -904,10 +934,35 @@ functions: [assess-permit]
         assert_eq!(
             serde_json::to_value(&build.route_products).unwrap(),
             json!([
-                {"id": "casework", "kind": "casework", "audience": "urn:review"},
-                {"id": "permit-flow", "kind": "coordinator", "audience": "urn:flow"}
+                {"id": "casework", "kind": "casework", "audience": "urn:review", "sourcePair": false},
+                {"id": "permit-flow", "kind": "coordinator", "audience": "urn:flow", "sourcePair": false}
             ])
         );
+    }
+
+    #[test]
+    fn a_casework_context_provider_binding_pairs_the_casework_route_product() {
+        // With the binding, Casework reads current source data with the
+        // reviewer's own BReg credential, so the gateway sends the source pair
+        // on its review routes. A submitted-only project gets none.
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        let plan = native_with(
+            actors(),
+            json!({"caseworkContextProvider": {"id": "registry", "identity": "officer", "action": "review"}}),
+        );
+        let build = plan
+            .preview
+            .as_ref()
+            .unwrap()
+            .build_plan(root.path(), &plan)
+            .unwrap();
+        let paired = build
+            .route_products
+            .iter()
+            .map(|product| (product.kind.as_str(), product.source_pair))
+            .collect::<Vec<_>>();
+        assert_eq!(paired, [("casework", true), ("coordinator", false)]);
     }
 
     #[test]
@@ -932,6 +987,37 @@ functions: [assess-permit]
         let mut two = actors();
         two["actors"]["officer"]["casework"]["get"] = json!(["/v1/review-tasks/{taskId}/{runId}"]);
         assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
+    }
+
+    #[test]
+    fn an_actors_preview_takes_put_delete_and_request_routes_and_checks_each_method() {
+        let casework = json!({
+            "get": ["/v1/review-tasks", "/v1/review-requests/{requestId}/history"],
+            "post": ["/v1/review-requests/{requestId}/notes"],
+            "put": ["/v1/review-tasks/{taskId}/draft"],
+            "delete": ["/v1/review-tasks/{taskId}/draft"]
+        });
+        let mut routes = actors();
+        routes["actors"]["officer"]["casework"] = casework.clone();
+        build(routes.clone()).unwrap();
+        // The gateway's build input carries every method as written.
+        let input = serde_json::to_value(&native(routes).preview).unwrap();
+        assert_eq!(input["actors"]["officer"]["casework"], casework);
+
+        for method in ["get", "post", "put", "delete"] {
+            let mut route = actors();
+            route["actors"]["officer"]["casework"][method] = json!(["/v1/review-tasks/../admin"]);
+            assert!(
+                pointer(route).starts_with(&format!(
+                    "dev.yaml /preview/actors/officer/casework/{method}: "
+                )),
+                "{method}"
+            );
+        }
+        let mut two = actors();
+        two["actors"]["officer"]["casework"]["put"] =
+            json!(["/v1/review-requests/{requestId}/{taskId}"]);
+        assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/put: "));
     }
 
     #[test]

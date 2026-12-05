@@ -23,6 +23,37 @@ export async function sha256Hex(data: BufferSource): Promise<string> {
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/**
+ * Settles with `promise`. The generated client throws a TypeError for a call it cannot build, before any
+ * request. That is a fault in how the page is set up, so it is raised as the same refusal the Proposals
+ * helper raises.
+ */
+export async function guarded<T>(operation: string, promise: Promise<T>): Promise<T> {
+  try {
+    return await promise
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw refusal('client.unknown-operation', `The register client cannot send "${operation}": ${error.message}.`, { operation })
+    }
+    throw error
+  }
+}
+
+/** JSON with object members sorted and undefined members left out, so equal values give equal text. */
+export function canonical(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}'
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** `rc1-` and the SHA-256 of the canonical JSON of the parts: 68 bytes, the same for the same request. */
+export async function derivedKey(parts: unknown[]): Promise<string> {
+  return 'rc1-' + await sha256Hex(new TextEncoder().encode(canonical(parts)))
+}
+
 const fileTypeAliases = new Map([
   ['image/jpg', 'image/jpeg'],
   ['image/pjpeg', 'image/jpeg'],

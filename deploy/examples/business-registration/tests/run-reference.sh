@@ -342,6 +342,8 @@ install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -349,9 +351,6 @@ import { pathToFileURL } from 'node:url'
 const [yaml, config, generated, profile] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const read = async path => parse(await readFile(path, 'utf8'))
-const base = await read(join(config, 'thunderid/bootstrap.yaml'))
-const deployment = await read(join(generated, 'deployment.yaml'))
-await writeFile(join(config, 'thunderid/deployment.yaml'), stringify({ ...base, ...deployment, server: { ...base.server, ...deployment.server } }))
 if (profile === 'casework') {
   const policyPath = join(config, 'casework/project/casework.yaml')
   const policy = await read(policyPath)
@@ -393,26 +392,16 @@ if [[ "$profile" == casework ]]; then
   [[ ${#agents[@]} == 1 && -f "${agents[0]}" ]]
   sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[0]}"
   "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" --volume "${agents[0]}:/opt/thunderid/bootstrap/80-registry-agent.yaml:ro" thunderid-setup setup-casework
+  # The agent bootstrap has read the copied issuer secrets; keep no second copy.
+  sudo -n rm -r -- "$REFERENCE_CONFIG/thunderid/agent-secrets"
   "$REFERENCE_ARTIFACTS/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production --output "$REFERENCE_CONFIG/casework/admin/package"
   "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
 fi
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
 "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
-stage_runtime() {
-  local product=$1 root="$REFERENCE_CONFIG/$1"
-  install -d "$root/runtime/secrets"
-  cp -R "$root/admin/package" "$root/runtime/package"
-  install -m 0600 "$root/admin/runtime.yaml" "$root/runtime/"
-  for name in runtime-database-url database-ca audit-key; do
-    install -m 0600 "$root/admin/secrets/$name" "$root/runtime/secrets/"
-  done
-  if [[ "$product" == breg ]]; then
-    install -m 0600 "$root/admin/secrets/cursor-key" "$root/runtime/secrets/"
-  fi
-}
-stage_runtime breg
-if [[ "$profile" == casework ]]; then stage_runtime casework; fi
+bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
+if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
 if [[ "$profile" == coordinator ]]; then
   phase 'package and activate the synthetic Coordinator workflow'
   install -d "$REFERENCE_CONFIG/coordinator"
@@ -457,7 +446,7 @@ app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mappin
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
 # TLS requests through the published gateway reach both Session listeners.
-# The application shares the private loopback used by BReg and Casework.
+# The application reaches BReg, and Casework with that overlay, through its own relays.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"

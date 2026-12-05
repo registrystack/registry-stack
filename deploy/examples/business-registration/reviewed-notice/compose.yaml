@@ -1,0 +1,128 @@
+# The reviewed-notice workflow on the reference host. Apply after compose.yaml
+# and casework/compose.yaml: BReg serves the application register, Casework
+# the review, Messaging the notice and Coordinator the workflow, all in the
+# private upstream namespace behind the same edge, Session and gateway.
+x-native: &native
+  image: ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-node: &node
+  image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  # The desk and the intake backend stand in for adopter code, so they run in
+  # the function host's namespace, never on the products' loopback.
+  network_mode: service:function-relay
+
+services:
+  # The business-registration function host is not part of this service.
+  application: !reset null
+
+  gateway-check:
+    command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway, applications]
+
+  # The staff desk page Session signs reviewers into. It serves one fixed
+  # page; the staff application replaces it.
+  desk:
+    <<: *node
+    command: [node, /run/reference/desk.mjs]
+    volumes:
+      - ./reviewed-notice/desk.mjs:/run/reference/desk.mjs:ro
+
+  coordinator:
+    <<: *native
+    network_mode: service:upstreams
+    entrypoint: [/opt/native/coordinator]
+    command: [--runtime-config, /run/coordinator/runtime.yaml, --posture, production]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/coordinator:/opt/native/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/runtime:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
+
+  coordinator-admin:
+    <<: *native
+    profiles: [setup]
+    networks: [database]
+    entrypoint: [/opt/native/coordinatorctl]
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/coordinatorctl:/opt/native/coordinatorctl:ro
+      - ${REFERENCE_CONFIG}/coordinator/admin:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  messaging:
+    <<: *native
+    network_mode: service:upstreams
+    entrypoint: [/opt/native/messaging]
+    command: [--runtime-config, /run/messaging/runtime.yaml, --posture, production, serve]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/messaging:/opt/native/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/runtime:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
+      mail-relay:
+        condition: service_started
+
+  messaging-admin:
+    <<: *native
+    profiles: [setup]
+    networks: [database]
+    entrypoint: [/opt/native/messagingctl]
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/messagingctl:/opt/native/messagingctl:ro
+      - ${REFERENCE_CONFIG}/messaging/admin:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # A mail sink stands in for the institution's relay. It listens only on
+  # the private namespace's loopback, which Messaging's loopback-plaintext
+  # SMTP transport requires.
+  mail-relay:
+    image: ghcr.io/axllent/mailpit:v1.31.2@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: service:upstreams
+    tmpfs: [/data]
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_UI_BIND_ADDR: 127.0.0.1:8025
+      MP_DATABASE: /data/mailpit.db
+
+  # The institution's intake backend: it files an application and starts its
+  # review run with its own machine client.
+  intake:
+    <<: *node
+    profiles: [setup]
+    entrypoint: [node, /run/reference/intake.mjs]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
+    volumes:
+      - ./reviewed-notice/intake.mjs:/run/reference/intake.mjs:ro
+      - ${REFERENCE_CONFIG}/intake/key.json:/run/intake/key.json:ro
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro

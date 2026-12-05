@@ -83,6 +83,15 @@
   revision route, replace `id` and `revision` with `holidayId` and
   `holidayRevision`. Operation names and concrete HTTP URLs stay the same.
 
+- The human routes that accept a separate source credential are listed in
+  `contracts/source-pair-routes.json`, generated from the OpenAPI document by
+  `scripts/source-pair-routes.py` and checked by `scripts/check-schemas.sh`.
+  Casework's admission is tested against that list, and a task path with a
+  trailing slash (`/v1/review-tasks/{taskId}/`) no longer admits a source pair.
+- A `HEAD` on a route that requires a source credential is refused before
+  source I/O with 401 `source-authorization.required`, exactly as its `GET`
+  is, when it carries no source credential. A source credential is admitted
+  on the `GET` alone.
 - The review task list adds `unreadMessages` to a task whose source Proposal thread has party messages no office reader has read. Casework uses the count when the reviewer's own BReg batch display identifies the shared office read position. It clears when the office reads the thread in BReg. The marker is computed for each list response and omitted for zero counts, party-side or unspecified read positions, and delegated institutional reads.
 - A review ask can want a form: `{"kind":"form","form":"<formId>"}` asks the applicant for an entry of a form the source declares. Casework confirms the form through the reviewer's own current source authorization before it stores the ask and refuses an undeclared one with `422 review.ask-form-unknown`. The task context lists the forms the source declares under `additionalForms`, so a reviewer can name one. An answer's form entries are read live into the task context and are never stored by Casework.
 - The displayed task context carries the source's message thread under `messages`, read live with the reviewer's own token and passed through unchanged, links included. Claim, ask and decision preflight never request it, and Casework stores no message text.

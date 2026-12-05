@@ -1,10 +1,10 @@
 # Deploy Registry Stack with Helm
 
-This folder is a public reference. It is not a supported product, is not published with Registry Stack releases, and has not been checked for production use.
+This folder is a public reference. It is not a supported product and has not been checked for production use. Release tags carry it with the rest of the source tree, but no packaged chart is published as a release artifact.
 
-Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence and a prebuilt App Kit host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
+Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-This guide targets Registry Stack v0.47.0. The example values pin every image by digest from that release manifest. The `deploy/` folder is not part of any release tag. Use it from the commit that carries this guide, and record that commit with the installation. Install `bregctl` v0.47.0 to match the images.
+The example values pin the product images by digest from the Registry Stack v0.52.0 release manifest. That release predates this guide. Its tools refuse the stable-format (`v1`) project and runtime files this commit's examples declare, and it has no `one_host_config.py` or Session chart templates. To follow this guide, use `bregctl`, `registry-session`, `rstack` and the product images built from the commit that carries it, or from the first release that includes it. Push each image you build to a registry the cluster can pull from, and set both its `repository` and its `digest` in the values. The examples name the published Registry Stack repositories, which do not hold your builds. Use `deploy/` from that same commit or release tag, and record it with the installation.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -22,10 +22,13 @@ The single-server preparation stores retained application volumes below `/var/li
 | Casework | Same-release image, sealed package, separate PostgreSQL database and audited producer and reviewer identities |
 | Evidence | Same-release image, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
+| Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
+| Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
+| Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Messaging, Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter and Coordinator ship native binaries in v0.47.0, with no image. Check the release manifest before selecting an additional service.
+Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter ships native binaries in v0.52.0, with no image. Check the release manifest before selecting an additional service.
 
 ## Install one Ubuntu server
 
@@ -44,11 +47,110 @@ sudo k3s kubectl -n kube-system rollout status deployment/traefik --timeout=3m
 
 The bootstrap waits only for the node to be ready. K3s installs Traefik afterwards through a Job, so the two `wait` commands make the rollout check start after that Job exists and has finished. Applying the configuration restarts Traefik, so the last command waits for the new rollout. If a command reports that the resource is not found, wait a minute and run it again.
 
-Point the application DNS names at the ingress address. Permit inbound 443 and 80 for the HTTPS redirect. Restrict 6443 and SSH to the administrative network. Install a certificate trusted by your clients and include any issuing intermediates. Use an existing certificate renewal mechanism and replace the TLS Secret before expiry. The chart uses the ingress controller for TLS termination. Choose a controller or load balancer policy that drops or redirects HTTP before it can reach an application.
+Point the application DNS names at the ingress address. Permit inbound 80 and 443 only, 80 for the HTTPS redirect. Admit everything else, SSH and the Kubernetes API included, from the administrative network only. Install a certificate trusted by your clients and include any issuing intermediates. Use an existing certificate renewal mechanism and replace the TLS Secret before expiry. The chart uses the ingress controller for TLS termination. Choose a controller or load balancer policy that drops or redirects HTTP before it can reach an application.
 
 ### Prepare and start BReg
 
-Do this step on a build workstation, not the server. Install `bregctl` v0.47.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime) and provide a disposable PostgreSQL 17 database for the schema test. Then run the same-release `bregctl check --production`, `test`, and `package` on your project. The test needs the journey's real authorisation bindings. Follow the [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package). Copy the sealed `package/` root, its digest and the runtime config into a private directory on the server.
+Do this step on a build workstation, not the server. Install the `bregctl` built from the same commit or release, and Docker, `jq`, `yq` (v4) and OpenSSL. The [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package) explain each command. Work in a private directory that holds your serving `runtime.yaml`, and set `PROJECT` to the absolute path of the registry project.
+
+For the business-registration project that [Serve a service project through Session](#serve-a-service-project-through-session) adds, `PROJECT` is the `project/` directory of the preview copy that section names, and `runtime.yaml` comes from the Compose reference host's [`breg-runtime.yaml`](examples/business-registration/breg-runtime.yaml). Run that section's `one_host_config.py` command first, in this directory. Its `one-host/breg-runtime.yaml` carries the chart's fixed paths and the public and issuer origins you pass. Then set this installation's instance and database IDs and the role names `prepare_local.py` creates:
+
+```bash
+yq '.identity.instanceId = "directory" | .identity.databaseId = "directory-db"
+  | .database.roles = {"runtime": "registry_runtime", "migration": "registry_migration"}' \
+  one-host/breg-runtime.yaml > runtime.yaml
+```
+
+```bash
+umask 077
+PROJECT=/absolute/path/to/project
+bregctl check "$PROJECT" --runtime-config "$PWD/runtime.yaml" --posture production --require-package-closure
+```
+
+`bregctl test` needs two things this server does not have yet: a PostgreSQL 17 database you delete afterwards, and tokens for the journey's authorisation bindings. No issuer is running yet, so the test uses a copy of `runtime.yaml` whose issuer reads a static JWKS for a synthetic signing key. Keep that key, the copy and the database off the server, and never point them at the installation's database.
+
+Start a disposable PostgreSQL on the workstation's loopback, with the image the chart's PostgreSQL uses. Pick a free local port for `PG_PORT`:
+
+```bash
+T="$PWD/schema-test"
+install -d -m 0700 "$T" "$T/secrets" "$T/package"
+PG_PORT=55432
+PG_PASSWORD=$(openssl rand -hex 24)
+docker run --detach --rm --name breg-schema-test -p "127.0.0.1:$PG_PORT:5432" \
+  -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+  docker.io/library/postgres@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+until docker exec breg-schema-test pg_isready -U postgres -h 127.0.0.1; do sleep 1; done
+DB=127.0.0.1:$PG_PORT
+RUNTIME_ROLE=$(yq '.database.roles.runtime // "registry_runtime"' runtime.yaml)
+MIGRATION_ROLE=$(yq '.database.roles.migration // "registry_migration"' runtime.yaml)
+printf 'postgresql://postgres:%s@%s/postgres' "$PG_PASSWORD" "$DB" > "$T/admin-database-url"
+printf 'postgresql://%s:%s@%s/registry_breg_test' "$RUNTIME_ROLE" "$(openssl rand -hex 24)" "$DB" > "$T/secrets/runtime-database-url"
+printf 'postgresql://%s:%s@%s/registry_breg_test' "$MIGRATION_ROLE" "$(openssl rand -hex 24)" "$DB" > "$T/secrets/migration-database-url"
+openssl rand -hex 32 | tr -d '\n' > "$T/secrets/audit-key"
+openssl rand -hex 32 | tr -d '\n' > "$T/secrets/cursor-key"
+unset PG_PASSWORD
+```
+
+The two URLs use the role names `database.roles` in `runtime.yaml` sets, or the guide's `registry_runtime` and `registry_migration`. Copy into `$T/secrets` any other secret file `runtime.yaml` references, with a test value where you can. Make the test copy of the runtime file. It keeps everything else from the serving file, so the test checks the same issuer, audience and clients:
+
+```bash
+T="$T" yq '.identity.databaseId = "directory-schema-test"
+  | .listener.bind = "127.0.0.1:0"
+  | .database.transport = "loopback-plaintext" | del(.database.caBundleRef)
+  | .secretProviders.file.root = strenv(T) + "/secrets"
+  | .package.root = strenv(T) + "/package" | del(.package.expectedDigest)
+  | .audit.path = strenv(T) + "/audit.jsonl"
+  | .authentication.oidc.issuers[].jwksSource = {"type": "static", "documentRef": "secret:file/oidc-jwks"}' \
+  runtime.yaml > "$T/runtime.yaml"
+```
+
+Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, `sub` the principal the project's test fixtures act as (otherwise `test` refuses the fixture authority reference), and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The block reads the issuer, audience and client from `runtime.yaml`, and takes the principal, scope and claims from the business-registration project's `tests/journeys.yaml`: its steps act as `sub` `00000000-0000-4000-8000-000000000201` with scope `registry:business:register`, actor kind `human` and the direct claim `registry_office: central`. For another project, use its journeys' values. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
+
+```bash
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$T/signing.key"
+N=$(openssl rsa -in "$T/signing.key" -noout -modulus | cut -d= -f2 | xxd -r -p | b64url)
+printf '{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"schema-test","n":"%s","e":"AQAB"}]}' "$N" \
+  > "$T/secrets/oidc-jwks"
+ISSUER=$(yq -e '.authentication.oidc.issuers[].issuer' runtime.yaml)
+AUDIENCE=$(yq -e '.authentication.oidc.issuers[].audience' runtime.yaml)
+CLIENT=$(yq -e '.authentication.oidc.issuers[].allowedClients[0]' runtime.yaml)
+NOW=$(date +%s)
+HEADER=$(printf '{"alg":"RS256","kid":"schema-test","typ":"at+jwt"}' | b64url)
+CLAIMS=$(jq -cn --argjson now "$NOW" --arg iss "$ISSUER" --arg aud "$AUDIENCE" --arg client "$CLIENT" '{
+  iss: $iss, aud: $aud, client_id: $client, azp: $client,
+  sub: "00000000-0000-4000-8000-000000000201", scope: "registry:business:register",
+  registry_actor_kind: "human", registry_office: "central",
+  iat: $now, exp: ($now + 1800), jti: "schema-test-1"}' | b64url)
+SIGNATURE=$(printf '%s.%s' "$HEADER" "$CLAIMS" | openssl dgst -sha256 -sign "$T/signing.key" -binary | b64url)
+printf '%s.%s.%s' "$HEADER" "$CLAIMS" "$SIGNATURE" > "$T/secrets/test-token"
+```
+
+Bind every journey step to that token. When journeys act as different people, make one token per principal and bind each step to its own:
+
+```bash
+yq -o=json "$PROJECT/tests/journeys.yaml" | jq '{
+  apiVersion: "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+  kind: "BRegSchemaTestCredentials",
+  bindings: [.journeys[] as $journey | $journey.steps[] | {journeyId: $journey.id, stepId: .id,
+    credential: {type: "bearer", tokenRef: "secret:file/test-token"}}]}' > "$T/credentials.yaml"
+```
+
+Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`, and pin it as `package.expectedDigest` in the serving `runtime.yaml`, which the chart requires to equal `breg.package.expectedDigest`:
+
+```bash
+bregctl provision --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
+bregctl test "$PROJECT" --posture production --runtime-config "$T/runtime.yaml" \
+  --credentials "$T/credentials.yaml" --output "$T/receipt.json"
+bregctl package "$PROJECT" --posture production --test-receipt "$T/receipt.json" \
+  --output "$PWD/build" --format json > package-report.json
+cp -R build/package package
+jq -er '.packageDigest' package-report.json > package-digest
+DIGEST=$(cat package-digest) yq -i '.package.expectedDigest = strenv(DIGEST)' runtime.yaml
+docker stop breg-schema-test
+```
+
+`test` refuses a database it already used. To run it again, start a new container. Stopping the container deletes the database, because it ran with `--rm`. Delete `schema-test/` once the package is built: it holds the synthetic key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) prepares the same test inputs for the reference project. Copy the sealed `package/` root, its digest and the serving `runtime.yaml` to the server.
 
 A plain `tar` on macOS adds `._*` files and extended attributes to the archive. Make the archive without them, then copy it to the server.
 
@@ -66,7 +168,7 @@ rm breg-inputs.tar
 sudo sh -c 'cd /srv/registry-directory/inputs/package && sha256sum -c --quiet SHA256SUMS'
 ```
 
-Copy [the v0.47.0 example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
+Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. For the BReg image, use the matching release's digest, or set `repository` and `digest` to the registry you pushed your build to and its digest. `prepare_local.py` uses this layout.
 
 | Path inside the private input directory | Contents |
 | --- | --- |
@@ -131,13 +233,37 @@ The example values admit only PostgreSQL. Helm replaces a list as a whole, so ad
 }
 ```
 
+When the issuer runs in this cluster behind its own ingress, as the [ThunderID reference](identity/README.md) does, three settings work together:
+
+- `breg.hostAliases` maps the issuer's HTTPS host name to the ClusterIP of the ingress controller's Service, so BReg reaches it inside the cluster. Read it with `kubectl -n kube-system get service traefik -o jsonpath='{.spec.clusterIP}'`.
+- `breg.caBundleKey` names the issuer's CA in `breg-runtime/`, unless clients already trust it.
+- The egress rule admits the ingress controller's Pods at their target port, not the Service port. K3s Traefik serves HTTPS on Pod port 8443:
+
+```json
+{
+  "to": {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}
+  },
+  "ports": [{"port": 8443, "protocol": "TCP"}]
+}
+```
+
+Session uses the same three settings: `session.hostAliases`, `session.caBundleKey` and `session.networkPolicy.dependencyEgress`.
+
 Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
+
+Install in three steps, in this order. First prepare the database, storage and inputs:
 
 ```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/prepare_local.py \
   --kube-context default --namespace directory --release directory \
   --inputs /srv/registry-directory/inputs
+```
 
+Then start the issuer. The `install` below runs BReg's doctor check, which refuses with `startup.oidc.refused` unless the issuer is reachable, trusted and publishing keys. The [ThunderID reference](identity/README.md) uses the PostgreSQL that `prepare_local.py` just created. Wait until the issuer's discovery document answers over HTTPS. Then install BReg:
+
+```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
   --helm-bin /usr/local/lib/registry-stack/helm --kube-context default \
   --namespace directory --release directory --database-id directory-db \
@@ -147,7 +273,7 @@ sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
 curl --fail https://directory.example.org/ready
 ```
 
-The first command prepares the local database and retained storage, then stages immutable named inputs. The second command checks the BReg plan, applies the exact initial package, verifies the ledger and doctor report, and starts serving. Reuse the same inputs to retry. Use a new package claim and versioned input names for a changed package.
+`prepare_local.py` prepares the local database and retained storage, then stages immutable named inputs. `install` checks the BReg plan, applies the exact initial package, verifies the ledger and doctor report, and starts serving. Reuse the same inputs to retry. If the doctor check refused because the issuer was not ready, the initial activation is already recorded: start the issuer and run the same `install` again, which activates nothing new. Use a new package claim and versioned input names for a changed package.
 
 Before DNS exists, send the check to the server's address. Add `--cacert /srv/registry-directory/inputs/ingress.crt` for a self-signed certificate.
 
@@ -155,7 +281,7 @@ Before DNS exists, send the check to the server's address. Add `--cacert /srv/re
 curl --fail --resolve directory.example.org:443:<address> https://directory.example.org/ready
 ```
 
-Use your identity provider to register the exact clients and return the claims the package requires. Test with one allowed and one denied request before opening the service. The [ThunderID reference](identity/README.md) illustrates the identity contracts with synthetic users and secrets. Its ThunderID namespace is `registry-identity-qualification`, separate from the product namespace (`directory` in this guide).
+Register the exact clients in your identity provider and return the claims the package requires. Test with one allowed and one denied request before opening the service. The [ThunderID reference](identity/README.md) illustrates the identity contracts with synthetic users and secrets. Its ThunderID namespace is `registry-identity-qualification`, separate from the product namespace (`directory` in this guide).
 
 ### Enable other components
 
@@ -163,7 +289,198 @@ Prepare their database, immutable configuration, Secrets and retained claims usi
 
 For App Kit, apply the state schema as its database owner and use the chart's documented host config paths. A runtime client gets only its own narrow role, audience and scope. Treat a generated App Kit UI model as an input to the image build and host configuration.
 
-PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+
+### Serve a service project through Session
+
+This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals and the sign-in redirect. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It runs no upgrade or restore. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
+
+Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
+
+On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export and the host client step use. Export the preview bundle, generate the host's client and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
+
+```bash
+umask 077
+export RSTACK_BREGCTL_BIN="$BREGCTL"
+npm --prefix "$PREVIEW" ci
+rstack --format json dev export-preview "$PREVIEW" --output "$PWD/bundle" | tee export.json
+BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
+node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" "$PREVIEW" "$PWD/host-client"
+node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" --check "$PREVIEW" "$PWD/host-client"
+HOST=registry.example.org/directory/business-host:1
+docker build --platform linux/amd64 --tag "$HOST" --build-context host-client="$PWD/host-client" \
+  "$RELEASE/deploy/examples/business-registration"
+[[ "$(docker run --rm --network none --platform linux/amd64 \
+  --mount "type=bind,source=$PWD/bundle,target=/run/bundle,readonly" "$HOST" --digest /run/bundle)" == "$BUNDLE_SHA256" ]]
+docker push "$HOST"
+docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$HOST"
+```
+
+The `[[ ... ]]` line fails unless the host computes the bundle digest the export reported. The last command prints `registry.example.org/directory/business-host@sha256:...`. Record that digest and `BUNDLE_SHA256` for `values.json`.
+
+Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`, together with the chart's copies of the Compose BReg runtime file and identity deployment. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin. If you already ran this for [Prepare and start BReg](#prepare-and-start-breg), reuse that `one-host/`: the command refuses an existing output directory.
+
+```bash
+python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-session \
+  --source "$RELEASE/deploy/examples/business-registration/session.yaml" \
+  --breg-runtime "$RELEASE/deploy/examples/business-registration/breg-runtime.yaml" \
+  --identity-deployment "$RELEASE/deploy/examples/business-registration/identity-deployment.yaml" \
+  --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
+  --listen 127.0.0.1:8443 --upstream registry=127.0.0.1:8100 \
+  --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --output "$PWD/one-host"
+```
+
+`one-host/` then holds `session.yaml` and `envoy.json` for the Session ConfigMap, `breg-runtime.yaml`, from which [Prepare and start BReg](#prepare-and-start-breg) makes `runtime.yaml`, and `identity-deployment.yaml` with the public origin in its client redirects, the deployment file the [ThunderID reference](identity/README.md) generates the issuer from. Each source file must name `session.yaml`'s origins in the members that hold them, so a file from another deployment is refused: BReg's `listener.publicOrigin`, the `issuer` of each entry under `authentication.oidc.issuers`, and each session app's `origin`, `redirectUris` and `postLogoutRedirectUris`. Write `listener.publicOrigin`, each `issuer` and each `origin` as one value on its own line, each redirect list as a one-line list or a block list of URIs (a block list when a URI holds a comma), and each issuer entry as a block mapping with its `issuer`. The generator refuses the file, naming the line, when one of these members is written another way: as a list where one value belongs, one value where a list belongs, an empty or nested list, or with an anchor, alias, tag, flow mapping, quoted key, wrapped value or inline comment. Other malformed YAML may be refused without a line number, or left to the release's own checks named below. Every other line of an issuer entry must also be plain block YAML, and a second document anywhere in the file is refused the same way. The generator also refuses the file when an issuer entry has no `issuer`, when the file has no `listener.publicOrigin`, or when a session app has no `origin` or one of its redirect lists. The generator reads these members line by line, the way the examples write them, to catch a file copied from another deployment. It is not a YAML validator, so check the generated files with the matching release's own tools before you apply them: `bregctl check` with `--runtime-config` for the BReg runtime file, as [Prepare and start BReg](#prepare-and-start-breg) does, and `rstack identity check` for the identity deployment, as the [ThunderID reference](identity/README.md#generate-exact-identity-resources) shows.
+
+Copy the bundle and the generated files to the server as for BReg. The archive holds no secrets: you create them on the server below.
+
+```bash
+COPYFILE_DISABLE=1 tar --no-xattrs -cf session-inputs.tar bundle one-host
+scp session-inputs.tar admin@server.example.org:
+```
+
+On the server, unpack the inputs, then create the two claims the chart mounts: `session.audit`, which Session writes as UID 65532, and `application.bundle`, which holds the frozen bundle read-only for the host's UID 1000. They follow the layout `prepare_local.py` uses for BReg: local volumes below `/var/lib/registry-stack/storage/<namespace>/<claim>`, bound to this node. Give the bundle claim a versioned name, because a changed bundle needs a new claim.
+
+```bash
+SESSION_IN=/srv/registry-directory/session
+NS=directory
+NODE=$(hostname -s)
+STORE=/var/lib/registry-stack/storage/$NS
+sudo install -d -m 0700 "$SESSION_IN"
+sudo tar --no-same-owner -xf session-inputs.tar -C "$SESSION_IN"
+rm session-inputs.tar
+sudo k3s kubectl get node "$NODE"
+sudo install -d -m 0700 -o 65532 -g 65532 "$STORE/directory-session-audit"
+sudo install -d -m 0700 -o 1000 -g 1000 "$STORE/directory-bundle-v1"
+sudo cp -R "$SESSION_IN/bundle/." "$STORE/directory-bundle-v1/"
+sudo chown -R 1000:1000 "$STORE/directory-bundle-v1"
+sudo chmod -R go-w "$STORE/directory-bundle-v1"
+for claim in directory-session-audit directory-bundle-v1; do
+  sudo k3s kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: registry-local-$NS-$claim
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: $NS, name: $claim}
+  local: {path: $STORE/$claim}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [$NODE]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $claim
+  namespace: $NS
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: registry-local-$NS-$claim
+  resources: {requests: {storage: 1Gi}}
+EOF
+done
+```
+
+`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name.
+
+Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key. Add `https-ca.pem`, the issuer's CA certificate, when the issuer's certificate chains to a private CA. Create them on the server, as for BReg's secrets. Run the block as root, for example from `sudo -i`, so that only root can read the files. `read -rs` takes the client secret without echoing it or keeping it in the shell history:
+
+```bash
+SESSION_IN=/srv/registry-directory/session
+umask 077
+install -d -m 0700 "$SESSION_IN/session-secrets"
+read -rs -p 'business-registrar client secret: ' CLIENT_SECRET
+printf '%s' "$CLIENT_SECRET" > "$SESSION_IN/session-secrets/registrar-client"
+unset CLIENT_SECRET
+openssl rand -hex 32 | tr -d '\n' > "$SESSION_IN/session-secrets/audit-key"
+```
+
+Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin. Save that certificate's chain and key as `apply.crt` and `apply.key` in `$SESSION_IN`, from a CA your clients trust, as for BReg's `ingress.crt`. For a test, make a self-signed one as root with `umask 077` and `subjectAltName=DNS:apply.example.org`, like the BReg command above:
+
+```bash
+sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
+  --from-file=session.yaml="$SESSION_IN/one-host/session.yaml" --from-file=envoy.json="$SESSION_IN/one-host/envoy.json"
+sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
+  --from-file="$SESSION_IN/session-secrets/registrar-client" --from-file="$SESSION_IN/session-secrets/audit-key" \
+  --from-file=https-ca.pem="$SESSION_IN/session-secrets/https-ca.pem"
+sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert="$SESSION_IN/apply.crt" --key="$SESSION_IN/apply.key"
+```
+
+Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). For `session.image`, use the `registry-session` digest from the matching release manifest, or set `repository` and `digest` to the registry you pushed your build to and its digest. Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
+
+```json
+{
+  "envoy": {
+    "image": {
+      "repository": "docker.io/envoyproxy/envoy",
+      "digest": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+    }
+  },
+  "session": {
+    "enabled": true,
+    "serve": true,
+    "image": {"repository": "ghcr.io/registrystack/registry-session", "digest": "sha256:<registry-session digest>"},
+    "nodeSelector": {"kubernetes.io/arch": "amd64"},
+    "runtimeConfig": {"configMapName": "directory-session-v1"},
+    "runtimeSecrets": {"secretName": "directory-session-v1"},
+    "caBundleKey": "https-ca.pem",
+    "audit": {"existingClaim": "directory-session-audit"},
+    "gateway": {"config": {"configMapName": "directory-session-v1"}},
+    "upstreams": [
+      {"cluster": "registry", "listenPort": 8100, "target": "breg"},
+      {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+      {"cluster": "functions", "listenPort": 8300, "target": "functions"}
+    ],
+    "ingress": {
+      "enabled": true,
+      "className": "traefik",
+      "host": "apply.example.org",
+      "tls": {"secretName": "apply-tls"}
+    },
+    "networkPolicy": {
+      "ingress": [
+        {
+          "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+          "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}
+        }
+      ],
+      "dependencyEgress": [
+        {"to": {"ipBlock": {"cidr": "203.0.113.10/32"}}, "ports": [{"port": 443, "protocol": "TCP"}]}
+      ]
+    }
+  },
+  "application": {
+    "enabled": true,
+    "serve": true,
+    "image": {"repository": "registry.example.org/directory/business-host", "digest": "sha256:<host image digest>"},
+    "nodeSelector": {"kubernetes.io/arch": "amd64"},
+    "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<BUNDLE_SHA256>"}
+  }
+}
+```
+
+`listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. It starts Session and the host only after BReg and the other products are ready. `stop`, and `upgrade` with it, stops Session and the host before the products, so nothing serves in front of a stopped BReg, and starts them again last.
+
+Check that both Deployments are ready and that the front answers through the ingress. A signed-out request for the page redirects to the issuer, and a signed-out registry call is refused:
+
+```bash
+sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-session --timeout=3m
+sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-application --timeout=3m
+curl --silent --output /dev/null --write-out '%{http_code}\n' https://apply.example.org/apply/
+curl --silent --output /dev/null --write-out '%{http_code}\n' -H 'Registry-Client: page' \
+  https://apply.example.org/registry/businesses/v1/records/businesses
+```
+
+The first `curl` prints `302` and the second `401`. Then sign in at `https://apply.example.org/apply/` as a registrar and register one test business. The Compose recipe's `tests/smoke.sh` holds the full set of signed-out checks the CI job runs.
 
 ## Use a Restricted namespace
 

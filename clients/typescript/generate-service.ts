@@ -177,12 +177,16 @@ export function generateService(description: ServiceDescription, settings: Servi
       '',
     ]
   })
+  // A page offers the review task commands on Casework. A server client calls Casework directly.
+  const pageReviews = pageEntry && installed.includes('casework')
   const helpers = [...(hasAuthors ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
-    ...(installed.includes('documents') ? ['documentCommands'] : [])]
-  const fields = (list: readonly (keyof typeof productClients)[]) =>
+    ...(installed.includes('documents') ? ['documentCommands'] : []), ...(pageReviews ? ['caseworkCommands'] : [])]
+  const fields = (list: readonly (keyof typeof productClients)[], page = false) =>
     list.map(product => {
       const client = 'new ' + productClients[product] + '(transport)'
-      return '    ' + productField(product) + ': ' + (product === 'documents' ? 'documentCommands(' + client + ')' : client) + ','
+      const value = product === 'documents' ? 'documentCommands(' + client + ')'
+        : product === 'casework' && page ? 'withReviews(' + client + ')' : client
+      return '    ' + productField(product) + ': ' + value + ','
     })
   const optionTypes = adapterMembers.length === 0
     ? [
@@ -287,10 +291,16 @@ export function generateService(description: ServiceDescription, settings: Servi
     ] : []),
     ...optionTypes,
     '',
+    ...(pageReviews ? [
+      'function withReviews(casework: CaseworkClient) {',
+      '  return Object.assign(casework, { reviews: caseworkCommands(casework) })',
+      '}',
+      '',
+    ] : []),
     ...(pageEntry ? [
       'function pageProducts(transport: Transport) {',
       '  return {',
-      ...fields(shared),
+      ...fields(shared, true),
       '  }',
       '}',
       '',

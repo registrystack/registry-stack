@@ -1,25 +1,40 @@
 # Registry Stack Helm chart
 
-This chart is a public reference. It is not a supported product, is not
-published with Registry Stack releases, and has not been proven
-for production. Before you rely on it, test install, restore and node failure
+This chart is a public reference. It is not a supported product and has not
+been proven for production. Release tags carry it with the rest of the source
+tree, but no packaged chart is published as a release artifact. Before you rely on it, test install, restore and node failure
 on your own infrastructure.
 
 ## Supported releases
 
-The chart was tested against the v0.47.0 Registry Stack images and is not part
-of any release artifact. That test installed BReg on a K3s cluster and ran its
-smoke checks. Casework, Evidence and App Kit were checked only by rendering.
-Adopters pin every image by digest from the release manifest of the version
-they run. The chart `appVersion` stays 0.47.0 until a later release is tested,
-so it does not follow newer releases automatically.
+The chart's `appVersion` and example digests name the v0.52.0 Registry Stack
+images. That release predates the Session, gateway and application templates,
+and its tools refuse the stable-format (`v1`) project and runtime files this
+chart's examples and `one_host_config.py` use. To follow these examples, with
+or without Session, use `bregctl`, `registry-session`, `rstack` and the product
+images built from the commit that carries this chart, or from the first release
+that includes it. Every component is rendered and contract-tested. The
+`chart-cluster` CI job runs on every change to the chart and passes: it installs BReg, Session, the gateway and the application from this
+chart on a K3s cluster and serves the business-registration preview through
+them, from each commit's own binaries, not from a release. The other
+workloads are rendered and contract-tested only.
+Adopters pin every image by digest: from the release manifest of the version
+they run, or, for images they build, with the `repository` they push them to
+and its `digest`. The chart `appVersion` stays 0.52.0 until the chart targets a later
+release, so it does not follow newer releases automatically.
 
-This chart deploys four independently controlled workloads:
+This chart deploys eight independently controlled workloads:
 
 - Base Registry Engine (BReg) from a Registry Stack release image.
 - Registry Casework from the same Registry Stack release.
 - Registry Evidence from the same Registry Stack release.
+- Registry Coordinator from the same Registry Stack release.
+- Registry Messaging from the same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
+- Registry Session and its Envoy gateway, the one public front of a service
+  project, from the same Registry Stack release.
+- One service project's page and function host, as an image the adopter
+  builds the way the Compose reference host does.
 
 All workloads are off by default. Set both `enabled: true` and `serve: true`
 for a component before the chart renders its Deployment, Service, Ingress, and
@@ -43,7 +58,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, or `-evidence`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-evidence`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -55,11 +70,19 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `breg.image.repository` and `breg.image.digest` from the Registry Stack
   release manifest.
 - `casework.image.repository` and `casework.image.digest` from that manifest.
+- `coordinator.image.repository` and `.digest`, and
+  `messaging.image.repository` and `.digest`, from that manifest.
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
 - `appKit.image.repository` and `appKit.image.digest` for the compatible,
   prebuilt application.
+- `session.image.repository` and `session.image.digest` from that manifest
+  (Registry Session images start with v0.52.0).
+- `envoy.image.repository` and `envoy.image.digest` for the Envoy release the
+  Session documentation names. The gateway and the Pod's relay both use it.
+- `application.image.repository` and `application.image.digest` for the page
+  and function host image.
 - `staging.image.repository` and `staging.image.digest` for a small image with
   `/bin/sh`, `cp`, `chmod`, and `mkdir`. The test fixture uses the verified
   multi-platform BusyBox 1.37.0 index digest.
@@ -286,6 +309,222 @@ at Pod scope, while `dependencyEgress` admits Evidence issuer and source paths.
 Secret separation, the Unix socket, provider policy, and Evidence's fixed
 source bindings remain the authorisation boundaries.
 
+## Coordinator and Messaging input contract
+
+Coordinator runs reviewed workflows across the other products, and Messaging
+sends their notices. Each serves one replica from the same release image as
+Casework does, and each has its own database roles. The inputs follow the
+Casework contract:
+
+| Value | Existing input | Pod path |
+| --- | --- | --- |
+| `<product>.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-<product>/runtime.yaml` |
+| `<product>.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-<product>/secrets/*` |
+| `<product>.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-<product>/secrets/*` |
+| `<product>.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-<product>/package` read-only |
+| `<product>.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-<product>/audit` read-write |
+
+`<product>` is `coordinator` or `messaging`. Coordinator listens on 8108 and
+Messaging on 8107. Use the runtime files the Compose reference host's
+reviewed-notice service uses, changed only where the chart differs:
+
+- the listener binds `0.0.0.0:<port>` with `networkExposure: container-private`;
+- `secretProviders.file.root`, the package root or roots, and the audit path
+  point at the Pod paths above;
+- each connection's `baseUrl` names the served product's Service, for example
+  `http://<release>-registry-stack-casework.<namespace>.svc:8100`, and
+  Casework's completion hook names Coordinator's;
+- Messaging's SMTP provider names the institution's relay with `tls: starttls`
+  or `implicit`, because the chart runs no relay in the Pod.
+
+Provision each database before the first apply, as the database owner, with
+`coordinatorctl provision` or `messagingctl provision` and the administrator
+URL, or apply the script `--print-sql` prints. The chart holds no database
+administrator credential. `<product>.operation` then renders one Job:
+`plan`, `apply`, `deployment-status` or `doctor` for Coordinator, and `plan`,
+`apply` or `status` for Messaging. Set `serve: false` while it runs.
+
+The network policies follow the workflow. When Coordinator is served, BReg,
+Casework and Messaging admit it, Casework may reach Coordinator's completion
+endpoint, and Coordinator reaches each served product at its Pod port.
+Coordinator's `networkPolicy.ingress` lists the callers that start runs.
+Each product's `dependencyEgress` admits PostgreSQL and the issuer, and
+Messaging's also admits the mail relay.
+
+## Session, gateway and application input contract
+
+Registry Session holds a person's tokens and answers the gateway's per-call
+check. Its gateway is the Envoy configuration `registry-session gateway envoy`
+generates. The chart runs them as one Pod with three containers and one
+replica:
+
+- `session` serves the runtime file. Its check listener stays on the Pod's
+  loopback, so only the gateway in the same Pod reaches it.
+- `gateway` runs the generated standalone Envoy configuration on
+  `127.0.0.1:<session.gateway.listenPort>`.
+- `relay`, an Envoy the chart configures, passes the Service port 8080 to the
+  gateway and each `session.upstreams` loopback port to its target component's
+  Service. Port 8081 serves only `/readyz` and `/healthz` from the check
+  listener, for the kubelet.
+
+The standalone gateway accepts only loopback listeners and upstreams, which
+is why the relay exists. Two init containers refuse to start the Pod unless
+`registry-session check --posture production --deny-warnings` accepts the
+runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
+
+| Value | Existing input | Pod path |
+| --- | --- | --- |
+| `session.runtimeConfig.configMapName` and `.key` | Session runtime file | `/etc/registry-session/runtime.yaml` |
+| `session.gateway.config.configMapName` and `.key` | Generated `envoy.json` | `/etc/registry-gateway/envoy.json` |
+| `session.runtimeSecrets.secretName` | Client secrets, audit hash key and optional CA bundle | `/run/session-secrets/*` |
+| `session.gateway.tls.secretName` | Optional gateway certificate and key | `/run/tls/*` |
+| `session.audit.existingClaim` | Retained audit claim | `/var/lib/session` read-write |
+| `application.bundle.existingClaim` | Frozen preview bundle from `rstack dev export-preview` | `/run/bundle` read-only |
+
+Each `session.upstreams` entry names a gateway cluster, its loopback port and
+a target: `breg`, `casework`, `pages` or `functions`. The target component must
+be served by the same release. `pages` and `functions` both reach the
+application Pod, which runs the host on its own loopback ports 8200 and 8300
+with a relay, and reaches BReg at `127.0.0.1:8100` through the same relay.
+`application.bundle.expectedDigest` is the bundle digest the export reported.
+The host refuses any other bundle.
+
+Preload both claims before the release serves them. `prepare_local.py`
+prepares only BReg's claims. Provision the `session.audit` claim root as a
+real directory owned by UID/GID 65532 with mode `0700`, as for BReg's audit
+claim. Copy the exported bundle into the `application.bundle` claim, owned by
+UID 1000 and not writable by others, and give that claim a versioned name,
+because a changed bundle needs a new claim. On a single K3s server,
+[Serve a service project through Session](../../README.md#serve-a-service-project-through-session)
+creates both claims and copies the bundle.
+
+Session holds sign-ins only in memory. Any restart or replacement of the
+Session Pod, including a `stop`, an upgrade or a changed Session input, signs
+everyone out. Their data is kept, and they sign in again.
+
+### Generate the runtime file and gateway from the Compose source
+
+The Compose reference host's `session.yaml` is the one source. Generate the
+chart's copy and its gateway with the `registry-session` executable from the
+commit or release that carries the chart's Session and gateway templates,
+together with the chart's copies of the Compose BReg runtime file and identity
+deployment. Use the `bregctl` and `rstack` of that same commit or release with
+them: v0.52.0's BReg tools refuse this `v1` BReg runtime file.
+
+```bash
+python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
+  --source deploy/examples/business-registration/session.yaml \
+  --breg-runtime deploy/examples/business-registration/breg-runtime.yaml \
+  --identity-deployment deploy/examples/business-registration/identity-deployment.yaml \
+  --public-origin https://apply.example.org \
+  --issuer-origin https://identity.example.org \
+  --listen 127.0.0.1:8443 \
+  --upstream registry=127.0.0.1:8100 \
+  --upstream pages=127.0.0.1:8200 \
+  --upstream functions=127.0.0.1:8300 \
+  --output /path/to/one-host
+```
+
+The script changes only the public origin and the issuer origin, and only
+when you pass them. It checks the result, generates the gateway and verifies
+it, exactly as the Compose recipe does. Without either flag, `session.yaml`
+is the Compose file byte for byte. Pass `--check` instead of `--output` to
+prove a directory is still current. Put both files in the one ConfigMap
+`session.runtimeConfig` and `session.gateway.config` name, and match
+`--listen` and each `--upstream` to `session.gateway.listenPort` and
+`session.upstreams`.
+
+With `--breg-runtime`, the output also holds `breg-runtime.yaml`: the Compose
+BReg runtime file with the public and issuer origins you pass and the
+[BReg input contract](#breg-input-contract)'s fixed container paths. It is the
+source of the BReg runtime ConfigMap. Set the installation's identity and
+database role values in it as the
+[deployment guide](../../README.md#prepare-and-start-breg) shows. With
+`--identity-deployment`, it holds `identity-deployment.yaml`, the identity
+deployment with the public origin in its client redirects, which the
+[ThunderID reference](../../identity/README.md) generates the issuer from.
+Each source file must name `session.yaml`'s origins in the members that hold
+them, so a file from another deployment is refused rather than half rewritten:
+BReg's `listener.publicOrigin`, the `issuer` of each entry under
+`authentication.oidc.issuers`, and each session app's `origin`, `redirectUris`
+and `postLogoutRedirectUris`. Write `listener.publicOrigin`, each `issuer` and
+each `origin` as one value on its own line, each redirect list as a one-line
+list or a block list of URIs (a block list when a URI holds a comma), and each
+issuer entry as a block mapping with its `issuer`. The generator refuses the
+file, naming the line, when one of these members is written another way: as a
+list where one value belongs, one value where a list belongs, an empty or nested
+list, or with an anchor, alias, tag, flow mapping, quoted key, wrapped value or
+inline comment. Other malformed YAML may be refused without a line number, or
+left to the release's own checks named below. Every other line of an issuer
+entry must also be plain block YAML, and a second document anywhere in the file
+is refused the same way. The generator also refuses the file when an issuer
+entry has no `issuer`, when the file has no `listener.publicOrigin`,
+or when a session app has no `origin` or one of its redirect lists. The
+generator reads these members line by line, the way the examples write them, to
+catch a file copied from another deployment. It is not a YAML validator, so
+check the generated files with the matching release's own tools before you
+apply them: `bregctl check` with `--runtime-config` for the BReg runtime file,
+as the [deployment guide](../../README.md#prepare-and-start-breg) does, and
+`rstack identity check` for the identity deployment, as the [ThunderID
+reference](../../identity/README.md#generate-exact-identity-resources) shows.
+
+Generation happens when you author the inputs, not inside the cluster, so the
+generated gateway is the reviewed file. The init containers verify it again
+against the runtime file in the Pod. In TLS mode, pass `--tls-certificate
+/run/tls/<name>.crt --tls-key /run/tls/<name>.key` and set
+`session.gateway.tls.secretName`. The current Session CLI then requires a
+numeric loopback HTTPS public origin, so TLS mode suits a port-forward or a
+TCP pass-through. Behind an ingress controller that terminates TLS, generate
+without TLS and with the public HTTPS origin.
+
+`session.caseworkSender`, off by default, serves the Session sender, which
+sends the Casework staff calls that carry a source credential itself, through
+Casework's own TLS ingress rather than the gateway. Enabling the slot does
+two things only: it adds `egress`, which admits the ingress controller serving
+the peer host (for example the K3s Traefik Pods on port 8443), and it records
+`peer` and the CA path from `caBundleKey` as Deployment annotations. It writes
+nothing into the Session runtime file and generates no gateway. When the peer
+host resolves only outside the cluster, map it to the ingress controller's
+ClusterIP with `session.hostAliases`.
+
+For a paired deployment you also supply, yourself:
+
+- a Session runtime file whose Casework module has a `sourcePair`, with `peer`
+  set to the same https URL as `caseworkSender.peer` and
+  `caBundleRef: secret:file/<caBundleKey>`, the PEM roots stored under that
+  key in `session.runtimeSecrets` (the chart mounts that Secret at
+  `/run/session-secrets`, so declare that path as
+  `secretProviders.file.root`);
+- `senderListener` on the Pod's loopback, for example `127.0.0.1:8122`, and
+  `gateway.service.senderPort` set to the same port, beside the public and
+  check listeners. The chart opens no container port for it, so only the
+  gateway in the Pod reaches it;
+- the standalone gateway generated from that file with `registry-session
+  gateway envoy --standalone-out`, which then carries the sender routes, the
+  sender cluster and the runtime layer they need.
+
+Put both files in the ConfigMaps that `session.runtimeConfig` and
+`session.gateway.config` name, as for an unpaired deployment. The init
+containers check the runtime file with `--deny-warnings` and verify the
+gateway against it in the Pod, so a gateway generated before the
+`sourcePair` was added fails there. Nothing compares the annotations with the
+runtime file: keep `caseworkSender.peer` and `caBundleKey` equal to what the
+file says. `deploy/one_host_config.py` has no handling of its own for a
+`sourcePair` and has not been run on a paired file. A paired chart
+deployment has not been run live.
+
+The sender can hold `maximumConcurrentSends` x (`maximumRequestBytes` +
+4 MiB) in flight: about 136 MiB at the defaults and about 320 MiB at the
+largest values the runtime file accepts. Session's default memory limit of
+512 MiB covers the defaults. Raise `session.resources.limits.memory` if you
+raise the sender's caps towards their maxima.
+
+`session.networkPolicy` admits ingress on port 8080 from the listed peers and
+egress to DNS, to each upstream target, and to `dependencyEgress`, which must
+admit the issuer. The application Pod admits only the Session Pod and reaches
+only BReg. BReg's policy admits the Session and application Pods when they are
+served.
+
 ## Ingress and network policy
 
 Each enabled Ingress requires a host and an existing TLS Secret. Set the
@@ -333,20 +572,28 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework and App Kit serving Pods. It also sets it on BReg and
-Casework operation Pods.
+label on BReg, Casework, Coordinator, Messaging and App Kit serving Pods. It
+also sets it on the BReg, Casework, Coordinator and Messaging operation Pods.
 Evidence and extension Pods do not carry it.
 
-A bounded test environment may lack real TLS names in cluster DNS. In that
-case, `breg.hostAliases` applies standard Pod host aliases to BReg
-serving and operation Pods. `appKit.hostAliases` applies them to App Kit.
+A bounded test environment may lack real TLS names in cluster DNS, and an
+issuer served by the same cluster's ingress is reached at the ingress
+controller's ClusterIP. In those cases, `breg.hostAliases` applies standard
+Pod host aliases to BReg serving and operation Pods. `appKit.hostAliases` and
+`session.hostAliases` apply them to App Kit and Session. The
+[deployment guide](../../README.md) shows the host alias, CA key and egress
+rule an in-cluster issuer needs together.
 Each entry has `ip` and a non-empty `hostnames` list. Both default empty. Use
 normal DNS for production endpoint changes.
 
 ## Render one BReg operation
 
 No Job is rendered by a normal release. Render one named operation with the
-same deployment values and apply it only after operator review:
+same deployment values and apply it only after operator review. The
+`session.serve` and `application.serve` overrides are required when those
+values serve Session and the page and function host, because the chart refuses
+a serving front whose upstream product does not serve. The Casework and
+Evidence commands below need them for the same reason:
 
 ```bash
 helm template operation ./deploy/helm/registry-stack \
@@ -355,6 +602,8 @@ helm template operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set breg.operation.enabled=true \
   --set-string breg.operation.name=activate-001 \
   --set-string breg.operation.kind=apply-initial \
@@ -429,6 +678,8 @@ helm template casework-operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set casework.operation.enabled=true \
   --set-string casework.operation.name=apply-001 \
   --set-string casework.operation.kind=apply \
@@ -483,6 +734,8 @@ helm template evidence-operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set evidence.serve=false \
   --set evidence.operation.enabled=true \
   --set-string evidence.operation.name=activate-001 \
@@ -549,3 +802,12 @@ each sensitive operation shape. It checks security and persistence invariants
 and proves malformed digests are refused. It does not start Kubernetes, BReg,
 Casework, Evidence, PostgreSQL, a Transit provider, an ingress controller, or
 App Kit.
+
+`tests/cluster/run-one-host.sh` does start a cluster. On a Linux amd64 host
+with Docker, it creates a throwaway K3s cluster with k3d and runs the Compose
+recipe's ThunderID and PostgreSQL beside it. `deploy/stack_operator.py`
+installs BReg, Session, the gateway and the application from this chart, then
+the run checks status, stops the release and reopens it, and serves the
+business-registration preview through them. The Compose recipe's signed-out probe runs against the
+gateway, then a browser signs in, registers a business and reads it back. CI
+runs it as the `chart-cluster` job.
