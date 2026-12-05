@@ -247,7 +247,8 @@ BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' 
 
 Generate the host's `register-business` client. The host image copies it in,
 so the image digest binds its bytes, but it never comes from the function
-bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
+bundle. The host does not load it: each function runs through its
+own `defineFunction` binding from the bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
 `@registrystack/client` package the preview's `package-lock.json` pins, over
 the sealed project in `$PREVIEW/project`, using `bregctl` from the same release
 as the serving BReg. It bundles the server client and the holder binding into
