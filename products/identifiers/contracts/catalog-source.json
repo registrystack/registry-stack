@@ -167,6 +167,30 @@
       "reason": "This prose names the prefix under which the session's problem types live, not an emitted type URI. Each complete session problem type is exported by ProblemKind::ALL and registered in the catalog."
     },
     {
+      "path": "clients/typescript/generate-service.ts",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/",
+      "classification": "planned-resolution",
+      "reason": "This constant builds the type of each function problem the TypeScript function binding answers. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
+      "path": "clients/typescript/tests/generate-preview.test.ts",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/not-started",
+      "classification": "planned-resolution",
+      "reason": "The binding test expects this function problem type. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
+      "path": "clients/typescript/preview/gateway.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/",
+      "classification": "planned-resolution",
+      "reason": "This constant builds the type of each function problem the rstack dev gateway answers itself. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
+      "path": "clients/typescript/preview/tests/function-call.test.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/",
+      "classification": "planned-resolution",
+      "reason": "The gateway tests append the expected problem suffix to this prefix. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
       "glob": "products/breg/generated/minimal/generated/action-contracts.schema.json",
       "classification": "generated-copy",
       "reason": "A second emitted copy of the Base Registry Engine Action contract export schema; the catalog reproduces it from the facility project's copy."
