@@ -28,7 +28,6 @@ const cases = [
   ['page', 'assess-permit', 'not JSON'],
   ['page', 'assess-permit', json({ activity: 'Fence repair' }), null],
   ['page', 'list-records', '{}'],
-  ['page', 'digest-application', json(application)],
   ['page', 'unknown', '{}'],
   // A Coordinator-only function, which a page never reaches.
   ['page', 'digest-application', json(application)],
