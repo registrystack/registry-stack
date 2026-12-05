@@ -994,6 +994,35 @@ test('a bundle file another resolve hook leads to never loads', async t => {
   assert.equal(globalThis.referenceOutside, undefined)
 })
 
+// Node parses the URL a resolve hook returns as an import parses a specifier: the scheme in any
+// letter case, leading control characters and spaces dropped, a tab or newline anywhere
+// dropped. The load hook refuses a bundle file in each of those spellings.
+test('a bundle file another resolve hook leads to in any URL spelling never loads', async t => {
+  const root = await realpath(await fixture(t))
+  await writeFile(join(root, 'functions/helper.mjs'), 'globalThis.referenceOutside = true\n')
+  await start(t, root)
+  const helper = pathToFileURL(join(root, 'functions/helper.mjs')).href
+  const spellings = [
+    helper.replace('file:', 'FILE:'), ' ' + helper, '\t' + helper, helper.replace('file:', 'f\tile:'),
+    helper.replace('file:', 'fi\nle:'),
+  ]
+  for (const [index, url] of spellings.entries()) {
+    const specifier = 'reference-host:spelling-' + index
+    const hooks = registerHooks({
+      resolve: (requested, context, nextResolve) => requested === specifier
+        ? { url, format: 'module', shortCircuit: true }
+        : nextResolve(requested, context),
+    })
+    try {
+      delete globalThis.referenceOutside
+      await assert.rejects(import(specifier), { message: 'A function imports a bundle file the host did not check.' }, JSON.stringify(url))
+      assert.equal(globalThis.referenceOutside, undefined, JSON.stringify(url))
+    } finally {
+      hooks.deregister()
+    }
+  }
+})
+
 // Hosts in one process share Node's module hooks. A host that starts while another is still
 // loading its functions leaves the other's entries alone.
 test('hosts that start at once in one process each load their own functions', async t => {

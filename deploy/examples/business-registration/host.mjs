@@ -288,10 +288,12 @@ function canonical(path) {
 }
 
 // A file URL whose file lies in a bundle, compared after percent-decoding, as named and as
-// the file it resolves to.
+// the file it resolves to. The URL is parsed as Node parses it, so a scheme in any letter case,
+// or with control characters or spaces the parser drops, names the same file.
 function resolvesIntoBundle(url) {
-  if (!url?.startsWith('file:')) return false
-  const path = fileURLToPath(url)
+  const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : undefined
+  const path = parsed?.protocol === 'file:' ? localPath(parsed) : undefined
+  if (path === undefined) return false
   return insideBundle(path) || insideBundle(canonical(path))
 }
 
