@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { bundleDigest, startHost } from '../host.mjs'
+import { sessionFunctionOutcome } from '../../../../clients/typescript/preview/tests/route-parity-fixtures.mjs'
 
 const publicOrigin = 'https://apply.example.test'
 // The gateway's internal door for functions, as an address: <host>:<port> or unix:<path>.
@@ -40,6 +41,11 @@ const functionModule = name => `
   const gzip = bytes => new Response(gzipSync(bytes), { headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' } })
   const answers = {
     echo: () => Response.json({ served: true }, { status: 201 }),
+    'before-write': () => new Response('Conflict', { status: ${sessionFunctionOutcome.status} }),
+    'after-write': () => new Response('Conflict', {
+      status: ${sessionFunctionOutcome.status},
+      headers: ${JSON.stringify({ [sessionFunctionOutcome.header]: sessionFunctionOutcome.value })},
+    }),
     own: () => new Response('kept', { headers: [
       ['set-cookie', 'function-pref=compact; Path=' + route + '; HttpOnly; Secure; SameSite=Strict'],
       ['cache-control', 'private, max-age=60'],
@@ -171,6 +177,18 @@ test("a function's answer reaches the caller as the function gave it, its own co
   const redirect = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'redirect' } })
   assert.equal(redirect.status, 303)
   assert.equal(redirect.headers.get('location'), '/api/functions/register-business/done')
+})
+
+test('the reference host relays the function outcome header only on answers', async t => {
+  const { header, status, value } = sessionFunctionOutcome
+  const host = await start(t, await fixture(t))
+  for (const [testAnswer, expected] of [['before-write', null], ['after-write', value]]) {
+    const answer = await call(host, '/api/functions/register-business', {
+      headers: { 'x-test-answer': testAnswer, [header.toUpperCase()]: value },
+    })
+    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, expected, 'Conflict'])
+  }
+  assert.deepEqual(globalThis.referenceHandled.map(call => new Map(call.headers).get(header)), [undefined, undefined])
 })
 
 test('an answer past 4 MiB is 500 function.answer-too-large, with the call id', async t => {

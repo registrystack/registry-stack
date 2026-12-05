@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
-import { deployments, sessionFunctionNotFound, sessionFunctionPaths } from './route-parity-fixtures.mjs'
+import { deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths } from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const examples = join(root, 'products/platform/examples/service-previews')
@@ -691,14 +691,14 @@ test('function doors return the Session statuses, codes and headers', async t =>
 
 })
 
-async function pageFunctionParity(t, options) {
+async function pageFunctionParity(t, options, answer = (_request, response) => response.writeHead(204).end()) {
   const directory = await mkdtemp(join(tmpdir(), 'registry-page-function-parity-'))
   t.after(() => rm(directory, { recursive: true }))
   await writeFile(join(directory, 'index.html'), '<p>Preview</p>')
   const seen = []
   const peer = createServer((request, response) => {
     seen.push({ method: request.method, url: request.url, headers: request.headers })
-    response.writeHead(204).end()
+    answer(request, response)
   })
   peer.listen(0, '127.0.0.1')
   await once(peer, 'listening')
@@ -723,6 +723,20 @@ test('the preview admits a page HEAD without Origin just as Session does', async
   assert.equal((await call({ 'registry-client': 'page', origin: 'https://other.example' })).status, 403)
   assert.equal((await call({})).status, 403)
   assert.deepEqual(seen.map(call => call.method), ['HEAD'])
+})
+
+test('the preview relays the function outcome header only on answers', async t => {
+  const { header, status, value } = sessionFunctionOutcome
+  const { gateway, seen } = await pageFunctionParity(t, {}, (request, response) => {
+    response.writeHead(status, request.url.endsWith('/after-write') ? { [header]: value } : {}).end('Conflict')
+  })
+  for (const [path, expected] of [['before-write', null], ['after-write', value]]) {
+    const answer = await fetch(gateway.origin + '/api/functions/draft/' + path, {
+      headers: { 'registry-client': 'page', [header.toUpperCase()]: value },
+    })
+    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, expected, 'Conflict'])
+  }
+  assert.deepEqual(seen.map(call => call.headers[header]), [undefined, undefined])
 })
 
 test('preview page function paths admit Session subpaths and mark an unknown function not found', async t => {

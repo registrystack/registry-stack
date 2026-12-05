@@ -60,3 +60,10 @@ export const sessionFunctionNotFound = {
   type: 'https://id.registrystack.org/problems/registry-platform/session/not-found',
   title: 'Not found', status: 404, code: 'session.not-found',
 }
+
+// Session removes the incoming outcome header and relays a binding's own answer.
+export const sessionFunctionOutcome = {
+  header: 'registry-function-outcome',
+  status: 409,
+  value: 'unknown',
+}

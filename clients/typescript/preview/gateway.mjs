@@ -283,9 +283,10 @@ function sendSessionProblem(response, status, [kind, title] = sessionProblems.ge
 // A W3C trace context the browser may receive from the peer: version 00 and
 // neither the trace id nor the parent id all zeros.
 const answerTraceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
+const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === 'registry-function-outcome'
 // The page's headers a function call passes on: all but credentials, the
 // connection's own, the page's trace context, which the call's replaces, and
-// the call headers, which only the gateway sets.
+// the call and outcome headers, which the platform owns.
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
   'x-registry-preview-function', 'x-registry-preview-origin', previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
@@ -293,7 +294,8 @@ const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length
 // connection's own headers, the encoding the relay already undid, the session
 // service's answer marker and the call headers, which only the gateway may
 // send, and any cookie of the session service's, so a function cannot sign a
-// browser in or out. Every answer gets nosniff.
+// browser in or out. The binding's outcome header travels with the answer.
+// Every answer gets nosniff.
 const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
   'registry-session-answer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
@@ -320,7 +322,7 @@ function functionRequestHeaders(request, machineCall) {
       for (const pair of value.split(';')) {
         if (pair.trim() && !sessionCookies.has(cookieName(pair))) cookies.push(pair.trim())
       }
-    } else if (!unrelayedHeaders.has(name) && !isCallHeader(name)) {
+    } else if (!unrelayedHeaders.has(name) && !isReservedFunctionRequestHeader(name)) {
       headers.append(name, value)
     }
   }
@@ -634,11 +636,13 @@ export async function startPreviewGateway({
     if (headers.host !== new URL(origin).host || request.headersDistinct.host?.length !== 1) {
       throw new RequestError(403, 'Use the local preview address')
     }
-    // Only the gateway sets a call header, on a call it admits to a function,
-    // so it removes every one a page sends, and a pass works only on the
-    // internal listener.
-    for (const name of Object.keys(headers)) if (isCallHeader(name)) delete headers[name]
-    for (const name of Object.keys(request.headersDistinct)) if (isCallHeader(name)) delete request.headersDistinct[name]
+    // Only the gateway sets a call header, on a call it admits to a function.
+    // The pass works only on the internal listener. The binding's outcome
+    // header only reaches the caller on an answer.
+    for (const name of Object.keys(headers)) if (isReservedFunctionRequestHeader(name)) delete headers[name]
+    for (const name of Object.keys(request.headersDistinct)) {
+      if (isReservedFunctionRequestHeader(name)) delete request.headersDistinct[name]
+    }
     if (method === 'GET' && rawTarget === healthPath) {
       response.writeHead(204, responseSecurity).end()
       return

@@ -866,6 +866,8 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
 // binding receives those headers with the budget remaining at dispatch.
 async function gatewayCall(request, host) {
   const arrivedAt = performance.now()
+  // The binding's outcome header is answer metadata.
+  request.headers.delete('registry-function-outcome')
   const caller = functionCaller(request.headers)
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
