@@ -443,12 +443,20 @@ database role values in it as the
 `--identity-deployment`, it holds `identity-deployment.yaml`, the identity
 deployment with the public origin in its client redirects, which the
 [ThunderID reference](../../identity/README.md) generates the issuer from.
-Each source must name `session.yaml`'s origins, so a file from another
-deployment is refused rather than half rewritten. In BReg's issuer entries and
-the identity deployment's session app fields, the generator reads plain block
-YAML and one-line lists of plain values only: it refuses anchors, aliases, tags,
-flow mappings, quoted keys, wrapped values and inline comments there, and a
-second document anywhere in the file, naming the line.
+Each source file must name `session.yaml`'s origins in the members that hold
+them, so a file from another deployment is refused rather than half rewritten:
+BReg's `listener.publicOrigin`, the `issuer` of each entry under
+`authentication.oidc.issuers`, and each session app's `origin`, `redirectUris`
+and `postLogoutRedirectUris`. Write `listener.publicOrigin`, each `issuer` and
+each `origin` as one value on its own line, each redirect list as a one-line
+list or a block list of URIs, and each issuer entry as a block mapping with its
+`issuer`. The generator refuses the file, naming the line, when one of these
+members is written another way: as a list where one value belongs, an empty
+one-line list, or with an anchor, alias, tag, flow mapping, quoted key, wrapped
+value or inline comment. Every other line of an issuer entry must also be plain
+block YAML, and a second document anywhere in the file is refused the same way.
+The generator also refuses the file when an issuer entry has no `issuer`, or
+when the file has no `listener.publicOrigin`, `origin` or redirect list at all.
 
 Generation happens when you author the inputs, not inside the cluster, so the
 generated gateway is the reviewed file. The init containers verify it again

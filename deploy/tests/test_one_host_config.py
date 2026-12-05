@@ -299,6 +299,13 @@ class GeneratorTest(unittest.TestCase):
                 "authentication.oidc.issuers.thunderid.issuer"),
             "session origin list": ("--identity-deployment", identity.replace(
                 f"origin: {public}\n", f"origin: [{public}]\n"), "sessionApps.origin"),
+            "public origin block list": ("--breg-runtime", breg.replace(
+                f"  publicOrigin: {public}/registry/businesses\n",
+                f"  publicOrigin:\n    - {public}/registry/businesses\n"), "listener.publicOrigin"),
+            "issuer block list": ("--breg-runtime", breg.replace(
+                "        issuer: https://identity.reference.test:9443\n",
+                "        issuer:\n          - https://identity.reference.test:9443\n"),
+                "authentication.oidc.issuers.thunderid.issuer"),
             "session origin block list": ("--identity-deployment", identity.replace(
                 f"    origin: {public}\n", f"    origin:\n      - {public}\n"), "sessionApps.origin"),
             "empty redirects": ("--identity-deployment", identity.replace(
@@ -310,6 +317,24 @@ class GeneratorTest(unittest.TestCase):
         for case, (flag, text, path) in cases.items():
             with self.subTest(case=case):
                 self.refused(flag, text, path, "line ")
+
+    def test_a_file_without_an_origin_member_is_refused(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        cases = {
+            "public origin": ("--breg-runtime", breg.replace(
+                "  publicOrigin: https://127.0.0.1:8443/registry/businesses\n", ""), "listener.publicOrigin"),
+            "session origin": ("--identity-deployment", identity.replace(
+                "    origin: https://127.0.0.1:8443\n", ""), "sessionApps.origin"),
+            "redirects": ("--identity-deployment", identity.replace(
+                "    redirectUris: [https://127.0.0.1:8443/session/callback]\n", ""), "sessionApps.redirectUris"),
+            "sign-out redirects": ("--identity-deployment", identity.replace(
+                "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n", ""),
+                "sessionApps.postLogoutRedirectUris"),
+        }
+        for case, (flag, text, path) in cases.items():
+            with self.subTest(case=case):
+                self.refused(flag, text, path)
 
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
@@ -343,6 +368,13 @@ class GeneratorTest(unittest.TestCase):
             "inline comment": ("--identity-deployment", identity.replace(
                 "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.1:8443 # loopback\n"),
                 "sessionApps.origin"),
+            "tag": ("--breg-runtime", breg.replace(
+                "issuer: https://identity.reference.test:9443\n", "issuer: !!str https://identity.reference.test:9443\n"),
+                "authentication.oidc.issuers.thunderid.issuer"),
+            "anchored origin": ("--identity-deployment", identity.replace(
+                "    origin: https://127.0.0.1:8443\n", "    origin: &app https://127.0.0.1:8443\n"), "sessionApps.origin"),
+            "quoted origin key": ("--identity-deployment", identity.replace(
+                "    origin: https://127.0.0.1:8443\n", '    "origin": https://127.0.0.1:8443\n'), "sessionApps"),
             "tab before a comment": ("--breg-runtime", breg.replace(
                 "issuer: https://identity.reference.test:9443\n",
                 "issuer: https://identity.reference.test:9443/realms/main\t# realm\n"),
