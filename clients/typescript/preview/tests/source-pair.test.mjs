@@ -333,15 +333,26 @@ test('a shape\'s answer passes only JSON and its allowed headers, with the sende
 })
 
 const sessionType = 'https://id.registrystack.org/problems/registry-platform/session/'
+const functionType = 'https://id.registrystack.org/problems/registry-platform/function/'
 
-test('the preview answers its own source-pair failures with the session service\'s marked problems', async t => {
-  let next = { status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }
-  const { call } = await pairedGateway(t, () => next)
+async function assertPreviewFailure(response, status, suffix, outcomeUnknown) {
+  assert.equal(response.status, status)
+  assert.equal(response.headers.get('registry-session-answer'), '1')
+  assert.equal(response.headers.get('content-type'), 'application/problem+json')
+  assert.equal(response.headers.get('content-security-policy'), security['content-security-policy'])
+  const callId = response.headers.get('registry-call-id')
+  assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
+  const { type, code, status: bodyStatus, traceId, outcomeUnknown: unknown } = await response.json()
+  assert.deepEqual([type, code, bodyStatus, traceId, unknown],
+    [functionType + suffix, 'function.' + suffix, status, callId, outcomeUnknown])
+}
+
+test('the preview marks its own source-pair refusals and failures', async t => {
+  const { call } = await pairedGateway(t, () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }))
   for (const [label, answer, status, kind] of [
     ['malformed', () => call('GET', '/v1/review-tasks', { headers: { traceparent: 't' } }), 400, 'refused'],
     ['credential', () => call('GET', '/v1/review-tasks', { headers: { authorization: 'Bearer page' } }), 403, 'refused'],
     ['not JSON', () => call('PUT', '/v1/review-tasks/' + task + '/draft', { body: '{}', headers: { 'content-type': 'text/plain' } }), 415, 'refused'],
-    ['peer answer', () => call('GET', '/v1/review-tasks'), 502, 'upstream-unavailable'],
   ]) {
     const response = await answer()
     assert.equal(response.status, status, label)
@@ -353,16 +364,27 @@ test('the preview answers its own source-pair failures with the session service\
     const problem = await response.json()
     assert.deepEqual([problem.type, problem.status, problem.code], [sessionType + kind, status, 'session.' + kind], label)
   }
-  next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }
+  await assertPreviewFailure(await call('GET', '/v1/review-tasks'), 502, 'upstream-failed', true)
 })
 
-test('a page client reads the preview\'s unusable peer answer as a busy or unavailable service', async t => {
-  const { origin } = await pairedGateway(t, () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' }))
-  const transport = new Transport({ baseUrl: origin + '/registry/review' })
-  const error = await transport.call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
-    .then(() => assert.fail('expected a failure'), caught => caught)
-  assert.ok(error instanceof RegistryError, String(error))
-  assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'status', 502, undefined])
+test('a page client keeps the preview problem and whether a write may have landed', async t => {
+  const malformed = () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<p>' })
+  const slow = () => sleep(600).then(() => ({ status: 200, headers: { 'content-type': 'application/json' }, body: '{}' }))
+  for (const [answer, options, status, code, unknown] of [
+    [malformed, {}, 502, 'function.upstream-failed', true],
+    [slow, { deadline: 300 }, 504, 'function.timeout', true],
+    [undefined, { deadline: 300, sourceAuthorization: () => sleep(600).then(() => bregToken) }, 504, 'function.timeout', false],
+  ]) {
+    const { origin, seen } = await pairedGateway(t, answer, options)
+    const transport = new Transport({ baseUrl: origin + '/registry/review' })
+    const error = await transport.call({ method: 'PUT', path: '/v1/review-tasks/' + task + '/draft',
+      mutating: true, requestMediaType: 'application/json', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } },
+    { body: {}, headers: { origin } }).then(() => assert.fail('expected a failure'), caught => caught)
+    assert.ok(error instanceof RegistryError, String(error))
+    assert.deepEqual([error.kind, error.reason, error.status, error.code, error.outcomeUnknown],
+      ['unreachable', 'status', status, code, unknown])
+    assert.equal(seen.length, unknown ? 1 : 0)
+  }
 })
 
 // The token's characters written as JSON escapes, so the raw bytes do not contain it.
@@ -380,7 +402,7 @@ test('a token written with JSON escapes in a peer answer is still an echo', asyn
     next = { status: 200, headers: { 'content-type': 'application/json' }, body }
     const answer = await call('GET', '/v1/review-tasks')
     assert.equal(answer.status, 502, label)
-    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+    assert.equal((await answer.json()).code, 'function.upstream-failed', label)
   }
   // An escaped backslash before a u is not an escape.
   next = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"a":"\\\\u006f"}' }
@@ -433,7 +455,7 @@ test('an answer with another or a repeated content type, or any encoding, is not
     next = { status: 404, headers, body }
     const answer = await call('GET', '/v1/review-tasks')
     assert.equal(answer.status, 502, label)
-    assert.equal((await answer.json()).code, 'session.upstream-unavailable', label)
+    assert.equal((await answer.json()).code, 'function.upstream-failed', label)
   }
 })
 
@@ -521,9 +543,10 @@ function stalledUpload(origin) {
 
 test('one deadline from the request\'s arrival covers the upload and credential reads, and passing it sends nothing', async t => {
   const timedOut = (text, label) => {
-    assert.match(text, /^HTTP\/1\.1 408 /u, label)
+    assert.match(text, /^HTTP\/1\.1 504 /u, label)
     assert.match(text, /registry-session-answer: 1/iu, label)
-    assert.match(text, /"code":"session\.request-timeout"/u, label)
+    assert.match(text, /"code":"function\.timeout"/u, label)
+    assert.match(text, /"outcomeUnknown":false/u, label)
   }
   const stalled = await pairedGateway(t, undefined, { deadline: 300 })
   const started = Date.now()
@@ -533,8 +556,7 @@ test('one deadline from the request\'s arrival covers the upload and credential 
   // A credential that takes longer than the time left.
   const slow = await pairedGateway(t, undefined, { deadline: 300, sourceAuthorization: () => sleep(600).then(() => bregToken) })
   const answer = await slow.call('GET', '/v1/review-tasks')
-  assert.equal(answer.status, 408)
-  assert.equal((await answer.json()).code, 'session.request-timeout')
+  await assertPreviewFailure(answer, 504, 'timeout', false)
   await sleep(400)
   assert.equal(slow.seen.length, 0)
 })
@@ -544,8 +566,7 @@ test('Casework answering after the deadline is an upstream timeout', async t => 
     { deadline: 300 })
   const started = Date.now()
   const answer = await call('GET', '/v1/review-tasks')
-  assert.equal(answer.status, 504)
-  assert.equal((await answer.json()).code, 'session.upstream-timeout')
+  await assertPreviewFailure(answer, 504, 'timeout', true)
   assert.ok(Date.now() - started < 550)
 })
 
@@ -561,7 +582,7 @@ test('a credential the preview cannot read is a marked unavailable answer the pa
     .call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
     .then(() => assert.fail('expected a failure'), caught => caught)
   assert.ok(error instanceof RegistryError)
-  assert.deepEqual([error.kind, error.status, error.outcomeUnknown], ['unreachable', 503, false])
+  assert.deepEqual([error.kind, error.status, error.code, error.outcomeUnknown], ['unreachable', 503, 'session.unavailable', false])
   assert.equal(seen.length, 0)
 })
 
@@ -589,8 +610,7 @@ test('a credential read that resumes after the deadline sends nothing, even befo
     ['fails', () => { hold(300); return Promise.reject(new Error('The credential file cannot be read.')) }]]) {
     const { call, seen } = await pairedGateway(t, undefined, { deadline: 200, sourceAuthorization: read })
     const answer = await call('GET', '/v1/review-tasks')
-    assert.equal(answer.status, 408, label)
-    assert.equal((await answer.json()).code, 'session.request-timeout', label)
+    await assertPreviewFailure(answer, 504, 'timeout', false)
     assert.equal(seen.length, 0, label)
   }
 })

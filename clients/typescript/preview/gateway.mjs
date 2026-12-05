@@ -263,16 +263,15 @@ const sourceHeaders = ['registry-source-authorization', 'registry-source-profile
 const lowerUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const compiledShapes = sourcePairShapes.map(shape => ({ ...shape, parts: shape.path.slice(1).split('/'), names: new Set(shape.query) }))
 
-// A failure of a source-pair call, answered as the session service answers
-// its own: a marked Session problem a page client recognises.
+// A failure of the preview's own Casework source-pair relay.
 class SourcePairError extends RequestError {}
 
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 // The session service's problem kind and title for each status a source-pair call fails with.
 const sessionProblems = new Map([
-  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']], [408, ['request-timeout', 'Request timeout']],
-  [413, ['refused', 'Forbidden']], [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
-  [503, ['unavailable', 'Session service unavailable']], [504, ['upstream-timeout', 'Upstream timeout']],
+  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']],
+  [413, ['refused', 'Forbidden']], [415, ['refused', 'Forbidden']],
+  [503, ['unavailable', 'Session service unavailable']],
 ])
 
 // A function problem the gateway answers itself, in the shape of the binding's
@@ -284,6 +283,8 @@ const answerTooLarge = ['answer-too-large', 'Function answer too large', "The fu
 const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
 const functionNotStarted = ['not-started', 'Function not started', 'The function did not start this call. Try again.']
 const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
+const sourcePairTimeout = ['timeout', 'Function timed out', 'The Casework request did not complete in time.']
+const sourcePairUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The preview could not get a usable Casework answer.']
 
 function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
   response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
@@ -628,9 +629,8 @@ export async function startPreviewGateway({
   // and profile, the page's own query (the access profile included), and only
   // a JSON answer back.
   async function sendSourcePair(request, response, product, shape, path, rawQuery) {
-    // One deadline from the call's arrival: before dispatch it answers 408
-    // and sends nothing, after it 504, as the session service does. The
-    // clock decides; the signal only cancels pending reads and the peer call.
+    // One deadline covers the upload and the peer call. Expiry while
+    // preparing the request means nothing was sent to Casework.
     const deadline = performance.now() + sourcePairDeadlineMs
     const signal = AbortSignal.timeout(sourcePairDeadlineMs)
     const inTime = () => {
@@ -699,15 +699,14 @@ export async function startPreviewGateway({
     try {
       upstream = await sendToPeer(product.origin + path + query, shape.method, Object.fromEntries(outgoing), body, signal)
     } catch {
-      // Too slow: 504, as the session service answers. Unreachable or too
-      // large: 502.
+      // Dispatch was attempted. The gateway cannot know whether it took effect.
       if (signal.aborted) throw new SourcePairError(504, 'Preview upstream timeout')
       throw new SourcePairError(502, 'Preview service unavailable')
     }
     const answer = upstream.body
     const secrets = [authorization, sourceAuthorization].map(value => value.replace(/^Bearer /u, ''))
     // A redirect, any encoding, a body that is not JSON (an empty body may
-    // name no type) or a token anywhere: 502, as the session service answers.
+    // name no type) or a token anywhere makes the answer unusable.
     if ((upstream.status >= 300 && upstream.status < 400)
       || upstream.headers['content-encoding'] !== undefined
       || !jsonOrEmpty(upstream.headers, answer)
@@ -895,7 +894,8 @@ export async function startPreviewGateway({
         plain(error.status)
       } else {
         log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
-        plain(error?.name === 'TimeoutError' ? 504 : 502)
+        const timedOut = error?.name === 'TimeoutError'
+        sendFunctionProblem(response, timedOut ? 504 : 502, callId, timedOut ? functionTimeout : functionUpstreamFailed)
       }
     }
   }
@@ -1069,7 +1069,14 @@ export async function startPreviewGateway({
   }, (request, response) => {
     route(request, response).catch((error) => {
       if (error instanceof SourcePairError) {
-        sendSessionProblem(response, error.status)
+        const { status } = error
+        if (status === 408 || status === 504 || status === 502) {
+          sendFunctionProblem(response, status === 502 ? 502 : 504, newCallId(),
+            status === 502 ? sourcePairUpstreamFailed : sourcePairTimeout, status !== 408,
+            { ...sourcePairSecurity, 'registry-session-answer': '1' })
+        } else {
+          sendSessionProblem(response, status)
+        }
         return
       }
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')

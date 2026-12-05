@@ -603,26 +603,22 @@ function parseProblem(raw: Uint8Array, media: string): Record<string, unknown> |
 const sessionAnswerHeader = 'registry-session-answer'
 const sessionProblemBase = 'https://id.registrystack.org/problems/registry-platform/session/'
 
-/**
- * The session service's own answer: the status, the marker header, and a problem whose code,
- * status and type all name the same session answer. A product answer with the code alone is not.
- */
-/** The session service's own problem for `answer` at `status`: marked, typed and coded as its own. */
-function sessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: string, status: number): Record<string, unknown> | undefined {
+// A product's ordinary reply never carries the gateway's answer marker.
+function markedProblem(raw: Uint8Array, media: string, headers: Headers, code: string, type: string,
+    status: number): Record<string, unknown> | undefined {
   if (media !== 'application/problem+json' || headers.get(sessionAnswerHeader) !== '1') return undefined
   try {
     const value = JSON.parse(decoder.decode(raw)) as unknown
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
     const problem = value as Record<string, unknown>
-    return problem.code === 'session.' + answer && problem.status === status
-      && problem.type === sessionProblemBase + answer ? problem : undefined
+    return problem.code === code && problem.status === status && problem.type === type ? problem : undefined
   } catch {
     return undefined
   }
 }
 
-function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: 'expired' | 'unavailable'): boolean {
-  return sessionProblem(raw, media, headers, answer, answer === 'expired' ? 401 : 503) !== undefined
+function sessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: string, status: number) {
+  return markedProblem(raw, media, headers, 'session.' + answer, sessionProblemBase + answer, status)
 }
 
 interface SessionFailure { kind: ErrorKind; reason: ErrorReason; notForwarded: boolean; problem?: Record<string, unknown> }
@@ -636,14 +632,23 @@ const longestBusyWaitMs = 2_000
  * Undefined for any other answer, which is the product's or the function's own.
  */
 function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
-  if (status === 401 && isSessionProblem(raw, media, headers, 'expired')) {
+  if (status === 401 && sessionProblem(raw, media, headers, 'expired', status)) {
     return { kind: 'refused', reason: 'sign-in-expired', notForwarded: true }
   }
-  if (status === 503 && isSessionProblem(raw, media, headers, 'unavailable')) {
-    return { kind: 'unreachable', reason: 'status', notForwarded: true }
-  }
+  const unavailable = status === 503 ? sessionProblem(raw, media, headers, 'unavailable', status) : undefined
+  if (unavailable) return { kind: 'unreachable', reason: 'status', notForwarded: true, problem: unavailable }
   const busy = status === 503 ? sessionProblem(raw, media, headers, 'busy', status) : undefined
   return busy ? { kind: 'unreachable', reason: 'busy', notForwarded: true, problem: busy } : undefined
+}
+
+// The local preview uses the gateway marker on its Casework relay failures.
+function previewPairFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
+  if (status !== 502 && status !== 504) return undefined
+  const suffix = status === 502 ? 'upstream-failed' : 'timeout'
+  const problem = markedProblem(raw, media, headers, 'function.' + suffix, functionProblemBase + suffix, status)
+  const callId = answerCallId(headers)
+  if (callId === undefined || problem?.traceId !== callId || typeof problem.outcomeUnknown !== 'boolean') return undefined
+  return { kind: 'unreachable', reason: 'status', notForwarded: !problem.outcomeUnknown, problem }
 }
 
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -892,7 +897,9 @@ export class Transport {
       if (!response) throw new Error('Registry request failed')
       signal.throwIfAborted()
       const media = mediaType(response.headers.get('content-type'))
-      const session = pageMode ? sessionFailure(raw, media, response.headers, response.status) : undefined
+      const session = pageMode
+        ? sessionFailure(raw, media, response.headers, response.status) ?? previewPairFailure(raw, media, response.headers, response.status)
+        : undefined
       if (session) {
         problem = session.problem
         throw failure(session.kind, session.reason, session.notForwarded)
