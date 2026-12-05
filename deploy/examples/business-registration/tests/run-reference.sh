@@ -150,6 +150,20 @@ compose=(docker compose --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
 done
+if [[ "$profile" == breg ]]; then
+  # The timeout journey overlays only the staged runtime input on the checked
+  # recipe. Session and the gateway verifier read the same file as generation.
+  cat >"$scratch/timed-session.compose.yaml" <<'YAML'
+services:
+  session:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+  gateway-check:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+YAML
+  compose+=(--file "$scratch/timed-session.compose.yaml")
+fi
 run=("${compose[@]}" run -T --rm)
 up=("${compose[@]}" up --wait --wait-timeout 60 --no-build)
 down=("${compose[@]}" --profile setup down --volumes --remove-orphans)
@@ -277,6 +291,34 @@ if (version) assert.equal(client.version, version)
 await stagePreviewClient(preview, client, { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
+if [[ "$profile" == breg ]]; then
+  phase 'stage the long-deadline function probe'
+  node --input-type=module - "$yaml" "$preview" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, preview] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const servicePath = join(preview, 'service.yaml')
+const service = parse(readFileSync(servicePath, 'utf8'))
+const registration = service.functions['register-business']
+const timeoutSeconds = 22
+registration.limits = { ...registration.limits, timeoutSeconds }
+writeFileSync(servicePath, stringify(service))
+const codePath = join(preview, 'functions/register-business/index.ts')
+const source = readFileSync(codePath, 'utf8')
+const handler = "defineFunction('register-business', async (request, ctx) => {"
+if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
+writeFileSync(codePath, source.replace(handler, handler + `
+  const probePath = '/api/functions/register-business/__reference-timeout/'
+  const requestPath = new URL(request.url).pathname
+  if (requestPath === probePath + 'near' || requestPath === probePath + 'late') {
+    const near = requestPath === probePath + 'near'
+    await new Promise(resolve => setTimeout(resolve, ${timeoutSeconds} * 1000 + (near ? -2500 : 3000)))
+    return Response.json({ answered: near ? 'near' : 'late' })
+  }`))
+JS
+fi
 if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"; then
   jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
   exit 1
@@ -401,6 +443,20 @@ JS
 session_file="$recipe/session.yaml"
 if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
+fi
+if [[ "$profile" == breg ]]; then
+  session_file="$REFERENCE_CONFIG/session.yaml"
+  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+    --identity "$generated/identity-receipt.json" >"$scratch/timed-functions.yaml"
+  node --input-type=module - "$yaml" "$session_file" "$scratch/timed-functions.yaml" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const [yaml, session, functions] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const runtime = parse(readFileSync(session, 'utf8'))
+runtime.functions = parse(readFileSync(functions, 'utf8')).functions
+writeFileSync(session, stringify(runtime))
+JS
 fi
 if [[ "$profile" == breg || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
@@ -619,7 +675,7 @@ phase 'prove the call pass doors from the function host and products positions'
 REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
   "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
   refuse 'The call pass door proof failed.'
-jq -c '{registrationReplay,codeOnlyRollout,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2
+jq -c '{registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")

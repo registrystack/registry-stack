@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cookieLines, forbidden } from './door-probe.mjs'
-import { eventually, proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
+import { eventually, proveFunctionTimeouts, proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
 import { json, referenceHost } from './reference-browser.mjs'
 
 const [config, passwords, bundle, bundleDigest, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
@@ -27,7 +27,8 @@ const hostSocket = '/run/registry/functions/host.sock'
 const applicationContainer = compose('ps', '-q', 'application').trim()
 assert.match(applicationContainer, /^[0-9a-f]{12,64}$/u, 'The function host is not running.')
 const probe = fileURLToPath(new URL('door-probe.mjs', import.meta.url))
-const declarationDigest = JSON.parse(readFileSync(join(bundle, 'manifest.json'), 'utf8')).declarationDigest
+const manifest = JSON.parse(readFileSync(join(bundle, 'manifest.json'), 'utf8'))
+const { declarationDigest } = manifest
 assert.match(declarationDigest, /^[0-9a-f]{64}$/u, 'The bundle manifest names no declaration digest.')
 
 function docker(...args) {
@@ -87,6 +88,10 @@ assert.deepEqual(await registeredIds(), [...beforeRegistration, recordId].sort()
 
 const proveFaults = process.env.REFERENCE_JOURNAL_PROOF === 'true'
 const journal = join(config, 'session/audit')
+const functionTimeouts = proveFaults ? await proveFunctionTimeouts({
+  appPort, config, browser: registrar, route,
+  timeoutSeconds: manifest.functions.find(item => item.id === 'register-business').timeoutSeconds,
+}) : undefined
 const hostFailure = proveFaults ? await proveHostFailure({ browser: registrar, route, compose, journal }) : undefined
 let journalRecovery
 
@@ -173,4 +178,5 @@ assert.ok((await registeredIds()).includes(recordId), 'The original session must
 const codeOnlyRollout = { changedBundle: true, unchangedDeclaration: true, unchangedSession: true, existingSignIn: true }
 
 console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length,
-  registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, codeOnlyRollout, hostFailure, journalRecovery }))
+  registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, codeOnlyRollout,
+  functionTimeouts, hostFailure, journalRecovery }))

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { closeSync, openSync, readFileSync, statfsSync, unlinkSync, writeSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { json } from './reference-browser.mjs'
+import { json, origin } from './reference-browser.mjs'
 
 function records(folder) {
   const file = readFileSync(join(folder, 'audit.jsonl'), 'utf8')
@@ -36,6 +37,41 @@ function assertProblem(response, status, code, outcomeUnknown) {
   const problem = json(response)
   assert.equal(problem.code, code)
   if (outcomeUnknown !== undefined) assert.equal(problem.outcomeUnknown, outcomeUnknown, code)
+}
+
+export async function proveFunctionTimeouts({ appPort, config, browser, route, timeoutSeconds }) {
+  const budget = timeoutSeconds * 1000
+  assert.equal(budget, 22_000, 'The timeout fixture must exceed the proxy default.')
+  const ca = readFileSync(join(config, 'trust/https-ca.pem'))
+  const timed = suffix => new Promise((resolve, reject) => {
+    const started = performance.now()
+    const request = httpsRequest({
+      hostname: '127.0.0.1', port: appPort, ca, method: 'POST', path: route + '/__reference-timeout/' + suffix,
+      headers: { Host: new URL(origin).host, Origin: origin, 'Registry-Client': 'page', Cookie: browser.cookieHeader() },
+      timeout: budget + 6000,
+    }, response => {
+      const chunks = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('error', reject)
+      response.on('end', () => resolve({
+        status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks),
+        elapsed: Math.round(performance.now() - started),
+      }))
+    })
+    request.on('timeout', () => request.destroy(new Error('The timed gateway probe received no timely answer.')))
+    request.on('error', reject)
+    request.end()
+  })
+
+  const [near, late] = await Promise.all([timed('near'), timed('late')])
+  assert.equal(near.status, 200, 'The generated gateway must allow an answer near the function deadline.')
+  assert.deepEqual(json(near), { answered: 'near' })
+  assert.ok(near.elapsed >= budget - 2600 && near.elapsed < budget, 'The successful answer must use most of the budget.')
+  assertProblem(late, 504, 'function.timeout', false)
+  assert.match(late.headers['registry-call-id'], /^[0-9a-f]{32}$/u)
+  assert.equal(json(late).traceId, late.headers['registry-call-id'])
+  assert.ok(late.elapsed >= budget - 600 && late.elapsed < budget + 2000, 'The timeout response must arrive at the function deadline.')
+  return { budgetMs: budget, answeredAfterMs: near.elapsed, timedOutAfterMs: late.elapsed }
 }
 
 export async function proveHostFailure({ browser, route, compose, journal }) {
