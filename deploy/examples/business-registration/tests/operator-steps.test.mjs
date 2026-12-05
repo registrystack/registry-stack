@@ -174,7 +174,7 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
 // The restore's step that makes the missing parents of the outside inputs,
 // owned by the operator, before root's tar would make them root-owned.
 function parentsStep(text) {
-  const found = /\n(for dir in [^\n]*; do\n  \[\[ -d "\$dir" \]\] \|\| sudo install -d -m 0700 -o "\$REFERENCE_UID" -g "\$REFERENCE_GID" "\$dir"\ndone)\n/
+  const found = /\n(for dir in [^\n]*; do\n  \[\[ -d "\$dir" \]\] \|\| sudo install -d -m 0700 -o "\$\{REFERENCE_UID:-1000\}" -g "\$\{REFERENCE_GID:-1000\}" "\$dir"\ndone)\n/
     .exec(text)
   assert.ok(found, 'The restore makes the missing parents of the outside inputs as the operator.')
   return found[1]
@@ -205,6 +205,23 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
     }
   })
 }
+
+test('the base restore makes the parents for owner 1000 when REFERENCE_UID and REFERENCE_GID are unset', t => {
+  const root = scratch(t)
+  const step = parentsStep(readFileSync(join(recipe, 'README.md'), 'utf8'))
+  const calls = join(root, 'install-calls')
+  const env = { ...process.env, CALLS: calls }
+  delete env.REFERENCE_UID
+  delete env.REFERENCE_GID
+  for (const name of outsideInputs['README.md']) env[name] = join(root, 'new-' + name, name)
+  // A stand-in install records what root would be asked to create.
+  const stub = 'install() { printf "%s\\n" "$*" >>"$CALLS"; }\n'
+  const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + stub + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const lines = readFileSync(calls, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 4)
+  for (const line of lines) assert.match(line, /^-d -m 0700 -o 1000 -g 1000 \//)
+})
 
 test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')

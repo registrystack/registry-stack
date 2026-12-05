@@ -721,7 +721,8 @@ audit files of an instance you replace: they can hold entries newer than the
 backup.
 
 The restore first makes any missing parent directory of the four inputs, owned
-by `REFERENCE_UID` and private, and leaves an existing one as it is. Otherwise
+by `REFERENCE_UID` and `REFERENCE_GID` (1000 unless you set them, as for
+Compose) and private, and leaves an existing one as it is. Otherwise
 `sudo tar` would create it owned by root, and with the caller's umask on hosts
 where `sudo` keeps it. It then puts the inputs back at their paths, checks the
 host client again and rebuilds the application image: removing the instance
@@ -733,7 +734,7 @@ initialization scripts on a restored data directory.
 
 ```bash
 for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_HOST_CLIENT%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
-  [[ -d "$dir" ]] || sudo install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+  [[ -d "$dir" ]] || sudo install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
 done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"

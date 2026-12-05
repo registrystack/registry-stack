@@ -119,7 +119,7 @@ mv "$outside" "$scratch/replaced-outside"
 
 # The README's restore, into parents that do not exist yet.
 for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
-  [[ -d "$dir" ]] || as_root install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+  [[ -d "$dir" ]] || as_root install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
 done
 as_root_tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 if as_root test -L "$REFERENCE_ARTIFACTS" || ! as_root test -d "$REFERENCE_ARTIFACTS"; then
