@@ -525,6 +525,17 @@ and encryption material live in project-owned volumes. `docker compose stop`
 preserves those volumes. Session state is in memory and a Session restart
 requires signing in again.
 
+Some services run in another service's network namespace, so they restart
+together. `gateway` and `session` share `edge`'s namespace, `breg` (and the
+products an overlay adds there) shares `upstreams`'s, and `application` shares
+`function-relay`'s. When the namespace owner restarts, its members lose their
+network: restart them with it, for example
+`"${compose[@]}" restart edge gateway session`, or let
+`"${compose[@]}" up --detach --wait` recreate them. Any restart that includes
+`session`, such as restarting `edge`, signs everyone out. Restarting
+`upstreams` or `function-relay` alone keeps sign-ins, but calls fail until
+their members are back.
+
 After setup, remove the bootstrap administrator password, or move it offline:
 `sudo rm "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD"`.
 
@@ -659,7 +670,7 @@ databases, the issuer's keys and the audit files describe the same moment.
 | ThunderID's signing and encryption material | `issuer-certs` and `issuer-secrets` volumes | Yes |
 | Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
-| Session sign-ins | Session's memory | No. Every restart signs people out |
+| Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
 | Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
 
 The volume copies restore only into the same PostgreSQL major version as the
