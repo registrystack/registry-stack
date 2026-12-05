@@ -678,7 +678,6 @@ fn machine_findings(
             || [
                 (config.internal_door(), "/gateway/internalDoors/functions"),
                 (config.review_door(), "/gateway/internalDoors/review"),
-                (config.function_host(), "/gateway/functionHost/address"),
             ]
             .iter()
             .any(|(address, pointer)| {
@@ -871,6 +870,31 @@ fn gateway_findings(
             "Remove internalDoors.functions, or declare a function.",
         )),
         _ => {}
+    }
+    const HOST_ADDRESS: &str = "/gateway/functionHost/address";
+    if let Some(host) = config
+        .function_host()
+        .and_then(GatewayAddress::socket_addr)
+        .filter(|_| !defers(HOST_ADDRESS))
+    {
+        let listeners = [
+            (Some(config.listener.bind), "/listener/bind"),
+            (Some(config.check_listener), "/checkListener"),
+            (config.pass_check_listener, "/passCheckListener"),
+            (config.machine_check_listener, "/machineCheckListener"),
+            (config.review_check_listener, "/reviewCheckListener"),
+        ];
+        if listeners.iter().any(|(bind, pointer)| {
+            !defers(pointer)
+                && bind.is_some_and(|bind| super::door_sockets_overlap(host, bind.socket_addr()))
+        }) {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-host-session-listener",
+                HOST_ADDRESS,
+                "gateway.functionHost.address overlaps a Session listener",
+                "Give the function host its own address and port or Unix socket.",
+            ));
+        }
     }
     match (&gateway.function_host, any) {
         (None, true) => findings.push(Finding::new(
@@ -1376,6 +1400,29 @@ pub(crate) mod tests {
             .replace(&format!("  internalDoors:\n{DOOR}"), "")
             .replace(&format!("  functionHost:\n{HOST}"), "");
         assert_eq!(findings_of(&bare), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn the_function_host_cannot_reach_a_session_listener() {
+        let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let review = include_str!("../../tests/gateway/runtime-review.yaml");
+        for (runtime, address) in [
+            (machine, "10.0.0.5:8120"),
+            (machine, "10.0.0.5:8121"),
+            (machine, "127.0.0.1:8123"),
+            (machine, "127.0.0.1:8124"),
+            (review, "127.0.0.1:8125"),
+            (machine, "[::ffff:10.0.0.5]:8121"),
+        ] {
+            refused(
+                &runtime.replace(
+                    "unix:/run/registry/functions/host.sock",
+                    &format!("\"{address}\""),
+                ),
+                &code("function-host-session-listener"),
+                "/gateway/functionHost/address",
+            );
+        }
     }
 
     #[test]

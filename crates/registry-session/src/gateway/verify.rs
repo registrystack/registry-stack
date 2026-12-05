@@ -1491,7 +1491,9 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
     }
     for cluster in clusters {
         let name = name_of(cluster);
-        if expected.is_session_cluster(name) {
+        // Pin the function host cluster above and check its endpoint as an
+        // upstream. Only clusters that actually serve Session are exempt.
+        if name != FUNCTIONS_CLUSTER && expected.is_session_cluster(name) {
             continue;
         }
         if let Some(how) = unseen_endpoints(cluster) {
@@ -4465,6 +4467,33 @@ end
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn even_a_generated_function_host_cluster_cannot_reach_a_session_listener() {
+        let mut config = crate::config::tests::load(&review_text()).expect("review fixture");
+        for address in ["10.0.0.5:8120", "127.0.0.1:8124", "127.0.0.1:8125"] {
+            // Exercise the cluster check independently of the runtime-file check.
+            config
+                .gateway
+                .as_mut()
+                .unwrap()
+                .function_host
+                .as_mut()
+                .unwrap()
+                .address = GatewayAddress::new(address).unwrap();
+            let expected = Expected::new(&config).expect("expected fragments");
+            let document = json!({"static_resources": {"clusters": expected.clusters}});
+            let mut findings = Vec::new();
+            verify_clusters(&expected, &document, &mut findings);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains(FUNCTIONS_CLUSTER)
+                        && finding.contains("Session listener")),
+                "{address}: {findings:?}"
+            );
         }
     }
 

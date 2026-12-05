@@ -524,6 +524,7 @@ unaffected.
 | `platform.session-runtime.internal-door-loopback` | `internalDoors.functions` cannot be a loopback address. Use a Unix socket or a private address the function host reaches from its own network namespace. |
 | `platform.session-runtime.function-host-missing` | The file declares functions, but the gateway block names no `functionHost`. |
 | `platform.session-runtime.function-host-without-function` | `functionHost` is named, but no function is declared. |
+| `platform.session-runtime.function-host-session-listener` | `functionHost.address` overlaps a Session listener. |
 
 ## Build and test
 
