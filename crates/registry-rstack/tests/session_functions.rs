@@ -136,32 +136,9 @@ fn prints_and_checks_the_complete_k3_block() {
         .unwrap()
         .unwrap()
         .to_json_value();
-    assert_eq!(
-        block,
-        json!({"functions": {
-            "serviceId": "permits",
-            "declarationDigest": format!("sha256:{}", declaration_digest(SERVICE.as_bytes())),
-            "machineAudience": "urn:registry:service:permits:functions",
-            "passes": {"perSession": 16, "perFunction": 64, "total": 1024},
-            "serviceCallsPerPerson": {"requestsPerMinute": 120, "burst": 30},
-            "serviceIdentities": [{"role": "reader", "clientId": "permits-functions-reader",
-                                   "signingKeyRef": "secret:file/reader-key"}],
-            "entries": {
-                "daily": {"prefix": "/api/functions/daily", "timeoutSeconds": 10,
-                 "callers": {"machine": [{"clientId": "permits-functions-caller"}]},
-                 "asCaller": []},
-                "renewal": {"prefix": "/api/functions/renewal", "timeoutSeconds": 10,
-                 "callers": {"page": {"signIns": ["clerk"]},
-                             "machine": [{"clientId": "scheduled-a", "role": "scheduler"},
-                                         {"clientId": "scheduled-b", "role": "scheduler"}],
-                             "coordinator": [{"clientId": "notices-worker"}]},
-                 "asCaller": [{"product": "permits", "module": "registry"}],
-                 "asService": {"role": "reader", "products": [{"product": "permits", "module": "registry"}]}},
-                "visit": {"prefix": "/api/functions/visit", "timeoutSeconds": 10,
-                 "callers": {"page": {"signIns": ["clerk", "staff"]}}, "asCaller": []}
-            }
-        }})
-    );
+    let golden: Value =
+        serde_json::from_str(include_str!("session-functions.golden.json")).unwrap();
+    assert_eq!(block, golden);
     session["functions"] = block["functions"].clone();
     let text = serde_norway::to_string(&session).unwrap();
     let document = Reader::new("session.yaml")

@@ -7432,7 +7432,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "c1534739047c24bb24ced9e7ac6c74156caf84de77700d9a2dd99b45cbbea464"
+        "sha256": "03f62e8c5485a975b33b22b15f0fff29d6bd9159db5b8909e3bb434e6589a483"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -7450,11 +7450,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "c1534739047c24bb24ced9e7ac6c74156caf84de77700d9a2dd99b45cbbea464"
+        "sha256": "03f62e8c5485a975b33b22b15f0fff29d6bd9159db5b8909e3bb434e6589a483"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "7ac226b00ab52cdbc88e080160a02f14be6d64539b0708de18a1adb08e96a066",
+        "sha256": "523898d1c7604092fb82afbd02a53011cc1d4e2ef49a8938f35e69bc8f28d628",
         "mediaType": "application/schema+json"
       }
     },

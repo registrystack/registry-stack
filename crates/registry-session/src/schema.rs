@@ -340,11 +340,6 @@ macro_rules! text_schema {
 
 text_schema!(ScopeToken, 512, "^[!#-\\[\\]-~]+$");
 text_schema!(
-    ResourceUri,
-    512,
-    "^[A-Za-z][A-Za-z0-9+.-]*:(?!//[^/?#]*@)(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$"
-);
-text_schema!(
     ClaimName,
     64,
     "^(?!(?:iss|aud|exp|nbf|iat|jti|nonce|at_hash|c_hash|s_hash|azp|cnf|sid)$)[A-Za-z0-9_.:-]+$"

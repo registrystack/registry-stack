@@ -15,304 +15,26 @@
 //! function host is and where its internal door listens.
 
 use registry_platform_config::{
-    ListenerBind, ListenerNetworkExposure, PrivateListenerConfig, SecretReference,
+    session_functions::{
+        PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock, FUNCTIONS_PREFIX,
+        MACHINE_FUNCTIONS_PREFIX,
+    },
+    ListenerBind, ListenerNetworkExposure, PrivateListenerConfig,
 };
-use registry_platform_yaml::{BoundedU32, Digest, Identified, LocalId, UniqueList};
-use serde::{Deserialize, Serialize};
+use registry_platform_yaml::LocalId;
+use serde::Deserialize;
 
 use super::{
-    block_finding, clean_prefix, default_per_person, prefix_holds, ExternalId, Finding,
-    GatewayAddress, RateLimitConfig, ResourceUri, RuntimeConfig, SESSION_PREFIX,
+    block_finding, clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig,
+    SESSION_PREFIX,
 };
-
-/// The path every function is reached under: `/api/functions/<id>`, the
-/// function's own path and the paths below it.
-pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
-/// Public ingress for a function called with a service's bearer.
-pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
 
 /// The path on the internal door at which a function host gives back a pass
 /// before its deadline.
 pub const RELEASE_PATH: &str = "/registry-call-pass";
 
-/// The longest a function call may last, in seconds: a pass never lives
-/// longer.
+/// The longest a page function call may last, in seconds.
 const MAXIMUM_PAGE_FUNCTION_SECONDS: u32 = 60;
-const MAXIMUM_FUNCTION_SECONDS: u32 = 900;
-const DEFAULT_FUNCTION_SECONDS: u32 = 10;
-const MAXIMUM_PASSES_PER_SESSION: u32 = 64;
-const DEFAULT_PASSES_PER_SESSION: u32 = 16;
-const MAXIMUM_PASSES: u32 = 1_000_000;
-const DEFAULT_PASSES_PER_FUNCTION: u32 = 64;
-const DEFAULT_PASSES: u32 = 1024;
-
-fn default_function_seconds() -> BoundedU32<1, MAXIMUM_FUNCTION_SECONDS> {
-    BoundedU32::new(DEFAULT_FUNCTION_SECONDS)
-        .expect("the default function timeout is within its bounds")
-}
-
-fn default_passes_per_session() -> BoundedU32<1, MAXIMUM_PASSES_PER_SESSION> {
-    BoundedU32::new(DEFAULT_PASSES_PER_SESSION)
-        .expect("the default per-session pass bound is within its bounds")
-}
-
-fn default_passes_per_function() -> BoundedU32<1, MAXIMUM_PASSES> {
-    BoundedU32::new(DEFAULT_PASSES_PER_FUNCTION)
-        .expect("the default per-function pass bound is within its bounds")
-}
-
-fn default_passes() -> BoundedU32<1, MAXIMUM_PASSES> {
-    BoundedU32::new(DEFAULT_PASSES).expect("the default pass bound is within its bounds")
-}
-
-/// The service's functions and the bounds on their call passes.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FunctionsConfig {
-    /// The id of the service the functions belong to.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
-    )]
-    pub service_id: Option<LocalId>,
-    /// The digest of the service declaration the functions were built from.
-    /// A swap names it in bare hex and is refused when it differs.
-    pub declaration_digest: Digest,
-    /// How many call passes may be live at once.
-    #[serde(default)]
-    pub passes: PassesConfig,
-    /// Dedicated audience for machine and Coordinator callers.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "ResourceUri", skip_serializing_if = "Option::is_none")
-    )]
-    pub machine_audience: Option<ResourceUri>,
-    /// A person's function calls charged once on their first service-authority swap.
-    #[serde(default = "default_per_person")]
-    pub service_calls_per_person: RateLimitConfig,
-    /// Operator-provisioned client identity for each service authority role.
-    #[serde(default)]
-    pub service_identities: Vec<ServiceIdentityConfig>,
-    /// The functions, keyed by id. Their order carries no meaning: they are
-    /// held sorted by id.
-    #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
-    #[cfg_attr(feature = "schema", schemars(schema_with = "entries_schema"))]
-    pub entries: Vec<FunctionConfig>,
-}
-
-/// The schema of `entries`: a mapping keyed by each function's id, with at
-/// least one.
-#[cfg(feature = "schema")]
-fn entries_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut schema = registry_platform_yaml::id_keyed_schema::<FunctionConfig>(generator);
-    schema.insert("minProperties".to_owned(), 1.into());
-    schema
-}
-
-/// How many call passes may be live at once. A call over any bound is
-/// refused busy at once and mints nothing. A pass holds its slot until it is
-/// given back or its deadline passes.
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PassesConfig {
-    /// The most live passes one session holds. Default: 16.
-    #[serde(default = "default_passes_per_session")]
-    pub per_session: BoundedU32<1, MAXIMUM_PASSES_PER_SESSION>,
-    /// The most live passes of one function. Default: 64.
-    #[serde(default = "default_passes_per_function")]
-    pub per_function: BoundedU32<1, MAXIMUM_PASSES>,
-    /// The most live passes across every session and function. Default:
-    /// 1024.
-    #[serde(default = "default_passes")]
-    pub total: BoundedU32<1, MAXIMUM_PASSES>,
-}
-
-impl Default for PassesConfig {
-    fn default() -> Self {
-        Self {
-            per_session: default_passes_per_session(),
-            per_function: default_passes_per_function(),
-            total: default_passes(),
-        }
-    }
-}
-
-/// One service function.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FunctionConfig {
-    /// The function's id, the key it is written under. It is reached at
-    /// `/api/functions/<id>` and below.
-    pub id: LocalId,
-    /// The path the function is reached at: `/api/functions/<id>`, without a
-    /// closing `/`. It holds that path and the paths below it.
-    pub prefix: String,
-    /// The products the function reaches as the person who called it, each
-    /// with the module of this file that reaches it. A product is named once
-    /// per function, and with one module across the functions. Declaring a
-    /// product never widens what the person may do: a call reaches it only
-    /// when its module admits the caller's sign-in kind.
-    #[serde(default)]
-    pub as_caller: UniqueList<ProductModule>,
-    /// Products reached with the declared service role.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "ServiceAuthorityConfig",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub as_service: Option<ServiceAuthorityConfig>,
-    /// Who may call the function.
-    pub callers: FunctionCallersConfig,
-    /// How long one call may last: the pass's deadline. The gateway's route
-    /// waits two seconds more. Default: 10.
-    #[serde(default = "default_function_seconds")]
-    pub timeout_seconds: BoundedU32<1, MAXIMUM_FUNCTION_SECONDS>,
-}
-
-impl Identified for FunctionConfig {
-    fn id(&self) -> &str {
-        self.id.as_str()
-    }
-}
-
-impl FunctionConfig {
-    /// The path the function is reached at, without a closing `/`: it holds
-    /// that path and the paths below it.
-    #[must_use]
-    pub fn prefix(&self) -> String {
-        format!("{FUNCTIONS_PREFIX}{}", self.id.as_str())
-    }
-
-    /// Whether the entry's `prefix` is its own path.
-    fn prefix_is_its_own(&self) -> bool {
-        self.prefix == self.prefix()
-    }
-
-    /// Whether a person signed in as `kind` may call the function from a
-    /// page.
-    #[must_use]
-    pub fn admits_page(&self, kind: &str) -> bool {
-        self.callers
-            .page
-            .as_ref()
-            .is_some_and(|page| page.sign_ins.iter().any(|allowed| allowed.as_str() == kind))
-    }
-
-    pub(crate) fn has_machine_caller(&self) -> bool {
-        !self.callers.machine.is_empty() || !self.callers.coordinator.is_empty()
-    }
-
-    pub(crate) fn machine_clients(&self) -> impl Iterator<Item = &ExternalId> {
-        self.callers
-            .machine
-            .iter()
-            .map(|entry| &entry.client_id)
-            .chain(
-                self.callers
-                    .coordinator
-                    .iter()
-                    .map(|entry| &entry.client_id),
-            )
-    }
-
-    pub(crate) fn authorities(&self) -> impl Iterator<Item = &ProductModule> {
-        self.as_caller.iter().chain(
-            self.as_service
-                .iter()
-                .flat_map(|service| service.products.iter()),
-        )
-    }
-}
-
-/// A provisioned client whose key Session resolves at startup.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ServiceIdentityConfig {
-    pub role: LocalId,
-    pub client_id: ExternalId,
-    pub signing_key_ref: SecretReference,
-}
-
-/// The role and products a function may reach under service authority.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ServiceAuthorityConfig {
-    pub role: LocalId,
-    pub products: UniqueList<ProductModule>,
-}
-
-/// A product a function reaches, and the module of this file that reaches
-/// it.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProductModule {
-    /// The product's name, as the service's author wrote it. The function's
-    /// host reaches it at `/products/<product>` on the internal door.
-    pub product: LocalId,
-    /// The id of the module that reaches the product. It declares a
-    /// `product`.
-    pub module: LocalId,
-}
-
-/// The callers a function admits. Each kind of caller is named once.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FunctionCallersConfig {
-    /// A page of the service, with the person's session cookie.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "PageCallerConfig", skip_serializing_if = "Option::is_none")
-    )]
-    pub page: Option<PageCallerConfig>,
-    #[serde(default)]
-    pub machine: Vec<MachineCallerConfig>,
-    #[serde(default)]
-    pub coordinator: Vec<CoordinatorCallerConfig>,
-}
-
-/// A listed bearer client and its role. Omit the role for the default client.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MachineCallerConfig {
-    pub client_id: ExternalId,
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
-    )]
-    pub role: Option<LocalId>,
-}
-
-/// A listed Coordinator project client, with no machine role.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CoordinatorCallerConfig {
-    pub client_id: ExternalId,
-}
-
-/// A page caller: the sign-in kinds that may call the function.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PageCallerConfig {
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub sign_ins: UniqueList<LocalId>,
-}
 
 /// The gateway's internal doors: listeners the gateway binds for one kind of
 /// caller each.
@@ -353,7 +75,7 @@ pub struct FunctionHostConfig {
 impl RuntimeConfig {
     /// The service's functions, none without a `functions` block.
     #[must_use]
-    pub fn functions(&self) -> &[FunctionConfig] {
+    pub fn functions(&self) -> &[SessionFunction] {
         self.functions
             .as_ref()
             .map_or(&[], |functions| &functions.entries[..])
@@ -370,15 +92,15 @@ impl RuntimeConfig {
 
     /// The bounds on live call passes.
     #[must_use]
-    pub fn passes(&self) -> PassesConfig {
+    pub fn passes(&self) -> PassCaps {
         self.functions
             .as_ref()
-            .map_or_else(PassesConfig::default, |functions| functions.passes)
+            .map_or_else(PassCaps::default, |functions| functions.passes)
     }
 
     /// The function `id`.
     #[must_use]
-    pub fn function(&self, id: &str) -> Option<&FunctionConfig> {
+    pub fn function(&self, id: &str) -> Option<&SessionFunction> {
         self.functions()
             .iter()
             .find(|function| function.id.as_str() == id)
@@ -393,7 +115,7 @@ impl RuntimeConfig {
         for pair in self
             .functions()
             .iter()
-            .flat_map(FunctionConfig::authorities)
+            .flat_map(SessionFunction::authorities)
         {
             if !products.iter().any(|seen| seen.product == pair.product) {
                 products.push(pair);
@@ -424,17 +146,13 @@ impl RuntimeConfig {
     }
 
     pub(crate) fn machine_audience(&self) -> Option<&str> {
-        self.functions
-            .as_ref()?
-            .machine_audience
-            .as_ref()
-            .map(ResourceUri::as_str)
+        self.functions.as_ref()?.machine_audience.as_deref()
     }
 
     pub(crate) fn has_machine_door(&self) -> bool {
         self.functions()
             .iter()
-            .any(FunctionConfig::has_machine_caller)
+            .any(SessionFunction::has_machine_caller)
     }
 
     pub(crate) fn private_door_socket(&self, socket: std::net::SocketAddr) -> bool {
@@ -659,7 +377,7 @@ fn entry_pointer(id: &str) -> String {
 
 fn one_function(
     config: &RuntimeConfig,
-    function: &FunctionConfig,
+    function: &SessionFunction,
     base: &str,
     findings: &mut Vec<Finding>,
 ) {
@@ -809,7 +527,7 @@ fn one_function(
 
 fn service_identities_findings(
     config: &RuntimeConfig,
-    block: &FunctionsConfig,
+    block: &SessionFunctionsBlock,
     findings: &mut Vec<Finding>,
 ) {
     let mut roles = std::collections::HashSet::new();
@@ -1107,6 +825,61 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::config::tests::{code, document, findings_of, found, load, refused};
+
+    fn with_generated_functions() -> serde_json::Value {
+        let runtime = include_str!("../../tests/gateway/runtime-functions.yaml");
+        let runtime = runtime.replace("citizen", "clerk");
+        let mut runtime = registry_platform_yaml::Reader::new("runtime.yaml")
+            .scan(runtime.as_bytes())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../registry-rstack/tests/session-functions.golden.json"
+        ))
+        .unwrap();
+        runtime["functions"] = golden["functions"].clone();
+        runtime["machineCheckListener"] = serde_json::json!("127.0.0.1:8125");
+        runtime["gateway"]["service"]["machineCheckPort"] = serde_json::json!(8125);
+        runtime
+    }
+
+    #[test]
+    fn the_generator_golden_passes_the_session_runtime_check() {
+        use registry_platform_config::session_functions::SessionFunctionsBlock;
+
+        let runtime = with_generated_functions();
+        let text = runtime.to_string();
+        let findings = findings_of(&text);
+        assert!(findings.is_empty(), "{findings:?}");
+        let loaded = load(&text).unwrap();
+        let shared: &SessionFunctionsBlock = loaded.functions.as_ref().unwrap();
+        assert_eq!(serde_json::to_value(shared).unwrap(), runtime["functions"]);
+    }
+
+    #[test]
+    fn the_runtime_check_keeps_the_shared_blocks_refusal_pointer() {
+        use registry_platform_config::session_functions::{
+            SessionFunctionsBlock, SESSION_RUNTIME_FORMAT,
+        };
+        use registry_platform_yaml::{Expect, Reader};
+
+        let mut runtime = with_generated_functions();
+        runtime["functions"]["entries"]["daily"]["timeoutSeconds"] = serde_json::json!(901);
+        let text = runtime.to_string();
+        let document = Reader::new("runtime.yaml")
+            .read(text.as_bytes(), &Expect::one(&SESSION_RUNTIME_FORMAT))
+            .unwrap();
+        let shared = document
+            .decode_at::<SessionFunctionsBlock>("/functions")
+            .unwrap_err();
+        let [diagnostic] = shared.diagnostics() else {
+            panic!("expected one shared refusal");
+        };
+        assert_eq!(diagnostic.code, "config.out-of-range");
+        assert_eq!(diagnostic.path, "/functions/entries/daily/timeoutSeconds");
+        refused(&text, &diagnostic.code, &diagnostic.path);
+    }
 
     #[test]
     fn machine_audience_must_be_distinct_from_every_sign_in_grant() {

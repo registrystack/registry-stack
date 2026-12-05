@@ -309,10 +309,19 @@
         },
         "passes": {
           "$ref": "#/$defs/PassesConfig",
+          "default": {
+            "perFunction": 64,
+            "perSession": 16,
+            "total": 1024
+          },
           "description": "How many call passes may be live at once."
         },
         "serviceCallsPerPerson": {
           "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 30,
+            "requestsPerMinute": 120
+          },
           "description": "A person's function calls charged once on their first service-authority swap."
         },
         "serviceId": {
@@ -320,6 +329,7 @@
           "description": "The id of the service the functions belong to."
         },
         "serviceIdentities": {
+          "default": [],
           "description": "Operator-provisioned client identity for each service authority role.",
           "items": {
             "$ref": "#/$defs/ServiceIdentityConfig"
@@ -913,10 +923,18 @@
       "properties": {
         "globalSignIn": {
           "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 300,
+            "requestsPerMinute": 900
+          },
           "description": "One limit shared by everyone starting a sign-in. A start is charged\nonly once its return path is accepted. A callback is never charged,\nbecause it needs the pending sign-in a charged start created. Default:\n900 a minute, burst 300."
         },
         "perPerson": {
           "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 30,
+            "requestsPerMinute": 120
+          },
           "description": "One limit for each signed-in person, shared by all their sessions. It\ncovers the sign-in that names the person (once, when the first hop\nreturns) and `GET /session/me`. It does not cover sign-out, which\nalways ends the session, or the gateway check, which leaves limits on\nmodule calls to the modules and the gateway. Default: 120 a minute,\nburst 30."
         }
       },

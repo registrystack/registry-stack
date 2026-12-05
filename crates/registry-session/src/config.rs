@@ -30,7 +30,7 @@ use registry_platform_config::{
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
     SettingOrigin, TlsTermination,
 };
-use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
+use registry_platform_httputil::{loopback::loopback_host, valid_scope_token};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
@@ -68,8 +68,6 @@ const MAXIMUM_CLAIMS: usize = 32;
 const MAXIMUM_TOKEN_BYTES: usize = 512;
 /// The longest module or page path prefix, in bytes.
 const MAXIMUM_PREFIX_BYTES: usize = 256;
-/// The most requests a rate limit may admit per minute or in one burst.
-const MAXIMUM_RATE: u32 = 1_000_000;
 /// The most sessions, or sign-ins in progress, the service may hold.
 const MAXIMUM_STORE_ENTRIES: u32 = 1_000_000;
 /// The shortest and longest absolute session lifetime: five minutes to a day.
@@ -213,9 +211,12 @@ pub struct RuntimeConfig {
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "FunctionsConfig", skip_serializing_if = "Option::is_none")
+        schemars(
+            with = "SessionFunctionsBlock",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
-    pub functions: Option<FunctionsConfig>,
+    pub functions: Option<SessionFunctionsBlock>,
     /// One confidential client per kind of sign-in, keyed by kind.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
     #[cfg_attr(
@@ -668,16 +669,6 @@ impl AuditConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RateLimitConfig {
-    /// Requests admitted per minute, on average.
-    pub requests_per_minute: BoundedU32<1, MAXIMUM_RATE>,
-    /// Requests admitted at once before the average applies.
-    pub burst: BoundedU32<1, MAXIMUM_RATE>,
-}
-
 /// The service's own request limits. It reads neither peer addresses nor
 /// forwarded headers, so it cannot tell one browser from another before
 /// sign-in: a per-address limit on the sign-in routes belongs at the gateway.
@@ -910,19 +901,6 @@ checked_text!(
 );
 
 checked_text!(
-    /// An RFC 8707 resource indicator of at most 512 bytes: an absolute URI
-    /// without a fragment or user information, checked with the platform's
-    /// own resource grammar.
-    ResourceUri,
-    |text| text.len() <= MAXIMUM_TOKEN_BYTES && valid_resource_uri(text),
-    Invalid::expected(
-        "an absolute URI of at most 512 characters, without a fragment or user information",
-        "Write the token audience as an absolute URI, such as a urn: name or an https URL, \
-         without a fragment or credentials."
-    )
-);
-
-checked_text!(
     /// An ID-token claim name: 1 to 64 ASCII letters, digits, `_`, `-`, `.`
     /// or `:`.
     ClaimName,
@@ -1019,11 +997,12 @@ pub(crate) use address::door_sockets_overlap;
 pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
-pub(crate) use functions::MACHINE_FUNCTIONS_PREFIX;
-pub use functions::{
-    FunctionCallersConfig, FunctionConfig, FunctionHostConfig, FunctionsConfig,
-    InternalDoorsConfig, PageCallerConfig, PassesConfig, ProductModule, FUNCTIONS_PREFIX,
-    RELEASE_PATH,
+pub use functions::{FunctionHostConfig, InternalDoorsConfig, RELEASE_PATH};
+pub(crate) use registry_platform_config::session_functions::MACHINE_FUNCTIONS_PREFIX;
+pub use registry_platform_config::session_functions::{
+    FunctionCallers as FunctionCallersConfig, PageCaller as PageCallerConfig,
+    PassCaps as PassesConfig, ProductModule, ResourceUri, ServiceCallsPerPerson as RateLimitConfig,
+    SessionFunction as FunctionConfig, SessionFunctionsBlock, FUNCTIONS_PREFIX,
 };
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;

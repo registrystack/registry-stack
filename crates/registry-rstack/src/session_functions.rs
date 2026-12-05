@@ -11,7 +11,7 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::session_functions::{
     CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PassCaps, ProductModule,
-    ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
+    ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
     SessionFunctionsBlock, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
     SESSION_RUNTIME_FORMAT,
 };
@@ -248,17 +248,14 @@ pub(crate) fn session_functions_block(
     let entries = compiled
         .compiled_functions
         .iter()
-        .map(|function| {
-            generation
-                .entry(function, service_id, caps)
-                .map(|entry| (function.id.clone(), entry))
-        })
+        .map(|function| generation.entry(function, service_id, caps))
         .collect::<Result<_, _>>()?;
     Ok((
         SessionFunctionsBlock {
-            service_id: service_id.clone(),
+            service_id: Some(service_id.clone()),
             declaration_digest: identity.inputs.service.digest.clone(),
-            machine_audience,
+            machine_audience: machine_audience
+                .map(|audience| ResourceUri::new(audience).expect("generated resource URI")),
             passes: caps,
             service_calls_per_person: ServiceCallsPerPerson::default(),
             service_identities: generation.identities.into_values().collect(),
@@ -437,6 +434,7 @@ impl Generation<'_> {
             })
             .transpose()?;
         Ok(SessionFunction {
+            id: function.id.clone(),
             prefix,
             timeout_seconds: BoundedU32::new(function.limits.timeout_seconds)
                 .expect("checked by the compiler"),
@@ -664,9 +662,9 @@ impl Generation<'_> {
         products: &[ProductRef],
         at: &str,
         page: Option<&PageCaller>,
-    ) -> Result<Vec<ProductModule>, Report> {
+    ) -> Result<UniqueList<ProductModule>, Report> {
         let mut used = BTreeSet::new();
-        products
+        let pairs = products
             .iter()
             .enumerate()
             .map(|(index, product)| {
@@ -682,7 +680,8 @@ impl Generation<'_> {
                 }
                 self.product_module(product, &at, page)
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok(UniqueList::new(pairs).expect("each product name is unique"))
     }
 
     fn product_module(

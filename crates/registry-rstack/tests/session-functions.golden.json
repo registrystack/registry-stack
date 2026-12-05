@@ -1,0 +1,91 @@
+{
+  "functions": {
+    "serviceId": "permits",
+    "declarationDigest": "sha256:3e7382d4e911693288bb49e9ea11723dc605ff3af7cbc6f8c98657b10466ebef",
+    "machineAudience": "urn:registry:service:permits:functions",
+    "passes": {
+      "perSession": 16,
+      "perFunction": 64,
+      "total": 1024
+    },
+    "serviceCallsPerPerson": {
+      "requestsPerMinute": 120,
+      "burst": 30
+    },
+    "serviceIdentities": [
+      {
+        "role": "reader",
+        "clientId": "permits-functions-reader",
+        "signingKeyRef": "secret:file/reader-key"
+      }
+    ],
+    "entries": {
+      "daily": {
+        "prefix": "/api/functions/daily",
+        "timeoutSeconds": 10,
+        "callers": {
+          "machine": [
+            {
+              "clientId": "permits-functions-caller"
+            }
+          ]
+        },
+        "asCaller": []
+      },
+      "renewal": {
+        "prefix": "/api/functions/renewal",
+        "timeoutSeconds": 10,
+        "callers": {
+          "page": {
+            "signIns": [
+              "clerk"
+            ]
+          },
+          "machine": [
+            {
+              "clientId": "scheduled-a",
+              "role": "scheduler"
+            },
+            {
+              "clientId": "scheduled-b",
+              "role": "scheduler"
+            }
+          ],
+          "coordinator": [
+            {
+              "clientId": "notices-worker"
+            }
+          ]
+        },
+        "asCaller": [
+          {
+            "product": "permits",
+            "module": "registry"
+          }
+        ],
+        "asService": {
+          "role": "reader",
+          "products": [
+            {
+              "product": "permits",
+              "module": "registry"
+            }
+          ]
+        }
+      },
+      "visit": {
+        "prefix": "/api/functions/visit",
+        "timeoutSeconds": 10,
+        "callers": {
+          "page": {
+            "signIns": [
+              "clerk",
+              "staff"
+            ]
+          }
+        },
+        "asCaller": []
+      }
+    }
+  }
+}
