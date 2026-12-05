@@ -66,6 +66,10 @@ for syntax and position. `--identity-receipt /absolute/path/identity-receipt.jso
 also checks the person audience, member product ids and each sign-in's
 derived audience set against the identity generator's receipt.
 
+Place `check-acceptances.yaml` next to the runtime file to accept an advisory
+warning by code, file and pointer. The check reports the accepted warning
+and its reason. Other warnings still fail under `--deny-warnings`.
+
 `registry-session --runtime-config /absolute/path/session-runtime.yaml gateway envoy --out /absolute/path/fragments`
 writes the four Envoy fragments, `runtime-layer.yaml` when a module has a
 `sourcePair`, and `internal-listener.yaml` and `access-log.yaml` when the

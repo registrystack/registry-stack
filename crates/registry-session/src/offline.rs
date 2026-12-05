@@ -86,6 +86,13 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
         unavailable |= unreadable;
     }
     let mut report = Report::new(diagnostics);
+    if !unavailable {
+        if let Some(project) =
+            absolute_lexical(request.runtime).and_then(|path| path.parent().map(Path::to_path_buf))
+        {
+            registry_platform_config::apply_check_acceptances(&project, &mut report);
+        }
+    }
     report.set_files_checked(1);
     let exit = if unavailable {
         OPERATIONAL_FAILURE_EXIT

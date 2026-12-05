@@ -1033,6 +1033,98 @@ fn review_standalone_runtime(address: &str) -> String {
 }
 
 #[test]
+fn runtime_check_accepts_only_the_scoped_advisory_warning() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let acceptances = root.path().join("check-acceptances.yaml");
+    let reason = "A network policy restricts the functions port.";
+    let function_warning = "platform.session-runtime.internal-door-unspecified";
+    let functions_pointer = "/gateway/internalDoors/functions";
+    let runtime_text = review_standalone_runtime("unix:/tmp/registry-review.sock")
+        .replace("functions: 10.0.0.9:8130", "functions: 0.0.0.0:8130")
+        .replace(
+            "  tlsTermination:",
+            "  networkExposure: container-private\n  tlsTermination:",
+        );
+    let accept = |file, path| {
+        std::fs::write(
+            &acceptances,
+            format!(
+                "apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1\nkind: PlatformCheckAcceptances\nacceptances:\n  - code: {function_warning}\n    scope: {{file: {file}, path: {path}}}\n    reason: {reason}\n"
+            ),
+        )
+        .expect("project acceptances");
+    };
+    let check = |format| {
+        run_command(runtime_command(&runtime).args([
+            "--posture",
+            "production",
+            "check",
+            "--deny-warnings",
+            "--format",
+            format,
+        ]))
+    };
+    std::fs::write(&runtime, &runtime_text).expect("runtime");
+    accept("runtime.yaml", functions_pointer);
+    let (exit, out, err) = check("json");
+    assert_eq!(exit, 0, "{out}{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["warnings"], 0);
+    let warning = &report["diagnostics"][0];
+    assert_eq!(warning["code"], function_warning);
+    assert_eq!(
+        warning["scope"],
+        json!({"file": "runtime.yaml", "path": functions_pointer})
+    );
+    assert_eq!(warning["acceptedReason"], reason);
+    let (exit, out, _) = check("human");
+    assert_eq!(exit, 0);
+    assert!(out.contains(reason));
+
+    for (file, path) in [
+        ("runtime.yaml", "/gateway/internalDoors/review"),
+        ("other.yaml", functions_pointer),
+    ] {
+        accept(file, path);
+        let (exit, out, _) = check("json");
+        assert_eq!(exit, 1, "{out}");
+        let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+        assert_eq!(report["warnings"], 1);
+        assert!(report["diagnostics"][0].get("acceptedReason").is_none());
+    }
+
+    accept("runtime.yaml", functions_pointer);
+    std::fs::write(
+        &runtime,
+        runtime_text.replace("unix:/tmp/registry-review.sock", "0.0.0.0:8131"),
+    )
+    .expect("runtime with a second warning");
+    let (exit, out, _) = check("json");
+    assert_eq!(exit, 1, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["warnings"], 1);
+    assert!(report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .any(|warning| {
+            warning["code"] == "platform.session-runtime.review-door-unspecified"
+                && warning.get("acceptedReason").is_none()
+        }));
+
+    std::fs::write(
+        &runtime,
+        runtime_text.replace("0.0.0.0:8130", "10.0.0.9:8130"),
+    )
+    .expect("runtime without the warning");
+    let (exit, out, _) = check("json");
+    assert_eq!(exit, 0, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["diagnostics"], json!([]));
+}
+
+#[test]
 fn standalone_tls_accepts_both_chart_doors_on_the_pod_address() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
