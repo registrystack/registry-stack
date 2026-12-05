@@ -2036,9 +2036,11 @@ class OperatorCommandTest(OperatorValues):
                 self.applied.append(tuple(
                     self.release.get(module, {}).get("serve") for module in ("breg", "session", "application")
                 ))
-                ports = run([YQ, '-o=json', '-I=0',
-                             'select(.kind == "Service" and .metadata.labels."app.kubernetes.io/component" == "session")'
-                             ' | .spec.ports[] | select(.name == "review-door") | .port'], input=rendered.stdout)
+                review_port_query = (
+                    'select(.kind == "Service" and .metadata.labels."app.kubernetes.io/component" == "session")'
+                    ' | .spec.ports[] | select(.name == "review-door") | .port'
+                )
+                ports = run([YQ, '-o=json', '-I=0', review_port_query], input=rendered.stdout)
                 self.assertEqual(ports.returncode, 0, ports.stderr)
                 self.review_ports.append(ports.stdout.strip())
             return rendered
