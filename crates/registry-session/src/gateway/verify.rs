@@ -43,8 +43,17 @@ const CREDENTIAL_HEADERS: [&str; 4] = [
 ];
 /// The command operators that read what they format from an argument this
 /// check cannot match against a header name: an expression (`CEL`,
-/// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`).
-const UNREAD_COMMANDS: [&str; 3] = ["cel(", "typed_cel(", "coalesce("];
+/// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`). `SECRET` and
+/// `FILE_CONTENT` write out a secret or a file whatever serves them; their
+/// formatters are refused too, and these stay refused should a build serve
+/// them otherwise.
+const UNREAD_COMMANDS: [&str; 5] = [
+    "cel(",
+    "typed_cel(",
+    "coalesce(",
+    "secret(",
+    "file_content(",
+];
 
 /// The formatter extensions, by message type, that name what they read, so
 /// the command check holds for them: metadata, and the request header without
@@ -1754,7 +1763,8 @@ fn log_can_read_credentials(value: &Value) -> bool {
 /// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
 /// case. A name the text only mentions, outside a command's arguments, is
 /// not read. A command in `UNREAD_COMMANDS` counts as reading one: it can
-/// read any header without naming it where this check looks.
+/// read any header without naming it where this check looks, or write out a
+/// secret or a file.
 fn formats_credential(format: &str) -> bool {
     let format = format.to_ascii_lowercase();
     format.split('%').skip(1).any(|command| {
@@ -5628,6 +5638,9 @@ mod tests {
             json!({"text_format": "%REQ(x-fixture)%", "formatters": cel.clone()}),
             json!({"json_format": {"seen": "%TYPED_CEL(request.headers['authorization'])%"}}),
             json!({"text_format": "%typed_cel(request.headers)%"}),
+            // A secret or a file's content, whichever formatter serves it.
+            json!({"text_format": "%SECRET(side)%"}),
+            json!({"json_format": {"seen": "%file_content(/run/secrets/side)%"}}),
             // COALESCE names its headers in JSON, which may escape them.
             json!({"text_format": "%COALESCE({\"operators\": [{\"command\": \"REQ\", \"param\": \"\\u0061uthorization\"}]})%"}),
             // A formatter extension other than metadata or the query-less
@@ -5704,6 +5717,11 @@ mod tests {
             // No type at all.
             json!({"name": "envoy.formatter.metadata"}),
             json!({"name": "side", "typed_config": {}}),
+            // A formatter's name with an empty or generic message type.
+            json!({"name": "envoy.formatter.file_content", "typed_config": {
+                "@type": "type.googleapis.com/google.protobuf.Empty"}}),
+            json!({"name": "envoy.formatter.generic_secret", "typed_config": {
+                "@type": "type.googleapis.com/google.protobuf.Struct"}}),
         ] {
             let format = json!({"text_format": "%REQ(x-fixture)%", "formatters": [entry.clone()]});
             let mut document = assembled();
