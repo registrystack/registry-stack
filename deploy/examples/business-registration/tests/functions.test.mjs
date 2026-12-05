@@ -3,10 +3,12 @@
 // Session: each page call gets a pass and the platform headers Session's check sets, and the
 // functions door admits the pass for the function's declared products only.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
 import { clientPackage, permitReviewBundle, startSession, stubBreg } from './service-bundle.mjs'
 
@@ -204,6 +206,57 @@ test('the deployed host charges a slow upload to the function deadline before in
     'function.timeout', response.headers.get('registry-call-id'), false, false, undefined,
   ])
   assert.equal((await page('assess-permit')).status, 200)
+})
+
+test('a call declined by the host gives back its Session pass slot while the admitted call stays live', { skip }, async () => {
+  const bundle = await mkdtemp(join(scratch, 'release-declined-'))
+  await cp(service.bundle, bundle, { recursive: true })
+  const manifest = structuredClone(service.manifest)
+  const name = 'endless-answer'
+  Object.assign(manifest.functions.find(item => item.id === name), {
+    timeoutSeconds: 10, concurrency: { perCaller: 1, total: 2 },
+  })
+  await writeFile(join(bundle, 'manifest.json'), JSON.stringify(manifest))
+  const { createCallPasses } = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
+  const passes = createCallPasses({ limit: 2 })
+  const minted = []
+  const admission = await startSession({
+    manifest, breg: breg.origin, credential, person: signedIn,
+    passes: { ...passes, mint(entry) {
+      const pass = passes.mint(entry)
+      if (pass) minted.push(pass)
+      return pass
+    } },
+  })
+  const limited = await startHost(bundle, await bundleDigest(bundle), {
+    functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl: admission.productsUrl, report: () => {},
+  })
+  const send = () => admission.call(limited.functionsOrigin + path(name), name, { body: '{}' })
+  const held = send()
+  async function until(condition) {
+    const end = performance.now() + 2_000
+    while (!condition() && performance.now() < end) await delay(10)
+    return Boolean(condition())
+  }
+  try {
+    assert.equal(await until(() => globalThis.referenceEndAnswer), true, 'the admitted handler has started')
+    const refused = await send()
+    assert.equal(refused.status, 503)
+    assert.equal((await refused.json()).code, 'function.not-started')
+    assert.equal(minted.length, 2)
+    assert.equal(await until(() => !passes.find(minted[1])), true, 'the declined call must release its Session slot')
+    assert.equal(Boolean(passes.find(minted[0])), true, 'the admitted call must keep its Session slot')
+    const admittedAgain = await send()
+    assert.equal(admittedAgain.status, 503)
+    await admittedAgain.body?.cancel()
+    assert.equal(minted.length, 3, 'Session must admit another call without waiting for the active one')
+  } finally {
+    globalThis.referenceEndAnswer?.()
+    for (const pass of minted) admission.passes.end(pass)
+    await (await held).text()
+    await limited.close()
+    await admission.close()
+  }
 })
 
 test('a body past the manifest limit is 413 function.body-too-large before a page or Coordinator handler runs', { skip }, async () => {

@@ -1,10 +1,11 @@
 // The reference host on the call pass. Session's gateway checks a page call, gives it a pass
 // and the call's platform headers, and sends it to the host with its public path. The host
-// hands each function's module the request exactly as it came, with the host values the
-// module needs, and passes the module's answer on. It holds no token and reads no platform
-// header: the module's binding does that.
+// hands each function's module the live request and its remaining budget, with the host
+// values the module needs, and passes the module's answer on. The binding validates the
+// platform headers and uses the pass when it calls a product.
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -72,6 +73,9 @@ const functionModule = name => `
       globalThis.referenceNotStarted?.push({ function: '${name}', url: request.url, headers: [...request.headers] })
       return Response.json({ code: 'function.not-started', traceId: request.headers.get('registry-call-id') },
         { status: 503, headers: { 'retry-after': '1', 'content-type': 'application/problem+json' } })
+    },
+    async releaseNotStarted(request) {
+      globalThis.referenceReleased?.(request.headers.get('registry-call-id'))
     },
   }
 `
@@ -241,6 +245,27 @@ test('the host serves only the public path of a function and what lies below it'
   ]) {
     assert.equal((await call(host, path, { body: '{}' })).status, 404, path)
   }
+  assert.deepEqual(globalThis.referenceHandled, [])
+})
+
+test('the host releases the pass for a known function whose HTTP method it refuses', async t => {
+  const host = await start(t, await fixture(t))
+  const released = []
+  globalThis.referenceReleased = id => released.push(id)
+  t.after(() => { delete globalThis.referenceReleased })
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(host.functionsOrigin + '/api/functions/register-business', {
+      method: 'TRACE', headers: platform,
+    }, response => {
+      response.resume()
+      response.once('end', () => resolve(response.statusCode))
+      response.once('error', reject)
+    })
+    request.once('error', reject)
+    request.end()
+  })
+  assert.equal(status, 405)
+  assert.deepEqual(released, [callId])
   assert.deepEqual(globalThis.referenceHandled, [])
 })
 

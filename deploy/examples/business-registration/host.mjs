@@ -656,6 +656,16 @@ function notStartedAnswer(module, request, callId) {
     { outcomeUnknown: false, headers: { 'retry-after': '1' } })
 }
 
+// A declined call need not wait on the functions door. The release has its own timeout.
+async function releaseDeclinedCall(module, request, call) {
+  try {
+    // A bundle compiled before this hook was added still relies on pass expiry.
+    await module.releaseNotStarted?.(request, call)
+  } catch {
+    console.error('The reference host could not release a declined function call.')
+  }
+}
+
 // While the host drains, each answer closes its connection once it is sent, so the listeners
 // close as soon as the last answer is out.
 function lastOnConnection(response) {
@@ -698,14 +708,16 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
     method: request.method, headers, body, signal: request.signal, duplex: 'half',
   })
   const module = host.modules.get(name)
+  const call = host.calls.get(name)
   const state = host.concurrency.get(name)
   const callerInFlight = state.callers.get(key) ?? 0
   if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
-    const answered = notStartedAnswer(module, forwarded(null), callId)
+    const declined = forwarded(null)
+    void releaseDeclinedCall(module, declined, call)
+    const answered = notStartedAnswer(module, declined, callId)
     host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
   }
-  const call = host.calls.get(name)
   state.callers.set(key, callerInFlight + 1)
   state.inFlight += 1
   host.inFlight += 1
@@ -719,6 +731,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
       if (/^[0-9]{1,7}$/u.test(timeout ?? '')) {
         const left = Math.ceil(arrivedAt + Number(timeout) - performance.now())
         if (left <= 0) {
+          void releaseDeclinedCall(module, live, call)
           answered = timeoutAnswer(caller, callId, false)
         } else {
           live.headers.set('registry-call-timeout', String(left))
@@ -742,14 +755,15 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
 }
 
 // This listener is private inside the function host's namespace. Only Session's gateway reaches
-// it, and only after its check has given the call a pass and its platform headers. The host
-// hands them on as they came: the function's binding reads them.
+// it, and only after its check has admitted the call and set its platform headers. The
+// binding receives those headers with the budget remaining at dispatch.
 async function gatewayCall(request, host) {
   const arrivedAt = performance.now()
   const caller = functionCaller(request.headers)
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
     const status = name ? 405 : 404
+    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name))
     host.outcome(name, caller.via, status)
     return hostAnswer(status)
   }
