@@ -258,13 +258,19 @@ async fn machine_admission_uses_the_declared_role_and_audits_the_caller() {
     let mut claims = claims(&harness, "scheduler-client", "renew");
     claims["role"] = json!("unselected-role");
     let token = harness.issuer.machine_jwt("at+jwt", claims);
+    let forged = URL_SAFE_NO_PAD.encode(
+        json!({
+            "kind": "service", "via": "machine", "role": "scheduler", "clientId": "another-client"
+        })
+        .to_string(),
+    );
     let answer = call(
         &harness,
         "renew",
         &token,
         &[
             ("registry-role", "another-role"),
-            ("registry-client-id", "another-client"),
+            ("registry-call-caller", &forged),
         ],
     )
     .await;
