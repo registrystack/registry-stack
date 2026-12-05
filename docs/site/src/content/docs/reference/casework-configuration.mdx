@@ -422,7 +422,9 @@ Set `accessProfile` inside `humanSourceReads` to the BReg profile that the sessi
 Casework refuses `humanSourceAuthentication` in this mode.
 
 Send the person's Casework bearer in `Authorization`.
-Casework verifies a direct person token with one scalar audience and refuses `Registry-Source-Authorization`.
+Casework verifies a direct person token with one audience.
+The `aud` claim can be a string or a one-element array.
+Casework refuses `Registry-Source-Authorization` on session-mode routes.
 Casework sends the verified token and the configured access profile to `readUrl`.
 Casework uses `baseUrl` for service-status and task-grant reads.
 When the gateway marks a 401, Casework returns `source-authorization.required`. The caller can check its session and sign in again.
@@ -444,13 +446,14 @@ This creates no new issuer or client trust.
 An ordinary human request to a current-source target must supply exactly one `Registry-Source-Authorization: Bearer <source-access-token>` alongside its Casework `Authorization` and an explicit `Registry-Source-Profile`.
 Both verified tokens must meet all of these conditions:
 
-- Each names one scalar audience.
+- The Casework token names one audience as a string or a one-element array. The source token names one audience as a string.
 - They carry the same nonempty issuer and `sub`.
 - They resolve to the human actor kind. For each token, Casework uses the issuer entry's `clientActorKinds` declaration for its client when present. For an undeclared client, the issuer can supply `registry_actor_kind: human` in a token that grants an API scope.
 - They carry no delegation (`act`) or task-grant claims.
 
 A custom Casework principal does not replace the verified subject comparison.
-Audience arrays, a wrong key, issuer, time or subject, and a machine identity are refused.
+Casework refuses a source audience array and multiple audiences on the Casework token.
+Casework also refuses a wrong key, issuer, time or subject, and a machine identity.
 Casework authority never supplies source authority.
 Duplicate or conflicting headers are refused.
 
