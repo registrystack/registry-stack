@@ -4411,8 +4411,9 @@ on:
         self.assertLess(steps.index(build), steps.index(parity))
 
     def test_candidate_host_overlays_run_the_function_host_network_render(self) -> None:
-        # The reference host smoke job renders every composition, these
-        # release overlays included, and requires Compose to do it.
+        # Both jobs run the function host network test over every composition,
+        # these release overlays included. The reference host smoke job
+        # requires Compose to do it.
         for path in (
             "release/scripts/candidate-host.compose.yaml",
             "release/scripts/candidate-host-casework.compose.yaml",
@@ -4420,6 +4421,7 @@ on:
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["deployment"])
                 self.assertTrue(outputs["reference_host_smoke"])
                 self.assertTrue(outputs["release_tool"])
 
