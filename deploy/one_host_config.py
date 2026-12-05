@@ -199,17 +199,18 @@ def rewrite_value(raw, rewrite):
 def rewrite_members(text, rules, name):
     """Check and rewrite the members that hold an origin, each from its original value.
 
-    rules: (path pattern, old origin, new origin or None, whether a path may follow).
+    rules: (path pattern, old origin, new origin or None, whether a path may
+    follow, whether the member is a list rather than one value).
     """
     lines = text.split("\n")
     events = list(walk(lines))
-    roots = [pattern[:pattern.index("*")] if "*" in pattern else pattern for pattern, _, _, _ in rules]
+    roots = [pattern[:pattern.index("*")] if "*" in pattern else pattern for pattern, *_ in rules]
     for index, path, raw in events:
         if raw is None and any(path[:len(root)] == root or root[:len(path)] == path for root in roots):
             raise ConfigError(f"{name}: line {index + 1}, under {'.'.join(path) or 'the top level'}, is not plain "
                               "block YAML, so this tool cannot check the origins there.")
     owned = set()
-    for pattern, old, new, prefix in rules:
+    for pattern, old, new, prefix, is_list in rules:
         if "*" in pattern:
             # Every entry the wildcard stands for holds the member once.
             for line, entry, raw in events:
@@ -225,6 +226,10 @@ def rewrite_members(text, rules, name):
             seen = True
             if " #" in raw:
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} without an inline comment.")
+            listed = raw.startswith("[") or lines[index].lstrip(" ").startswith("-")
+            if listed and (not is_list or not raw.strip("[ ,]")):
+                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as "
+                                  + ("a list of at least one URI." if is_list else "one value, not a list."))
 
             def rewrite(value, path=path, old=old, new=new, prefix=prefix):
                 if value != old and not (prefix and value.startswith(old + "/")):
@@ -238,7 +243,7 @@ def rewrite_members(text, rules, name):
         if not seen:
             raise ConfigError(f"{name} has no {'.'.join(pattern)} naming {old}, the origin session.yaml names.")
     original = text.split("\n")
-    for _, old, new, _ in rules:
+    for _, old, new, *_ in rules:
         if new is None or new == old:
             continue
         stray = re.compile(re.escape(old) + r"(?=[/\]}\s,'\"]|$)")
@@ -275,17 +280,17 @@ def companion_files(args, source):
         name = f"The BReg runtime file {args.breg_runtime}"
         text = Path(args.breg_runtime).read_text(encoding="utf-8")
         text = rewrite_members(text, [
-            (("listener", "publicOrigin"), public, args.public_origin, True),
-            (("authentication", "oidc", "issuers", "*", "issuer"), issuer, args.issuer_origin, True),
+            (("listener", "publicOrigin"), public, args.public_origin, True, False),
+            (("authentication", "oidc", "issuers", "*", "issuer"), issuer, args.issuer_origin, True, False),
         ], name)
         files[BREG_OUTPUT] = set_members(text, BREG_CHART_PATHS, name)
     if args.identity_deployment:
         name = f"The identity deployment {args.identity_deployment}"
         text = Path(args.identity_deployment).read_text(encoding="utf-8")
         files[IDENTITY_OUTPUT] = rewrite_members(text, [
-            (("sessionApps", "origin"), public, args.public_origin, False),
-            (("sessionApps", "redirectUris"), public, args.public_origin, True),
-            (("sessionApps", "postLogoutRedirectUris"), public, args.public_origin, True),
+            (("sessionApps", "origin"), public, args.public_origin, False, False),
+            (("sessionApps", "redirectUris"), public, args.public_origin, True, True),
+            (("sessionApps", "postLogoutRedirectUris"), public, args.public_origin, True, True),
         ], name)
     return files
 

@@ -286,6 +286,31 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("x-note", result.stderr)
         self.assertFalse((self.scratch / "out").exists())
 
+    def test_a_scalar_member_as_a_list_or_an_empty_list_is_refused_by_line(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        public = "https://127.0.0.1:8443"
+        cases = {
+            "public origin list": ("--breg-runtime", breg.replace(
+                f"publicOrigin: {public}/registry/businesses", f"publicOrigin: [{public}/registry/businesses]"),
+                "listener.publicOrigin"),
+            "issuer list": ("--breg-runtime", breg.replace(
+                "issuer: https://identity.reference.test:9443", "issuer: [https://identity.reference.test:9443]"),
+                "authentication.oidc.issuers.thunderid.issuer"),
+            "session origin list": ("--identity-deployment", identity.replace(
+                f"origin: {public}\n", f"origin: [{public}]\n"), "sessionApps.origin"),
+            "session origin block list": ("--identity-deployment", identity.replace(
+                f"    origin: {public}\n", f"    origin:\n      - {public}\n"), "sessionApps.origin"),
+            "empty redirects": ("--identity-deployment", identity.replace(
+                f"redirectUris: [{public}/session/callback]", "redirectUris: []"), "sessionApps.redirectUris"),
+            "blank redirects": ("--identity-deployment", identity.replace(
+                f"postLogoutRedirectUris: [{public}/session/signed-out]", "postLogoutRedirectUris: [ , ]"),
+                "sessionApps.postLogoutRedirectUris"),
+        }
+        for case, (flag, text, path) in cases.items():
+            with self.subTest(case=case):
+                self.refused(flag, text, path, "line ")
+
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"
