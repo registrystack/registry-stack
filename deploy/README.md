@@ -53,6 +53,14 @@ Point the application DNS names at the ingress address. Permit inbound 80 and 44
 
 Do this step on a build workstation, not the server. Install the `bregctl` built from the same commit or release, and Docker, `jq`, `yq` (v4) and OpenSSL. The [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package) explain each command. Work in a private directory that holds your serving `runtime.yaml`, and set `PROJECT` to the absolute path of the registry project.
 
+For the business-registration project that [Serve a service project through Session](#serve-a-service-project-through-session) adds, `PROJECT` is the `project/` directory of the preview copy that section names, and `runtime.yaml` comes from the Compose reference host's [`breg-runtime.yaml`](examples/business-registration/breg-runtime.yaml). Run that section's `one_host_config.py` command first, in this directory. Its `one-host/breg-runtime.yaml` carries the chart's fixed paths and the public and issuer origins you pass. Then set this installation's instance and database IDs and the role names `prepare_local.py` creates:
+
+```bash
+yq '.identity.instanceId = "directory" | .identity.databaseId = "directory-db"
+  | .database.roles = {"runtime": "registry_runtime", "migration": "registry_migration"}' \
+  one-host/breg-runtime.yaml > runtime.yaml
+```
+
 ```bash
 umask 077
 PROJECT=/absolute/path/to/project
@@ -307,16 +315,20 @@ docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$HOS
 
 The `[[ ... ]]` line fails unless the host computes the bundle digest the export reported. The last command prints `registry.example.org/directory/business-host@sha256:...`. Record that digest and `BUNDLE_SHA256` for `values.json`.
 
-Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin:
+Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`, together with the chart's copies of the Compose BReg runtime file and identity deployment. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin. If you already ran this for [Prepare and start BReg](#prepare-and-start-breg), reuse that `one-host/`: the command refuses an existing output directory.
 
 ```bash
 python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-session \
   --source "$RELEASE/deploy/examples/business-registration/session.yaml" \
+  --breg-runtime "$RELEASE/deploy/examples/business-registration/breg-runtime.yaml" \
+  --identity-deployment "$RELEASE/deploy/examples/business-registration/identity-deployment.yaml" \
   --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 --upstream registry=127.0.0.1:8100 \
   --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
   --output "$PWD/one-host"
 ```
+
+`one-host/` then holds `session.yaml` and `envoy.json` for the Session ConfigMap, `breg-runtime.yaml`, from which [Prepare and start BReg](#prepare-and-start-breg) makes `runtime.yaml`, and `identity-deployment.yaml` with the public origin in its client redirects, the deployment file the [ThunderID reference](identity/README.md) generates the issuer from. Each source file must name `session.yaml`'s origins, so a file from another deployment is refused.
 
 Copy the bundle and the generated files to the server as for BReg. The archive holds no secrets: you create them on the server below.
 

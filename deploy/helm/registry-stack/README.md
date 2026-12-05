@@ -401,11 +401,14 @@ everyone out. Their data is kept, and they sign in again.
 
 The Compose reference host's `session.yaml` is the one source. Generate the
 chart's copy and its gateway with the `registry-session` executable of the
-release the chart runs:
+release the chart runs, together with the chart's copies of the Compose BReg
+runtime file and identity deployment:
 
 ```bash
 python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
   --source deploy/examples/business-registration/session.yaml \
+  --breg-runtime deploy/examples/business-registration/breg-runtime.yaml \
+  --identity-deployment deploy/examples/business-registration/identity-deployment.yaml \
   --public-origin https://apply.example.org \
   --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 \
@@ -423,6 +426,18 @@ prove a directory is still current. Put both files in the one ConfigMap
 `session.runtimeConfig` and `session.gateway.config` name, and match
 `--listen` and each `--upstream` to `session.gateway.listenPort` and
 `session.upstreams`.
+
+With `--breg-runtime`, the output also holds `breg-runtime.yaml`: the Compose
+BReg runtime file with the public and issuer origins you pass and the
+[BReg input contract](#breg-input-contract)'s fixed container paths. It is the
+source of the BReg runtime ConfigMap. Set the installation's identity and
+database role values in it as the
+[deployment guide](../../README.md#prepare-and-start-breg) shows. With
+`--identity-deployment`, it holds `identity-deployment.yaml`, the identity
+deployment with the public origin in its client redirects, which the
+[ThunderID reference](../../identity/README.md) generates the issuer from.
+Each source must name `session.yaml`'s origins, so a file from another
+deployment is refused rather than half rewritten.
 
 Generation happens when you author the inputs, not inside the cluster, so the
 generated gateway is the reviewed file. The init containers verify it again
