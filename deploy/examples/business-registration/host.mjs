@@ -20,8 +20,8 @@ const callIdHex = /^[0-9a-f]{32}$/u
 const maximumFunctions = 64
 // The manifest size rstack dev export-preview accepts.
 const maximumManifestBytes = 1024 * 1024
-// The host's request body limit, until each function's own bodyBytes reaches the host.
-const maxRequestBodySize = 32_768
+// The transport accepts up to the largest request a manifest can declare.
+const maxRequestBodySize = 8 * 1024 * 1024
 // The limit on a function's answer, once decoded, that the dev gateway and this host collect.
 const maxAnswerSize = 4 * 1024 * 1024
 const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
@@ -97,10 +97,10 @@ function functionItems(functions) {
     const valid = typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
-      && counted(timeoutSeconds, 900) && counted(bodyBytes, 8 * 1024 * 1024)
+      && counted(timeoutSeconds, 900) && counted(bodyBytes, maxRequestBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total
-    return valid ? { id, secrets, timeoutSeconds, bodyBytes } : undefined
+    return valid ? { id, secrets, timeoutSeconds, bodyBytes, concurrency } : undefined
   })
   if (items.some(item => !item) || new Set(items.map(item => item.id)).size !== items.length) return undefined
   return items
@@ -525,15 +525,14 @@ function requestedFunction(request, modules) {
   return modules.has(name) ? name : null
 }
 
-// The whole body, read before any function runs, or null past the limit. srvx refuses a
-// longer body with ERR_BODY_TOO_LARGE, and this read stops at the same size.
-async function readBody(request) {
+// The whole body within the function's limit, or null if the read or the transport exceeds its cap.
+async function readBody(request, limit) {
   const chunks = []
   let length = 0
   try {
     for await (const chunk of request.body ?? []) {
       length += chunk.length
-      if (length > maxRequestBodySize) return null
+      if (length > limit) return null
       chunks.push(chunk)
     }
   } catch (error) {
@@ -645,7 +644,7 @@ async function functionAnswer(response, method, callId) {
       }
       if (bytes === undefined) {
         if (error?.name === 'TimeoutError') {
-          return problem(504, 'timeout', 'Function timeout', 'The function did not answer in time.', callId)
+          return problem(504, 'timeout', 'Function timed out', 'The function did not answer in time.', callId)
         }
         throw error
       }
@@ -679,24 +678,49 @@ function lastOnConnection(response) {
   return answer
 }
 
-// One call: the request as it came, at its public URL, with the headers the listener hands on.
-// A draining host does not start it. The body is read within the host's limit before the
-// function runs.
+// Only the verified caller identity is used for the host's concurrency accounting. The
+// Coordinator listener supplies a single caller while it admits one shared service key.
+function callerKey(headers, caller) {
+  if (caller === 'coordinator') return 'coordinator'
+  const encoded = headers.get('registry-call-caller')
+  if (!encoded || !/^[A-Za-z0-9_-]+$/u.test(encoded)) return 'unknown'
+  try {
+    const identity = JSON.parse(Buffer.from(encoded, 'base64url'))
+    const person = identity?.person
+    if (identity?.kind === 'person' && identity.via === 'page'
+      && typeof person?.issuer === 'string' && typeof person.subject === 'string') {
+      return JSON.stringify([person.issuer, person.subject])
+    }
+  } catch (error) {
+    // Invalid caller headers use one shared slot. The binding reports the invalid call.
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  return 'unknown'
+}
+
+// One call at its public URL, with the headers the listener hands on. A slot covers reading
+// the request body and collecting the answer, including an answer that reaches its deadline.
 async function runFunction(host, name, request, headers, caller) {
   const callId = headers.get('registry-call-id')
   const url = new URL(request.url)
   const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, { method: request.method, headers, body })
   const module = host.modules.get(name)
-  if (host.draining) {
+  const state = host.concurrency.get(name)
+  const key = callerKey(headers, caller)
+  const callerInFlight = state.callers.get(key) ?? 0
+  if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
     const answered = notStartedAnswer(module, forwarded(null), callId)
     host.outcome(name, caller, answered.status)
-    return lastOnConnection(answered)
+    return host.draining ? lastOnConnection(answered) : answered
   }
+  const call = host.calls.get(name)
+  state.callers.set(key, callerInFlight + 1)
+  state.inFlight += 1
   host.inFlight += 1
   try {
     let body = null
     if (!bodyless(request.method)) {
-      body = await readBody(request)
+      body = await readBody(request, call.limits.bodyBytes)
       if (body === null) {
         host.outcome(name, caller, 413)
         return problem(413, 'body-too-large', 'Request body too large',
@@ -705,7 +729,7 @@ async function runFunction(host, name, request, headers, caller) {
     }
     let answered
     try {
-      answered = await functionAnswer(await module.handle(forwarded(body), host.calls.get(name)), request.method, callId)
+      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId)
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
@@ -713,6 +737,10 @@ async function runFunction(host, name, request, headers, caller) {
     host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
   } finally {
+    const left = state.callers.get(key) - 1
+    if (left === 0) state.callers.delete(key)
+    else state.callers.set(key, left)
+    state.inFlight -= 1
     host.inFlight -= 1
     if (host.draining && host.inFlight === 0) host.idle()
   }
@@ -741,7 +769,7 @@ async function coordinatorCall(request, host, admits) {
   if (!name) return refuse(404)
   if (!admits(request.headers.get('authorization'))) return refuse(401)
   if (forbiddenMethods.has(request.method)) return refuse(405)
-  const headers = coordinatorHeaders(request, host.timeouts.get(name))
+  const headers = coordinatorHeaders(request, host.calls.get(name).limits.timeoutSeconds)
   return runFunction(host, name, request, headers, 'coordinator')
 }
 
@@ -829,7 +857,9 @@ export async function startHost(directory, expectedDigest, {
     publicOrigin: origin,
     modules,
     calls: hostCalls(bundle, secrets, door),
-    timeouts: new Map(bundle.functions.map(({ id, timeoutSeconds }) => [id, timeoutSeconds])),
+    concurrency: new Map(bundle.functions.map(({ id, concurrency }) => [id, {
+      limits: concurrency, inFlight: 0, callers: new Map(),
+    }])),
     outcome: outcomeReporter(report),
     draining: false,
     inFlight: 0,

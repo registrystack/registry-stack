@@ -217,7 +217,7 @@ export async function permitReviewBundle(scratch) {
     serviceId: 'review-a-permit',
     manifestFunctions: functions.map(id => ({
       id, entry: `functions/${id}.mjs`, secrets: [], timeoutSeconds: deadlineFunctions.includes(id) ? 1 : 10,
-      bodyBytes: 1_048_576, concurrency: { perCaller: 8, total: 32 },
+      bodyBytes: id === 'list-records' ? 32_768 : 1_048_576, concurrency: { perCaller: 8, total: 32 },
     })),
   }, built)
 

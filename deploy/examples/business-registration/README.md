@@ -51,8 +51,12 @@ function's entry only for itself. The digest
 therefore covers the source bytes the host imports. That is all the load hook
 guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
 code can still read a file, or build source, and run it by its own means. The
-host reads the whole request body before any function runs, and refuses one
-over 32 KiB with 413 `function.body-too-large`, on either listener. It passes a
+host applies the manifest's `bodyBytes` while reading the request and refuses
+a larger body with 413 `function.body-too-large`. The binding receives the
+function's `bodyBytes` and `timeoutSeconds`. The host also applies the
+manifest's per-caller and total concurrency limits for each function.
+An excess call receives the binding's 503 `function.not-started` with
+`Retry-After: 1`. It passes a
 function's answer on as the function gave it: its status and headers, cookies
 and redirects included, and its body, decoded from the content codings Node's
 fetch decodes (`gzip`, `deflate`, `br` and `zstd`). It answers 500
@@ -97,9 +101,9 @@ Six answers at the private listeners differ from `rstack dev` on purpose:
   without its key.
 - A function that fails answers 500 `function.failed` with its call ID on
   both, but only `rstack dev` names the error and its stack.
-- The host answers 413 `function.body-too-large` to a body over 32 KiB before
-  any function runs, on either listener. The `rstack dev` gateway and function
-  host hand that body to the function.
+- The host applies each manifest's `bodyBytes` on both listeners. The parity
+  fixture gives `list-records` a 32 KiB limit, so this host answers 413 for a
+  request the current `rstack dev` gateway and host still forward.
 - The page listener reads an encoded answer whole before it decodes it, so it
   answers 500 `function.answer-too-large` to one whose encoded bytes pass
   4 MiB, where the `rstack dev` gateway decodes as it reads and passes it.
@@ -299,6 +303,13 @@ rstack --format json dev export-preview "$PREVIEW" --output "$REGISTRY_FUNCTIONS
   | tee export.json
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
 ```
+
+Compose sets `REGISTRY_FUNCTIONS_LISTEN` and
+`REGISTRY_FUNCTIONS_PRODUCTS_URL` to the listener and relay addresses and
+`REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` to the Session runtime's public origin.
+`REGISTRY_FUNCTIONS_SECRETS_DIR` defaults to `/run/secrets/functions`.
+The reference namespace has no network attachment. A deployment with an
+outbound proxy can configure its URL with `REGISTRY_FUNCTIONS_EGRESS_PROXY`.
 
 The host image holds only `host.mjs` and its locked dependencies. Every
 function it serves comes from the bundle, through the function's own
@@ -897,7 +908,8 @@ docker image rm "$bundle_host"
 ```
 
 The containers write into the private bind directories: audit JSONL files
-under `breg/audit/` and `session/audit/`, relay sockets under `relay/`, the
+under `breg/audit/` and `session/audit/`, relay sockets under `relay/`,
+`products-relay/`, `functions/` and `doors/`, the
 checked `gateway-checked/envoy.json`, and the staged `postgres/schema/` files.
 Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,

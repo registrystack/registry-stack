@@ -225,12 +225,12 @@ test('a draining host answers a new call with the module\'s notStarted, and clos
   assert.equal(closed, true)
 })
 
-test('a body past 32 KiB is 413 function.body-too-large before the function runs, on both listeners', async t => {
+test('a body past the manifest limit is 413 function.body-too-large before the function runs, on both listeners', async t => {
   const keys = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
   t.after(() => rm(keys, { recursive: true }))
   await writeFile(join(keys, 'function-host-key'), hostKey + '\n', { mode: 0o600 })
   const host = await start(t, await fixture(t), { hostKeyFile: join(keys, 'function-host-key') })
-  const full = 'x'.repeat(32_768)
+  const full = 'x'.repeat(65_536)
   assert.equal((await call(host, '/api/functions/register-business', { body: full })).status, 201)
   const page = await call(host, '/api/functions/register-business', { body: full + 'x' })
   const coordinator = await fetch(host.coordinatorOrigin + '/api/functions/register-business', {

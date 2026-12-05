@@ -142,6 +142,28 @@ test('the host CLI only reads the Registry Functions bundle and digest names', a
   assert.match(currentNames.stderr, /digest differs from the deployment pin/u)
 })
 
+test('the configured function listener can serve the public path on a Unix socket', async t => {
+  const root = await fixture(t)
+  const listenerPath = root + '.sock'
+  t.after(() => rm(listenerPath, { force: true }))
+  await start(t, root, { functionsListen: 'unix:' + listenerPath })
+  const { status, body } = await new Promise((resolve, reject) => {
+    const request = httpRequest({ socketPath: listenerPath, path: route, method: 'POST' }, async response => {
+      try {
+        const chunks = []
+        for await (const chunk of response) chunks.push(chunk)
+        resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks)) })
+      } catch (error) {
+        reject(error)
+      }
+    })
+    request.once('error', reject)
+    request.end(JSON.stringify(submission))
+  })
+  assert.equal(status, 200)
+  assert.deepEqual(body, { received: submission })
+})
+
 test('the host builds each function from its default export and serves it to a page', async t => {
   const { host, outcomes } = await start(t, await fixture(t))
   const response = await post(host.functionsOrigin)
@@ -159,6 +181,91 @@ test('the host builds each function from its default export and serves it to a p
     via: null, url: publicOrigin + route, authorization: 'Bearer synthetic.caller.token', body: JSON.stringify(submission),
   }])
   assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 200 }])
+})
+
+test('the reference host limits concurrency by caller and by function', async t => {
+  const manifest = manifestFor(['register-business', 'check-business'])
+  manifest.functions[0].concurrency = { perCaller: 1, total: 2 }
+  const module = name => `
+    export default {
+      name: '${name}',
+      async handle(request) {
+        if (request.headers.has('x-test-hold')) {
+          globalThis.referenceEntered()
+          await globalThis.referenceHeld
+        }
+        return Response.json({ name: '${name}' })
+      },
+      notStarted(request) {
+        const callId = request.headers.get('registry-call-id')
+        return Response.json({ code: 'function.not-started', traceId: callId }, {
+          status: 503, headers: { 'retry-after': '1', 'registry-call-id': callId },
+        })
+      },
+    }
+  `
+  const { host } = await start(t, await fixture(t, { manifest, module }))
+  const hold = Promise.withResolvers()
+  globalThis.referenceHeld = hold.promise
+  const callId = 'd'.repeat(32)
+  function send(subject, { path = route, issuer = publicOrigin, held = false } = {}) {
+    const caller = { kind: 'person', via: 'page', person: { subject, issuer, signInKind: 'registrar', claims: {} } }
+    return fetch(host.functionsOrigin + path, { headers: {
+      'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
+      'registry-call-id': callId,
+      ...held && { 'x-test-hold': '1' },
+    } })
+  }
+
+  async function refuse(response) {
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('retry-after'), '1')
+    assert.equal(response.headers.get('registry-call-id'), callId)
+    assert.deepEqual(await response.json(), { code: 'function.not-started', traceId: callId })
+  }
+
+  const pending = []
+  async function startHeld(issuer) {
+    const entered = Promise.withResolvers()
+    globalThis.referenceEntered = entered.resolve
+    const response = send('registrar-1', { issuer, held: true })
+    pending.push(response)
+    await Promise.race([entered.promise, response.then(value => assert.fail('Held call answered ' + value.status))])
+  }
+  try {
+    await startHeld(publicOrigin)
+    await refuse(await send('registrar-1'))
+    await startHeld('https://second-issuer.example.test')
+    await refuse(await send('registrar-2'))
+    assert.equal((await send('registrar-1', { path: '/api/functions/check-business' })).status, 200)
+  } finally {
+    hold.resolve()
+    for (const response of await Promise.all(pending)) assert.equal(response.status, 200)
+    delete globalThis.referenceEntered
+    delete globalThis.referenceHeld
+  }
+  assert.equal((await send('registrar-1')).status, 200)
+})
+
+test('each binding receives its manifest limits and bodies up to its byte limit', async t => {
+  const manifest = manifestFor(['register-business', 'check-business'])
+  Object.assign(manifest.functions[0], { timeoutSeconds: 3, bodyBytes: 4 })
+  Object.assign(manifest.functions[1], { timeoutSeconds: 19, bodyBytes: 8 * 1024 * 1024 })
+  const module = functionModule(`async (request, { limits }) => Response.json({
+    limits, length: (await request.arrayBuffer()).byteLength,
+  })`)
+  const { host } = await start(t, await fixture(t, { manifest, module }))
+  const small = await post(host.functionsOrigin, { body: 'éé' })
+  assert.equal(small.status, 200)
+  assert.deepEqual(await small.json(), { limits: { timeoutSeconds: 3, bodyBytes: 4 }, length: 4 })
+  const large = await post(host.functionsOrigin, {
+    path: '/api/functions/check-business', body: 'x'.repeat(8 * 1024 * 1024),
+  })
+  assert.equal(large.status, 200)
+  assert.deepEqual(await large.json(), {
+    limits: { timeoutSeconds: 19, bodyBytes: 8 * 1024 * 1024 }, length: 8 * 1024 * 1024,
+  })
+  await assertProblem(await post(host.functionsOrigin, { body: 'ééé' }), 413, 'function.body-too-large')
 })
 
 // A function that answers with as many bytes as the page asks for.

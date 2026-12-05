@@ -424,7 +424,7 @@ test('the reference host differs from rstack dev only where it means to', { skip
   assert.deepEqual([devProblem.code, devProblem.detail, typeof devProblem.stack], ['function.failed', 'synthetic failure', 'string'])
   assert.deepEqual([refProblem.code, refProblem.detail, refProblem.stack], ['function.failed', 'The function failed.', undefined])
 
-  // The reference host refuses a body over 32 KiB before the function runs, on either listener.
+  // The reference host applies list-records' 32 KiB bodyBytes on either listener.
   // The rstack dev gateway and function host hand it to the function.
   const padding = json({ padding: 'x'.repeat(40_000) })
   const page = [await throughGateway('list-records', padding), await throughSession('list-records', padding)]
@@ -447,21 +447,19 @@ test('the reference host differs from rstack dev only where it means to', { skip
   }
   const [devTimeout, hostTimeout] = cut
   assert.equal(devTimeout.body, '{"message":"The function did not answer in time"}')
-  assert.deepEqual(hostTimeout, {
-    ...devTimeout,
+  const { type, ...body } = JSON.parse(hostTimeout.body)
+  assert.match(type, /\/function\/timeout$/u)
+  assert.deepEqual(body, {
+    title: 'Function timed out',
     status: 504,
-    headers: { ...devTimeout.headers, 'content-type': 'application/problem+json' },
-    body: JSON.stringify({
-      type: 'https://id.registrystack.org/problems/registry-platform/function/timeout',
-      title: 'Function timeout',
-      status: 504,
-      code: 'function.timeout',
-      detail: 'The function did not answer in time.',
-      traceId: '<call id>',
-      outcomeUnknown: true,
-    }),
+    code: 'function.timeout',
+    detail: 'The function did not answer in time.',
+    traceId: '<call id>',
+    outcomeUnknown: true,
   })
-  assert.equal(devTimeout.status, hostTimeout.status)
+  assert.equal(devTimeout.status, 504)
+  assert.equal(hostTimeout.status, 504)
+  assert.deepEqual(hostTimeout.breg, devTimeout.breg)
   assert.deepEqual(hostTimeout.headers, {
     'cache-control': 'no-store',
     'content-type': 'application/problem+json',

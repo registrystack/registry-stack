@@ -177,3 +177,5 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
   assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
     [['endless-answer', id, 'error', 'The function\'s answer did not end by the call\'s deadline.']])
 })
+
+test.todo('the reference host returns the binding’s 413 function.body-too-large past bodyBytes')
