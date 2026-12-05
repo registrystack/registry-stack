@@ -180,12 +180,21 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Writes are safe to retry, and keep no state.** Every write sends the revision of the task copy
   it is given as `If-Match`, and an `Idempotency-Key`: the one passed in `idempotencyKey`, or one
   derived from the command, the task, that revision and the body. Retrying a call on the same copy,
-  after a reload too, sends the same request under the same key. Casework first applies its current
-  checks (access, result retention, the command's own preconditions), and any of them can refuse the
-  retry on its own terms, such as `410` `review.result-expired` or `409` `review.task-not-held`. A
-  retry that passes them gets the first answer while Casework keeps it, `410`
-  (`idempotency.expired`) once it no longer does, and `412` (`reason: 'stale'`) if the task moved on
-  and the first attempt never landed. After a refusal, read the task again.
+  after a reload too, sends the same request under the same key. Casework answers it in three steps:
+  1. Before it looks up the key, it checks current access, the source and result retention. Each
+     can refuse on its own terms, such as `403`, `404` (for a supervisor's `assign`, a task no longer
+     active) or `410` `review.result-expired`.
+  2. If the first attempt landed, the retry gets the stored first answer while Casework keeps it,
+     and `410` `idempotency.expired` once the stored answer is gone.
+  3. Only if the first attempt never landed does the command run its task-state checks, in its own
+     order. `saveDraft` and `deleteDraft`: `409` `review.task-not-held`, then `412` for an older
+     copy, and deleting a draft that does not exist is `404`. `claim`, `release`, `decide` and
+     `ask`: `412` for an older copy (`ask` first refuses an inactive task with `409`
+     `review.ask-task-inactive`), then `409` `review.task-not-held`. `delegate` and `assign`: `412`
+     for an older copy or an inactive task, then `403` when the caller does not hold the task
+     (`delegate`) or serve its queue (`assign`).
+
+  After a refusal, read the task again.
 - **Chain writes on the task the last one returned.** A write on an older copy, such as an autosave
   that passes the copy the page loaded, fails with `412` once an earlier write moved the task on.
   Writes on one task run one at a time, in call order.

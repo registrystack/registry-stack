@@ -6,10 +6,14 @@ import { Client as Casework } from '../generated/casework.ts'
 import { caseworkCommands, type ReviewTask } from '../tasks/casework.ts'
 import { canonical, derivedKey } from '../tasks/shared.ts'
 
-// A small model of Casework's review task writes, to check the commands against its rules, in its order: the
-// stored answer for a key is looked up first (a key is scoped to its operation, a reused key with another request
-// is refused, an expired answer gives 410), then the task must be held by the caller, then the revision must match.
-// The page acts as a supervisor too: it may assign the task, held or not.
+// A small model of Casework's review task writes, to check the commands against its rules. The stored answer for
+// a key is looked up first: a key is scoped to its operation, a reused key with another request is refused, and an
+// expired answer gives 410. Only a request seen for the first time then meets the command's task-state checks, in
+// that command's order (review.rs):
+// - a draft save or deletion: the task must be held by the caller (409), then the revision must match (412), and a
+//   deletion needs a saved draft (404);
+// - a delegation: the revision must match (412), then the caller must hold the task (403);
+// - an assignment, which the page may make as a supervisor whether or not it holds the task: the revision (412).
 
 const fixture = <T>(name: string): T =>
   JSON.parse(readFileSync(new URL(`./fixtures/tasks/${name}.json`, import.meta.url), 'utf8'))
@@ -33,6 +37,8 @@ const problems = {
   'review.task-not-held': [409, 'Review task not held',
     'Claim the review task before deciding it, and decide only while the claim remains current.', 'review/task-not-held'],
   'precondition.failed': [412, 'Precondition failed', 'The item or directory changed since you loaded it. Reload and try again.', 'precondition/failed'],
+  'operation.not-authorized': [403, 'Operation not authorized', 'Your current Casework authority does not allow this operation.', 'operation/not-authorized'],
+  'request.not-found': [404, 'Route not found', 'The requested Casework route does not exist.', 'request/not-found'],
 } as const
 const problem = (code: keyof typeof problems) => {
   const [status, title, detail, type] = problems[code]
@@ -47,6 +53,8 @@ const requestOf = (op: Op, key: string, ifMatch: string | null, body: unknown) =
 class Model {
   revision = held.revision
   holder = reviewer
+  // Whether the reviewer has a saved draft.
+  drafted = false
   stored = new Map<string, Stored>()
   // Commits per request.
   commits = new Map<string, number>()
@@ -61,9 +69,6 @@ class Model {
   answer(status: number, body: unknown): Response {
     return body === undefined ? new Response(null, { status, headers: { traceparent } }) : Response.json(body, { status, headers: { traceparent } })
   }
-
-  /** A write another person makes on the task, outside the page. */
-  elsewhere() { this.revision += 1 }
 
   handle(method: string, path: string, headers: Headers, body: string): Response {
     if (method === 'GET' && path === taskPath) {
@@ -85,22 +90,41 @@ class Model {
       response = found.request !== request ? problem('idempotency.key-reused')
         : found.expired ? problem('idempotency.expired')
           : this.answer(found.status, found.body)
-    } else if (op !== 'assign' && this.holder !== reviewer) {
-      response = problem('review.task-not-held')
-    } else if (headers.get('if-match') !== `"${this.revision}"`) {
-      response = problem('precondition.failed')
     } else {
-      this.revision += 1
-      if (op === 'delegate') this.holder = parsed.delegate.subject
-      if (op === 'assign') this.holder = parsed.assignee.subject
-      this.commits.set(request, (this.commits.get(request) ?? 0) + 1)
-      const [status, answered] = op === 'save' ? [200, { ...draftFixture, body: parsed.body }]
-        : op === 'delete' ? [204, undefined] : [200, this.task()]
-      this.stored.set(`${op} ${key}`, { request, status, body: answered, expired: false })
-      response = this.answer(status, answered)
+      const refusal = this.check(op, headers.get('if-match'))
+      response = refusal ?? this.commit(op, key, request, parsed ?? {})
     }
     if (this.fault === 'write-lost') throw new TypeError('fetch failed')
     return response
+  }
+
+  /** The command's own task-state checks, in its order, for a request Casework has not seen. */
+  check(op: Op, ifMatch: string | null): Response | undefined {
+    const current = ifMatch === `"${this.revision}"`
+    const holds = this.holder === reviewer
+    if (op === 'save' || op === 'delete') {
+      if (!holds) return problem('review.task-not-held')
+      if (!current) return problem('precondition.failed')
+      if (op === 'delete' && !this.drafted) return problem('request.not-found')
+      return undefined
+    }
+    if (!current) return problem('precondition.failed')
+    if (op === 'delegate' && !holds) return problem('operation.not-authorized')
+    return undefined
+  }
+
+  /** A first-seen request that passed its checks: the task moves on and the answer is stored under the key. */
+  commit(op: Op, key: string, request: string, parsed: { body?: unknown; delegate?: { subject: string }; assignee?: { subject: string } }): Response {
+    this.revision += 1
+    if (op === 'save') this.drafted = true
+    if (op === 'delete') this.drafted = false
+    if (op === 'delegate') this.holder = parsed.delegate!.subject
+    if (op === 'assign') this.holder = parsed.assignee!.subject
+    this.commits.set(request, (this.commits.get(request) ?? 0) + 1)
+    const [status, answered] = op === 'save' ? [200, { ...draftFixture, body: parsed.body }]
+      : op === 'delete' ? [204, undefined] : [200, this.task()]
+    this.stored.set(`${op} ${key}`, { request, status, body: answered, expired: false })
+    return this.answer(status, answered)
   }
 
   expire() { for (const stored of this.stored.values()) stored.expired = true }
@@ -234,6 +258,27 @@ test('a delegation retried after the page took the task back is replayed, not se
   assert.ok(retried.ok)
   assert.equal((retried as { value: ReviewTask }).value.revision, held.revision + 1)
   assert.deepEqual([h.model.revision, h.model.holder], [held.revision + 2, reviewer])
+})
+
+test('a request seen for the first time meets its own command\'s checks, in that command\'s order', async () => {
+  const h = harness()
+  // Deleting a draft that was never saved is refused and leaves the task as it was.
+  const deletion: Call = { id: 1, op: 'delete', copy: h.model.task() }
+  const missing = await attempt(h, deletion, 'none')
+  await settled(h, 'order', deletion, missing)
+  assert.ok(!missing.ok && missing.error.status === 404)
+  assert.equal(h.model.revision, held.revision)
+  // Once the task is delegated away, a fresh delegation from the former holder is stale on its old copy, and not
+  // authorized on the current one. A draft save is refused because the task is not held.
+  const delegation: Call = { id: 2, op: 'delegate', copy: h.model.task() }
+  assert.ok((await attempt(h, delegation, 'none')).ok)
+  for (const [call, code] of [[{ id: 3, op: 'delegate', copy: delegation.copy } as Call, 'precondition.failed'],
+    [{ id: 4, op: 'delegate', copy: h.model.task() } as Call, 'operation.not-authorized'],
+    [{ id: 5, op: 'save', copy: delegation.copy } as Call, 'review.task-not-held']] as const) {
+    const refused = await attempt(h, call, 'none')
+    await settled(h, 'order', call, refused)
+    assert.equal(!refused.ok && refused.error.code, code, `call ${call.id}`)
+  }
 })
 
 test('once Casework no longer keeps the first answer, a retry is refused as expired', async () => {
