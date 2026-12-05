@@ -79,4 +79,4 @@ export interface GenericFunctionContext {
 }
 
 /** @internal The common derivation used by generated bindings and their test contexts. */
-export { deriveFunctionKey } from './key.ts'
+export { deriveFunctionKey, functionCallerKey } from './key.ts'

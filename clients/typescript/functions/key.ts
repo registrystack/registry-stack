@@ -3,6 +3,16 @@ const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unk
 const nodeCrypto = node?.getBuiltinModule?.('node:crypto') as { createHash(algorithm: 'sha256'): Hash } | undefined
 const utf8 = new TextEncoder()
 
+type KeyCaller =
+  | { readonly kind: 'person'; readonly person: { readonly issuer: string; readonly subject: string } }
+  | { readonly kind: 'service'; readonly via: string; readonly clientId: string; readonly role: string | null }
+
+export function functionCallerKey(caller: KeyCaller): string {
+  return caller.kind === 'person'
+    ? JSON.stringify(['person', caller.person.issuer, caller.person.subject])
+    : JSON.stringify(['service', caller.via, caller.clientId, caller.role])
+}
+
 export function deriveFunctionKey(service: string, name: string, caller: string, callKey: string, label: string,
     ...parts: Array<string | number>): string {
   if (nodeCrypto === undefined) throw new TypeError('Deriving an idempotency key requires Node.js.')

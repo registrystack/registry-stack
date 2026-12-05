@@ -1,5 +1,5 @@
 import { type FunctionContext, type FunctionName, type GenericFunctionContext } from './index.ts'
-import { deriveFunctionKey } from './key.ts'
+import { deriveFunctionKey, functionCallerKey } from './key.ts'
 
 type Stubs<T> = T extends (...args: infer A) => infer R ? (...args: A) => R
   : T extends object ? { [K in keyof T]?: Stubs<T[K]> } : T
@@ -34,7 +34,7 @@ export function fakeContext<N extends FunctionName>(name: N, overrides?: Overrid
   const caller: GenericFunctionContext['caller'] = given.caller ?? {
     kind: 'person', via: 'page', person: { issuer: 'https://issuer.example', subject: 'test-person', signInKind: 'test', claims: {} },
   }
-  const callerKey = caller.kind === 'person' ? 'person:' + caller.person.issuer + ':' + caller.person.subject : 'service:' + (caller.role ?? '')
+  const callerKey = functionCallerKey(caller)
   const deadline = given.deadline ?? new Date(Date.now() + 10_000)
   const ignoredLog = () => {}
   return Object.freeze({

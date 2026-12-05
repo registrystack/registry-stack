@@ -454,7 +454,7 @@ const body = { senderProfile: 'notifier', to: { email: 'holder@example.test' }, 
 const digest = (who, key, ...parts) => createHash('sha256')
   .update(['registry-function-key/v1', 'licensing', 'renew', who, key, ...parts].map(part => Buffer.byteLength(String(part)) + ':' + part).join(''))
   .digest('hex')
-const personKey = 'person:https://issuer.example:holder-subject'
+const personKey = JSON.stringify(['person', 'https://issuer.example', 'holder-subject'])
 globalThis.fetch = async (url, init) => {
   if (new URL(url).pathname === '/registry-call-pass') return new Response(null, { status: 204 })
   const key = new Headers(init.headers).get('idempotency-key')
@@ -478,7 +478,7 @@ const call = (caller, key) => renew.handle(new Request('http://127.0.0.1/api/fun
 const first = await call(person, 'request-key')
 assert.equal(first.status, 200)
 assert.deepEqual(await first.json(), {
-  explicit: 'be68f5d820539012a6a22fe4e7e38a2bcd192a2d7a01856c2d6d687097c737a8', requestKey: 'request-key',
+  explicit: 'dda2fd0f872cd48091361b374c9cb1e6e2fb8dd7bb6da91292e7261eed10533f', requestKey: 'request-key',
 })
 const observed = () => {
   const [a, b, random, d] = sent.splice(0)
@@ -500,12 +500,30 @@ assert.equal(logs.filter(line => /retries.*not deduplicated/iu.test(line.message
 const noServiceKey = await call(coordinator, undefined)
 assert.equal(noServiceKey.status, 500)
 assert.equal(sent.length, 0)
-for (const [role, who] of [[null, 'service:'], ['reader', 'service:reader']]) {
+for (const role of [null, 'reader']) {
+  const who = JSON.stringify(['service', coordinator.via, coordinator.clientId, role])
   const response = await call({ ...coordinator, role }, 'request-key')
   assert.equal(response.status, 200)
   assert.equal((await response.json()).explicit, digest(who, 'request-key', 'renew:é', '雪', 7, ''))
   assert.equal(observed()[0], digest(who, 'request-key', 'auto', 'submitMessage', 0))
 }
+const callers = [
+  { ...coordinator, via: 'machine', role: 'reader', clientId: 'batch-one' },
+  { ...coordinator, via: 'machine', role: 'reader', clientId: 'batch-two' },
+  coordinator,
+  { ...coordinator, clientId: 'coordinator-two' },
+  { ...coordinator, via: 'machine' },
+  { ...person, person: { ...person.person, issuer: 'https://issuer.example/tenant:a', subject: 'b' } },
+  { ...person, person: { ...person.person, issuer: 'https://issuer.example/tenant', subject: 'a:b' } },
+]
+const keys = []
+for (const caller of callers) {
+  const response = await call(caller, 'shared-request-key')
+  assert.equal(response.status, 200)
+  await response.json()
+  keys.push(observed()[0])
+}
+assert.equal(new Set(keys).size, callers.length)
 `, compiled)
 })
 

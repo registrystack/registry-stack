@@ -972,9 +972,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const outcomeUnknown = () => dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
   const suppliedKey = read("idempotency-key")
   const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
-  const callerKey = caller.kind === "person"
-    ? "person:" + caller.person.issuer + ":" + caller.person.subject
-    : "service:" + (caller.role ?? "")
+  const callerKey = functionCallerKey(caller)
   const idempotencyKey: CallContext["idempotencyKey"] = (label, ...parts) => {
     if (callKey === undefined) throw new TypeError("Deriving an idempotency key for this call requires an Idempotency-Key header.")
     return deriveFunctionKey(host.serviceId, name, callerKey, callKey, label, ...parts)
@@ -1308,7 +1306,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   })
   return [
     'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
-    'import { deriveFunctionKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall } from ' + JSON.stringify(packageName + '/functions'),
+    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     'export type { FunctionModule, HostCall }',
     '',

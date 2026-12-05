@@ -195,8 +195,10 @@ The handler receives `(request, ctx)`:
   the verified machine caller. Treat the `via` values as an open set.
 - `ctx.secrets`: the function's own secrets by name, and no other function's.
 - `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
-- `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the caller,
-  incoming `Idempotency-Key`, function name and the supplied label and parts.
+- `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the incoming
+  `Idempotency-Key`, function name, label, parts and the verified caller's identity. For a person
+  the identity uses the issuer and subject. For a service it uses the caller's `via`, client ID
+  and role.
 - `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
   250 milliseconds. Every client call stops then too.
 - `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
