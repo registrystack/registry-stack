@@ -5,9 +5,12 @@
 use super::*;
 use crate::function_caller;
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
+#[cfg(any(feature = "function-call", test))]
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_yaml::{Expect, LocalId, Reader, UniqueList};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(any(feature = "function-call", test))]
+use serde::Serialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -392,10 +395,10 @@ pub(super) fn signing_ref(client: &str) -> String {
 
 pub(super) type PrivateFiles = BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>;
 
+#[cfg(any(feature = "function-call", test))]
 pub(super) fn prepare_keys(
     bindings: &FunctionBindings,
     jwks: &mut BTreeMap<String, Vec<u8>>,
-    retain_private: bool,
 ) -> Result<PrivateFiles, ToolingError> {
     #[derive(Serialize)]
     struct Jwks {
@@ -423,17 +426,15 @@ pub(super) fn prepare_keys(
                 reason: "an authored JWKS uses a generated function key path",
             });
         }
-        if retain_private {
-            // PrivateJwk's ordinary serializer exposes only the public key.
-            // Write the generated P-256 scalar directly into an erased buffer.
-            let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(512));
-            let signing_key = SigningKeyFile {
-                public: key.public(),
-                d: key.d.as_deref().ok_or_else(failure)?,
-            };
-            serde_json::to_writer(&mut *secret, &signing_key).map_err(|_| failure())?;
-            private.insert(format!("secrets/{}", signing_file(client)), secret);
-        }
+        // PrivateJwk's ordinary serializer exposes only the public key.
+        // Write the generated P-256 scalar directly into an erased buffer.
+        let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(512));
+        let signing_key = SigningKeyFile {
+            public: key.public(),
+            d: key.d.as_deref().ok_or_else(failure)?,
+        };
+        serde_json::to_writer(&mut *secret, &signing_key).map_err(|_| failure())?;
+        private.insert(format!("secrets/{}", signing_file(client)), secret);
     }
     Ok(private)
 }

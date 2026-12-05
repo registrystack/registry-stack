@@ -24,7 +24,7 @@ registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-yaml.workspace = true
 registry-rstack-service.workspace = true
-registry-thunderid-tooling = { workspace = true, features = ["function-call"] }
+registry-thunderid-tooling.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

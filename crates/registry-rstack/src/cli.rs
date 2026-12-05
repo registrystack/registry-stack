@@ -683,6 +683,7 @@ impl From<Failure> for CliFailure {
         match failure {
             Failure::Domain(message) => CliFailure::domain(message),
             Failure::Operational(message) => CliFailure::operational(message),
+            Failure::Reported(code) => CliFailure::reported(code),
         }
     }
 }
@@ -1265,7 +1266,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         Some(Command::Client {
             command: ClientCommand::Generate(arguments),
         }) => generate_client(&cli, arguments, format)?,
-        Some(Command::Function { command }) => command.run()?,
+        Some(Command::Function { command }) => command.run(&cli)?,
         Some(Command::Identity { command }) => match command {
             IdentityCommand::Generate {
                 target: IdentityTarget::Thunderid(arguments),
@@ -1280,8 +1281,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     inputs,
                     expected_issuer: arguments.expected_issuer.clone(),
                 };
-                let summary =
-                    identity::generate_thunderid(&options, &|product| driven_tool(&cli, product))?;
+                let summary = identity::generate_thunderid(
+                    &options,
+                    &|product| driven_tool(&cli, product),
+                    |facts| hosted_identity(&cli, &options, facts),
+                )?;
                 match format {
                     ReportFormat::Human => {
                         reportln!(
@@ -2342,6 +2346,148 @@ fn conflicting_dev_overrides(
         .collect()
 }
 
+fn hosted_identity(
+    cli: &Cli,
+    options: &GenerateOptions,
+    facts: &[PathBuf],
+) -> Result<registry_thunderid_tooling::identity_generate::Summary, Failure> {
+    let as_failure = |error: CliFailure| {
+        if error.code == 1 {
+            Failure::Domain(error.message)
+        } else {
+            Failure::Operational(error.message)
+        }
+    };
+    let (host, lease) = resolve_dev_host(cli, &DevNeeds::any_host()).map_err(as_failure)?;
+    if let Some(lease) = &lease {
+        inherit_invocation_lease(lease).map_err(as_failure)?;
+    }
+    let mut command = identity::tool_command(std::path::Path::new(host.get_program()));
+    command
+        .args([DEV_RUNNER_COMMAND, "hosted-function-identity"])
+        .arg("--deployment")
+        .arg(&options.deployment)
+        .arg("--output")
+        .arg(&options.output)
+        .stderr(std::process::Stdio::inherit());
+    for path in facts {
+        command.arg("--facts").arg(path);
+    }
+    if let Some(issuer) = &options.expected_issuer {
+        command.arg("--expected-issuer").arg(issuer);
+    }
+    let result = command.output().map_err(|error| {
+        Failure::Operational(format!("cannot run the function identity host: {error}"))
+    })?;
+    if !result.status.success() {
+        return Err(Failure::Reported(result.status.code().unwrap_or(3)));
+    }
+    serde_json::from_slice(&result.stdout).map_err(|_| {
+        Failure::Operational("the function identity host did not return a summary".to_owned())
+    })
+}
+
+fn resolve_dev_host(
+    cli: &Cli,
+    needs: &DevNeeds,
+) -> Result<(ProcessCommand, Option<InvocationLease>), CliFailure> {
+    let selected = selected_state(cli)?;
+    let required_products = needs.required_products();
+    let required_variables = needs.variables(required_products);
+    let resolved = if let Some((lease, selection, manifest)) = selected {
+        let installed = |component: &str| selection.components.iter().any(|name| name == component);
+        let host_path = |host: &DevHost| {
+            lease
+                .path()
+                .join("components")
+                .join(host.component)
+                .join(host.tool)
+                .join(host.tool)
+        };
+        let (host, executable) = if let Some(&first) = required_products.first() {
+            for product in required_products {
+                if !installed(product.component) {
+                    return Err(CliFailure::domain(format!(
+                        "component {component} is missing; run rstack install {component}",
+                        component = product.component
+                    )));
+                }
+            }
+            let executable = host_path(first);
+            if !executable.is_file() {
+                return Err(CliFailure::operational(format!(
+                    "selected {} component lacks its {} binary",
+                    first.component, first.tool
+                )));
+            }
+            (first, executable)
+        } else {
+            DEV_HOSTS
+                .iter()
+                .filter(|host| installed(host.component))
+                .find_map(|host| {
+                    let executable = host_path(host);
+                    executable.is_file().then_some((host, executable))
+                })
+                .ok_or_else(|| no_dev_host(true))?
+        };
+        let mut command = ProcessCommand::new(executable);
+        set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
+        let missing: Vec<_> = required_variables
+            .into_iter()
+            .filter(|variable| {
+                !command
+                    .get_envs()
+                    .any(|(name, value)| name == std::ffi::OsStr::new(variable) && value.is_some())
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(CliFailure::operational(format!(
+                "selected release lacks development binaries for {}",
+                missing.join(", ")
+            )));
+        }
+        let conflicts = conflicting_dev_overrides(&command, needs.override_variables(host));
+        if !conflicts.is_empty() {
+            return Err(CliFailure::domain(format!(
+                "binary overrides conflict with selected release {}. To use the managed release, unset {}. For a source-only run, select an empty --install-root.",
+                manifest.release.tag,
+                conflicts.join(" ")
+            )));
+        }
+        (command, Some(lease))
+    } else {
+        let missing: Vec<_> = required_variables
+            .into_iter()
+            .filter(|variable| source_dev_binary(variable).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(CliFailure::domain(format!(
+                "without a managed installation, run rstack install {}, or set existing source binary overrides: {}",
+                required_products
+                    .iter()
+                    .filter(|product| missing.iter().any(|variable| {
+                        *variable == product.tool_variable || *variable == product.runtime_variable
+                    }))
+                    .map(|product| product.component)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                missing.join(", ")
+            )));
+        }
+        let host = match required_products.first() {
+            Some(first) => source_dev_binary(first.tool_variable),
+            None => DEV_HOSTS
+                .iter()
+                .find_map(|host| source_dev_binary(host.tool_variable)),
+        }
+        .ok_or_else(|| no_dev_host(false))?;
+        (ProcessCommand::new(host), None)
+    };
+
+    Ok(resolved)
+}
+
 fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure> {
     admit_dev(action, format)?;
     let option = |name: &str, value: &std::ffi::OsStr| {
@@ -2449,99 +2595,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
         options.push(OsString::from("--json"));
     }
 
-    let selected = selected_state(cli)?;
-    let required_products = needs.required_products();
-    let required_variables = needs.variables(required_products);
-    let (mut command, lease) = if let Some((lease, selection, manifest)) = selected {
-        let installed = |component: &str| selection.components.iter().any(|name| name == component);
-        let host_path = |host: &DevHost| {
-            lease
-                .path()
-                .join("components")
-                .join(host.component)
-                .join(host.tool)
-                .join(host.tool)
-        };
-        let (host, executable) = if let Some(&first) = required_products.first() {
-            for product in required_products {
-                if !installed(product.component) {
-                    return Err(CliFailure::domain(format!(
-                        "component {component} is missing; run rstack install {component}",
-                        component = product.component
-                    )));
-                }
-            }
-            let executable = host_path(first);
-            if !executable.is_file() {
-                return Err(CliFailure::operational(format!(
-                    "selected {} component lacks its {} binary",
-                    first.component, first.tool
-                )));
-            }
-            (first, executable)
-        } else {
-            DEV_HOSTS
-                .iter()
-                .filter(|host| installed(host.component))
-                .find_map(|host| {
-                    let executable = host_path(host);
-                    executable.is_file().then_some((host, executable))
-                })
-                .ok_or_else(|| no_dev_host(true))?
-        };
-        let mut command = ProcessCommand::new(executable);
-        set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
-        let missing: Vec<_> = required_variables
-            .into_iter()
-            .filter(|variable| {
-                !command
-                    .get_envs()
-                    .any(|(name, value)| name == std::ffi::OsStr::new(variable) && value.is_some())
-            })
-            .collect();
-        if !missing.is_empty() {
-            return Err(CliFailure::operational(format!(
-                "selected release lacks development binaries for {}",
-                missing.join(", ")
-            )));
-        }
-        let conflicts = conflicting_dev_overrides(&command, needs.override_variables(host));
-        if !conflicts.is_empty() {
-            return Err(CliFailure::domain(format!(
-                "binary overrides conflict with selected release {}. To use the managed release, unset {}. For a source-only run, select an empty --install-root.",
-                manifest.release.tag,
-                conflicts.join(" ")
-            )));
-        }
-        (command, Some(lease))
-    } else {
-        let missing: Vec<_> = required_variables
-            .into_iter()
-            .filter(|variable| source_dev_binary(variable).is_none())
-            .collect();
-        if !missing.is_empty() {
-            return Err(CliFailure::domain(format!(
-                "without a managed installation, run rstack install {}, or set existing source binary overrides: {}",
-                required_products
-                    .iter()
-                    .filter(|product| missing.iter().any(|variable| {
-                        *variable == product.tool_variable || *variable == product.runtime_variable
-                    }))
-                    .map(|product| product.component)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                missing.join(", ")
-            )));
-        }
-        let host = match required_products.first() {
-            Some(first) => source_dev_binary(first.tool_variable),
-            None => DEV_HOSTS
-                .iter()
-                .find_map(|host| source_dev_binary(host.tool_variable)),
-        }
-        .ok_or_else(|| no_dev_host(false))?;
-        (ProcessCommand::new(host), None)
-    };
+    let (mut command, lease) = resolve_dev_host(cli, &needs)?;
 
     command
         .env(POSTURE_ENV, DEVELOPMENT)

@@ -77,7 +77,7 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         bytes: &service_bytes,
     };
     if let Err(refused) =
-        generate::prepare_function_keys(service, &deployment, &document, &mut public_jwks, false)
+        generate::check_function_keys(service, &deployment, &document, &mut public_jwks)
     {
         report.extend(report_of(file, refused));
         return report;

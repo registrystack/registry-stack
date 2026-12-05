@@ -42,6 +42,18 @@ pub enum CallError {
 use CallError::{Operational, Usage};
 
 pub fn invoke(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallError> {
+    // Product CLIs may already run inside Tokio. Own the blocking invocation
+    // on another thread so its HTTP runtime has an independent lifetime.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || invoke_on_thread(caller_file, call))
+            .map_err(|_| Operational("cannot start the function call thread"))?
+            .join()
+            .map_err(|_| Operational("the function call thread failed"))?
+    })
+}
+
+fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallError> {
     let raw = crate::identity_generate::read_bounded(caller_file)
         .map_err(|_| Operational("cannot read the caller file"))?;
     let caller = super::read("function-caller.yaml", &raw)

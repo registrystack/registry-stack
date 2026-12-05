@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use registry_platform_yaml::LocalId;
-use registry_thunderid_tooling::function_caller::{invoke, Call, CallError};
 
-use super::CliFailure;
+use super::{
+    inherit_invocation_lease, resolve_dev_host, Cli, CliFailure, DevNeeds, DEV_RUNNER_COMMAND,
+};
 
 const CALLER_ENV: &str = "RSTACK_FUNCTION_CALLER";
 
@@ -40,7 +40,7 @@ pub(super) enum FunctionCommand {
 }
 
 impl FunctionCommand {
-    pub(super) fn run(&self) -> Result<(), CliFailure> {
+    pub(super) fn run(&self, cli: &Cli) -> Result<(), CliFailure> {
         let Self::Call {
             function,
             path,
@@ -64,44 +64,28 @@ impl FunctionCommand {
             })?;
         let function = LocalId::new(function.as_str())
             .map_err(|_| CliFailure::from("function must be a local identifier"))?;
-        let generated_key;
-        let key = match key {
-            Some(key) => key,
-            None => {
-                let minute = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| {
-                        CliFailure::operational("cannot read the current UTC minute".to_owned())
-                    })?
-                    .as_secs()
-                    / 60;
-                generated_key = format!("{function}-{minute}");
-                &generated_key
-            }
-        };
-        let answer = invoke(
-            &caller,
-            &Call {
-                function: &function,
-                subpath: path.as_deref(),
-                method,
-                body_file: body.as_deref(),
-                key,
-            },
-        )
-        .map_err(|error| match error {
-            CallError::Usage(message) => CliFailure::from(message),
-            CallError::Operational(message) => CliFailure::operational(message.to_owned()),
-        })?;
-        let mut output = io::stdout().lock();
-        output
-            .write_all(&answer.body)
-            .and_then(|()| output.flush())
-            .map_err(|_| CliFailure::operational("cannot write the function answer".to_owned()))?;
-        match answer.status {
-            200..=299 => Ok(()),
-            400..=499 => Err(CliFailure::reported(1)),
-            _ => Err(CliFailure::reported(3)),
+        let (mut command, lease) = resolve_dev_host(cli, &DevNeeds::any_host())?;
+        command
+            .args([DEV_RUNNER_COMMAND, "hosted-function-call"])
+            .arg("--caller")
+            .arg(caller)
+            .arg("--method")
+            .arg(method);
+        if let Some(path) = path {
+            command.arg("--path").arg(path);
         }
+        if let Some(body) = body {
+            command.arg("--body").arg(body);
+        }
+        if let Some(key) = key {
+            command.arg("--key").arg(key);
+        }
+        if let Some(lease) = &lease {
+            inherit_invocation_lease(lease)?;
+        }
+        let error = command.arg("--").arg(function.as_str()).exec();
+        Err(CliFailure::operational(format!(
+            "cannot launch the function caller host: {error}"
+        )))
     }
 }

@@ -69,7 +69,7 @@ pub struct Inputs<'a> {
 
 /// What a run produced. The issuer is available for callers to verify.
 /// Operator reports expose the counts, names and relative paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Summary {
     pub issuer: String,
     /// Relative paths of the generated files, sorted.
@@ -2289,13 +2289,11 @@ pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn prepare_function_keys(
+fn function_bindings(
     source: Source<'_>,
     deployment: &IdentityDeployment,
     document: &Document,
-    jwks: &mut BTreeMap<String, Vec<u8>>,
-    retain_private: bool,
-) -> Result<functions::PrivateFiles, ToolingError> {
+) -> Result<functions::FunctionBindings, ToolingError> {
     let service = decode_role_document(source.label, source.bytes).map_err(|report| {
         ToolingError::FileRefused {
             what: "the service file",
@@ -2303,8 +2301,40 @@ pub(crate) fn prepare_function_keys(
             report: Box::new(report),
         }
     })?;
-    let bindings = functions::bind(source, deployment, document, &service.roles)?;
-    functions::prepare_keys(&bindings, jwks, retain_private)
+    functions::bind(source, deployment, document, &service.roles)
+}
+
+pub(crate) fn check_function_keys(
+    source: Source<'_>,
+    deployment: &IdentityDeployment,
+    document: &Document,
+    jwks: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ToolingError> {
+    let bindings = function_bindings(source, deployment, document)?;
+    // The offline check discards its render. Reuse a fixture's public half
+    // to exercise the same validations without creating a private key.
+    let example = include_bytes!("../fixtures/identity/keys/case-portal.jwks.json");
+    for client in bindings.generated_clients() {
+        if jwks
+            .insert(functions::jwks_file(client), example.to_vec())
+            .is_some()
+        {
+            return Err(ToolingError::InvalidDescription {
+                reason: "an authored JWKS uses a generated function key path",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn without_function_keys(
+    bindings: &functions::FunctionBindings,
+    _: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<functions::PrivateFiles, ToolingError> {
+    if bindings.generated_clients().next().is_some() {
+        return Err(ToolingError::FunctionKeyHostRequired);
+    }
+    Ok(BTreeMap::new())
 }
 
 /// Read the deployment file, the facts files and the public key files the
@@ -2324,6 +2354,44 @@ pub fn generate_to_directory_with_expected_issuer(
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
+) -> Result<Summary, ToolingError> {
+    generate_to_directory_with_keys(
+        deployment,
+        facts,
+        output,
+        expected_issuer,
+        without_function_keys,
+    )
+}
+
+/// Generate the identity tree and its private function keys inside a product CLI.
+#[cfg(feature = "function-call")]
+pub fn generate_on_host(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+) -> Result<Summary, ToolingError> {
+    generate_to_directory_with_keys(
+        deployment,
+        facts,
+        output,
+        expected_issuer,
+        functions::prepare_keys,
+    )
+}
+
+type FunctionKeySource = fn(
+    &functions::FunctionBindings,
+    &mut BTreeMap<String, Vec<u8>>,
+) -> Result<functions::PrivateFiles, ToolingError>;
+
+fn generate_to_directory_with_keys(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+    generate_keys: FunctionKeySource,
 ) -> Result<Summary, ToolingError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(ToolingError::OutputExists);
@@ -2346,7 +2414,8 @@ pub fn generate_to_directory_with_expected_issuer(
         label: &service_label,
         bytes: &service_bytes,
     };
-    let private_files = prepare_function_keys(service, &parsed, &document, &mut public_jwks, true)?;
+    let bindings = function_bindings(service, &parsed, &document)?;
+    let private_files = generate_keys(&bindings, &mut public_jwks)?;
     let labels: Vec<String> = facts
         .iter()
         .map(|path| path.display().to_string())

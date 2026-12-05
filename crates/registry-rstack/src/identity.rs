@@ -48,6 +48,7 @@ const REPORT_KIND: &str = "PlatformIdentityReport";
 pub(crate) enum Failure {
     Domain(String),
     Operational(String),
+    Reported(i32),
 }
 
 /// One product whose public CLI writes identity facts.
@@ -271,6 +272,7 @@ pub(crate) struct DrivenTool {
 pub(crate) fn generate_thunderid(
     options: &GenerateOptions,
     resolve: &dyn Fn(&ProductSpec) -> Result<Option<DrivenTool>, Failure>,
+    hosted: impl FnOnce(&[PathBuf]) -> Result<Summary, Failure>,
 ) -> Result<Summary, Failure> {
     if std::fs::symlink_metadata(&options.output).is_ok() {
         return Err(Failure::Domain(format!(
@@ -314,13 +316,15 @@ pub(crate) fn generate_thunderid(
         write_facts(input, &tool.path, &file)?;
         facts.push(file);
     }
-    generate_to_directory_with_expected_issuer(
+    match generate_to_directory_with_expected_issuer(
         &options.deployment,
         &facts,
         &options.output,
         options.expected_issuer.as_deref(),
-    )
-    .map_err(refused)
+    ) {
+        Err(ToolingError::FunctionKeyHostRequired) => hosted(&facts),
+        result => result.map_err(refused),
+    }
 }
 
 fn recovery(product: &ProductSpec) -> String {
@@ -437,7 +441,7 @@ fn absolute(path: &Path) -> Result<PathBuf, Failure> {
 }
 
 /// A tool command with the forwarded environment only and no input.
-fn tool_command(binary: &Path) -> Command {
+pub(crate) fn tool_command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
     command.env_clear().stdin(Stdio::null());
     for name in FORWARDED_ENVIRONMENT {
@@ -635,6 +639,7 @@ mod exit_mapping_tests {
         match failure {
             Failure::Domain(_) => "domain",
             Failure::Operational(_) => "operational",
+            Failure::Reported(_) => "reported",
         }
     }
 

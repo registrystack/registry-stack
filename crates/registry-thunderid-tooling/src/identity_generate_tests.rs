@@ -198,8 +198,13 @@ fn text(generated: &Generated, path: &str) -> String {
 
 fn machine_service_deployment(
     edit: impl FnOnce(&mut Value, &mut Value),
+    inspect: impl FnOnce(&Path, &Value),
 ) -> Result<Summary, ToolingError> {
-    let fixture = case();
+    let mut fixture = case();
+    fixture.facts[0].1 = fixture.facts[0].1.replace(
+        "  - case-portal\n",
+        "  - case-portal\n  - permits-functions-requester\n",
+    );
     let facts: Vec<_> = fixture
         .facts
         .iter()
@@ -243,7 +248,13 @@ fn machine_service_deployment(
         })
         .collect();
     let output = path.join("output");
-    let summary = generate_to_directory(&path.join("identity-deployment.yaml"), &facts, &output)?;
+    let summary = generate_to_directory_with_keys(
+        &path.join("identity-deployment.yaml"),
+        &facts,
+        &output,
+        None,
+        functions::prepare_keys,
+    )?;
     assert!(summary
         .files
         .iter()
@@ -275,12 +286,41 @@ fn machine_service_deployment(
             0o600
         );
     }
+    inspect(&output, &receipt);
     Ok(summary)
 }
 
 #[test]
 fn machine_function_deployment_generates_a_default_caller() {
-    machine_service_deployment(|_, _| {}).unwrap();
+    machine_service_deployment(|_, _| {}, |_, _| {}).unwrap();
+}
+
+#[test]
+fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
+    machine_service_deployment(
+        |_, service| {
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] = json!({"actorKind": "service", "accessProfiles": {"breg": ["case-read"]}});
+            let identity = json!({"role": "requester", "products": ["permits"]});
+            service["functions"]["draft-notice"]["asService"] = identity.clone();
+            service["functions"]["check"] = json!({"callers": {"page": {}}, "asService": identity});
+        },
+        |output, receipt| {
+            let id = &receipt["clients"]["permits-functions-requester"];
+            assert_eq!(id["kind"], "machine");
+            let key_path = output.join("secrets/signing-permits-functions-requester.jwk");
+            let private = zeroize::Zeroizing::new(fs::read_to_string(key_path).unwrap());
+            assert!(registry_platform_crypto::PrivateJwk::parse(&private).is_ok());
+            let resources = fs::read_to_string(output.join("resources/resources.yaml")).unwrap();
+            let role = resources.split("---\n").filter(|doc| !doc.trim().is_empty())
+                .map(parse).find(|doc| doc["resource_type"] == "role"
+                    && doc["assignments"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["id"] == id["sub"])))
+                .unwrap();
+            let perms = role["permissions"].as_array().unwrap();
+            assert_eq!(perms.len(), 1);
+            assert_eq!(perms[0]["permissions"], json!(["records:get", "records:search"]));
+        },
+    ).unwrap();
 }
 
 #[test]
@@ -289,7 +329,7 @@ fn coordinator_function_deployment_checks_for_a_client_per_project() {
         service["products"] =
             json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
         service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
-    })
+    }, |_, _| {})
     .unwrap_err();
     let report = refusal.report().expect("positioned deployment refusal");
     assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code

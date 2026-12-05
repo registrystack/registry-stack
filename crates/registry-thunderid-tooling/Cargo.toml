@@ -21,7 +21,7 @@ base64.workspace = true
 getrandom.workspace = true
 registry-platform-config.workspace = true
 registry-platform-loopback.workspace = true
-registry-platform-crypto.workspace = true
+registry-platform-crypto = { workspace = true, optional = true }
 registry-platform-httputil = { workspace = true, optional = true }
 registry-platform-oidc = { workspace = true, optional = true }
 registry-platform-yaml.workspace = true
@@ -48,10 +48,11 @@ registry-platform-authcommon.workspace = true
 tempfile.workspace = true
 
 [features]
-function-call = ["dep:registry-platform-httputil", "dep:reqwest", "dep:tokio"]
+function-call = ["dep:registry-platform-crypto", "dep:registry-platform-httputil", "dep:reqwest", "dep:tokio"]
 # The development session and task-grant code drives a container and makes
-# HTTP requests in addition to the key generation used by hosted tooling.
+# HTTP requests. A plain launcher enables neither of these features.
 session = [
+  "dep:registry-platform-crypto",
   "dep:registry-platform-httputil",
   "dep:registry-platform-oidc",
   "dep:reqwest",

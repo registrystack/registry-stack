@@ -267,6 +267,8 @@ project uses to call the machine door.
 
 Run `rstack function call --caller /absolute/private/identity-out/secrets/function-caller.yaml <functionId>`
 with the default caller file and its signing key in the same directory.
+The launcher uses a product CLI from the selected installation to generate
+function keys and make authenticated calls.
 Deliver each generated service role's signing key only to the Session
 deployment that uses it. The issuer material is prepared from the public
 agent documents in `registry-schema/agents/`.

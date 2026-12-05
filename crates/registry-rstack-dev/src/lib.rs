@@ -19,6 +19,7 @@ mod dev_facts;
 mod docker;
 mod explain;
 mod external_breg;
+mod function_host;
 pub(crate) mod guard;
 mod issuer;
 mod journey;
@@ -120,6 +121,10 @@ pub struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Entry {
+    #[command(hide = true)]
+    HostedFunctionCall(function_host::FunctionCall),
+    #[command(hide = true)]
+    HostedFunctionIdentity(function_host::FunctionIdentity),
     Check {
         /// Refuse unaccepted warnings. Development posture listings do not count.
         #[arg(long)]
@@ -603,6 +608,10 @@ fn require_development(
 /// Run one `rstack-dev` entry inside its hosting product CLI.
 pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     let (machine, outcome) = match args.entry {
+        Entry::HostedFunctionCall(args) => return function_host::call(args, stdout, stderr),
+        Entry::HostedFunctionIdentity(args) => {
+            return function_host::identity(args, stdout, stderr)
+        }
         Entry::Supervisor { root } => {
             // The CLI panic hook exits immediately. In the supervisor, unwind
             // so its startup boundary can release the run, and record the
