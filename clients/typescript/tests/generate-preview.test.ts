@@ -524,6 +524,20 @@ for (const caller of callers) {
   keys.push(observed()[0])
 }
 assert.equal(new Set(keys).size, callers.length)
+const keyFailures = []
+for (const [callKey, idempotencyKey] of [[undefined, undefined], ['request-key', 'invalid\nkey']]) {
+  const submitOnly = defineFunction('renew', async (_request, ctx) => {
+    await ctx.asService.messaging.call('submitMessage', { body, idempotencyKey })
+    return new Response(null, { status: 204 })
+  })
+  const answer = await submitOnly.handle(new Request('http://127.0.0.1/api/functions/renew', {
+    headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': callKey }),
+  }), hostCall())
+  const problem = answer.body === null ? undefined : await answer.json()
+  keyFailures.push([answer.status, problem?.code, problem?.outcomeUnknown])
+}
+assert.deepEqual(keyFailures, [[500, 'function.failed', false], [500, 'function.failed', false]])
+assert.equal(sent.length, 0)
 `, compiled)
 })
 

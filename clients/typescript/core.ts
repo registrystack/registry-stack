@@ -849,6 +849,18 @@ export class Transport {
         else if (values.body instanceof Blob) body = values.body
         else throw new InputError('Binary request body must be a Uint8Array, Blob or string')
       }
+      signal.throwIfAborted()
+      const chooseKey = this.#options.writeIdempotencyKey
+      if (operation.keyed && operation.mutating && chooseKey) {
+        if (operation.operationId === undefined) throw new InputError('A keyed function write needs an operation ID')
+        try {
+          idempotencyKey = chooseKey(operation.operationId, idempotencyKey)
+          headers.set('idempotency-key', operation.quotedIdempotencyKey ? quoteIdempotencyKey(idempotencyKey) : idempotencyKey)
+        } catch (error) {
+          if (error instanceof TypeError) throw new InputError(error.message)
+          throw error
+        }
+      }
       stage = 'token'
       signal.throwIfAborted()
       // Signed and public operations never acquire a bearer credential.
@@ -856,12 +868,6 @@ export class Transport {
       token = source ? await abortable(Promise.resolve(source()), signal) : undefined
       if (token) headers.set('authorization', 'Bearer ' + token)
       signal.throwIfAborted()
-      const chooseKey = this.#options.writeIdempotencyKey
-      if (operation.keyed && operation.mutating && chooseKey) {
-        if (operation.operationId === undefined) throw new InputError('A keyed function write needs an operation ID')
-        idempotencyKey = chooseKey(operation.operationId, idempotencyKey)
-        headers.set('idempotency-key', operation.quotedIdempotencyKey ? quoteIdempotencyKey(idempotencyKey) : idempotencyKey)
-      }
       const fetcher = this.#options.fetch ?? globalThis.fetch
       stage = 'network'
       dispatched = true
