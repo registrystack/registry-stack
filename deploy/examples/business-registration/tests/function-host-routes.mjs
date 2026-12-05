@@ -1,10 +1,14 @@
 // The routes out of the function host's namespace. The host mounts no relay
 // socket, so it reaches only its relay's loopback listeners. Function code is
-// adopter code: a route to a product is listed here on purpose, or not at all.
+// adopter code: a route to a product is listed here on purpose, or not at all,
+// and so is where the products' relay forwards each one.
 import assert from 'node:assert/strict'
 
 // Each route as [where the host connects, where its relay forwards].
 export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock']]
+// The products' relay forwards that socket to BReg only.
+export const functionRegistrySocket = '/run/relay/function-registry.sock'
+export const allowedFunctionRegistryRoutes = [[`pipe:${functionRegistrySocket}`, '127.0.0.1:8100']]
 
 const TCP_PROXY = 'envoy.filters.network.tcp_proxy'
 const HTTP_CONNECTION_MANAGER = 'envoy.filters.network.http_connection_manager'
@@ -43,24 +47,38 @@ function clusterEndpoints(clusters, name) {
   return cluster.load_assignment.endpoints.flatMap(locality => locality.lb_endpoints.map(item => place(item.endpoint?.address)))
 }
 
-// Each route through every loopback address, filter chain, filter, route and
-// endpoint of a function relay's static_resources, sorted and without repeats.
-export function functionHostRoutes({ listeners, clusters }) {
-  const routes = new Set()
+// Each route as [listener name, where it listens, where it forwards], through
+// every address, filter chain, filter, route and endpoint of the listeners of
+// a relay's static_resources that `listens` selects, in listener order.
+function routesFrom({ listeners, clusters }, listens) {
+  const routes = []
   for (const listener of listeners) {
     const addresses = [listener.address, ...(listener.additional_addresses ?? []).map(item => item.address)]
-    const loopbacks = addresses.filter(address => !address?.pipe).map(place)
-    if (loopbacks.length === 0) continue
+    const selected = addresses.map(place).filter(listens)
+    if (selected.length === 0) continue
     const chains = [...(listener.filter_chains ?? []), ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
     for (const chain of chains) {
       for (const filter of chain.filters ?? []) {
         for (const name of filterClusters(listener, filter)) {
           for (const target of clusterEndpoints(clusters, name)) {
-            for (const listen of loopbacks) routes.add(JSON.stringify([listen, target]))
+            for (const listen of selected) routes.push([listener.name, listen, target])
           }
         }
       }
     }
   }
-  return [...routes].sort().map(route => JSON.parse(route))
+  return routes
 }
+
+// Each [where it listens, where it forwards] pair, sorted and without repeats.
+const pairs = routes => [...new Set(routes.map(([, listen, target]) => JSON.stringify([listen, target])))]
+  .sort().map(route => JSON.parse(route))
+
+// Every route of every listener of a relay.
+export const relayRoutes = resources => routesFrom(resources, () => true)
+
+// Each route through every loopback address of a function relay.
+export const functionHostRoutes = resources => pairs(routesFrom(resources, listen => !listen.startsWith('pipe:')))
+
+// Each route through every listener bound on the socket at `path`.
+export const socketRoutes = (resources, path) => pairs(routesFrom(resources, listen => listen === `pipe:${path}`))
