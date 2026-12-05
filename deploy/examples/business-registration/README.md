@@ -56,26 +56,28 @@ therefore covers the source bytes the host imports. That is all the load hook
 guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
 code can still read a file, or build source, and run it by its own means. The
 host reads the whole request body before any function runs, and refuses one
-over 32 KiB with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
-function's whole answer to a page too, decoded from the content codings that
-gateway's HTTP client decodes (`gzip`, `deflate`, `br` and `zstd`). It answers
-502 to one over 4 MiB once decoded, to one it cannot read within 15 seconds, or
-to a redirect (301, 302, 303, 307 or 308), as that gateway does, and it does not
-wait for the function's answer stream to stop first. It lets other calls run as
-it reads, so an answer of endless empty or one-byte chunks meets the same
-15-second limit.
+over 32 KiB with 413 `function.body-too-large`, on either listener. It passes a
+function's answer on as the function gave it: its status and headers, cookies
+and redirects included, and its body, decoded from the content codings Node's
+fetch decodes (`gzip`, `deflate`, `br` and `zstd`). It answers 500
+`function.answer-too-large` to an answer over 4 MiB once decoded, and stops the
+function's answer stream without waiting for it to stop. It sets no timer of
+its own: the function's binding answers 504 `function.timeout` at the call's
+deadline. It lets other calls run as it reads, so an answer of endless empty or
+one-byte chunks does not hold the host.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
 `Authorization: Bearer` with the function host key, compared in constant time
-as fixed-size SHA-256 digests. It hands the function a fresh request without
-the `Authorization`, `Cookie` and `Proxy-Authorization` headers, and runs it as a Coordinator call: its product
-client carries no registry authority, and a registry call answers 403 with
-`preview.coordinator-registry-authority-denied`. A function the preview selects
-for the Coordinator only answers 404 to a page. `FUNCTION_HOST_KEY_FILE` names
-the key file, a regular file, and the key never enters the environment. Without that variable
-the host opens no Coordinator listener, and a bundle with Coordinator-only
-functions refuses to start.
+as fixed-size SHA-256 digests. It hands the function the request at the same
+path without the `Authorization`, `Cookie` and `Proxy-Authorization` headers or
+any platform call header Coordinator sent, and sets those call headers itself:
+a fresh call ID, the function's timeout, a `traceparent`, and a caller of kind
+`service` via `coordinator`. The request carries no call pass, so the function
+reaches no product. Session's check, not the host, decides which functions a
+page may call. `FUNCTION_HOST_KEY_FILE` names the key file, a regular file, and
+the key never enters the environment. Without that variable the host opens no
+Coordinator listener.
 
 For each call the host logs one line naming the function, the caller kind and
 the HTTP status, for example
