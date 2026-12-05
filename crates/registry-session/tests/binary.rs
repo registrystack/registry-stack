@@ -1089,6 +1089,115 @@ fn paired_standalone_runtime() -> String {
 }
 
 #[test]
+fn gateway_inventory_lists_the_function_routes_apart() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let checked = |text: String| text.replace("https://app.example", "https://127.0.0.1:8080");
+    std::fs::write(&runtime, checked(functions_standalone_runtime())).expect("runtime");
+    let assembly = root.path().join("envoy.json");
+    let routes = root.path().join("routes.json");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+                "--upstream",
+                "functions=127.0.0.1:8300",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let inventory: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("route inventory")).expect("JSON");
+    assert_eq!(
+        inventory["functions"],
+        json!([{"id": "renew", "prefix": "/api/functions/renew", "signIns": ["citizen"],
+                "modules": ["breg"]}])
+    );
+    let modules = inventory["modules"].as_array().expect("modules");
+    assert!(modules.iter().all(|module| !module["prefix"]
+        .as_str()
+        .expect("prefix")
+        .starts_with("/api/functions")));
+    #[cfg(feature = "schema")]
+    {
+        use registry_session::schema::{schema_documents, ROUTE_INVENTORY_SCHEMA_FILE};
+        let schemas = schema_documents().expect("Session schemas");
+        let schema = serde_json::from_str(&schemas[ROUTE_INVENTORY_SCHEMA_FILE])
+            .expect("inventory schema is JSON");
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .expect("inventory schema compiles");
+        assert!(
+            validator.is_valid(&inventory),
+            "the inventory with function routes violates its schema"
+        );
+        let mut marked_as_module = inventory.clone();
+        marked_as_module["functions"][0]["prefix"] = json!("/api/registry/");
+        assert!(!validator.is_valid(&marked_as_module));
+    }
+
+    // The sign-in digest binds who may call a function: the same modules and
+    // pages without it digest differently.
+    std::fs::write(&runtime, checked(standalone_runtime())).expect("runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let without: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("route inventory")).expect("JSON");
+    assert_eq!(without.get("functions"), None);
+    assert_eq!(without["modules"], inventory["modules"]);
+    assert_eq!(without["pages"], inventory["pages"]);
+    assert_ne!(without["signInDigest"], inventory["signInDigest"]);
+}
+
+#[test]
 fn gateway_inventory_describes_the_sender_routes() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");

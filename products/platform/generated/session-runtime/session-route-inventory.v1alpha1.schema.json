@@ -42,11 +42,54 @@
   "$id": "https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
+  "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
       "type": "string"
+    },
+    "functions": {
+      "description": "Present only with service functions: each function's route, listed apart from the modules. A page's call to it reaches the function's host with a call pass and no token; the host reaches the listed modules as the caller through the gateway's internal listener.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "maxItems": 64,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "prefix": {
+            "maxLength": 256,
+            "pattern": "^/api/functions/[A-Za-z0-9._:~-]+$",
+            "type": "string"
+          },
+          "signIns": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "maxItems": 64,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "id",
+          "prefix",
+          "signIns",
+          "modules"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
     },
     "gatewayDigest": {
       "$ref": "#/$defs/Digest"

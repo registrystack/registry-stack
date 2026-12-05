@@ -161,6 +161,9 @@
   and refuses anything else that names the pass cluster or reaches the pass
   or internal listener. The head filter removes every `registry-call-*`
   header both ways when functions are declared.
+  The checked route inventory lists each function under `functions`, apart
+  from the modules, with its prefix, the sign-in kinds that may call it and
+  the modules it reaches, and its sign-in digest covers them.
 - The generated cookie strip now also removes any `Set-Cookie` that names
   one of the service's cookies from an upstream's answer. The service's own
   routes keep setting and clearing them.

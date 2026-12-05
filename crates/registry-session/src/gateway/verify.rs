@@ -23,7 +23,7 @@ use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyl
 use serde_json::{json, Value};
 
 use super::*;
-use crate::config::ModuleProduct;
+use crate::config::{FunctionConfig, ModuleProduct};
 use crate::wire::{CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER};
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
@@ -920,11 +920,17 @@ pub fn write_verified_route_inventory(
             "Select a disjoint BReg module prefix that rewrites to the product root.",
         ));
     }
+    let function_prefixes: Vec<String> = config
+        .functions
+        .iter()
+        .map(FunctionConfig::prefix)
+        .collect();
     let route_prefixes = config
         .modules
         .iter()
         .map(|module| &module.prefix)
-        .chain(config.pages.iter().map(|page| &page.prefix));
+        .chain(config.pages.iter().map(|page| &page.prefix))
+        .chain(function_prefixes.iter());
     if route_prefixes.into_iter().any(|prefix| {
         !prefix
             .bytes()
@@ -952,9 +958,11 @@ pub fn write_verified_route_inventory(
         || sign_ins.len() > 64
         || config.pages.len() > 64
         || config.modules.len() > 64
+        || config.functions.len() > 64
     {
         return Err(standalone_refusal(
-            "Checked routes require an admitted sign-in and at most 64 sign-ins, modules and pages.",
+            "Checked routes require an admitted sign-in and at most 64 sign-ins, modules, pages \
+             and functions.",
         ));
     }
     let modules: Vec<_> = config
@@ -982,7 +990,30 @@ pub fn write_verified_route_inventory(
         .iter()
         .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
         .collect();
-    let projection = serde_json::to_vec(&json!({"modules": modules, "pages": pages}))
+    // A function route is listed apart from the modules: its call carries a
+    // pass to the function's host, never a token.
+    let functions: Vec<_> = config
+        .functions
+        .iter()
+        .map(|function| {
+            let callers: Vec<_> = sign_ins
+                .iter()
+                .filter(|id| function.admits_page(id))
+                .collect();
+            let modules: Vec<_> = function.modules.iter().map(|id| id.as_str()).collect();
+            json!({
+                "id": function.id.as_str(),
+                "prefix": function.prefix(),
+                "signIns": callers,
+                "modules": modules,
+            })
+        })
+        .collect();
+    let mut projection = json!({"modules": modules, "pages": pages});
+    if !functions.is_empty() {
+        projection["functions"] = json!(functions);
+    }
+    let projection = serde_json::to_vec(&projection)
         .map_err(|_| standalone_refusal("Could not serialize the sign-in projection."))?;
     let mut inventory = json!({
         "apiVersion": ROUTE_INVENTORY_API_VERSION,
@@ -994,6 +1025,9 @@ pub fn write_verified_route_inventory(
         "modules": modules,
         "pages": pages,
     });
+    if !functions.is_empty() {
+        inventory["functions"] = json!(functions);
+    }
     // The sender routes go to the session service, not to the module's
     // upstream: a client reading the inventory sees which calls the service
     // sends itself.

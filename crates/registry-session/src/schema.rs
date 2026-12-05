@@ -103,7 +103,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
+        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -136,6 +136,20 @@ fn route_inventory_schema() -> Value {
                     "properties": {
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
                         "signIn": id
+                    }
+                }
+            },
+            "functions": {
+                "description": "Present only with service functions: each function's route, listed apart from the modules. A page's call to it reaches the function's host with a call pass and no token; the host reaches the listed modules as the caller through the gateway's internal listener.",
+                "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["id", "prefix", "signIns", "modules"],
+                    "properties": {
+                        "id": id,
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/api/functions/[A-Za-z0-9._:~-]+$"},
+                        "signIns": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id},
+                        "modules": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id}
                     }
                 }
             },
