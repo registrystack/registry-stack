@@ -436,7 +436,7 @@ Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already
 }
 ```
 
-`listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. Its Helm apply starts Session and the host beside BReg. `stop` and `upgrade` set `serve: false` only on BReg, App Kit, Casework and Evidence, so Session and the host keep running while BReg is stopped and answer with errors until it serves again.
+`listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. It starts Session and the host only after BReg and the other products are ready. `stop`, and `upgrade` with it, stops Session and the host before the products, so nothing serves in front of a stopped BReg, and starts them again last.
 
 Check that both Deployments are ready and that the front answers through the ingress. A signed-out request for the page redirects to the issuer, and a signed-out registry call is refused:
 

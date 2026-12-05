@@ -693,6 +693,64 @@ class StopTest(unittest.TestCase):
         installation.kubectl.assert_not_called()
 
 
+class FrontStopStartTest(StopTest):
+    """Session and the application host stop first and start last."""
+
+    def setUp(self):
+        super().setUp()
+        self.target["session"] = {"enabled": True, "serve": True}
+        self.target["application"] = {"enabled": True, "serve": True}
+        self.args.values.write_text(json.dumps(self.target))
+        self.recorded = release_values(self.target, serve=True)
+        self.applied = []
+
+    def helm(self, args, label, data=None, timeout=60):
+        values = json.loads(data)
+        self.applied.append({name: values[name]["serve"] for name in ("breg", "appKit", "session", "application")})
+        return super().helm(args, label, data, timeout)
+
+    def test_stop_records_the_stopped_state_in_the_helm_release(self):
+        # The inherited checks hold with one Helm apply for the front and one for the products.
+        self.installation().stop()
+        self.assertEqual(len(self.helm_calls), 2)
+        for args, _ in self.helm_calls:
+            self.assertIn("--wait", args)
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+
+    def test_stop_takes_the_front_down_before_the_products(self):
+        self.installation().stop()
+        self.assertEqual(self.applied, [
+            {"breg": True, "appKit": True, "session": False, "application": False},
+            {"breg": False, "appKit": False, "session": False, "application": False},
+        ])
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+        require_install_retry(self.target, self.recorded)
+
+    def test_a_stop_interrupted_after_the_front_can_be_retried(self):
+        self.recorded = release_values(self.target, serve=True)
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        require_install_retry(self.target, self.recorded)
+        self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_start_brings_the_front_up_after_the_products(self):
+        self.recorded = release_values(self.target, serve=False)
+        self.installation().apply_release(serve=True)
+        self.assertEqual(self.applied, [
+            {"breg": True, "appKit": True, "session": False, "application": False},
+            {"breg": True, "appKit": True, "session": True, "application": True},
+        ])
+
+    def test_a_held_install_keeps_the_front_down(self):
+        self.installation().apply_release(serve=False)
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_release_without_the_front_is_unchanged(self):
+        target = {"breg": {"enabled": True, "serve": True}, "session": {"enabled": False, "serve": True}}
+        self.assertEqual(release_values(target, serve=False)["session"], {"enabled": False, "serve": True})
+        self.assertNotIn("session", release_values({"breg": {"enabled": True, "serve": True}}, serve=False))
+
+
 class CommandOutputTest(unittest.TestCase):
     def failure(self, script, data=None):
         with self.assertRaises(OperationError) as raised:

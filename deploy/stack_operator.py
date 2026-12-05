@@ -32,6 +32,10 @@ REFUSED_REQUEST = re.compile(
     re.MULTILINE,
 )
 MODULES = ("breg", "appKit", "casework", "evidence")
+# The public front: Session with its gateway, and the page and function host.
+# They stop before the products and start after them, so nothing serves in
+# front of a stopped BReg.
+FRONT = ("session", "application")
 # BReg records an operator reference only for package activations. The chart
 # accepts up to 256 characters; BReg accepts up to 512 bytes.
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
@@ -108,11 +112,23 @@ def release_values(target, *, serve):
     if not serve:
         for module in MODULES:
             values.setdefault(module, {})["serve"] = False
+        values = without_front(values)
+    return values
+
+
+def without_front(values):
+    """The same values with every enabled front module not serving."""
+    values = copy.deepcopy(values)
+    for module in FRONT:
+        if values.get(module, {}).get("enabled"):
+            values[module]["serve"] = False
     return values
 
 
 def require_install_retry(target, deployed):
-    if deployed not in (release_values(target, serve=True), release_values(target, serve=False)):
+    serving = release_values(target, serve=True)
+    # A stop interrupted after the front stopped leaves the products serving.
+    if deployed not in (serving, without_front(serving), release_values(target, serve=False)):
         raise OperationError("Installed inputs differ from the requested values. Use upgrade for changes to an existing release.")
 
 
@@ -474,6 +490,9 @@ class Installation:
         recorded = self.values(all_values=False) or {}
         stopped = release_values(recorded, serve=False)
         if recorded != stopped:
+            front_stopped = without_front(recorded)
+            if recorded != front_stopped:
+                self.apply_values(front_stopped, "Stop Session and the application host")
             self.apply_values(stopped, "Stop the Helm release")
         deadline = time.monotonic() + self.args.timeout
         while time.monotonic() < deadline:
@@ -490,7 +509,11 @@ class Installation:
         ], label, data=json.dumps(values), timeout=self.args.timeout + 30)
 
     def apply_release(self, serve):
-        self.apply_values(release_values(self.target, serve=serve), "Apply Helm release")
+        values = release_values(self.target, serve=serve)
+        # Helm waits for each apply, so the front starts after the products are ready.
+        if serve and without_front(values) != values:
+            self.apply_values(without_front(values), "Apply Helm release before Session and the application host")
+        self.apply_values(values, "Apply Helm release")
 
     def verify_ready(self, digest):
         status, _ = self.job("status", digest)
