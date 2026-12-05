@@ -11,12 +11,14 @@ const route = '/functions/register-business'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
 const submission = { legalName: 'Harbour Bicycle Cooperative', registrationNumber: 'BR-2026-001' }
 
-// A stand-in for a compiled defineFunction binding: it records the prepared run it was given
-// and each call it serves. The body "fail" throws an error whose text holds request values.
+// A stand-in for a compiled defineFunction binding: it records the prepared run it was given,
+// each call it enters, and each call it serves. The body "fail" throws an error whose text
+// holds request values.
 const bindingModule = `
   export default run => {
     globalThis.referencePrepared?.push(run)
     return async (request, caller) => {
+      globalThis.referenceEntered?.push(caller)
       const body = await request.text()
       globalThis.referenceCalls?.push({
         caller, path: new URL(request.url).pathname, authorization: request.headers.get('authorization'), body,
@@ -61,6 +63,7 @@ async function start(t, root, options = {}) {
   const outcomes = []
   globalThis.referencePrepared = []
   globalThis.referenceCalls = []
+  globalThis.referenceEntered = []
   const host = await startHost(root, await bundleDigest(root), {
     functionsPort: 0, pagesPort: 0, coordinatorPort: 0, report: outcome => outcomes.push(outcome), ...options,
   })
@@ -145,13 +148,30 @@ test('a page call without one bearer is refused before the function runs', async
   assert.deepEqual(outcomes, Array(3).fill({ function: 'register-business', caller: 'page', status: 401 }))
 })
 
-test('a body past 32 KiB answers 413 with one outcome', async t => {
-  const { host, outcomes } = await start(t, await fixture(t))
-  assert.equal((await post(host.functionsOrigin, { body: 'x'.repeat(32_769) })).status, 413)
-  assert.equal((await post(host.functionsOrigin, { body: { padding: 'x'.repeat(32_000) } })).status, 200)
+// The largest body the limit admits: a JSON object of exactly 32 KiB.
+const fullBody = { padding: 'x'.repeat(32_768 - '{"padding":""}'.length) }
+
+test('a body past 32 KiB answers 413 before the function runs, at both listeners', async t => {
+  const { host, outcomes } = await start(t, await fixture(t), { hostKeyFile: await keyFile(t) })
+  assert.equal(JSON.stringify(fullBody).length, 32_768)
+  // A page sees the rstack dev gateway's own refusal: it bounds the upload before relaying it.
+  const page = await post(host.functionsOrigin, { body: 'x'.repeat(32_769) })
+  assert.equal(page.status, 413)
+  assert.equal(page.headers.get('content-type'), 'application/json')
+  assert.deepEqual(await page.json(), { message: 'Payload too large' })
+  // The Coordinator sees the rstack dev function host's own refusal.
+  const coordinator = await post(host.coordinatorOrigin, { body: 'x'.repeat(40_000), authorization: 'Bearer ' + hostKey })
+  assert.equal(coordinator.status, 413)
+  assert.equal(await coordinator.text(), 'Payload Too Large')
+  assert.deepEqual(globalThis.referenceEntered, [])
+  assert.equal((await post(host.functionsOrigin, { body: fullBody })).status, 200)
+  assert.equal((await post(host.coordinatorOrigin, { body: fullBody, authorization: 'Bearer ' + hostKey })).status, 200)
+  assert.deepEqual(globalThis.referenceEntered, ['page', 'coordinator'])
   assert.deepEqual(outcomes, [
     { function: 'register-business', caller: 'page', status: 413 },
+    { function: 'register-business', caller: 'coordinator', status: 413 },
     { function: 'register-business', caller: 'page', status: 200 },
+    { function: 'register-business', caller: 'coordinator', status: 200 },
   ])
 })
 
