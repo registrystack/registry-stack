@@ -2,8 +2,11 @@ import { RegistryError } from "@registrystack/client/core";
 import { defineFunction } from "../../generated/server.js";
 import { handleRenewal } from "./renew.js";
 
-export default defineFunction((request, { licences }) =>
-  handleRenewal(request, async ({ input, preconditions, idempotencyKey }) => {
+export default defineFunction((request, clients) => {
+  // A licence holder renews their own licence, so a caller that is not a person is refused.
+  if (clients === undefined) return new Response(null, { status: 403 });
+  const { licences } = clients;
+  return handleRenewal(request, async ({ input, preconditions, idempotencyKey }) => {
     try {
       const result = await licences.invoke("renew", input, {
         accessProfile: "licence-holder",
@@ -25,5 +28,5 @@ export default defineFunction((request, { licences }) =>
       }
       throw error;
     }
-  }),
-);
+  });
+});

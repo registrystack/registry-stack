@@ -3,13 +3,13 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { validRegisterRoutePrefix } from './core.ts'
 import { generate } from './generate.ts'
 import {
   checkRegisterMember, generatePreviewFunctionBinding, generatePreviewRoutes, generateService, hasProposalOperations,
-  type RegisterDescription, type ReviewRoute, type ServiceSettings,
+  type RegisterDescription, type ServiceSettings,
 } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
@@ -166,15 +166,7 @@ function checkCompilerVersion(tool: 'bregctl' | 'adapterctl', compiler: string):
   }
 }
 
-// The Casework review routes the session service's sender sends, from the preview's copy of the
-// Casework contract, which the package ships.
-async function caseworkReviewRoutes(): Promise<ReviewRoute[]> {
-  const shapes = join(packageRoot, 'preview', 'source-pair.mjs')
-  const { sourcePairShapes } = await import(pathToFileURL(shapes).href) as { sourcePairShapes: readonly ReviewRoute[] }
-  return sourcePairShapes.map(({ method, path }) => ({ method, path }))
-}
-
-async function generateProject(): Promise<void> {
+function generateProject(): void {
   const { values } = parseArgs({ options: {
     register: { type: 'string', multiple: true },
     products: { type: 'string' },
@@ -308,8 +300,7 @@ async function generateProject(): Promise<void> {
         registers: { [previewMember]: { ...member, routePrefix: undefined } },
         entry: 'preview-server',
       })
-      const reviewRoutes = products.includes('casework') ? await caseworkReviewRoutes() : []
-      generated.set(previewServer, server + '\n' + generatePreviewFunctionBinding(previewProduct, previewMember, { products, reviewRoutes }))
+      generated.set(previewServer, server + '\n' + generatePreviewFunctionBinding(previewProduct, previewMember, { products }))
       generated.set(previewRoutes, generatePreviewRoutes(previewFunctions))
     }
     const parent = dirname(output)
@@ -333,7 +324,7 @@ try {
   if (Number(process.versions.node.split('.')[0]) < 24) {
     throw new Error('registry-generate requires Node.js 24 or later.')
   }
-  await generateProject()
+  generateProject()
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1

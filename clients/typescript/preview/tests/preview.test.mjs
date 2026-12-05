@@ -424,10 +424,15 @@ test('a run gives each function only its own secrets and the products it declare
     const directory = join(root, 'functions', name)
     await mkdir(directory, { recursive: true })
     functions[name] = join(directory, 'index.ts')
-    // Each function answers with what the run prepared for it.
-    await writeFile(functions[name], 'export default (prepared: { name: string; secrets: object; products: { id: string; kind: string; baseUrl: string }[] }) =>'
+    // Each function answers with what the run prepared for it, and the scheme of its own module
+    // URL: the run loads each function from its file.
+    await writeFile(functions[name], 'export default (prepared: { name: string; secrets: object; release: string;'
+      + ' products: { id: string; kind: string; baseUrl: string }[] }) =>'
       + ' () => Response.json({ name: prepared.name, secrets: prepared.secrets,'
-      + ' products: prepared.products.map(product => [product.id, product.kind, new URL(product.baseUrl).pathname]) })')
+      + ' products: prepared.products.map(product => [product.id, product.kind, new URL(product.baseUrl).pathname]),'
+      + ' release: new URL(prepared.release).pathname,'
+      + ' sameListener: prepared.products.every(product => new URL(product.baseUrl).origin === new URL(prepared.release).origin),'
+      + ' module: new URL(import.meta.url).protocol })')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -526,10 +531,13 @@ test('a run gives each function only its own secrets and the products it declare
     }
     const draft = await prepared('draft')
     const publish = await prepared('publish')
-    assert.deepEqual(draft, { name: 'draft', secrets: { apiKey: 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']] })
+    const listener = { release: '/pass', sameListener: true, module: 'file:' }
+    assert.deepEqual(draft, {
+      name: 'draft', secrets: { apiKey: 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']], ...listener,
+    })
     assert.deepEqual(publish, {
       name: 'publish', secrets: { signingKey: 'publish-secret' },
-      products: [['permits', 'breg', '/registry/permits'], ['review', 'casework', '/registry/review']],
+      products: [['permits', 'breg', '/registry/permits'], ['review', 'casework', '/registry/review']], ...listener,
     })
   } finally {
     runner.kill()

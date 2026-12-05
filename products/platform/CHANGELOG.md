@@ -5,19 +5,25 @@
 - BREAKING: under `rstack dev`, a function call gets a call pass instead of
   the person's credential. A generated `defineFunction` handler is
   `(request, clients, context)`, replacing `(request, client, caller)`.
-  `clients` holds one typed client per product the function declares. Each
-  sends its calls with the pass to the preview's internal listener, which
-  swaps the pass for the person's credential for that product. `context`
-  names the function, the caller kind (`page`, `coordinator`, `webhook` or
-  `machine`), the person's subject, the call ID and the function's own
-  secrets. A pass works only on the internal listener, only for the
-  function's declared products, and only until the call answers or its
-  10-second deadline passes. Anything else gets a plain 401 or 403. The
-  handler never sees the pass or a credential. Function calls take any
-  method, subpaths under `/api/functions/<name>/` and queries, with bodies
-  up to 1 MiB. A function's Casework review calls go through the preview's
-  sender, at most 6 in flight per call, and wait for `Retry-After` when the
-  sender answers busy. Until `service.yaml` declares them, a function
+  `clients` holds one typed client per product the function declares, acting
+  as the person, and is undefined when the caller is not a person. Each
+  client sends its calls with the pass to the preview's internal listener,
+  which swaps the pass for the person's credential for that product.
+  `context` holds the caller kind (`page`, `coordinator`, `webhook` or
+  `machine`), the `person` (subject, issuer and sign-in kind) on a page
+  call, the function's own `secrets`, the call's `deadline` and a `signal`
+  that aborts at it, `waitUntil` for work after the answer, and `log`, which
+  stamps each line with the function's name and call ID. A pass works only
+  on the internal listener, only for the function's declared products, and
+  until its 10-second deadline or until the function host releases it once
+  the `waitUntil` work settles. Anything else gets a plain 401 or 403. A
+  pass does not cover the Casework review calls the session sender sends,
+  which stay page-only. Each actor holds at most 16 live passes, and the
+  preview answers busy above that. The handler never sees the pass or a
+  credential. Function calls take any method, subpaths under
+  `/api/functions/<name>/` and queries, with bodies up to 1 MiB. A function's
+  answer keeps its own headers and cookies, except the session service's
+  cookies, and gets `nosniff`. Until `service.yaml` declares them, a function
   declares the BReg product alone and has no secrets.
 
 - `rstack service plan` reports a native BReg and Casework review pair from the

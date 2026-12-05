@@ -12,8 +12,6 @@ const maxResponseSize = 4 * 1024 * 1024
 // A page's own product call. A function's calls, and its product calls, take
 // up to the function body size.
 const maxProductBodySize = 32_768
-// Review calls the session service's sender has in flight for one person.
-const senderLimit = 8
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
 // The session service's default send deadline, from a call's arrival to
@@ -261,24 +259,11 @@ const sessionProblems = new Map([
   [503, ['unavailable', 'Session service unavailable']], [504, ['upstream-timeout', 'Upstream timeout']],
 ])
 
-// The sender is full for this person: nothing was sent, so the caller may
-// send the call again after Retry-After.
-class SenderBusyError extends SourcePairError {
-  constructor() {
-    super(503, 'The sender is busy')
-  }
-}
-
 function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}) {
   response.writeHead(status, {
     ...sourcePairSecurity, ...headers, connection: 'close', 'content-type': 'application/problem+json', 'registry-session-answer': '1',
   })
   response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
-}
-
-function sendSourcePairError(response, error) {
-  if (error instanceof SenderBusyError) sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
-  else sendSessionProblem(response, error.status)
 }
 
 /** `application/json`, with no parameter or only `charset=utf-8`, in any case, spaces around the parts allowed. */
@@ -450,8 +435,24 @@ function decodedJsonEscapes(text) {
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'x-registry-preview-function',
   ...sourceHeaders, ...Object.values(functionCallHeaders)])
-const functionResponseHeaders = ['content-type', 'content-disposition', 'content-language', 'etag', 'last-modified',
-  'location', 'retry-after']
+// A function's answer passes on its own headers and cookies, except the
+// connection's own headers, the encoding the relay already undid, the session
+// service's answer marker, which only it may send, and any cookie of the
+// session service's, so a function cannot sign a browser in or out. Every
+// answer gets nosniff.
+const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
+  'registry-session-answer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
+const cookieName = cookie => (cookie.includes('=') ? cookie.slice(0, cookie.indexOf('=')) : cookie).trim().toLowerCase()
+
+function functionAnswerHeaders(headers) {
+  const result = {}
+  for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name)) result[name] = value
+  const cookies = headers.getSetCookie().filter(cookie => !sessionCookies.has(cookieName(cookie)))
+  if (cookies.length) result['set-cookie'] = cookies
+  result['x-content-type-options'] = 'nosniff'
+  return result
+}
 
 function functionRequestHeaders(request) {
   const headers = new Headers()
@@ -503,6 +504,8 @@ export async function startPreviewGateway({
   // The product IDs each function declares, by function name.
   functionProducts = {},
   functionTimeoutMs = defaultFunctionTimeoutMs,
+  // The kind of sign-in the person behind this gateway used: the actor.
+  signInKind = actor,
   sourcePairDeadlineMs = sourcePairDeadline,
   log = message => console.error(message),
 }) {
@@ -512,9 +515,8 @@ export async function startPreviewGateway({
   const files = await collectStaticFiles(publicDirectory)
   if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
-  // Review calls the sender has in flight for this gateway's person, from the
-  // page and from its functions alike.
-  let sendersInFlight = 0
+  // The gateway owns the passes it mints, and holds a bounded number at once.
+  const passOwner = Symbol('gateway')
 
   async function relay(request, response, target, authorization, { bodyLimit = maxProductBodySize, timeoutMs = timeout } = {}) {
     const headers = new Headers({ authorization: await authorization() })
@@ -544,17 +546,14 @@ export async function startPreviewGateway({
 
   // Sends one source-pair call as the session service does, with its checks in
   // the same order: the actor's Casework credential plus its BReg credential
-  // and profile, the caller's own query (the access profile included), and only
-  // a JSON answer back. A page call meets the page's rules. A function's call
-  // comes with a pass instead, which the internal listener has checked, and
-  // must also fit the function call's own deadline.
-  async function sendSourcePair(request, response, product, shape, path, rawQuery, { page = true, callDeadline = Infinity } = {}) {
+  // and profile, the page's own query (the access profile included), and only
+  // a JSON answer back.
+  async function sendSourcePair(request, response, product, shape, path, rawQuery) {
     // One deadline from the call's arrival: before dispatch it answers 408
     // and sends nothing, after it 504, as the session service does. The
     // clock decides; the signal only cancels pending reads and the peer call.
-    const budget = Math.max(0, Math.min(sourcePairDeadlineMs, callDeadline - performance.now()))
-    const deadline = performance.now() + budget
-    const signal = AbortSignal.timeout(budget)
+    const deadline = performance.now() + sourcePairDeadlineMs
+    const signal = AbortSignal.timeout(sourcePairDeadlineMs)
     const inTime = () => {
       if (performance.now() >= deadline) throw new SourcePairError(408, 'The request did not arrive in time')
     }
@@ -582,8 +581,7 @@ export async function startPreviewGateway({
         throw new SourcePairError(503, 'The preview could not read a credential')
       }))
     const { headers } = request
-    // A function's pass arrives as its bearer credential and is not sent on.
-    if ([...(page ? ['authorization'] : []), ...sourceHeaders].some(name => headers[name] !== undefined)) {
+    if (['authorization', ...sourceHeaders].some(name => headers[name] !== undefined)) {
       throw new SourcePairError(403, 'A page cannot send a credential')
     }
     sourcePairSingleValues(request)
@@ -591,13 +589,8 @@ export async function startPreviewGateway({
     // The body follows the shape's jsonBody, not its method: a claim is a POST
     // with no body, and deleting a draft takes none either.
     sourcePairBodyHeaders(shape, headers)
-    if (page) sourcePairPageRules(headers, shape.method, origin)
+    sourcePairPageRules(headers, shape.method, origin)
     const query = sourcePairQuery(shape, rawQuery)
-    // A slot for this person, at once or busy, as the session service's sender
-    // takes one. It frees when the call's answer ends, however it ends.
-    if (sendersInFlight >= senderLimit) throw new SenderBusyError()
-    sendersInFlight += 1
-    response.once('close', () => { sendersInFlight -= 1 })
     // The pair must be usable before any upload byte is read.
     await credentials()
     let body
@@ -655,46 +648,60 @@ export async function startPreviewGateway({
     response.writeHead(upstream.status, result).end(answer)
   }
 
-  // The subject the actor's own credential names, so a function's context can
-  // name the person. The preview reads it without checking the token, which
-  // the product does. Here the subject only labels the call. A credential
-  // that is not a token with a subject names none.
-  async function actorSubject() {
-    const [first] = products.values()
-    if (first === undefined) return null
-    const payload = /^Bearer [A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$/u.exec(await first.authorization())?.[1]
-    if (payload === undefined) return null
-    let claims
-    try {
-      claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    } catch {
-      return null
+  // The person behind this gateway, as the session service names a signed-in
+  // person to a function: subject, issuer and sign-in kind. The preview reads
+  // the subject and issuer from the actor's own credentials without checking
+  // them, which the products do. Here they only describe the call. When no
+  // credential is a token naming both, the call names no person.
+  async function actorPerson() {
+    const fact = value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/u.test(value)
+    if (!fact(signInKind)) return null
+    for (const product of products.values()) {
+      const payload = /^Bearer [A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$/u.exec(await product.authorization())?.[1]
+      if (payload === undefined) continue
+      let claims
+      try {
+        claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      } catch {
+        continue
+      }
+      if (fact(claims?.sub) && fact(claims?.iss)) return { subject: claims.sub, issuer: claims.iss, kind: signInKind }
     }
-    const subject = claims?.sub
-    return typeof subject === 'string' && /^[\x21-\x7e]{1,256}$/u.test(subject) ? subject : null
+    return null
   }
 
   // Relays one function call to the function host. The gateway mints a pass
   // for the call and sends it in place of any credential, with the call ID,
-  // the caller kind and the person's subject. The function's clients bring
-  // the pass back on the internal listener for the products it declares. The
-  // pass ends when the call answers or its deadline passes.
+  // the caller kind, the call's deadline and the person. The function's
+  // clients bring the pass back on the internal listener for the products it
+  // declares. The pass lives until its deadline or until the function host
+  // releases it, so the gateway holds a bounded number and answers busy above
+  // that, as the session service does.
   async function relayFunction(request, response, name, below, query) {
     const deadline = performance.now() + functionTimeoutMs
     const callId = randomUUID()
     const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await readRequestBody(request, maxFunctionBodySize)
-    const headers = functionRequestHeaders(request)
-    if (functionKey) headers.set('x-registry-preview-function', functionKey)
-    const subject = await actorSubject()
     const pass = passes.mint({
-      functionName: name, callId, deadline,
+      owner: passOwner, functionName: name, callId, deadline,
       products: Object.hasOwn(functionProducts, name) ? functionProducts[name] : [],
       forward: (...call) => forwardProductCall(name, callId, deadline, ...call),
     })
+    if (pass === undefined) {
+      sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
+      return
+    }
+    const headers = functionRequestHeaders(request)
+    if (functionKey) headers.set('x-registry-preview-function', functionKey)
     headers.set(functionCallHeaders.pass, pass)
     headers.set(functionCallHeaders.id, callId)
     headers.set(functionCallHeaders.caller, 'page')
-    if (subject !== null) headers.set(functionCallHeaders.principal, subject)
+    headers.set(functionCallHeaders.deadline, String(Math.floor(Date.now() + deadline - performance.now())))
+    const person = await actorPerson()
+    if (person !== null) {
+      headers.set(functionCallHeaders.personSubject, person.subject)
+      headers.set(functionCallHeaders.personIssuer, person.issuer)
+      headers.set(functionCallHeaders.personKind, person.kind)
+    }
     let upstream
     let answer
     try {
@@ -707,22 +714,16 @@ export async function startPreviewGateway({
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
       throw new RequestError(late ? 504 : 502, late ? 'The function did not answer in time' : 'Preview service unavailable')
-    } finally {
-      passes.end(pass)
     }
-    const result = { ...responseSecurity }
-    for (const header of functionResponseHeaders) {
-      const value = upstream.headers.get(header)
-      if (value !== null) result[header] = value
-    }
-    response.writeHead(upstream.status, result).end(answer)
+    response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers)).end(answer)
   }
 
   // Forwards one product call a function made with its pass, from the
   // internal listener, with this actor's own credential for that product and
-  // the access profile the gateway pins. A review route on a paired Casework
-  // product goes through the sender, as a page's does. Refusals are plain,
-  // with no detail.
+  // the access profile the gateway pins. A pass covers a product's ordinary
+  // calls only: on a paired Casework product, the review calls the session
+  // service's sender sends with both of the reviewer's credentials, and every
+  // other spelling of them, are refused. Refusals are plain, with no detail.
   async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery) {
     const plain = status => response.writeHead(status, passRefusalHeaders).end()
     const refuse = () => {
@@ -730,16 +731,13 @@ export async function startPreviewGateway({
       plain(403)
     }
     const product = products.get(id)
-    if (!product || path.length + rawQuery.length > 8192 || !path.slice(1).split('/').every(part => segment.test(part))) {
+    if (!product || path.length + rawQuery.length > 8192 || !path.slice(1).split('/').every(part => segment.test(part))
+      || (product.sourcePair && (sourcePairShape(request.method, path) !== undefined
+        || sourcePairOtherDoor(request.method, '/registry/' + id + path)))) {
       refuse()
       return
     }
     try {
-      const shape = product.sourcePair ? sourcePairShape(request.method, path) : undefined
-      if (shape) {
-        await sendSourcePair(request, response, product, shape, path, rawQuery, { page: false, callDeadline: deadline })
-        return
-      }
       const url = new URL(path + (rawQuery ? '?' + rawQuery : ''), 'http://127.0.0.1')
       if (product.profile !== null) {
         const requested = url.searchParams.getAll('accessProfile')
@@ -753,9 +751,7 @@ export async function startPreviewGateway({
         bodyLimit: maxFunctionBodySize, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
       })
     } catch (error) {
-      if (error instanceof SourcePairError) {
-        sendSourcePairError(response, error)
-      } else if (error instanceof RequestError) {
+      if (error instanceof RequestError) {
         plain(error.status)
       } else {
         log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
@@ -890,7 +886,7 @@ export async function startPreviewGateway({
   }, (request, response) => {
     route(request, response).catch((error) => {
       if (error instanceof SourcePairError) {
-        sendSourcePairError(response, error)
+        sendSessionProblem(response, error.status)
         return
       }
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')

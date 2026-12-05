@@ -5,7 +5,10 @@ import { makeRegistrationHandler } from './register.js'
 
 // rstack dev and the reference host both run this default export: it prepares the input and
 // calls BReg through the generated client.
-export default defineFunction(async (request, { businesses }) => {
+export default defineFunction(async (request, clients) => {
+  // A registrar registers a business, so a caller that is not a person is refused.
+  if (clients === undefined) return new Response(null, { status: 403 })
+  const { businesses } = clients
   const handler = makeRegistrationHandler(async ({ input: submitted, idempotencyKey }) => {
     const input = prepare(submitted)
     try {

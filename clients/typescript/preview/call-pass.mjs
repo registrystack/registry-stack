@@ -10,7 +10,10 @@ export const functionCallHeaders = Object.freeze({
   pass: 'registry-call-pass',
   id: 'registry-call-id',
   caller: 'registry-call-caller',
-  principal: 'registry-call-principal',
+  deadline: 'registry-call-deadline',
+  personSubject: 'registry-call-person-subject',
+  personIssuer: 'registry-call-person-issuer',
+  personKind: 'registry-call-person-kind',
 })
 
 // A function call's deadline, from its arrival at the gateway.
@@ -21,18 +24,33 @@ const passPattern = /^Bearer ([A-Za-z0-9_-]{43})$/u
 // The store keeps a digest of each pass, never the pass itself.
 const digest = pass => createHash('sha256').update(pass).digest('base64url')
 
+// The live passes one owner may hold, as the session service bounds them for
+// one person.
+export const livePassLimit = 16
+
 // The live call passes of one run, shared by every actor's gateway and the
 // internal listener. A pass is bound to one function call: the function's
 // name, the call ID, the product IDs the function declares, the call's
 // deadline and the gateway that admitted it, which forwards the product calls
-// made with it.
-export function createCallPasses() {
+// made with it and owns the pass. A pass lives until its deadline or until
+// the function host releases it, so work the function does after answering
+// can still use it.
+export function createCallPasses({ limit = livePassLimit } = {}) {
   const live = new Map()
+  const forgetExpired = () => {
+    const now = performance.now()
+    for (const [key, entry] of live) if (now >= entry.deadline) live.delete(key)
+  }
   return {
-    mint({ functionName, callId, products, deadline, forward }) {
+    // A new pass, or undefined when its owner already holds its limit.
+    mint({ owner, functionName, callId, products, deadline, forward }) {
       if (typeof forward !== 'function') throw new TypeError('A call pass needs the gateway that forwards its calls.')
+      forgetExpired()
+      let held = 0
+      for (const entry of live.values()) if (entry.owner === owner) held += 1
+      if (held >= limit) return undefined
       const pass = randomBytes(32).toString('base64url')
-      live.set(digest(pass), Object.freeze({ functionName, callId, products: new Set(products), deadline, forward }))
+      live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products), deadline, forward }))
       return pass
     },
     // The call a pass belongs to, while it lives and before its deadline.
@@ -61,8 +79,9 @@ function refuse(response, status) {
 // `/registry/<product>/<product path>` with `Authorization: Bearer <pass>`.
 // It accepts a live pass, before its deadline, for one of the products its
 // function declares, and the gateway that admitted the call forwards it with
-// the actor's own credential for that product. It refuses anything else with
-// a plain 401 (no live pass) or 403, and no detail.
+// the actor's own credential for that product. `DELETE /pass` with the pass
+// releases it before its deadline. It refuses anything else with a plain 401
+// (no live pass) or 403, and no detail.
 export async function startCallListener({ passes, port = 0, log = message => console.error(message) }) {
   let host
   const server = createServer((request, response) => {
@@ -75,6 +94,11 @@ export async function startCallListener({ passes, port = 0, log = message => con
       return
     }
     const [rawPath, ...search] = rawTarget.split('?')
+    if (rawTarget === '/pass' && request.method === 'DELETE' && headers.host === host) {
+      passes.end(pass)
+      response.writeHead(204, { 'cache-control': 'no-store', connection: 'close' }).end()
+      return
+    }
     const [empty, prefix, product, ...rest] = rawPath.split('/')
     if (headers.host !== host || headersDistinct.host?.length !== 1 || empty !== '' || prefix !== 'registry'
       || !call.products.has(product) || rest.length === 0) {

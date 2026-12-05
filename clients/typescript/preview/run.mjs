@@ -41,6 +41,7 @@ async function run() {
           name,
           products: Object.freeze(declared[name].map(id =>
             Object.freeze({ id, kind: kinds.get(id), baseUrl: internal.origin + '/registry/' + id }))),
+          release: internal.origin + '/pass',
           secrets: await readFunctionSecrets(config.preview, name),
         })
         try {
@@ -73,6 +74,7 @@ async function run() {
         port: config.port,
         productId: artifact.product.id,
         profile: artifact.product.profile,
+        signInKind: artifact.preview.actor ?? null,
         breg: config.breg.baseUrl,
         authorization: () => readAuthorization(config.preview.authorizationFile),
       }))

@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
 import { functionCallHeaders, functionTimeoutMs as defaultFunctionTimeoutMs } from './call-pass.mjs'
 
@@ -6,9 +6,12 @@ export const maxRequestBodySize = 1024 * 1024
 
 const hostKeyPattern = /^[A-Za-z0-9_-]{32,256}$/u
 
+const keyDigest = value => createHash('sha256').update(value).digest()
+
+// Compares fixed-size digests, so the time taken does not depend on the
+// presented value's length or on where it differs from the key.
 function same(value, expected) {
-  const given = Buffer.from(value ?? '')
-  return given.length === expected.length && timingSafeEqual(given, expected)
+  return timingSafeEqual(keyDigest(value ?? ''), expected)
 }
 
 // The run's function host key admits two callers: the preview gateway, which
@@ -19,8 +22,8 @@ export function functionHostAuthorizer(key) {
   if (typeof key !== 'string' || !hostKeyPattern.test(key)) {
     throw new TypeError('The function host needs a run host key.')
   }
-  const relayed = Buffer.from(key)
-  const bearer = Buffer.from('Bearer ' + key)
+  const relayed = keyDigest(key)
+  const bearer = keyDigest('Bearer ' + key)
   return request => {
     const header = request.headers.get('x-registry-preview-function')
     if (header === null) return same(request.headers.get('authorization'), bearer) && 'coordinator'
@@ -81,6 +84,7 @@ export async function startFunctionHost(handlers, {
         for (const header of Object.values(functionCallHeaders)) headers.delete(header)
         headers.set(functionCallHeaders.caller, 'coordinator')
         headers.set(functionCallHeaders.id, randomUUID())
+        headers.set(functionCallHeaders.deadline, String(Date.now() + functionTimeoutMs))
       }
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
       try {
