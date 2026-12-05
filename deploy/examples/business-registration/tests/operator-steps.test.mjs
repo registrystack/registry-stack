@@ -82,7 +82,10 @@ test('the reviewed-notice runner proves backup and restore after the token check
 test('the restore check reads and writes the private inputs as root on Linux, as the README does', () => {
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
-  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --exclude "\.\/relay\/\*" -cpzf "\$backup\/reference-config\.tgz" \.\n/)
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .'
+  assert.ok(readme.includes('\nsudo ' + backup + '\n'), 'The README stores a linked input as its contents.')
+  assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
   assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" -xpzf "\$backup\/reference-config\.tgz"\n/)
   assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
 })

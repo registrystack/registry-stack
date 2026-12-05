@@ -27,6 +27,17 @@ install -d -m 0700 "$evidence"
 as_root_tar() {
   if [[ "$(uname -s)" == Linux ]]; then sudo -n tar "$@"; else tar "$@"; fi
 }
+as_root() {
+  if [[ "$(uname -s)" == Linux ]]; then sudo -n "$@"; else "$@"; fi
+}
+# Each input that is a link, with the digest of the contents the instance
+# reads through it.
+linked_inputs() {
+  local path
+  while IFS= read -r -d '' path; do
+    printf '%s %s\n' "${path#"$REFERENCE_CONFIG"/}" "$(as_root cat "$path" | sha256sum | cut -d' ' -f1)"
+  done < <(as_root find "$REFERENCE_CONFIG" -path "$REFERENCE_CONFIG/relay" -prune -o -type l -print0 | sort -z)
+}
 
 jwks() {
   curl --disable --silent --fail --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem" \
@@ -45,6 +56,7 @@ run_id=$(jq -er '.runId' "$scratch/journey.json")
 jwks "$evidence/jwks-before.json"
 before_ledger=$(ledger)
 before_run=$(run_state "$run_id")
+before_links=$(linked_inputs)
 
 # The README's backup, from a stopped instance.
 backup="$scratch/backup"
@@ -54,7 +66,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
     "$ubuntu" tar -C /from -cpzf "/to/$volume.tgz" .
 done
-as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-config.tgz" .
+as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .
 
 # Destroy the instance as the README removes it, locally built images included,
 # and keep the replaced configuration aside.
@@ -66,6 +78,16 @@ install -d -m 0700 "$REFERENCE_CONFIG"
 
 # The README's restore.
 as_root_tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
+# A linked input comes back as a file holding what the link pointed at.
+while read -r path digest; do
+  [[ -n "$path" ]] || continue
+  if as_root test -L "$REFERENCE_CONFIG/$path" || ! as_root test -f "$REFERENCE_CONFIG/$path"; then
+    refuse "The backup kept $path as a link, not its contents."
+  fi
+  [[ "$(as_root cat "$REFERENCE_CONFIG/$path" | sha256sum | cut -d' ' -f1)" == "$digest" ]] ||
+    refuse "The restored $path differs from what the instance read."
+done <<<"$before_links"
+[[ -n "$before_links" ]] || refuse 'The instance had no linked input to check.'
 "${compose[@]}" create --build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
