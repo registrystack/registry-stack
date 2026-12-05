@@ -132,11 +132,17 @@ pub(super) fn postgres_names(service: &str, connection: &str) -> (String, String
 
 /// Private inputs the preview host resolves to its HostCall values.
 #[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
 pub(super) enum HostInput {
     Postgres {
-        #[serde(rename = "urlFile")]
-        url_file: PathBuf,
+        port: u16,
+        database: String,
+        ca_file: PathBuf,
+        credential_file: PathBuf,
     },
     Tcp(TcpAddress),
 }
@@ -170,16 +176,13 @@ pub(super) fn start(
                 let service = plan
                     .service_id()
                     .context("missing preview connection service ID")?;
-                let url = docker
+                docker
                     .as_ref()
                     .context("missing connection Docker engine")?
                     .start_function_postgres(root, run_id, service.as_str(), name.as_str())
                     .with_context(|| {
                         format!("cannot start PostgreSQL connection {}", name.as_str())
-                    })?;
-                let url_file = root.join(format!("function-connection-{}-url", name.as_str()));
-                write_private(&url_file, url.as_bytes())?;
-                HostInput::Postgres { url_file }
+                    })?
             }
         };
         if used.contains(name) {

@@ -233,7 +233,12 @@ function checkFunctionConnections(artifact, connections = {}) {
       throw new Error('The preview needs a ' + kind + ' mapping for connection ' + name + '.')
     }
     const valid = kind === 'postgres'
-      ? Object.keys(connection).length === 2 && typeof connection.urlFile === 'string' && isAbsolute(connection.urlFile)
+      ? Object.keys(connection).length === 5
+        && typeof connection.database === 'string' && /^[A-Za-z0-9_]{1,63}$/u.test(connection.database)
+        && Number.isInteger(connection.port) && connection.port >= 1 && connection.port <= 65535
+        && typeof connection.caFile === 'string' && isAbsolute(connection.caFile)
+        && typeof connection.credentialFile === 'string' && isAbsolute(connection.credentialFile)
+        && basename(connection.credentialFile) === 'connection-' + name
       : Object.keys(connection).length === 3 && typeof connection.host === 'string' && connection.host.length <= 253
         && (isIP(connection.host) !== 0 || connection.host.replace(/\.$/u, '').split('.')
           .every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)))
@@ -251,19 +256,22 @@ export async function readFunctionConnections(preview, item) {
     if (kind === 'tcp') {
       return [name, Object.freeze({ kind, host: connection.host, port: connection.port })]
     }
-    const invalid = () => new Error('Cannot read the local PostgreSQL URL for preview connection ' + name + '.')
-    let url
-    let parsed
+    const invalid = () => new Error('Cannot read the local PostgreSQL credential for preview connection ' + name + '.')
+    let credential
     try {
-      url = (await readFile(connection.urlFile, 'utf8')).trim()
-      parsed = new URL(url)
+      credential = await readJson(connection.credentialFile)
     } catch {
       throw invalid()
     }
-    if (parsed.protocol !== 'postgresql:' || parsed.hostname !== '127.0.0.1' || !parsed.port
-      || !parsed.username || !parsed.password || parsed.pathname.length < 2 || parsed.hash) {
+    if (!plainObject(credential) || Object.keys(credential).length !== 2
+      || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
       throw invalid()
     }
+    const { user, password } = credential
+    const { port, database, caFile } = connection
+    const url = 'postgresql://' + encodeURIComponent(user) + ':' + encodeURIComponent(password)
+      + '@127.0.0.1:' + port + '/' + encodeURIComponent(database)
+      + '?sslmode=verify-full&sslrootcert=' + encodeURIComponent(caFile)
     return [name, Object.freeze({ kind, url })]
   }))
   return Object.freeze(Object.fromEntries(entries))
@@ -452,7 +460,7 @@ export async function configure({ artifact, deployment, runFile }) {
   }
   for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
   for (const connection of Object.values(config.preview.functionConnections ?? {})) {
-    if (connection.kind === 'postgres') await checkSecretPath(connection.urlFile, runFile, 'connection URL files')
+    if (connection.kind === 'postgres') await checkSecretPath(connection.credentialFile, runFile, 'connection credential files')
   }
   return config
 }

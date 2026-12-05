@@ -478,8 +478,9 @@ run reports `Function <function> declares secret <name>, which has no developmen
 
 For each declared PostgreSQL connection, `rstack dev` starts a separate loopback PostgreSQL
 container. It derives the database and role names from the service ID and connection name.
-The URL in `ctx.connections` includes the run's TLS trust file. The database and its data
-are removed when the run stops.
+The runner stores the role credential in an owner-only `connection-<name>` file in the run folder.
+The preview builds the URL in memory and includes the run's TLS trust file.
+The runner removes the database and its data when the run stops.
 
 The run reports direct function connections as a development substitution. The preview runs the function in a local process on your network and reaches each destination directly.
 The function can also make other outbound calls that your network allows.

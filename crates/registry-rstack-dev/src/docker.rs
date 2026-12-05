@@ -3,6 +3,7 @@
 //! removed by run label when the run stops, expires or is recovered.
 
 use registry_platform_provision::sql::{quote_identifier, quote_literal};
+use serde::Serialize;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -15,7 +16,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-use super::{database, operational, write_private};
+use super::{connections::HostInput, database, operational, write_private};
 
 /// The label every managed run's container carries, valued with the run ID.
 pub(super) const LABEL: &str = "org.registrystack.rstack.dev-run";
@@ -378,7 +379,7 @@ impl Docker {
         run_id: &str,
         service: &str,
         connection: &str,
-    ) -> Result<Zeroizing<String>> {
+    ) -> Result<HostInput> {
         self.start_function_postgres_inner(root, run_id, service, connection)
             .map_err(operational)
     }
@@ -389,7 +390,8 @@ impl Docker {
         run_id: &str,
         service: &str,
         connection: &str,
-    ) -> Result<Zeroizing<String>> {
+    ) -> Result<HostInput> {
+        let credential_file = root.join(format!("connection-{connection}"));
         let root = root.join(format!("function-postgres-{connection}"));
         super::private_directory(&root)?;
         let name = format!("rstack-dev-{run_id}-function-{connection}");
@@ -415,7 +417,22 @@ impl Docker {
         self.sql(&id, &sql)
             .map_err(|_| anyhow!("cannot create the function connection database and role; inspect the local PostgreSQL container"))?;
 
-        function_postgres_url(port, &database, &role, &password, &ca)
+        #[derive(Serialize)]
+        struct Credential<'a> {
+            user: &'a str,
+            password: &'a str,
+        }
+        let credential = Zeroizing::new(serde_json::to_vec(&Credential {
+            user: &role,
+            password: &password,
+        })?);
+        write_private(&credential_file, &credential)?;
+        Ok(HostInput::Postgres {
+            port,
+            database,
+            ca_file: ca,
+            credential_file,
+        })
     }
 
     fn launch_postgres(
@@ -891,40 +908,6 @@ impl RunTls {
     }
 }
 
-fn function_postgres_url(
-    port: u16,
-    database: &str,
-    role: &str,
-    password: &str,
-    ca: &Path,
-) -> Result<Zeroizing<String>> {
-    let mut url = url::Url::parse("postgresql://127.0.0.1/").expect("fixed PostgreSQL URL");
-    url.set_port(Some(port))
-        .map_err(|_| anyhow!("cannot set the connection URL port"))?;
-    url.set_username(role)
-        .map_err(|_| anyhow!("cannot set the connection URL role"))?;
-    // The URL setter escapes userinfo delimiters and preserves literal percent
-    // characters. Escape those first so libpq decodes the original password.
-    let password = Zeroizing::new(password.replace('%', "%25"));
-    url.set_password(Some(password.as_str()))
-        .map_err(|_| anyhow!("cannot set the connection URL password"))?;
-    url.set_path(database);
-    url.query_pairs_mut()
-        .append_pair("sslmode", "verify-full")
-        .append_pair(
-            "sslrootcert",
-            ca.to_str()
-                .context("the run directory is not valid UTF-8")?,
-        );
-    // libpq's URI parser expects percent encoding for spaces in a path.
-    let query = url
-        .query()
-        .expect("the TLS query parameters")
-        .replace('+', "%20");
-    url.set_query(Some(&query));
-    Ok(Zeroizing::new(url.into()))
-}
-
 /// PEM text of `der`, in a buffer sized up front so no copy of a key is left
 /// behind by a reallocation.
 fn pem(label: &str, der: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -950,29 +933,6 @@ mod tests {
     };
 
     const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn function_postgres_urls_encode_password_delimiters_and_literal_percent() {
-        let uri = function_postgres_url(
-            15432,
-            "ledger",
-            "owner",
-            "fixture@:/%2F",
-            Path::new("/state with spaces/ca.crt"),
-        )
-        .unwrap();
-        let parsed = url::Url::parse(&uri).unwrap();
-        assert!(
-            parsed.password() == Some("fixture%40%3A%2F%252F"),
-            "the PostgreSQL URL must encode every reserved password character"
-        );
-        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
-        assert_eq!(parsed.path(), "/ledger");
-        assert_eq!(
-            parsed.query_pairs().last().unwrap().1,
-            "/state with spaces/ca.crt"
-        );
-    }
 
     /// The test fake Docker CLI under the name `docker`, with its state
     /// directory beside it, and an owner-only run directory.
@@ -1051,18 +1011,43 @@ mod tests {
     fn function_databases_have_distinct_labelled_containers_and_no_retained_volume() {
         let fake = Fake::new();
         for name in ["ledger", "reports"] {
-            let url = fake
+            let mapping = fake
                 .docker
                 .start_function_postgres(&fake.root(), RUN_ID, "review-service", name)
                 .unwrap();
-            let url = url::Url::parse(&url).unwrap();
+            let credential = fake.root().join(format!("connection-{name}"));
+            assert!(
+                credential.is_file(),
+                "the run has no separate connection credential"
+            );
+            assert_eq!(
+                fs::metadata(&credential).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert!(!fake
+                .root()
+                .join(format!("function-connection-{name}-url"))
+                .exists());
             let (database, role) =
                 super::super::connections::postgres_names("review-service", name);
-            assert_eq!(url.host_str(), Some("127.0.0.1"));
-            assert_eq!(url.path(), format!("/{database}"));
-            assert_eq!(url.username(), role);
-            assert!(url.password().is_some());
-            assert!(!fake.argv().contains(url.password().unwrap()));
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&credential).unwrap()).unwrap();
+            assert_eq!(saved.as_object().unwrap().len(), 2);
+            assert_eq!(saved["user"], role);
+            let password = saved["password"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .unwrap();
+            let serialized = serde_json::to_value(mapping).unwrap();
+            assert_eq!(serialized["database"], database);
+            assert_eq!(serialized["credentialFile"], credential.to_str().unwrap());
+            let fields = serialized.to_string();
+            assert!(
+                !fields.contains(password)
+                    && !fields.contains(&role)
+                    && !fields.contains("postgresql://")
+            );
+            assert!(!fake.argv().contains(password));
         }
         assert_eq!(fake.containers().len(), 2);
         assert!(fake.invocations("volume").is_empty());
@@ -1080,23 +1065,30 @@ mod tests {
         docker.ensure_image(Image::for_plan(false))?;
         let run_id = uuid::Uuid::new_v4().simple().to_string();
         let verify = || -> Result<()> {
-            let url =
+            let mapping =
                 docker.start_function_postgres(root.path(), &run_id, "review-service", "ledger")?;
-            let mut endpoint = url::Url::parse(&url)?;
-            let password = Zeroizing::new(
-                endpoint
-                    .password()
-                    .context("missing connection password")?
-                    .to_owned(),
-            );
-            endpoint
-                .set_password(None)
-                .map_err(|_| anyhow!("cannot remove the password from the test URL"))?;
+            let HostInput::Postgres {
+                port,
+                database,
+                ca_file,
+                credential_file,
+            } = mapping
+            else {
+                bail!("the test expected a PostgreSQL mapping");
+            };
+            let saved: serde_json::Value = serde_json::from_slice(&fs::read(credential_file)?)?;
+            let user = saved["user"].as_str().context("missing connection role")?;
+            let password = saved["password"]
+                .as_str()
+                .context("missing connection password")?;
             let output = Command::new("psql")
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").context("missing PATH")?)
-                .env("PGPASSWORD", password.as_str())
-                .args(["--dbname", endpoint.as_str(), "-XAtw", "-c",
+                .env("PGPASSWORD", password)
+                .env("PGSSLMODE", "verify-full")
+                .env("PGSSLROOTCERT", ca_file)
+                .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--dbname", &database, "--username", user,
+                    "-XAtw", "-c",
                     "CREATE TABLE fixture (id integer); SELECT current_database(), current_user, rolsuper, rolcreatedb, ssl FROM pg_roles, pg_stat_ssl WHERE rolname = current_user AND pid = pg_backend_pid();",
                 ])
                 .output()?;
@@ -1104,11 +1096,9 @@ mod tests {
                 output.status.success(),
                 "the function role could not connect with verified TLS or create its table"
             );
-            let (database, role) =
-                super::super::connections::postgres_names("review-service", "ledger");
             assert_eq!(
                 String::from_utf8(output.stdout)?.lines().last(),
-                Some(format!("{database}|{role}|f|f|t").as_str())
+                Some(format!("{database}|{user}|f|f|t").as_str())
             );
             Ok(())
         };

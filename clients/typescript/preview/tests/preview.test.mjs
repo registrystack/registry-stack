@@ -621,7 +621,16 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(path, value, { mode })
     return path
   }
-  const databaseUrl = 'postgresql://fixture%2Buser:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full'
+  const username = 'fixture+user'
+  const password = 'fixture@:/%2F'
+  const caFile = join(root, 'postgres ca.crt')
+  const databaseUrl = 'postgresql://fixture%2Buser:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full&sslrootcert='
+    + encodeURIComponent(caFile)
+  await writeFile(caFile, 'fixture CA', { mode: 0o600 })
+  const ledgerMapping = {
+    kind: 'postgres', port: 12345, database: 'ledger', caFile,
+    credentialFile: await secret('connection-ledger', JSON.stringify({ user: username, password })),
+  }
   const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
@@ -635,7 +644,7 @@ test('a run gives each function only its declared secrets, connections and produ
         publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
       },
       functionConnections: {
-        ledger: { kind: 'postgres', urlFile: await secret('connection-ledger-url', databaseUrl + '\n') },
+        ledger: ledgerMapping,
         mainframe: tcp,
       },
       people: { officer: { subject: 'officer-subject', issuer: 'https://issuer.example' } },
@@ -647,11 +656,15 @@ test('a run gives each function only its declared secrets, connections and produ
     for (const [functionConnections, message] of [
       [{ ledger: run.preview.functionConnections.ledger }, /mainframe/u],
       [{ ...run.preview.functionConnections, mainframe: { ...tcp, port: 0 } }, /mainframe/u],
-      [{ ...run.preview.functionConnections, ledger: { kind: 'postgres', urlFile: join(root, 'missing-ledger-url') } }, /owner-only/u],
+      [{ ...run.preview.functionConnections, ledger: { ...ledgerMapping, urlFile: join(root, 'retired-url') } }, /mapping for connection ledger/u],
     ]) {
       await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionConnections } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message)
     }
+    await writeFile(runFile, JSON.stringify(run))
+    await chmod(ledgerMapping.credentialFile, 0o640)
+    await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), /owner-only/u)
+    await chmod(ledgerMapping.credentialFile, 0o600)
     const refusals = [
       [{ unlisted: { 'api-key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secrets for a function the preview does not serve/u],
       [{ draft: { apiKey: run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
@@ -695,7 +708,10 @@ test('a run gives each function only its declared secrets, connections and produ
       { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
     assert.deepEqual(functionPerson(named.preview, 'applicant'), null)
     await writeFile(runFile, JSON.stringify(run))
-    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+    const prepared = JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile }))
+    assert.ok([databaseUrl, username, password].every(value => !prepared.includes(value)),
+      'the prepared run persisted a credential')
+    await writeFile(configFile, prepared)
   } finally {
     await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
   }
