@@ -654,6 +654,16 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     for (const [functionConnections, message] of [
+    await writeFile(runFile, JSON.stringify(run))
+    for (const connections of [
+      { ...manifest.connections, unused: { kind: 'udp' } },
+      { ...manifest.connections, unused: { kind: 'tcp', extra: true } },
+      { ...manifest.connections, 'unused-': { kind: 'tcp' } },
+      null, [],
+    ]) {
+      await assert.rejects(configure({ artifact: { ...manifest, connections }, deployment: file, runFile }),
+        /manifest connections/u)
+    }
       [{ ledger: run.preview.functionConnections.ledger }, /mainframe/u],
       [{ ...run.preview.functionConnections, mainframe: { ...tcp, port: 0 } }, /mainframe/u],
       [{ ...run.preview.functionConnections, ledger: { ...ledgerMapping, urlFile: join(root, 'retired-url') } }, /mapping for connection ledger/u],

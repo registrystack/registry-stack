@@ -212,7 +212,12 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
 function checkFunctionConnections(artifact, connections = {}) {
   if (!plainObject(connections)) throw new Error('Expected the preview function connections by name.')
   const used = new Map()
-  const inventory = artifact.connections ?? {}
+  const inventory = artifact.connections === undefined ? {} : artifact.connections
+  if (!plainObject(inventory) || Object.entries(inventory).some(([name, connection]) =>
+    !/^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(name) || !plainObject(connection)
+    || Object.keys(connection).length !== 1 || !['postgres', 'tcp'].includes(connection.kind))) {
+    throw new Error('Invalid preview manifest connections inventory.')
+  }
   for (const item of artifact.functions ?? []) {
     const declared = item.connections === undefined ? [] : item.connections
     if (!Array.isArray(declared) || new Set(declared.map(entry => entry?.name)).size !== declared.length) {
@@ -220,8 +225,7 @@ function checkFunctionConnections(artifact, connections = {}) {
     }
     for (const entry of declared) {
       const { name, kind } = entry ?? {}
-      if (typeof name !== 'string' || !/^[a-z][a-z0-9-]{0,29}$/u.test(name)
-        || !['postgres', 'tcp'].includes(kind) || !Object.hasOwn(inventory, name) || inventory[name]?.kind !== kind) {
+      if (typeof name !== 'string' || !Object.hasOwn(inventory, name) || inventory[name].kind !== kind) {
         throw new Error('Invalid manifest connection for function ' + item.id + '.')
       }
       used.set(name, kind)

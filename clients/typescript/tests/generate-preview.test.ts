@@ -198,6 +198,15 @@ test('invalid or duplicate names and unsupported kinds are refused in function c
 
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
   const { generated, generateFrom, generate, compile } = previewProject(t)
+test('the preview generator reserves every connection-prefixed secret name', t => {
+  const { generate } = previewProject(t)
+  for (const name of ['connection-', 'connection-1foo', 'connection-foo', 'connection-' + 'a'.repeat(31)]) {
+    const result = generate('--preview-function', 'renew', '--preview-function-secret', 'renew=' + name)
+    assert.notEqual(result.status, 0, 'accepted reserved secret name ' + name)
+    assert.match(result.stderr, /connection-/u)
+  }
+})
+
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
   const supported = generateFrom(facility, '--author-profile', 'licences=facility-correction-author')
   assert.equal(supported.status, 0, supported.stderr)

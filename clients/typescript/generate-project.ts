@@ -265,6 +265,9 @@ function generateProject(): void {
     const [id, names] = assignment(value)
     const entry = previewFunctions[id]
     const secrets = names.split(',')
+    if (secrets.some(secret => secret.startsWith('connection-'))) {
+      throw new Error('The connection- prefix is reserved for connection credentials.')
+    }
     if (!entry || entry.secrets !== undefined || new Set(secrets).size !== secrets.length
       || secrets.some(secret => !/^[a-z][a-z0-9-]{0,62}$/u.test(secret))) {
       throw new Error('Expected unique secret names for a declared preview function. Write id=secret,...')
