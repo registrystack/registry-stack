@@ -1084,10 +1084,21 @@ fn with_source_reads(
     public: std::net::SocketAddr,
     check: std::net::SocketAddr,
     review: std::net::SocketAddr,
+    pass: Option<std::net::SocketAddr>,
 ) -> String {
+    let (pass_port, functions_door, host) = pass.map_or_else(
+        || (String::new(), "", ""),
+        |pass| {
+            (
+                format!(", passCheckPort: {}", pass.port()),
+                ", functions: unix:/run/registry/doors/functions.sock",
+                "  functionHost: {address: unix:/run/registry/functions/host.sock}\n",
+            )
+        },
+    );
     text.replace("publicOrigin:", &format!("reviewCheckListener: \"{review}\"\npublicOrigin:"))
         .replace("modules:\n", &format!(
-            "gateway:\n  service: {{host: 127.0.0.1, publicPort: {}, checkPort: {}, reviewCheckPort: {}}}\n  internalDoors: {{review: unix:/run/registry/doors/review.sock}}\nmodules:\n",
+            "gateway:\n  service: {{host: 127.0.0.1, publicPort: {}, checkPort: {}, reviewCheckPort: {}{pass_port}}}\n  internalDoors: {{review: unix:/run/registry/doors/review.sock{functions_door}}}\n{host}modules:\n",
             public.port(), check.port(), review.port(),
         ))
         .replace("    prefix: /api/registry/\n", "    prefix: /api/registry/\n    upstream: {cluster: registry, prefixRewrite: /}\n")
@@ -1185,7 +1196,13 @@ impl Harness {
                 .await
                 .expect("bind");
             let address = listener.local_addr().expect("address");
-            text = with_source_reads(&text, public_address, check_address, address);
+            text = with_source_reads(
+                &text,
+                public_address,
+                check_address,
+                address,
+                pass_check_listener.as_ref().map(|(_, address)| *address),
+            );
             Some((listener, address))
         } else {
             None
