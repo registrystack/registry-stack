@@ -1311,6 +1311,268 @@ class OneHostTest(ChartTest):
         self.assertNotIn("...base.server", script)
 
 
+# Session's check listeners: cookie, machine, pass and review. Each binds
+# loopback in the Session Pod and answers only the gateway beside it.
+CHECK_PORTS = frozenset({8121, 8123, 8124, 8125})
+# The gateway's internal door for the function host, a port of the Session Pod.
+FUNCTIONS_DOOR = 8130
+LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def all_containers(workload):
+    return containers(workload) + init_containers(workload)
+
+
+def container_ports(workload):
+    """Every declared container port of a workload as (name, number)."""
+    return [(p.get("name"), p["containerPort"])
+            for c in all_containers(workload) for p in c.get("ports", [])]
+
+
+def service_target_ports(service, docs):
+    """The Pod port numbers one Service port list can reach, by service port."""
+    named_ports = {}
+    for workload in workloads(docs):
+        for name, number in container_ports(workload):
+            if name:
+                named_ports.setdefault(name, set()).add(number)
+    result = {}
+    for port in service["spec"]["ports"]:
+        target = port.get("targetPort", port["port"])
+        result[port["port"]] = named_ports.get(target, set()) if isinstance(target, str) else {target}
+    return result
+
+
+def selector_admits(selector, labels):
+    """Whether a label selector can select an object with these labels."""
+    if selector.get("matchExpressions"):
+        return True
+    return all(labels.get(k) == v for k, v in selector.get("matchLabels", {}).items())
+
+
+def peer_may_select(peer, labels, namespace=NAMESPACE):
+    """Whether a NetworkPolicy peer can select a Pod of the release namespace."""
+    if "ipBlock" in peer:
+        return False
+    if "namespaceSelector" in peer and not selector_admits(
+            peer["namespaceSelector"], {"kubernetes.io/metadata.name": namespace}):
+        return False
+    return "podSelector" not in peer or selector_admits(peer["podSelector"], labels)
+
+
+def rule_peers(rule, direction):
+    return rule.get("from" if direction == "ingress" else "to") or []
+
+
+def rule_may_admit(rule, labels, direction="ingress"):
+    peers = rule_peers(rule, direction)
+    return not peers or any(peer_may_select(peer, labels) for peer in peers)
+
+
+def rule_port_numbers(rule):
+    """The ports a rule names, or None when it admits every port."""
+    ports = rule.get("ports") or []
+    if not ports:
+        return None
+    numbers = set()
+    for entry in ports:
+        port = entry.get("port")
+        if port is None or isinstance(port, str):
+            return None
+        numbers.update(range(port, entry.get("endPort", port) + 1))
+    return numbers
+
+
+def relay_configs(docs):
+    """Each inline Envoy configuration in a rendered Deployment."""
+    for workload in of_kind(docs, "Deployment"):
+        for c in all_containers(workload):
+            if "--config-yaml" in c.get("args", []):
+                yield f"{workload['metadata']['name']}/{c['name']}", relay_config(c)
+
+
+def cluster_addresses(config):
+    result = {}
+    for cluster in config["static_resources"].get("clusters", []):
+        for group in cluster.get("load_assignment", {}).get("endpoints", []):
+            for endpoint in group.get("lb_endpoints", []):
+                address = endpoint["endpoint"]["address"]["socket_address"]
+                result.setdefault(cluster["name"], []).append(
+                    (address["address"], address["port_value"]))
+    return result
+
+
+def listener_targets(listener):
+    """Each (route match or None, cluster name) a listener forwards to."""
+    for chain in listener.get("filter_chains", []):
+        for f in chain.get("filters", []):
+            typed = f.get("typed_config", {})
+            if "cluster" in typed:
+                yield None, typed["cluster"]
+            for host in typed.get("route_config", {}).get("virtual_hosts", []):
+                for route in host.get("routes", []):
+                    cluster = route.get("route", {}).get("cluster")
+                    if cluster:
+                        yield route.get("match"), cluster
+
+
+class OneHostDoorTest(ChartTest):
+    """Session's check listeners stay private, and the function host reaches
+    products only through the gateway's internal door on the Session Pod."""
+
+    SESSION = OneHostTest.SESSION
+    APPLICATION = OneHostTest.APPLICATION
+    BREG = OneHostTest.BREG
+    SVC = OneHostTest.SVC
+    HEALTH_ROUTES = ({"path": "/readyz"}, {"path": "/healthz"})
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render_one_host()
+        cls.renders = {
+            "one host": cls.docs,
+            "one host with casework sender": render(values=(ONE_HOST, CASEWORK_SENDER)),
+            "complete": render(),
+            "workflow": render(values=(FIXTURE, WORKFLOW)),
+        }
+
+    def labels(self, name):
+        return pod_labels(named(self.docs, "Deployment", name))
+
+    def policy(self, name):
+        return named(self.docs, "NetworkPolicy", name)["spec"]
+
+    def is_application_peer(self, peer):
+        """A peer that selects exactly the application Pods of this release."""
+        if set(peer) != {"podSelector"}:
+            return False
+        labels = peer["podSelector"].get("matchLabels", {})
+        return (not peer["podSelector"].get("matchExpressions")
+                and labels.get("app.kubernetes.io/component") == "application"
+                and labels.get("app.kubernetes.io/instance") == RELEASE)
+
+    def is_session_peer(self, peer):
+        if set(peer) != {"podSelector"}:
+            return False
+        labels = peer["podSelector"].get("matchLabels", {})
+        return (labels.get("app.kubernetes.io/component") == "session"
+                and labels.get("app.kubernetes.io/instance") == RELEASE)
+
+    # C1: the check listeners are reachable only on the Session Pod's loopback.
+
+    def test_check_ports_are_no_service_port(self):
+        for label, docs in self.renders.items():
+            for service in of_kind(docs, "Service"):
+                for port, targets in service_target_ports(service, docs).items():
+                    with self.subTest(render=label, service=service["metadata"]["name"], port=port):
+                        self.assertNotIn(port, CHECK_PORTS)
+                        self.assertEqual(targets & CHECK_PORTS, set())
+
+    def test_check_ports_are_no_container_port(self):
+        for label, docs in self.renders.items():
+            for workload in workloads(docs):
+                with self.subTest(render=label, workload=workload["metadata"]["name"]):
+                    self.assertEqual({n for _, n in container_ports(workload)} & CHECK_PORTS, set())
+
+    def test_no_network_policy_admits_a_check_port(self):
+        for label, docs in self.renders.items():
+            for policy in of_kind(docs, "NetworkPolicy"):
+                for rule in policy["spec"].get("ingress", []):
+                    with self.subTest(render=label, policy=policy["metadata"]["name"], rule=rule):
+                        self.assertEqual((rule_port_numbers(rule) or set()) & CHECK_PORTS, set())
+
+    def test_no_relay_carries_a_pod_address_to_a_check_listener(self):
+        """Only the health listener's /readyz and /healthz reach a check port."""
+        for label, docs in self.renders.items():
+            for where, config in relay_configs(docs):
+                clusters = cluster_addresses(config)
+                for listener in config["static_resources"].get("listeners", []):
+                    address = listener["address"]["socket_address"]
+                    if address["address"] in LOOPBACK:
+                        continue
+                    with self.subTest(render=label, relay=where, listener=listener.get("name")):
+                        self.assertNotIn(address["port_value"], CHECK_PORTS)
+                        for match, cluster in listener_targets(listener):
+                            if listener.get("name") == "health" and match in self.HEALTH_ROUTES:
+                                continue
+                            for host, port in clusters.get(cluster, []):
+                                self.assertFalse(
+                                    host in LOOPBACK and port in CHECK_PORTS,
+                                    f"{match} routes to check listener {host}:{port}")
+
+    # C2: the functions door admits only the application Pod, which reaches
+    # nothing else.
+
+    def test_session_service_carries_the_functions_door(self):
+        service = named(self.docs, "Service", self.SESSION)
+        door = [port for port, targets in service_target_ports(service, self.docs).items()
+                if FUNCTIONS_DOOR in targets]
+        self.assertEqual(len(door), 1, f"no Session Service port reaches {FUNCTIONS_DOOR}")
+        ingress = named(self.docs, "Ingress", self.SESSION)
+        names = {p["name"] for p in service["spec"]["ports"] if p["port"] in door}
+        for backend in find_keys(ingress, "service"):
+            port = backend.get("port", {})
+            self.assertNotIn(port.get("number"), door)
+            self.assertNotIn(port.get("name"), names)
+
+    def test_session_policy_admits_the_functions_door_only_from_the_application(self):
+        rules = [rule for rule in self.policy(self.SESSION)["ingress"]
+                 if (ports := rule_port_numbers(rule)) is None or FUNCTIONS_DOOR in ports]
+        self.assertTrue(rules, f"no Session ingress rule admits port {FUNCTIONS_DOOR}")
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+                self.assertTrue(rule_peers(rule, "ingress"))
+                for peer in rule_peers(rule, "ingress"):
+                    self.assertTrue(self.is_application_peer(peer), peer)
+
+    def test_session_policy_admits_the_application_to_no_other_port(self):
+        application = self.labels(self.APPLICATION)
+        for rule in self.policy(self.SESSION)["ingress"]:
+            if rule_may_admit(rule, application):
+                with self.subTest(rule=rule):
+                    self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+
+    def test_application_egress_is_dns_and_the_functions_door(self):
+        door = []
+        for rule in self.policy(self.APPLICATION)["egress"]:
+            with self.subTest(rule=rule):
+                peers = rule_peers(rule, "egress")
+                self.assertTrue(peers, "an egress rule with no peer reaches everything")
+                if all(self.is_session_peer(peer) for peer in peers):
+                    self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+                    door.append(rule)
+                else:
+                    self.assertEqual(rule_port_numbers(rule), {53}, "only DNS besides the door")
+                    for peer in peers:
+                        self.assertIn("namespaceSelector", peer)
+                        self.assertFalse(peer_may_select(peer, self.labels(self.BREG)), peer)
+        self.assertEqual(len(door), 1, f"no egress rule to the Session Pod on {FUNCTIONS_DOOR}")
+
+    def test_breg_admits_no_application_traffic(self):
+        application = self.labels(self.APPLICATION)
+        for rule in self.policy(self.BREG)["ingress"]:
+            with self.subTest(rule=rule):
+                self.assertFalse(rule_may_admit(rule, application))
+
+    def test_application_reaches_products_only_through_the_functions_door(self):
+        app = named(self.docs, "Deployment", self.APPLICATION)
+        for c in all_containers(app):
+            for value in env(c).values():
+                self.assertNotIn(self.BREG, value or "", c["name"])
+        service = named(self.docs, "Service", self.SESSION)
+        door = {(self.SESSION + self.SVC, port)
+                for port, targets in service_target_ports(service, self.docs).items()
+                if FUNCTIONS_DOOR in targets}
+        for where, config in relay_configs([app]):
+            for cluster, addresses in cluster_addresses(config).items():
+                for address in addresses:
+                    if address[0] in LOOPBACK:
+                        continue
+                    with self.subTest(relay=where, cluster=cluster):
+                        self.assertIn(address, door, "the relay's only way out is the door")
+
+
 class CaseworkSenderSlotTest(ChartTest):
     """The values slot for Session's direct calls to Casework's TLS ingress."""
 

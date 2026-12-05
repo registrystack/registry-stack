@@ -421,6 +421,34 @@ done
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
 node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$BUSINESS_BUNDLE" >"$scratch/browser.json"
 
+phase 'the application Pod reaches products only through the functions door'
+# A TCP connect from the host container, which runs Node. Exit 0 when the
+# connection opens, 1 when it is refused, reset or times out.
+reaches() {
+  kubectl -n "$namespace" exec "deployment/$release-registry-stack-application" -c application -- \
+    node -e '
+      const socket = require("node:net").connect({host: process.argv[1], port: Number(process.argv[2])});
+      socket.setTimeout(3000, () => process.exit(1));
+      socket.on("connect", () => process.exit(0));
+      socket.on("error", () => process.exit(1));
+    ' "$1" "$2"
+}
+session_ip=$(kubectl -n "$namespace" get pods \
+  -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=session" \
+  -o jsonpath='{.items[0].status.podIP}')
+[[ "$session_ip" =~ ^[0-9.]+$ ]] || refuse 'Could not read the Session Pod address.'
+breg_port=$(kubectl -n "$namespace" get service "$release-registry-stack-breg" -o jsonpath='{.spec.ports[0].port}')
+[[ "$breg_port" =~ ^[0-9]+$ ]] || refuse 'Could not read the BReg Service port.'
+reaches "$session_ip" 8130 || refuse 'The application Pod cannot reach the functions door on 8130.'
+if reaches "$release-registry-stack-breg" "$breg_port"; then
+  refuse 'The application Pod reaches BReg directly.'
+fi
+for port in 8121 8124; do
+  if reaches "$session_ip" "$port"; then
+    refuse "The application Pod reaches Session's check port $port."
+  fi
+done
+
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$BUSINESS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
