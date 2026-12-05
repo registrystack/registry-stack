@@ -472,8 +472,10 @@ impl ExternalHttpConnection {
         let headers = response.headers();
         let outcome_unknown = self.is_service_function
             && headers
-                .get("registry-function-outcome")
-                .is_some_and(|value| value == "unknown");
+                .get_all("registry-function-outcome")
+                .iter()
+                .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+                .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"unknown"));
         let status = response.status();
         if outcome_unknown {
             return retry_or_report_uncertain(status, headers, final_attempt);

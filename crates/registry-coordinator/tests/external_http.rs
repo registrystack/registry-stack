@@ -52,27 +52,53 @@ fn authorization() -> registry_coordinator::runtime::AuthorizationConfig {
 #[tokio::test]
 async fn function_outcome_is_checked_before_the_http_status() {
     const KEY: &str = "synthetic-request-key";
+    const OUTCOME: &str = "registry-function-outcome";
+    const UNKNOWN: &[(&str, &str)] = &[(OUTCOME, "unknown")];
     let refusal = json!({"reason":"not-eligible"});
-    for (status, marker, final_attempt, expected) in [
-        (400, Some("unknown"), false, "retry"),
-        (400, Some("unknown"), true, "hold"),
-        (409, Some("unknown"), false, "retry"),
-        (409, Some("unknown"), true, "hold"),
-        (422, Some("unknown"), false, "retry"),
-        (429, Some("unknown"), false, "retry"),
-        (409, None, false, "response"),
-        (409, Some("other"), false, "response"),
-        (503, None, false, "unavailable"),
-        (503, None, true, "hold"),
-        (503, Some("unknown"), false, "unavailable"),
+    for (status, markers, final_attempt, expected) in [
+        (400, UNKNOWN, false, "retry"),
+        (400, UNKNOWN, true, "hold"),
+        (409, UNKNOWN, false, "retry"),
+        (409, UNKNOWN, true, "hold"),
+        (422, UNKNOWN, false, "retry"),
+        (429, UNKNOWN, false, "retry"),
+        (409, &[], false, "response"),
+        (
+            409,
+            &[(OUTCOME, "not-unknown, unknown-ish")],
+            false,
+            "response",
+        ),
+        (
+            409,
+            &[("Registry-Function-Outcome", "unknown")],
+            false,
+            "retry",
+        ),
+        (409, &[(OUTCOME, "UNKNOWN")], true, "hold"),
+        (
+            409,
+            &[(OUTCOME, "known, \t UnKnOwN \t, other")],
+            false,
+            "retry",
+        ),
+        (
+            409,
+            &[(OUTCOME, "known"), (OUTCOME, "unknown")],
+            false,
+            "retry",
+        ),
+        (503, &[], false, "unavailable"),
+        (503, &[], true, "hold"),
+        (503, UNKNOWN, false, "unavailable"),
     ] {
         let server = MockServer::start().await;
         let mut response = ResponseTemplate::new(status).insert_header("retry-after", "6");
         if matches!(status, 409 | 422) {
             response = response.set_body_json(&refusal);
         }
-        if let Some(marker) = marker {
-            response = response.insert_header("registry-function-outcome", marker);
+        for &(name, value) in markers {
+            response = response.append_header(name, value);
         }
         Mock::given(method("POST"))
             .and(path("/functions/draft"))
@@ -100,7 +126,7 @@ async fn function_outcome_is_checked_before_the_http_status() {
                     *reply == json!({"status":status,"body":refusal}),
                 _ => false,
             },
-            "HTTP {status}, marker {marker:?}, final attempt {final_attempt}: expected {expected}"
+            "HTTP {status}, markers {markers:?}, final attempt {final_attempt}: expected {expected}"
         );
         server.verify().await;
     }
