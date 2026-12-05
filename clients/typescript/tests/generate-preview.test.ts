@@ -138,11 +138,14 @@ test('the generated binding hands each function its own typed manifest connectio
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 globalThis.fetch = async () => new Response(null, { status: 204 })
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
-const components = ['fixture+user', 'fixture:p@ss%']
-const chosenSecret = 'fixture shared#secret'
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const user = ['fixture', 'user'].join(' @')
+const password = ['fixture', 'pass'].join(' /')
+const credential = ['fixture', 'value'].join(' +')
 const multilineSecret = 'canary-first-line\ncanary-second-line'
-const url = 'postgresql://' + components.map(encodeURIComponent).join(':') + '@ledger.example/db'
+const url = 'postgresql://' + [user, password].map(encodeURIComponent).join(':') + '@ledger.example/db'
+const canaries = [url, password, credential, ...[url, password, credential].map(encodeURIComponent),
+  encodeURIComponent(new URL(url).password)]
 const mainframe = { kind: 'tcp', host: 'mainframe.example', port: 3270 }
 const available = { ledger: { kind: 'postgres', url }, mainframe, ignored: { kind: 'tcp', host: 'other.example', port: 77 } }
 let calls = 0
@@ -170,18 +173,28 @@ for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) 
 assert.equal(calls, 4)
 const failure = defineFunction('assess', (_request, ctx) => {
   ctx.log.warn(multilineSecret)
-  const values = [ctx.connections.ledger, components[1], chosenSecret]
-  const doubleEncoded = encodeURIComponent(encodeURIComponent(components[1]))
-  throw new Error('Cannot open ' + [...values, ...values.map(encodeURIComponent), doubleEncoded, components[0]].join(' / '))
+  throw new Error('Cannot open ' + ctx.connections.ledger + ' as ' + user + ' (' + canaries.slice(1).join(', ') + ')')
 })
-const problem = await (await failure.handle(request(), hostCall({
-  connections: available, secrets: { fixture: chosenSecret, multiline: multilineSecret }, dev: { showErrors: true },
-}))).json()
-assert.ok(problem.detail === 'Cannot open ' + [...Array(7).fill('[redacted]'), components[0]].join(' / '),
-  'failure detail must redact credentials and preserve ordinary words')
-const diagnostics = JSON.stringify({ logs, problem })
-assert.ok(['ledger.example', components[1], chosenSecret, ...multilineSecret.split('\n')].every(value =>
-  !diagnostics.includes(value) && !diagnostics.includes(encodeURIComponent(value))), 'a credential remained in the diagnostics')
+const diagnostics = { connections: available, secrets: { fixture: credential, multiline: multilineSecret } }
+const problem = await (await failure.handle(request(), hostCall({ ...diagnostics, dev: { showErrors: true } }))).json()
+assert.equal(canaries.some(value => JSON.stringify({ logs, problem }).includes(value)), false)
+assert.equal(problem.detail, 'Cannot open [redacted] as ' + user + ' (' + canaries.slice(1).map(() => '[redacted]').join(', ') + ')')
+assert.deepEqual(logs.filter(entry => entry.level === 'warn').slice(-2).map(entry => entry.message), ['[redacted]', '[redacted]'])
+for (const showErrors of [false, true]) {
+  const authored = defineFunction('assess', (_request, ctx) => {
+    throw new FunctionProblem(422, 'application.ledger-refused', 'Cannot open ' + ctx.connections.ledger, {
+      title: 'Ledger refused ' + user,
+      metadata: [{ toJSON: () => ({ values: canaries, [credential]: 'field', kept: 'useful' }) }],
+    })
+  })
+  const answer = await authored.handle(request(), hostCall({ ...diagnostics, dev: { showErrors } }))
+  assert.equal(answer.status, 422)
+  const body = await answer.json()
+  assert.equal(body.detail, 'Cannot open [redacted]')
+  assert.equal(body.title, 'Ledger refused ' + user)
+  assert.deepEqual(body.metadata, [{ values: canaries.map(() => '[redacted]'), [credential]: 'field', kept: 'useful' }])
+  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['application.ledger-refused', callId, false])
+}
 `, compiled)
 })
 

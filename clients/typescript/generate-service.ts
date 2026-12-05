@@ -500,45 +500,47 @@ function deepFreeze<T>(value: T): T {
   return value
 }
 
-function scrubKnownCredentials(host: HostCall, text: string): string {
+function diagnosticScrubber(host: HostCall, patterns = true): (text: string) => string {
   const values = new Set<string>()
-  const remember = (value: string) => {
+  const add = (value: string) => {
+    if (!value) return
     values.add(value)
-    try {
-      values.add(encodeURIComponent(value))
-    } catch {
-      // The exact value still applies when it contains an unpaired surrogate.
-    }
+    try { values.add(encodeURIComponent(value)) } catch { /* Keep the original value. */ }
   }
-  for (const value of Object.values(host.secrets)) remember(value)
+  for (const secret of Object.values(host.secrets)) add(secret)
   for (const connection of Object.values(host.connections ?? {})) {
     if (connection.kind !== "postgres") continue
-    remember(connection.url)
-    const parsed = URL.parse(connection.url)
-    if (!parsed) continue
-    remember(parsed.password)
-    try {
-      remember(decodeURIComponent(parsed.password))
-    } catch {
-      // A malformed escape still leaves the URL's password available above.
-    }
+    add(connection.url)
+    if (!URL.canParse(connection.url)) continue
+    const { password } = new URL(connection.url)
+    add(password)
+    try { add(decodeURIComponent(password)) } catch { /* Keep the encoded value. */ }
   }
-  const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length)
-    .map(value => value.replace(/[.*+?^$(){}|[\]\\]/gu, "\\$&"))
-  return literals.length ? text.replace(new RegExp(literals.join("|"), "gu"), "[redacted]") : text
+  const literals = [...values].sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&"))
+  const known = literals.length ? new RegExp("\\[redacted\\]|" + literals.join("|"), "gu") : undefined
+  const scrubValues = (text: string) => known === undefined ? text : text.replace(known,
+    value => value.split(/\r?\n/u).map(() => "[redacted]").join("\n"))
+  if (!patterns) return scrubValues
+  return text => scrubValues(text)
+      .replace(/rsp1_[A-Za-z0-9_-]+/gu, "[redacted]")
+      .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
+      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>]+@/giu, "$1[redacted]@")
+      .replace(/(\b(?:api[-_]?key|password|secret|token)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&#;,]+)/giu, "$1[redacted]")
+}
+
+function scrubProblemFields(fields: Record<string, unknown>, scrub: (text: string) => string): Record<string, unknown> {
+  // The replacer sees the values returned by author JSON hooks.
+  return JSON.parse(JSON.stringify(fields, (_key, value: unknown) =>
+    typeof value === "string" ? scrub(value) : value)) as Record<string, unknown>
 }
 
 function developmentException(host: HostCall, error: unknown, field: "message" | "stack"): string | undefined {
   if (host.dev?.showErrors !== true) return undefined
   try {
     const text = error instanceof Error ? error[field] : field === "message" ? String(error) : undefined
-    if (typeof text !== "string") return undefined
-    return scrubKnownCredentials(host, text)
-      .replace(/rsp1_[A-Za-z0-9_-]+/gu, "[redacted]")
-      .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
-      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
-      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>]+@/giu, "$1[redacted]@")
-      .replace(/(\b(?:api[-_]?key|password|secret|token)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&#;,]+)/giu, "$1[redacted]")
+    return typeof text === "string" ? diagnosticScrubber(host)(text) : undefined
   } catch {
     // An exception can have getters or a conversion that throws.
     return undefined
@@ -661,7 +663,7 @@ type FailedSwap = { kind: DoorProblem; retryAfter: string }
 
 function hostLog(host: HostCall, name: string, callId: string | undefined): CallContext["log"] {
   const write = (level: string): FunctionLog => message => {
-    const text = host.dev?.showErrors === true ? scrubKnownCredentials(host, String(message)) : String(message)
+    const text = host.dev?.showErrors === true ? diagnosticScrubber(host, false)(String(message)) : String(message)
     for (const line of text.split(/\r?\n/u)) host.log({ level, function: name, callId, message: line })
   }
   return Object.freeze({ debug: write("debug"), info: write("info"), warn: write("warn"), error: write("error") })
@@ -1045,8 +1047,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     extra: Record<string, unknown> = {}) => {
     const serviceRetry = caller.kind === "service" && ["upstream-failed", "timeout", "busy"].includes(suffix)
     const retry = retryAfter ?? (serviceRetry || suffix === "busy" || suffix === "not-started" ? "1" : undefined)
-    return problem(serviceRetry ? 503 : status, suffix, title, detail, callId, outcomeUnknown(),
-      retry === undefined ? {} : { "retry-after": retry }, extra)
+    const scrub = diagnosticScrubber(host)
+    return problem(serviceRetry ? 503 : status, suffix, scrub(title), scrub(detail), callId, outcomeUnknown(),
+      retry === undefined ? {} : { "retry-after": retry }, scrubProblemFields(extra, scrub))
   }
   const timeoutAnswer = () => failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
   const swapAnswer = ({ kind, retryAfter }: FailedSwap) => {
@@ -1218,10 +1221,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           if (!Number.isInteger(requestedStatus)) throw new TypeError("The function problem needs an HTTP status.")
           const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
             detail: _detail, toJSON: _toJSON, ...extras } = error.extras
+          const scrub = diagnosticScrubber(host)
+          const safeCode = scrub(code) === code ? code : "function.failed"
+          const safeType = typeof type === "string" && scrub(type) === type
+            ? type : problemType + safeCode.replace(/^function[.]/u, "")
           const body = JSON.stringify({
-            __proto__: null, ...extras, type: typeof type === "string" ? type : problemType + code.replace(/^function[.]/u, ""),
-            title: typeof title === "string" ? title : "Function refused", code,
-            ...(detail !== undefined && { detail }), traceId: callId,
+            __proto__: null, ...scrubProblemFields(extras, scrub), type: safeType,
+            title: typeof title === "string" ? scrub(title) : "Function refused", code: safeCode,
+            ...(typeof detail === "string" && { detail: scrub(detail) }), traceId: callId,
           })
           return { body, requestedStatus }
         }

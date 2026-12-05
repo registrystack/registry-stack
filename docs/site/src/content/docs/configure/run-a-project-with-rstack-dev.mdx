@@ -293,8 +293,10 @@ TCP relay's `host` and `port`. Use your own database driver or TCP client.
 
 The binding gives each handler only the connections its function lists. Functions in one service
 share a process and a network. Treat PostgreSQL URLs as secrets.
+The binding scrubs known connection and secret values from problems to prevent accidental
+disclosure, and your handler can still send values it holds.
 
-{/* Evidence: clients/typescript/generate-service.ts generatePreviewFunctionBinding, configuredConnections;
+{/* Evidence: clients/typescript/generate-service.ts generatePreviewFunctionBinding, configuredConnections, diagnosticScrubber;
     clients/typescript/functions/index.ts HostCall, HostConnection;
     clients/typescript/tests/generate-preview.test.ts. */}
 
