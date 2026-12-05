@@ -1833,7 +1833,12 @@ impl SegmentedFile {
         let torn = torn_tail(&active)?;
         require_current_entry_format(&active, torn.as_ref())?;
         if let Some(torn) = torn {
-            recover_torn_tail(&AuditSegments::new(&path), &active, torn)?;
+            recover_torn_tail(
+                &AuditSegments::new(&path),
+                &active,
+                torn,
+                |mut file, bytes| file.write_all(bytes),
+            )?;
         }
         active.sync_all().map_err(AuditError::Io)?;
         // An earlier open may have crashed after creating the lock or active
@@ -2648,6 +2653,7 @@ fn recover_torn_tail(
     segments: &AuditSegments,
     active: &File,
     torn: TornTail,
+    copy: impl FnOnce(&File, &[u8]) -> io::Result<()>,
 ) -> Result<(), AuditError> {
     let side = segments.torn_line();
     let directory = parent(segments.active())?;
@@ -2660,10 +2666,18 @@ fn recover_torn_tail(
             .custom_flags(open_flags())
             .open(&side)
             .map_err(AuditError::Io)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(AuditError::Io)?;
-        (&file).write_all(&torn.bytes).map_err(AuditError::Io)?;
-        file.sync_all().map_err(AuditError::Io)?;
+        let copied = file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .and_then(|()| copy(&file, &torn.bytes))
+            .and_then(|()| file.sync_all());
+        if let Err(error) = copied {
+            // The file was created by this attempt. A rollback must never
+            // remove a different archive that was put at the same path.
+            if let Err(cleanup) = discard_failed_torn_copy(&side, &file) {
+                tracing::error!(reason = %cleanup.kind(), "could not remove the failed audit tail copy");
+            }
+            return Err(AuditError::Io(error));
+        }
     }
     sync_directory(directory)?;
     active.set_len(torn.complete).map_err(AuditError::Io)?;
@@ -2683,6 +2697,19 @@ fn recover_torn_tail(
          complete line. No acknowledged entry was lost. Inspect the side file and archive it \
          with the sealed segments"
     );
+    Ok(())
+}
+
+fn discard_failed_torn_copy(path: &Path, created: &File) -> io::Result<()> {
+    let held = created.metadata()?;
+    let current = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if (current.dev(), current.ino()) == (held.dev(), held.ino()) {
+        fs::remove_file(path)?;
+    }
     Ok(())
 }
 
@@ -3391,6 +3418,48 @@ mod tests {
         assert_eq!(fs::read(&side).expect("side file"), b"an earlier torn line");
         assert_eq!(fs::read(&path).expect("read after restart"), before);
         assert!(recorded_torn_recoveries(&path).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_torn_copy_can_recover_after_space_returns() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let path = destination.path().to_path_buf();
+        let torn = b"{\"schema\":\"registry.test.audit/v2\"";
+        let accepted = seed_torn_tail(&destination, torn).await;
+        let before = fs::read(&path).expect("read the interrupted journal");
+        let active = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open the interrupted journal");
+        let segments = AuditSegments::new(&path);
+        let tail = torn_tail(&active).expect("read tail").expect("torn tail");
+        let error = recover_torn_tail(&segments, &active, tail, |mut file, bytes| {
+            file.write_all(&bytes[..4])?;
+            Err(io::Error::from(ErrorKind::StorageFull))
+        })
+        .expect_err("the side-file copy runs out of space");
+        assert!(matches!(error, AuditError::Io(ref io) if io.kind() == ErrorKind::StorageFull));
+        assert_eq!(fs::read(&path).expect("active after failed copy"), before);
+        assert!(
+            !segments.torn_line().exists(),
+            "the failed copy must leave no side file"
+        );
+
+        // Reopening after space returns must preserve every complete entry.
+        let writer = AuditWriter::open_without_posture(AuditDestination::File(destination))
+            .await
+            .expect("recover the same torn line after space returns");
+        assert_eq!(
+            fs::read(segments.torn_line()).expect("recovered side file"),
+            torn
+        );
+        assert_eq!(fs::read(&path).expect("active after recovery"), accepted);
+        writer
+            .append(request("after"))
+            .await
+            .expect("append after recovery");
     }
 
     #[tokio::test]
