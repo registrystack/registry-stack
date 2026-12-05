@@ -2659,21 +2659,23 @@ fn recover_torn_tail(
     let directory = parent(segments.active())?;
     if !side_file_holds(segments, &torn)? {
         reject_symlink(&side)?;
+        let staged = directory.join(format!(".audit-torn-{}", Uuid::new_v4()));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .custom_flags(open_flags())
-            .open(&side)
+            .open(&staged)
             .map_err(AuditError::Io)?;
-        let copied = file
+        let published = file
             .set_permissions(fs::Permissions::from_mode(0o600))
             .and_then(|()| copy(&file, &torn.bytes))
-            .and_then(|()| file.sync_all());
-        if let Err(error) = copied {
-            // The file was created by this attempt. A rollback must never
-            // remove a different archive that was put at the same path.
-            if let Err(cleanup) = discard_failed_torn_copy(&side, &file) {
+            .and_then(|()| file.sync_all())
+            .and_then(|()| publish_torn_copy(&staged, &side));
+        if let Err(error) = published {
+            // The archive may have been restored during the copy. Only the
+            // staging name belongs to this attempt.
+            if let Err(cleanup) = fs::remove_file(&staged) {
                 tracing::error!(reason = %cleanup.kind(), "could not remove the failed audit tail copy");
             }
             return Err(AuditError::Io(error));
@@ -2700,17 +2702,27 @@ fn recover_torn_tail(
     Ok(())
 }
 
-fn discard_failed_torn_copy(path: &Path, created: &File) -> io::Result<()> {
-    let held = created.metadata()?;
-    let current = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if (current.dev(), current.ino()) == (held.dev(), held.ino()) {
-        fs::remove_file(path)?;
-    }
-    Ok(())
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+))]
+fn publish_torn_copy(staged: &Path, side: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    renameat_with(CWD, staged, CWD, side, RenameFlags::NOREPLACE).map_err(io::Error::from)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+)))]
+fn publish_torn_copy(staged: &Path, side: &Path) -> io::Result<()> {
+    fs::hard_link(staged, side)?;
+    fs::remove_file(staged)
 }
 
 /// Torn-line recoveries, so a test can observe what was logged.
@@ -3435,8 +3447,14 @@ mod tests {
             .expect("open the interrupted journal");
         let segments = AuditSegments::new(&path);
         let tail = torn_tail(&active).expect("read tail").expect("torn tail");
+        let folder = path.parent().expect("audit directory");
+        let files_before = fs::read_dir(folder).expect("audit files").count();
         let error = recover_torn_tail(&segments, &active, tail, |mut file, bytes| {
             file.write_all(&bytes[..4])?;
+            assert!(
+                !segments.torn_line().exists(),
+                "a partial copy is never published"
+            );
             Err(io::Error::from(ErrorKind::StorageFull))
         })
         .expect_err("the side-file copy runs out of space");
@@ -3445,6 +3463,10 @@ mod tests {
         assert!(
             !segments.torn_line().exists(),
             "the failed copy must leave no side file"
+        );
+        assert_eq!(
+            fs::read_dir(folder).expect("audit files").count(),
+            files_before
         );
 
         // Reopening after space returns must preserve every complete entry.
@@ -3456,10 +3478,57 @@ mod tests {
             torn
         );
         assert_eq!(fs::read(&path).expect("active after recovery"), accepted);
+        assert_eq!(
+            fs::read_dir(folder).expect("audit files").count(),
+            files_before + 1
+        );
         writer
             .append(request("after"))
             .await
             .expect("append after recovery");
+    }
+
+    #[tokio::test]
+    async fn an_archive_restored_during_the_copy_is_never_replaced() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let path = destination.path();
+        seed_torn_tail(&destination, b"{\"schema\":").await;
+        let before = fs::read(path).expect("active before recovery");
+        let active = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("active file");
+        let segments = AuditSegments::new(path);
+        let tail = torn_tail(&active).expect("read tail").expect("torn tail");
+        let side = segments.torn_line();
+        let folder = path.parent().expect("audit directory");
+        let files_before = fs::read_dir(folder).expect("audit files").count();
+        let error = recover_torn_tail(&segments, &active, tail, |mut file, bytes| {
+            let mut restored = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&side)
+                .expect("restore the archive before publication");
+            restored.write_all(b"an earlier archive")?;
+            file.write_all(bytes)
+        })
+        .expect_err("recovery must refuse the restored archive");
+        assert!(matches!(error, AuditError::Io(ref io) if io.kind() == ErrorKind::AlreadyExists));
+        assert_eq!(
+            fs::read(side).expect("restored archive"),
+            b"an earlier archive"
+        );
+        assert_eq!(
+            fs::read(path).expect("active after refused recovery"),
+            before
+        );
+        assert_eq!(
+            fs::read_dir(folder).expect("audit files").count(),
+            files_before + 1
+        );
     }
 
     #[tokio::test]
