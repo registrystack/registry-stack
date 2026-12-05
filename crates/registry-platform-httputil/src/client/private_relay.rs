@@ -224,6 +224,7 @@ mod tests {
     use super::*;
 
     const HOST: &str = "relay.example.test";
+    const IPV6_METADATA: [&str; 2] = ["fd20:ce::254", "fd00:c1::a9fe:a9fe"];
     const OPTIONS: OutboundOptions<'static> = OutboundOptions {
         request_timeout: Duration::from_secs(2),
         connect_timeout: Duration::from_secs(1),
@@ -238,6 +239,57 @@ mod tests {
             assert_eq!(name.as_str(), HOST);
             let answers: Addrs = Box::new(self.0.clone().into_iter());
             Box::pin(std::future::ready(Ok(answers)))
+        }
+    }
+
+    #[test]
+    fn metadata_literals_are_refused() {
+        for ip in IPV6_METADATA {
+            let url = format!("http://[{ip}]/source/").parse().unwrap();
+            assert!(
+                matches!(
+                    PrivateServiceRelay::network(url),
+                    Err(PrivateServiceRelayError::InvalidDestination)
+                ),
+                "{ip}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_in_startup_dns_answers_refuses_the_relay() {
+        let relay = PrivateServiceRelay::network(format!("http://{HOST}/source/").parse().unwrap())
+            .unwrap();
+        for ip in IPV6_METADATA {
+            let lookup = FixedAnswers(vec![SocketAddr::new(ip.parse().unwrap(), 0)]);
+            assert!(
+                matches!(
+                    relay
+                        .check_startup_resolved_by(OPTIONS.connect_timeout, &lookup)
+                        .await,
+                    Err(PrivateServiceRelayError::InvalidDestination)
+                ),
+                "{ip}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_in_connection_dns_answers_refuses_all_addresses() {
+        for ip in IPV6_METADATA {
+            let resolver = RelayResolver {
+                host: HOST.into(),
+                report_dns_refusal: |host| assert_eq!(host, HOST),
+                lookup: Arc::new(FixedAnswers(vec![
+                    "[::1]:0".parse().unwrap(),
+                    SocketAddr::new(ip.parse().unwrap(), 0),
+                ])),
+            };
+            let result = resolver.resolve(HOST.parse().unwrap()).await;
+            assert!(
+                matches!(result, Err(error) if matches!(error.downcast_ref(), Some(ResolutionError::AddressDenied))),
+                "{ip}"
+            );
         }
     }
 
