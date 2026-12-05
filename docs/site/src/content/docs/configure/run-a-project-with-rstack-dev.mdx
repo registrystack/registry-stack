@@ -163,51 +163,20 @@ The invoker retries once with the same key after 503 `function.not-started`. A n
 gets one retry on `GET` or `HEAD`. When an answer says the sign-in expired, the invoker checks
 `GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
 
-When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
-function host with no credential. The pass is bound to one call. It has the session service's
-form, `rsp1_`, the run's 8-character boot ID, `_` and 43 random base64url characters, so a secret
-scanner can recognise one. It names the function, the products the function declares, the actor's
-gateway and the call's deadline.
-The function's typed clients send the pass to a private loopback listener of the run. Each call's
-path is `/products/PRODUCT/` and the product's own path. `PRODUCT` names the product as
-`service.yaml` does. For a declared product, the listener swaps the pass for the actor's own
-credential and pinned profile. It then relays the call with the call's `traceparent`.
-The listener answers as the session service's pass check does, with a marked problem:
+A preview with page functions names `preview.actor` or `preview.actors`. The gateway sends the
+handler the verified development person's subject, issuer and actor name. `ctx.caller.person.claims`
+is empty in a preview. The handler cannot read the page's session cookie or the person's product
+credentials. Its `ctx.asCaller` clients reach the products declared for that function using the
+person's pinned profiles. Casework review routes that require a reviewer's source credential are
+unavailable through a function.
 
-- `session.call-ended`, 403: the pass has ended, at its deadline or when the binding ended the call.
-- `session.restarted`, 503 with `Retry-After: 1`: the pass is from an earlier run.
-- `session.refused`, 403: anything else. That includes a call without a pass or with two
-  `Authorization` values, and a product the function does not declare. It also includes a `Cookie`
-  or `Registry-Source-Profile` header, and a path a product's own client would not send. Such a
-  path has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `%`.
+The deadline starts when the gateway receives the call. It uses `limits.timeoutSeconds`, which
+defaults to 10 seconds. The gateway can hold up to 16 ongoing page function calls per actor.
+Further calls receive 503 `session.busy` with `Retry-After: 1` until a slot is free.
+The answer's `Registry-Call-Id` identifies the call and its trace.
 
-The call's deadline is the function's `limits.timeoutSeconds`, 10 seconds by default, from the
-call's arrival at the gateway. The pass ends at the deadline, or earlier when the binding ends the
-call: after the answer's last byte and the work passed to `ctx.afterResponse`. The binding sends
-`DELETE /registry-call-pass` with the pass as its bearer to the listener, which answers 204 for any
-pass of the right form. Each actor's gateway
-holds at most 16 live passes. Above that, a page call gets 503 with the session service's
-`session.busy` problem and `Retry-After: 1`.
-On a Casework project bound as a context provider, a pass covers the ordinary Casework calls
-only. A function's call to a review route that takes the reviewer's BReg credential gets 403.
-
-Only the gateway sets a `Registry-Call-*` header. It removes every one, in any letter case, from
-the page's request and from the function's answer. On the call to the function host it sets:
-
-- `Registry-Call-Pass`: the call's pass.
-- `Registry-Call-Id`: the call ID, 32 lowercase hex characters. It is also the trace ID of the
-  `traceparent` the gateway sets, in place of the page's.
-- `Registry-Call-Timeout`: the milliseconds left before the deadline.
-- `Registry-Call-Caller`: the caller, as base64url JSON. For a page call this is the person the
-  run signs in as that actor: their `subject`, their `issuer` and their `signInKind`, which is
-  the actor's name. The gateway takes these from the run, never from a credential. The run keeps
-  no sign-in claims, so `claims` is empty.
-
-A page function acts for that person, so a preview with page functions names `preview.actor` or
-`preview.actors`.
-
-Each function's `functions/NAME/index.ts` exports the function as `defineFunction` returns it, from
-`generated/server.ts`. The first argument is the function's name, which is also its folder name:
+Each function's `functions/NAME/index.ts` default-exports the result of `defineFunction` from
+`@registrystack/client/functions`. The first argument is the function's name, which is also its folder name:
 
 ```ts
 import { defineFunction } from '@registrystack/client/functions'
@@ -266,6 +235,9 @@ A call that runs out of time receives `function.timeout`. Machine and Coordinato
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
 problems, `outcomeUnknown` reflects whether a mutation or outbound non-GET request may have
 left the function. After such a write, a 429 answer becomes a 503 and the binding logs the change.
+
+If the handler sets `Content-Length` above `limits.bodyBytes`, the binding answers 500
+`function.answer-too-large`.
 
 The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
 4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with
@@ -413,12 +385,11 @@ roles. Use `--as` with a service role listed by the function. The command prints
 key to stderr when you omit `--key`. Pass that key with `--key` to repeat the same call.
 The response body is written to stdout.
 
-A function with `asService` gets typed clients on `ctx.asService`. The internal listener swaps
-the call pass for a development token for the declared service role and the addressed product's
-audience. For a page caller, the first service swap counts one call against that person's limit
-of 120 calls per minute with a burst of 30. Further swaps within the same call share that slot.
-If the first swap is refused at the limit, the function answers `function.rate-limited` with
-`Retry-After`. The status is 429 before any write was dispatched, and 503 with
+A function with `asService` gets typed clients on `ctx.asService`. Each client uses the
+declared service role for its product. The first use during a page function call counts against
+that person's limit of 120 calls per minute with a burst of 30. Further uses within the same
+call share that slot. When this limit is reached, the function answers `function.rate-limited`
+with `Retry-After`. The status is 429 before any write was dispatched, and 503 with
 `outcomeUnknown: true` once a write was dispatched.
 
 The removed `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions` are refused.

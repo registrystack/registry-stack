@@ -198,8 +198,8 @@
   live passes, and the preview answers busy above that. The handler never
   sees the pass or a credential, nor a `Registry-*` or `X-Envoy-*` header.
   Function calls take any method, subpaths under `/api/functions/<name>/`
-  and queries, with bodies up to 1 MiB, and the handler sees that public
-  URL. A function's answer keeps its own headers and cookies, except the
+  and queries. The handler sees that public URL. Request bodies can be as
+  large as the function's `limits.bodyBytes`. A function's answer keeps its own headers and cookies, except the
   session service's cookies and any `Registry-*` header. It gets the call's
   `Registry-Call-Id` and, unless it sets its own, `Cache-Control: private,
   no-store` and `nosniff`. A handler that throws gets 500 `function.failed`,
@@ -222,13 +222,6 @@
   the run's boot ID, `_` and 43 base64url characters. The binding ends it
   with `DELETE /registry-call-pass` on the internal listener, which answers
   204 for any pass of that form.
-- A preview's `generated/routes.ts` exports `functions`, whose
-  `invoke(name, options)` calls a function from the page with the page header
-  and same-origin cookies. It reads the session service's answers as the page
-  client does, gives each call that may write a new idempotency key, and tries
-  a busy call once more under that key after `Retry-After`. The medical
-  renewal and business registration example pages use it, and the business
-  registration page keeps its key while an outcome is unknown.
 - Under `rstack dev`, each function's call deadline and host timeout follow
   the function's declared timeout: at most 60 seconds with a page caller and
   900 seconds otherwise, or 10 seconds when it declares none. A page function
