@@ -1070,6 +1070,75 @@ def relay_routes(config):
     return routes
 
 
+class FunctionsConnectionsTest(ChartTest):
+    MANIFEST = CHART.parents[1] / "examples/business-registration/tests/connections-manifest.json"
+    MAPPINGS = {
+        "ledger": {"host": "10.205.14.21", "port": 5432, "database": "ledger",
+                   "secretName": "ledger-credentials"},
+        "unused-tcp": {"host": "10.205.14.20", "port": 80},
+    }
+
+    def arguments(self, mappings):
+        return ["--set-file", f"functions.manifest={self.MANIFEST}",
+                "--set-json", f"functions.connections={json.dumps(mappings)}"]
+
+    def test_connection_mapping_refusals(self):
+        cases = [
+            ({"ledger": self.MAPPINGS["ledger"]}, "functions.connections.unused-tcp", "missing"),
+            (dict(self.MAPPINGS, extra=self.MAPPINGS["unused-tcp"]), "functions.connections.extra", "undeclared"),
+            (dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], migrations="no")), "migrations", ""),
+            (dict(self.MAPPINGS, ledger={"host": "10.205.14.21", "port": 5432}), "functions.connections.ledger", "database"),
+            (dict(self.MAPPINGS, **{"unused-tcp": dict(self.MAPPINGS["unused-tcp"], secretName="extra")}),
+             "functions.connections.unused-tcp", "secretName"),
+            (dict(self.MAPPINGS, **{"unused-tcp": dict(self.MAPPINGS["unused-tcp"], host="169.254.169.254")}),
+             "functions.connections.unused-tcp.host", ""),
+        ]
+        for mappings, path, message in cases:
+            with self.subTest(path=path, message=message):
+                result = helm_template(self.arguments(mappings), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_relay_per_mapping_and_no_direct_application_egress(self):
+        docs = render_one_host(self.arguments(self.MAPPINGS))
+        host = "pilot-registry-stack-application"
+        app_policy = named(docs, "NetworkPolicy", host)["spec"]
+        config = named(docs, "ConfigMap", host + "-connections")["data"]
+        app = named(docs, "Deployment", host)
+        self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
+        self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
+                         "/run/connections/functions")
+        self.assertNotIn("connection-credentials", mounts(container(app, "relay")))
+        projection = next(volume["projected"] for volume in pod_spec(app)["volumes"]
+                          if volume["name"] == "connection-credentials")
+        self.assertEqual(projection["sources"], [{"secret": {"name": "ledger-credentials",
+                         "items": [{"key": "credentials.json", "path": "connection-ledger"}]}}])
+        for name, mapping in self.MAPPINGS.items():
+            with self.subTest(name=name):
+                relay_name = f"pilot-registry-stack-conn-{name}"
+                relay = named(docs, "Deployment", relay_name)
+                service = named(docs, "Service", relay_name)
+                policy = named(docs, "NetworkPolicy", relay_name)["spec"]
+                address = json.loads(config[f"{name}.json"])
+                self.assertEqual(address["host"], relay_name)
+                self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
+                self.assertEqual(service["spec"]["selector"], pod_labels(relay))
+                self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(relay))
+                self.assertEqual(relay_routes(json.loads(container(relay, "relay")["args"][1])), {
+                    ("0.0.0.0", address["port"]): (mapping["host"], mapping["port"]),
+                })
+                self.assertEqual(policy["egress"], [{
+                    "to": [{"ipBlock": {"cidr": mapping["host"] + "/32"}}],
+                    "ports": [{"protocol": "TCP", "port": mapping["port"]}],
+                }])
+                self.assertIn({
+                    "to": [{"podSelector": {"matchLabels": pod_labels(relay)}}],
+                    "ports": [{"protocol": "TCP", "port": address["port"]}],
+                }, app_policy["egress"])
+        self.assertFalse(any("ipBlock" in peer for rule in app_policy["egress"] for peer in rule["to"]))
+
+
 class OneHostTest(ChartTest):
     """Session, its gateway and the page and function host on the chart."""
 

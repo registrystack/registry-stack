@@ -1,0 +1,96 @@
+"""Exercise the operator-facing Compose connection renderer."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+RECIPE = Path(__file__).resolve().parents[1]
+MANIFEST = RECIPE / "tests" / "connections-manifest.json"
+MAPPINGS = {
+    "ledger": {"host": "10.205.14.21", "port": 5432, "database": "ledger",
+               "credentialRef": "secret:file/ledger-db"},
+    "unused-tcp": {"host": "10.205.14.20", "port": 80},
+}
+
+
+class ConnectionsTest(unittest.TestCase):
+    def render(self, mappings):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "connections.yaml"
+            path.write_text(json.dumps({
+                "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
+                "kind": "PlatformConnectionsConfig",
+                "connections": mappings,
+            }))
+            return subprocess.run([
+                "python3", "-B", str(RECIPE / "render-connections.py"),
+                "--manifest", str(MANIFEST), "--mapping", str(path),
+                "--credential-directory", tmp,
+            ], capture_output=True, text=True)
+
+    def test_missing_declared_mapping_including_unused_name(self):
+        result = self.render({"ledger": MAPPINGS["ledger"]})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connections.unused-tcp", result.stderr)
+        self.assertIn("missing", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_mapping_for_undeclared_connection(self):
+        result = self.render(dict(MAPPINGS, extra=MAPPINGS["unused-tcp"]))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connections.extra", result.stderr)
+        self.assertIn("undeclared", result.stderr)
+
+    def test_mapping_refuses_unknown_and_wrong_kind_fields(self):
+        for key in ("password", "migrations", "database", "credentialRef"):
+            with self.subTest(key=key):
+                result = self.render(dict(MAPPINGS, **{
+                    "unused-tcp": dict(MAPPINGS["unused-tcp"], **{key: "synthetic-canary"}),
+                }))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"connections.unused-tcp.{key}", result.stderr)
+                self.assertNotIn("synthetic-canary", result.stderr)
+
+    def test_metadata_is_not_a_relay_target(self):
+        for host in ("169.254.169.254", "168.63.129.16", "127.0.0.1", "metadata.google.internal"):
+            with self.subTest(host=host):
+                result = self.render(dict(MAPPINGS, **{
+                    "unused-tcp": dict(MAPPINGS["unused-tcp"], host=host),
+                }))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("connections.unused-tcp.host", result.stderr)
+
+    def test_one_fixed_relay_per_mapping_and_only_the_host_mounts_credentials(self):
+        result = self.render(MAPPINGS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compose = json.loads(result.stdout)
+        services = compose["services"]
+        self.assertEqual(set(services), {"application", "connection-ledger", "connection-unused-tcp"})
+        application = services["application"]
+        self.assertNotIn("networks", application)
+        self.assertEqual({config["target"] for config in application["configs"]}, {
+            "/run/connections/functions/ledger.json", "/run/connections/functions/unused-tcp.json",
+        })
+        credential, = application["volumes"]
+        self.assertEqual(credential["target"], "/run/secrets/functions/connection-ledger")
+        self.assertTrue(credential["read_only"])
+        self.assertFalse(credential["bind"]["create_host_path"])
+        for name, mapping in MAPPINGS.items():
+            with self.subTest(name=name):
+                relay = services[f"connection-{name}"]
+                self.assertEqual(set(relay["networks"]), {"function-egress", f"connection-{name}-out"})
+                self.assertFalse(relay.get("ports"))
+                self.assertFalse(relay.get("volumes"))
+                self.assertEqual(relay["cap_drop"], ["ALL"])
+                config = json.loads(relay["command"][2])["static_resources"]
+                listener, = config["listeners"]
+                self.assertEqual(listener["address"]["socket_address"]["address"],
+                                 relay["networks"]["function-egress"]["ipv4_address"])
+                cluster, = config["clusters"]
+                endpoint, = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"]
+                self.assertEqual(endpoint["endpoint"]["address"]["socket_address"], {
+                    "address": mapping["host"], "port_value": mapping["port"],
+                })
