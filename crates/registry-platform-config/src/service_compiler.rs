@@ -554,6 +554,12 @@ impl ServicePlan {
     pub fn document(&self) -> &Document {
         &self.document
     }
+
+    /// The service ID, `service.publicService`, when the file names one. A
+    /// service with functions always does.
+    pub fn service_id(&self) -> Option<&LocalId> {
+        self.service.as_ref().map(|service| &service.public_service)
+    }
 }
 
 #[derive(Default)]

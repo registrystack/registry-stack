@@ -52,6 +52,12 @@
   `rstack dev` copies each value into an owner-only run file, which only the
   functions that declare the secret receive. A declared secret without a
   value refuses the preview, naming the function and the secret.
+- BREAKING: the preview manifest names the service in `serviceId`, from
+  `service.publicService`, and lists each function as an item instead of a
+  name: its `id`, its module as `entry`, the `secrets` it declares, and its
+  `timeoutSeconds`, `bodyBytes` and `concurrency`. `rstack dev
+  export-preview` refuses a manifest without a valid `serviceId`, so a
+  service that exports its preview names `service.publicService`.
 
 - BREAKING: under `rstack dev`, a function call gets a call pass instead of
   the person's credential. A function's `index.ts` exports

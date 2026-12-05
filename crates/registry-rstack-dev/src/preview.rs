@@ -152,6 +152,35 @@ pub(super) struct BuildPlan {
     pub declaration_digest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_products: Vec<RouteProduct>,
+    /// The service ID the bundle manifest names, `service.publicService`.
+    /// A service without functions may name none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_id: Option<LocalId>,
+    /// Each served function as the bundle manifest lists it, sorted by ID.
+    #[serde(default)]
+    manifest_functions: Vec<ManifestFunction>,
+}
+
+/// One served function as the bundle manifest lists it: its module, the
+/// secret names it receives and its limits. It holds no product, module or
+/// caller: Session checks who may call it.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestFunction {
+    id: LocalId,
+    /// The compiled module, `functions/<id>.mjs`.
+    entry: String,
+    secrets: Vec<LocalId>,
+    timeout_seconds: u32,
+    body_bytes: u32,
+    concurrency: ManifestConcurrency,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestConcurrency {
+    per_caller: u32,
+    total: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -224,6 +253,7 @@ struct ServedFunctions {
     timeouts: BTreeMap<LocalId, u32>,
     products: BTreeMap<LocalId, Vec<LocalId>>,
     secrets: BTreeMap<LocalId, Vec<LocalId>>,
+    manifest: Vec<ManifestFunction>,
 }
 
 /// Serve every function with a page, machine or Coordinator caller. A
@@ -256,6 +286,7 @@ fn serve_functions(
         timeouts: BTreeMap::new(),
         products: BTreeMap::new(),
         secrets: BTreeMap::new(),
+        manifest: Vec::new(),
     };
     for function in &service.compiled_functions {
         let id = &function.id;
@@ -340,6 +371,17 @@ fn serve_functions(
         if !function.secrets.is_empty() {
             served.secrets.insert(id.clone(), function.secrets.clone());
         }
+        served.manifest.push(ManifestFunction {
+            id: id.clone(),
+            entry: format!("functions/{name}.mjs"),
+            secrets: function.secrets.clone(),
+            timeout_seconds: function.limits.timeout_seconds,
+            body_bytes: function.limits.body_bytes,
+            concurrency: ManifestConcurrency {
+                per_caller: function.limits.per_caller,
+                total: function.limits.total,
+            },
+        });
     }
     if served.entries.len() > MAXIMUM_FUNCTIONS {
         findings.push(finding(
@@ -470,6 +512,7 @@ impl Preview {
         // A function the preview cannot serve is named before the service
         // as a whole is refused.
         let served = serve_functions(&service, &root, multi, &self.actor_names(), people_roles)?;
+        let service_id = service.service_id().cloned();
         if native.application.is_some()
             || native.issuer != "run"
             || native
@@ -650,6 +693,8 @@ impl Preview {
             },
             declaration_digest: service::declaration_digest(&declaration),
             route_products,
+            service_id,
+            manifest_functions: served.manifest,
         })
     }
 }
@@ -1214,7 +1259,7 @@ functions:
     callers:
       page: {}
       machine: {}
-    limits: {timeoutSeconds: 45}
+    limits: {timeoutSeconds: 45, bodyBytes: 2048, concurrency: {perCaller: 2, total: 4}}
 ",
                 &["notify-applicant", "digest", "lookup", "review-and-notify"],
             );
@@ -1278,6 +1323,29 @@ functions:
             input["machineFunctions"],
             json!(["digest", "notify-applicant", "review-and-notify"])
         );
+        // The bundle manifest names the service and lists each served
+        // function with its module, secrets and limits.
+        assert_eq!(input["serviceId"], "permits");
+        let item = |id: &str, timeout: u32, body: u32, per_caller: u32, total: u32| {
+            json!({
+                "id": id,
+                "entry": format!("functions/{id}.mjs"),
+                "secrets": [],
+                "timeoutSeconds": timeout,
+                "bodyBytes": body,
+                "concurrency": {"perCaller": per_caller, "total": total},
+            })
+        };
+        assert_eq!(
+            input["manifestFunctions"],
+            json!([
+                item("assess-permit", 10, 1_048_576, 8, 32),
+                item("digest", 10, 1_048_576, 8, 32),
+                item("lookup", 10, 1_048_576, 8, 32),
+                item("notify-applicant", 120, 1_048_576, 8, 32),
+                item("review-and-notify", 45, 2048, 2, 4),
+            ])
+        );
         // The gateway keeps the authored page and actors.
         assert_eq!(built.preview["page"], "/");
         assert_eq!(
@@ -1290,6 +1358,24 @@ functions:
         assert!(built.machine_callable("review-and-notify"));
         assert!(!built.machine_callable("assess-permit"));
         assert!(!built.machine_callable("lookup"));
+    }
+
+    #[test]
+    fn a_function_free_service_without_a_service_block_names_no_service_id() {
+        let built = build_with(actors(), |root| {
+            declare(root, "", "", &[]);
+            let service = fs::read_to_string(root.join("service.yaml"))
+                .unwrap()
+                .replace(
+                    "service:\n  manifest: manifest.yaml\n  publicService: permits\n",
+                    "",
+                );
+            fs::write(root.join("service.yaml"), service).unwrap();
+        })
+        .unwrap();
+        let input = serde_json::to_value(&built).unwrap();
+        assert!(input.get("serviceId").is_none(), "{input}");
+        assert_eq!(input["manifestFunctions"], json!([]));
     }
 
     #[test]
@@ -1521,8 +1607,13 @@ functions:
                 vec![LocalId::new("smskey").unwrap()]
             )])
         );
-        // The bundle carries no secret reference.
+        // The bundle carries no secret reference, only the names the
+        // function declares.
         assert!(built.preview.get("secrets").is_none());
+        assert_eq!(
+            serde_json::to_value(&built).unwrap()["manifestFunctions"][0]["secrets"],
+            json!(["smskey"])
+        );
 
         assert_eq!(
             refusal(build_with(actors(), served)),
