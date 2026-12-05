@@ -1201,6 +1201,25 @@ impl AdapterSet for HttpAdapters {
         }
     }
 
+    async fn call_function_attempt(
+        &self,
+        request: &CallRequest,
+        attempt: &crate::protocol::FunctionAttempt<'_>,
+        final_attempt: bool,
+    ) -> CallOutcome {
+        let (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) =
+            (self.connections.get(&request.connection), request.operation)
+        else {
+            return refused("operation-unbound");
+        };
+        let Some(key) = &request.idempotency_key else {
+            return refused("invalid-command");
+        };
+        connection
+            .function_command(&request.input, key, final_attempt, attempt)
+            .await
+    }
+
     async fn call(&self, request: &CallRequest) -> CallOutcome {
         match (self.connections.get(&request.connection), request.operation) {
             (Some(Connection::External(connection)), Operation::ExternalGet) => {

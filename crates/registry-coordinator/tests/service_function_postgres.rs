@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use registry_coordinator::{
     definition::Definition,
     external_http::{ExternalHttpConnection, ServiceFunctionConfig},
-    protocol::{AdapterSet, CallOutcome, CallRequest, Operation},
+    protocol::{AdapterSet, CallOutcome, CallRequest, FunctionAttempt, Operation},
     store::Store,
     worker::Worker,
 };
@@ -39,29 +39,25 @@ impl AdapterSet for FunctionAdapter {
         BINDING
     }
 
-    async fn call(&self, request: &CallRequest) -> CallOutcome {
-        self.call_attempt(request, None, false).await
+    async fn call(&self, _request: &CallRequest) -> CallOutcome {
+        panic!("the worker dispatches functions with attempt metadata")
     }
 
-    async fn call_attempt(
+    async fn call_function_attempt(
         &self,
         request: &CallRequest,
-        prepared: Option<&[u8]>,
+        attempt: &FunctionAttempt<'_>,
         final_attempt: bool,
     ) -> CallOutcome {
         assert_eq!(request.operation, Operation::InvokeServiceFunction);
         assert_eq!(request.connection, "notices");
-        assert!(
-            prepared.is_none(),
-            "a function call has no prepared evidence"
-        );
         let key = request
             .idempotency_key
             .clone()
             .expect("a function call carries its frozen request id");
         self.keys.lock().unwrap().push(key.clone());
         self.connection
-            .command(&request.input, &key, final_attempt)
+            .function_command(&request.input, &key, final_attempt, attempt)
             .await
     }
 }
@@ -181,6 +177,18 @@ async fn an_accepted_function_call_records_the_step_and_its_typed_result() {
         h.keys.lock().unwrap()[0],
         "the function host receives the frozen request id"
     );
+    let headers = &received[0].headers;
+    assert_eq!(
+        headers["registry-run-id"],
+        inspection["run"]["runId"].as_str().unwrap()
+    );
+    assert_eq!(headers["registry-run-step"], "draft");
+    assert_eq!(headers["registry-run-attempt"], "1");
+    assert!(headers["registry-run-timeout"]
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .is_ok_and(|milliseconds| (1..=2_000).contains(&milliseconds)));
 }
 
 #[tokio::test]

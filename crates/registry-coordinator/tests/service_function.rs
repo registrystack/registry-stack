@@ -36,8 +36,8 @@ fn function_authorization() -> Value {
         "tokenEndpoint":"http://127.0.0.1:9999/token", "clientId":"coordinator-functions",
         "clientAssertionAudience":"http://127.0.0.1:9999",
         "signingKeyRef":"secret:file/function-client-key",
-        "resource":"urn:example:notice-functions",
-        "scopes":["functions:invoke"]
+        "resource":"urn:registry:service:notices:functions",
+        "scopes":["function:draft-notice"]
     })
 }
 
@@ -95,6 +95,46 @@ async fn a_call_posts_to_the_bound_function_with_the_function_host_credential() 
         _ => panic!("the bound function answers"),
     }
     server.verify().await;
+}
+
+#[tokio::test]
+async fn a_coordinator_attempt_sends_run_metadata_only_in_run_headers() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/machine/functions/draft-notice"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let connection = connection(&format!("{}/api/machine/", server.uri()));
+    let attempt = registry_coordinator::protocol::FunctionAttempt {
+        run_id: "7d576349-0227-4715-b755-428f96c8206b".parse().unwrap(),
+        step: "draft",
+        number: 2,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(750),
+    };
+    assert!(matches!(
+        connection
+            .function_command(&body(), REQUEST_ID, false, &attempt)
+            .await,
+        CallOutcome::Success(_)
+    ));
+    let requests = server.received_requests().await.unwrap();
+    let request = &requests[0];
+    assert_eq!(
+        request.headers["registry-run-id"],
+        "7d576349-0227-4715-b755-428f96c8206b"
+    );
+    assert_eq!(request.headers["registry-run-step"], "draft");
+    assert_eq!(request.headers["registry-run-attempt"], "2");
+    assert!(request.headers["registry-run-timeout"]
+        .to_str()
+        .unwrap()
+        .parse::<u128>()
+        .is_ok_and(|millis| (1..=750).contains(&millis)));
+    assert!(request
+        .headers
+        .keys()
+        .all(|name| !name.as_str().starts_with("registry-call-")));
 }
 
 #[tokio::test]
@@ -593,6 +633,12 @@ async fn the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_requ
     let token = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/token"))
+        .and(wiremock::matchers::body_string_contains(
+            "resource=urn%3Aregistry%3Aservice%3Anotices%3Afunctions",
+        ))
+        .and(wiremock::matchers::body_string_contains(
+            "scope=function%3Adraft-notice",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token":"fixture-function-token", "token_type":"Bearer", "expires_in":60,
             "issued_token_type":"urn:ietf:params:oauth:token-type:access_token"
@@ -621,10 +667,16 @@ async fn the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_requ
         ],
     );
     let adapters = registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+    let attempt = registry_coordinator::protocol::FunctionAttempt {
+        run_id: "328536b1-5eb3-48c8-820b-c314c92b12ab".parse().unwrap(),
+        step: "draft",
+        number: 1,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+    };
     let outcome = adapters
-        .call_attempt(
+        .call_function_attempt(
             &call(Operation::InvokeServiceFunction, Some(REQUEST_ID)),
-            None,
+            &attempt,
             false,
         )
         .await;

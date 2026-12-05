@@ -371,6 +371,28 @@ impl ExternalHttpConnection {
         request_id: &str,
         final_attempt: bool,
     ) -> CallOutcome {
+        self.command_with_attempt(input, request_id, final_attempt, None)
+            .await
+    }
+
+    pub async fn function_command(
+        &self,
+        input: &Value,
+        request_id: &str,
+        final_attempt: bool,
+        attempt: &crate::protocol::FunctionAttempt<'_>,
+    ) -> CallOutcome {
+        self.command_with_attempt(input, request_id, final_attempt, Some(attempt))
+            .await
+    }
+
+    async fn command_with_attempt(
+        &self,
+        input: &Value,
+        request_id: &str,
+        final_attempt: bool,
+        attempt: Option<&crate::protocol::FunctionAttempt<'_>>,
+    ) -> CallOutcome {
         let Some(path) = &self.config.command_path else {
             return refused("operation-unbound");
         };
@@ -391,11 +413,18 @@ impl ExternalHttpConnection {
             Err(_) => return refused("external-invalid-command"),
         };
         let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
-        let deadline = tokio::time::Instant::now() + timeout;
+        let now = tokio::time::Instant::now();
+        let transport_deadline = now + timeout;
+        let deadline = attempt.map_or(transport_deadline, |attempt| {
+            transport_deadline.min(attempt.deadline)
+        });
+        if deadline <= now {
+            return unavailable();
+        }
         // Nothing has been sent while the destination and credential are prepared.
         let request = match tokio::time::timeout_at(
             deadline,
-            self.request(url, reqwest::Method::POST, timeout),
+            self.request(url, reqwest::Method::POST, deadline - now),
         )
         .await
         {
@@ -403,10 +432,23 @@ impl ExternalHttpConnection {
             Ok(Err(outcome)) => return outcome,
             Err(_) => return unavailable(),
         };
-        let request = request
+        let mut request = request
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", request_id)
             .body(body);
+        if let Some(attempt) = attempt {
+            let millis = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis();
+            if millis == 0 {
+                return unavailable();
+            }
+            request = request
+                .header("registry-run-id", attempt.run_id.to_string())
+                .header("registry-run-step", attempt.step)
+                .header("registry-run-attempt", attempt.number.to_string())
+                .header("registry-run-timeout", millis.to_string());
+        }
         match tokio::time::timeout_at(deadline, self.send_command(request, final_attempt)).await {
             Ok(outcome) => outcome,
             Err(_) => uncertain("attempt-timeout"),
