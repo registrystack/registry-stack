@@ -849,16 +849,22 @@ fn error_report(error: &anyhow::Error) -> (Value, u8) {
 
 /// The substitution a multi-actor preview makes for development.
 const PREVIEW_ACTOR_SUBSTITUTION: &str = "per-actor gateway origin (development)";
+const PREVIEW_CONNECTION_SUBSTITUTION: &str =
+    "direct function connections in the developer network (development)";
+
+fn add_substitution(report: &mut Value, description: &str) {
+    match report["substitutions"].as_array_mut() {
+        Some(substitutions) => substitutions.push(json!(description)),
+        None => report["substitutions"] = json!([description]),
+    }
+}
 
 /// Report each actor's origin and append the development substitution: one
 /// gateway origin per actor, over the same page bytes, stands in for one
 /// origin with sign-in.
 fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
     report["previewActors"] = json!(actors);
-    match report["substitutions"].as_array_mut() {
-        Some(substitutions) => substitutions.push(json!(PREVIEW_ACTOR_SUBSTITUTION)),
-        None => report["substitutions"] = json!([PREVIEW_ACTOR_SUBSTITUTION]),
-    }
+    add_substitution(report, PREVIEW_ACTOR_SUBSTITUTION);
 }
 
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
@@ -2097,6 +2103,13 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         add_run_addresses(&mut report, &input.plan, application);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
+        }
+        if input
+            .preview
+            .as_ref()
+            .is_some_and(|preview| !preview.plan.function_connection_names().is_empty())
+        {
+            add_substitution(&mut report, PREVIEW_CONNECTION_SUBSTITUTION);
         }
 
         if let (Some(state), Some(key)) = (&project_state, &input.project_key) {

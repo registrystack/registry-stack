@@ -481,6 +481,9 @@ container. It derives the database and role names from the service ID and connec
 The URL in `ctx.connections` includes the run's TLS trust file. The database and its data
 are removed when the run stops.
 
+The run reports direct function connections as a development substitution. The preview runs the function in a local process on your network and reaches each destination directly.
+The function can also make other outbound calls that your network allows.
+
 For each declared TCP connection, set a destination in the top-level `connections` map in
 `dev.yaml`. For example, a service that declares the TCP connection `mainframe` can reach
 a fixture on the local machine:
