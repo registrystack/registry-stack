@@ -36,27 +36,34 @@ async fn a_browser_session_binds_a_casework_read_to_its_breg_audience_until_sign
         audience_of(casework.strip_prefix("Bearer ").expect("bearer")),
         CASEWORK_AUDIENCE
     );
-    let send = || {
+    let send = |path: &str| {
         let review = harness.review.as_ref().expect("review listener");
         harness
             .http
-            .get(format!(
-                "{review}/review/source/v1/registry?accessProfile=reviewer"
-            ))
+            .get(format!("{review}/review/source/{path}"))
             .header("authorization", casework)
             .send()
     };
-    let source = support::page(send().await.expect("review check")).await;
-    assert_eq!(source.status, StatusCode::OK);
-    let authorization = source.header("authorization").expect("source bearer");
-    assert_eq!(
-        audience_of(authorization.strip_prefix("Bearer ").expect("bearer")),
-        PERSON_AUDIENCE
-    );
-    assert_eq!(
-        source.header("x-envoy-auth-headers-to-remove"),
-        Some("cookie")
-    );
+    const REGISTRY: &str = "v1/registry?accessProfile=reviewer";
+    for path in [
+        REGISTRY,
+        "v1/proposals/proposal-one/review-context?accessProfile=reviewer&include=answers",
+        "v1/proposals/review-context?accessProfile=reviewer&ids=proposal-one,proposal-two",
+    ] {
+        let source = support::page(send(path).await.expect("review check")).await;
+        assert_eq!(source.status, StatusCode::OK, "{path}");
+        let authorization = source
+            .header("authorization")
+            .expect("every review allow must carry a source bearer");
+        assert_eq!(
+            audience_of(authorization.strip_prefix("Bearer ").expect("bearer")),
+            PERSON_AUDIENCE
+        );
+        assert_eq!(
+            source.header("x-envoy-auth-headers-to-remove"),
+            Some("cookie")
+        );
+    }
 
     let now = support::unix_now();
     let unindexed = harness.issuer.machine_jwt(
@@ -92,11 +99,11 @@ async fn a_browser_session_binds_a_casework_read_to_its_breg_audience_until_sign
     harness
         .sign_out(Some(&staff.cookie), &[("origin", harness.public.as_str())])
         .await;
-    let ended = support::page(send().await.expect("review refusal")).await;
+    let ended = support::page(send(REGISTRY).await.expect("review refusal")).await;
     assert_eq!(ended.status, StatusCode::UNAUTHORIZED);
     assert_eq!(ended.header("authorization"), None);
     assert_eq!(
         journal.text().matches("\"action\":\"source-swap\"").count(),
-        2
+        6
     );
 }
