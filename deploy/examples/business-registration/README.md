@@ -720,7 +720,11 @@ for anything other than a compatible addition.
    previous directory, digest and recipe for a rollback.
 2. Take a backup as above.
 3. Stop serving with `"${compose[@]}" stop`. Put the successor package in
-   `breg/admin/package` and activate it, without `--initial`:
+   `breg/admin/package` and set `NEW_DIGEST` from the successor's
+   `packageDigest`, as for the first package:
+   `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`,
+   where `package.json` holds the successor's `package --format json` output.
+   Activate it, without `--initial`:
    `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$NEW_DIGEST"`.
 4. Move the old serving copy aside, stage the new one with
    `bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key`, and
