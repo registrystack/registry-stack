@@ -327,7 +327,18 @@ spec:
 EOF
 done
 secrets="$REFERENCE_CONFIG/breg/admin/secrets"
-kubectl -n "$namespace" create configmap breg-runtime --from-file=runtime.yaml="$one_host/breg-runtime.yaml"
+# As the deployment guide does: the serving runtime file pins the built package.
+serving_runtime="$scratch/breg-serving-runtime.yaml"
+node --input-type=module - "$yaml" "$one_host/breg-runtime.yaml" "$package_digest" "$serving_runtime" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [yaml, source, digest, output] = process.argv.slice(2)
+const { parseDocument } = await import(pathToFileURL(yaml))
+const runtime = parseDocument(await readFile(source, 'utf8'))
+runtime.setIn(['package', 'expectedDigest'], digest)
+await writeFile(output, runtime.toString({ flowCollectionPadding: false }), { flag: 'wx' })
+JS
+kubectl -n "$namespace" create configmap breg-runtime --from-file=runtime.yaml="$serving_runtime"
 kubectl -n "$namespace" create secret generic breg-runtime-inputs \
   --from-file="$secrets/runtime-database-url" --from-file="$secrets/database-ca" \
   --from-file="$secrets/audit-key" --from-file="$secrets/cursor-key" \
