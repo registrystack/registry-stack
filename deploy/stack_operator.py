@@ -313,10 +313,11 @@ def rendered_operation(output):
 
 
 def named_item(item):
-    """A listed object with a name and, if any, annotations and a deletion mark."""
+    """A listed object with a name and, if any, annotations and a deletion time."""
     metadata = item.get("metadata")
-    return isinstance(metadata, dict) and isinstance(metadata.get("name"), str) and \
-        isinstance(metadata.get("annotations"), (dict, type(None)))
+    return isinstance(metadata, dict) and isinstance(metadata.get("name"), str) and bool(metadata["name"]) and \
+        isinstance(metadata.get("annotations"), (dict, type(None))) and \
+        isinstance(metadata.get("deletionTimestamp", ""), str)
 
 
 def phased_item(item):

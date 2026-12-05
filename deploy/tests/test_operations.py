@@ -966,6 +966,9 @@ class FrontStopStartTest(StopTest):
             (lambda: '{"items": [{}]}', "deployments did not produce usable items"),
             (lambda: '{"items": [{"metadata": {"name": "x", "annotations": []}}]}',
              "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": ""}}]}', "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": "x", "deletionTimestamp": {}}}]}',
+             "deployments did not produce usable items"),
         ):
             with self.subTest(cause=cause):
                 self.deployments_answer = answer
