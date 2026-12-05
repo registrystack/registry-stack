@@ -4,6 +4,7 @@
 {{- $checkPort := int .Values.session.checkPort }}
 {{- $tls := .Values.session.gateway.tls.secretName }}
 {{- $reviewDoor := .Values.session.reviewDoor.enabled }}
+{{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
 {{- if and $reviewDoor (or (eq $gatewayPort 8131) (eq $checkPort 8131)) }}
 {{- fail "session.gateway.listenPort and session.checkPort must differ from the review door port (8131)." }}
 {{- end }}
@@ -70,6 +71,28 @@ spec:
               umask 077
               mkdir -p /work/runtime/private /work/gateway/private /work/secrets/private
               cp /staging/runtime/runtime.yaml /work/runtime/private/runtime.yaml
+              {{- if or $functionsDoor $reviewDoor }}
+              cat > /work/runtime/private/check-acceptances.yaml <<'YAML'
+              apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+              kind: PlatformCheckAcceptances
+              acceptances:
+              {{- if $functionsDoor }}
+                - code: platform.session-runtime.internal-door-unspecified
+                  scope:
+                    file: runtime.yaml
+                    path: /gateway/internalDoors/functions
+                  reason: The NetworkPolicy restricts this port to the application Pod.
+              {{- end }}
+              {{- if $reviewDoor }}
+                - code: platform.session-runtime.review-door-unspecified
+                  scope:
+                    file: runtime.yaml
+                    path: /gateway/internalDoors/review
+                  reason: The NetworkPolicy restricts this port to the Casework Pod.
+              {{- end }}
+              YAML
+              chmod 0400 /work/runtime/private/check-acceptances.yaml
+              {{- end }}
               cp /staging/gateway/envoy.json /work/gateway/private/envoy.json
               for source in /staging/secrets/*; do
                 [ -f "$source" ] || continue
@@ -125,9 +148,7 @@ spec:
         - name: check-runtime
           image: {{ include "registry-stack.image" .Values.session.image | quote }}
           imagePullPolicy: {{ .Values.session.image.pullPolicy }}
-          # The private wildcard review listener warns. The enabled NetworkPolicy
-          # is required by the chart, and the paired gateway is still verified.
-          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "check", "--posture", "production"{{ if not $reviewDoor }}, "--deny-warnings"{{ end }}]
+          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "check", "--posture", "production", "--deny-warnings"]
           securityContext:
             {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
           resources:

@@ -7,6 +7,7 @@ chart-contract.sh, which passes HELM_BIN and checks that both tools exist.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -1637,8 +1638,31 @@ class CaseworkReviewDoorTest(ChartTest):
         self.assertFalse(session.get("hostNetwork", False))
         self.assertFalse(casework.get("hostNetwork", False))
         init = {container["name"]: container["args"] for container in session["initContainers"]}
-        self.assertEqual(init["check-runtime"][-3:], ["check", "--posture", "production"])
+        self.assertEqual(init["check-runtime"][-4:], ["check", "--posture", "production", "--deny-warnings"])
         self.assertIn("--verify-assembled", init["verify-gateway"])
+
+    def test_review_door_accepts_only_the_two_expected_door_warnings(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        session = named(docs, "Deployment", self.SESSION)
+        init = {item["name"]: item for item in init_containers(session)}
+        check = init["check-runtime"]
+        self.assertIn("--deny-warnings", check["args"])
+        self.assertTrue(mounts(check)["runtime-private"]["readOnly"])
+        staging = init["stage-runtime-inputs"]["args"][0]
+        match = re.search(r"/work/runtime/private/check-acceptances\.yaml <<'YAML'\n(.*?)\nYAML\n",
+                          staging, re.DOTALL)
+        self.assertIsNotNone(match, staging)
+        converted = subprocess.run([YQ, "-o=json"], input=match[1], text=True, capture_output=True, check=True)
+        acceptance = json.loads(converted.stdout)
+        self.assertEqual(acceptance["kind"], "PlatformCheckAcceptances")
+        self.assertEqual(
+            {(item["code"], item["scope"]["file"], item["scope"]["path"])
+             for item in acceptance["acceptances"]},
+            {("platform.session-runtime.internal-door-unspecified", "runtime.yaml", "/gateway/internalDoors/functions"),
+             ("platform.session-runtime.review-door-unspecified", "runtime.yaml", "/gateway/internalDoors/review")},
+        )
+        for item in acceptance["acceptances"]:
+            self.assertIn("NetworkPolicy", item["reason"])
 
     def test_review_door_refuses_a_reused_listener(self):
         cases = (
