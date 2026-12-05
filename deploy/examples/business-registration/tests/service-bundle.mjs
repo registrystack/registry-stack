@@ -83,6 +83,28 @@ export default defineFunction(async request => {
 })
 `
 
+// A test-only page function that answers with as many bytes as the page asks for, encoded with
+// the content codings the page names, so a call reaches the rstack dev gateway's decoding. A
+// deflate answer comes without its zlib wrapper when the page asks, random bytes stay about as
+// long once encoded, and a corrupt answer is not encoded at all.
+const encodedAnswer = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction(async request => {
+  const { size, codings, raw, random, corrupt } = await request.json()
+  const formats = new Map<string, CompressionFormat>([['gzip', 'gzip'], ['x-gzip', 'gzip'], ['deflate', raw ? 'deflate-raw' : 'deflate']])
+  const bytes = new Uint8Array(size)
+  if (random) for (let start = 0; start < size; start += 65_536) crypto.getRandomValues(bytes.subarray(start, start + 65_536))
+  else bytes.fill(120)
+  let body = new Response(bytes).body!
+  for (const coding of String(codings).split(',').map(name => name.trim())) {
+    const format = formats.get(coding.toLowerCase())
+    if (format) body = body.pipeThrough(new CompressionStream(format))
+  }
+  return new Response(corrupt ? 'not an encoded answer' : body,
+    { headers: { 'content-type': 'text/plain', 'content-encoding': codings } })
+})
+`
+
 // The headers an HTTP client adds of its own accord, which transport-headers reports.
 export const transportHeaders = ['accept-encoding', 'accept-language', 'sec-fetch-mode', 'user-agent']
 
@@ -105,7 +127,7 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 
 // permit-review's assess-permit for pages and digest-application for the
 // Coordinator only, plus list-records, echo-request, module-file, fail-always, sized-answer,
-// redirect-answer and transport-headers for pages, as one exported bundle.
+// encoded-answer, redirect-answer and transport-headers for pages, as one exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -117,7 +139,8 @@ export async function permitReviewBundle(scratch) {
   }
   for (const [name, source] of [
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
-    ['sized-answer', sizedAnswer], ['redirect-answer', redirectAnswer], ['transport-headers', transportHeadersFunction],
+    ['sized-answer', sizedAnswer], ['encoded-answer', encodedAnswer], ['redirect-answer', redirectAnswer],
+    ['transport-headers', transportHeadersFunction],
   ]) {
     await mkdir(join(project, 'functions', name), { recursive: true })
     await writeFile(join(project, 'functions', name, 'index.ts'), source)
@@ -141,8 +164,8 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'redirect-answer',
-        'transport-headers']
+  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'encoded-answer',
+        'redirect-answer', 'transport-headers']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -151,8 +174,8 @@ export async function permitReviewBundle(scratch) {
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: {
-      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'redirect-answer',
-        'transport-headers'],
+      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'encoded-answer',
+        'redirect-answer', 'transport-headers'],
       coordinatorFunctions: ['digest-application'],
     },
   }, built)

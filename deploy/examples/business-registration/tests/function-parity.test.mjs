@@ -286,6 +286,44 @@ test('a page function answer past 4 MiB answers 502 alike', { skip }, async t =>
   assert.deepEqual(logged.mock.calls.map(call => call.arguments), [['The preview could not complete a request.']])
 })
 
+// The rstack dev gateway's HTTP client decodes the content codings it supports before the
+// 4 MiB limit applies, and passes an answer naming any other coding as it is.
+test('a page function answer with content codings answers alike', { skip }, async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const sized = answer => ({ ...answer, body: answer.body.length > 1024 ? answer.body.length : answer.body })
+  const answered = []
+  for (const call of [
+    { size: 64, codings: 'gzip' },
+    { size: 64, codings: 'x-gzip' },
+    { size: 64, codings: 'deflate' },
+    { size: 64, codings: 'deflate', raw: true },
+    { size: 64, codings: 'gzip, deflate' },
+    { size: 64, codings: 'GZIP' },
+    { size: 64, codings: 'compress' },
+    { size: 64, codings: 'gzip, compress' },
+    { size: 64, codings: 'gzip', corrupt: true },
+    { size: answerLimit, codings: 'gzip' },
+    { size: answerLimit + 1, codings: 'gzip' },
+  ]) {
+    const body = json(call)
+    const browser = await seen(gateway.origin + '/api/functions/encoded-answer', { ...pageHeaders, origin: gateway.origin }, body)
+    const ref = await seen(reference.functionsOrigin + '/functions/encoded-answer', { ...pageHeaders, authorization: person }, body)
+    assert.deepEqual(sized(ref), sized(browser), body)
+    answered.push(ref.status)
+  }
+  assert.deepEqual(answered, [200, 200, 200, 200, 200, 200, 200, 200, 502, 200, 502])
+  // The rstack dev gateway logs its own line for each refused answer; the reference host
+  // reports the status in its outcome line instead.
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments), Array(2).fill(['The preview could not complete a request.']))
+
+  // The reference host reads an answer whole before it decodes it, so it refuses one whose
+  // encoded bytes pass 4 MiB, where rstack dev decodes as it reads.
+  const body = json({ size: answerLimit - 64, codings: 'gzip', random: true })
+  const browser = await seen(gateway.origin + '/api/functions/encoded-answer', { ...pageHeaders, origin: gateway.origin }, body)
+  const ref = await seen(reference.functionsOrigin + '/functions/encoded-answer', { ...pageHeaders, authorization: person }, body)
+  assert.deepEqual([browser.status, ref.status], [200, 502])
+})
+
 test('a bare ? is an empty query on both hosts', { skip }, async () => {
   const coordinator = { authorization: 'Bearer ' + hostKey }
   const path = '/functions/digest-application?'
