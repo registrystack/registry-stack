@@ -109,6 +109,29 @@ fn bearer(page: &Page) -> &str {
 }
 
 #[tokio::test]
+async fn an_expired_page_function_session_returns_a_problem_without_redirecting() {
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        functions: true,
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let person = harness.sign_in("/apply/", "citizen").await;
+    clock.advance(Duration::from_secs(86_400));
+    let answer = harness.function_call(&person.cookie).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(answer.header("location"), None);
+    assert_eq!(answer.header("registry-call-pass"), None);
+    let problem: serde_json::Value = serde_json::from_str(&answer.body).expect("Session problem");
+    assert_eq!(problem["code"], "session.expired");
+}
+
+#[tokio::test]
 async fn page_admission_uses_the_time_left_after_audit() {
     for (spent, remaining) in [(300, Some("700")), (1000, None)] {
         let journal = AuditSink::default();
