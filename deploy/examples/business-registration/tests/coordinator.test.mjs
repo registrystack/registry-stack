@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { generateKeyPairSync, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { proveCoordinator } from '../coordinator/prove.mjs'
 
 const yamlModule = process.env.REFERENCE_YAML_MODULE
@@ -128,4 +130,52 @@ test('the workflow calls the bundle function through the host relay with the pre
   assert.ok(manifest.functions.includes('register-business'))
   assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(),
     Object.keys(output).sort())
+})
+
+// The overlay's readiness probe, run from the products' namespace before the proof, by the
+// runner and the guide alike. A stand-in listener answers as the host's Coordinator listener
+// does to a call without the host key, which host.test.mjs pins on the host itself.
+const readinessProbe = fileURLToPath(new URL('../coordinator/function-host-ready.mjs', import.meta.url))
+const probe = (origin, seconds) => new Promise(resolve => {
+  execFile(process.execPath, [readinessProbe, origin, String(seconds)], (error, stdout, stderr) =>
+    resolve({ code: error?.code ?? 0, stdout, stderr }))
+})
+
+async function listener(t, status) {
+  const calls = []
+  const server = createServer((request, response) => {
+    const chunks = []
+    request.on('data', chunk => chunks.push(chunk))
+    request.on('end', () => {
+      calls.push([request.method, request.url, request.headers.authorization ?? null, Buffer.concat(chunks).length])
+      response.writeHead(status).end()
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return { origin: 'http://127.0.0.1:' + server.address().port, calls }
+}
+
+test('the readiness probe passes once the listener refuses a call without the host key', async t => {
+  const { origin, calls } = await listener(t, 401)
+  assert.deepEqual(await probe(origin, 5), { code: 0, stdout: '', stderr: '' })
+  // One call that names the function and carries no key and no body, so no function runs.
+  assert.deepEqual(calls, [['POST', '/functions/register-business', null, 0]])
+})
+
+test('the readiness probe fails within its deadline for a listener that never answers 401', async t => {
+  const { origin } = await listener(t, 200)
+  // A port whose listener has closed answers nothing.
+  const closed = createServer()
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+  const port = closed.address().port
+  await new Promise(resolve => closed.close(resolve))
+  for (const [target, failure] of [[origin, 'HTTP 200'], ['http://127.0.0.1:' + port, 'ECONNREFUSED']]) {
+    const started = Date.now()
+    const result = await probe(target, 1)
+    assert.deepEqual(result, {
+      code: 1, stdout: '', stderr: "The function host's Coordinator listener did not answer 401: " + failure + '\n',
+    }, target)
+    assert.ok(Date.now() - started < 4000, target)
+  }
 })
