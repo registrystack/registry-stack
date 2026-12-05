@@ -15,14 +15,13 @@ export function functionDiagnosticScrubber(secrets, connections) {
     if (connection.kind !== 'postgres') continue
     values.add(connection.url)
     values.add(encodeURIComponent(connection.url))
-    const parsed = new URL(connection.url)
-    for (const part of [parsed.username, parsed.password]) {
-      values.add(part)
-      try {
-        values.add(decodeURIComponent(part))
-      } catch {
-        // A malformed escape still leaves the exact component available above.
-      }
+    const { password } = new URL(connection.url)
+    values.add(password)
+    values.add(encodeURIComponent(password))
+    try {
+      values.add(decodeURIComponent(password))
+    } catch {
+      // A malformed escape still leaves the URL's password available above.
     }
   }
   const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length).map(RegExp.escape)

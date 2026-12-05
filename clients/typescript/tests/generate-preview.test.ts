@@ -170,15 +170,17 @@ for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) 
 assert.equal(calls, 4)
 const failure = defineFunction('assess', (_request, ctx) => {
   ctx.log.warn(multilineSecret)
-  const values = [ctx.connections.ledger, ...components, chosenSecret]
-  throw new Error('Cannot open ' + [...values, ...values.map(encodeURIComponent)].join(' / '))
+  const values = [ctx.connections.ledger, components[1], chosenSecret]
+  const doubleEncoded = encodeURIComponent(encodeURIComponent(components[1]))
+  throw new Error('Cannot open ' + [...values, ...values.map(encodeURIComponent), doubleEncoded, components[0]].join(' / '))
 })
 const problem = await (await failure.handle(request(), hostCall({
   connections: available, secrets: { fixture: chosenSecret, multiline: multilineSecret }, dev: { showErrors: true },
 }))).json()
-assert.ok(problem.detail === 'Cannot open ' + Array(8).fill('[redacted]').join(' / '), 'failure detail was not scrubbed')
+assert.ok(problem.detail === 'Cannot open ' + [...Array(7).fill('[redacted]'), components[0]].join(' / '),
+  'failure detail must redact credentials and preserve ordinary words')
 const diagnostics = JSON.stringify({ logs, problem })
-assert.ok(['ledger.example', ...components, chosenSecret, ...multilineSecret.split('\n')].every(value =>
+assert.ok(['ledger.example', components[1], chosenSecret, ...multilineSecret.split('\n')].every(value =>
   !diagnostics.includes(value) && !diagnostics.includes(encodeURIComponent(value))), 'a credential remained in the diagnostics')
 `, compiled)
 })
@@ -196,8 +198,6 @@ test('invalid or duplicate names and unsupported kinds are refused in function c
   }
 })
 
-test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
-  const { generated, generateFrom, generate, compile } = previewProject(t)
 test('the preview generator reserves every connection-prefixed secret name', t => {
   const { generate } = previewProject(t)
   for (const name of ['connection-', 'connection-1foo', 'connection-foo', 'connection-' + 'a'.repeat(31)]) {
@@ -207,6 +207,8 @@ test('the preview generator reserves every connection-prefixed secret name', t =
   }
 })
 
+test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
+  const { generated, generateFrom, generate, compile } = previewProject(t)
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
   const supported = generateFrom(facility, '--author-profile', 'licences=facility-correction-author')
   assert.equal(supported.status, 0, supported.stderr)

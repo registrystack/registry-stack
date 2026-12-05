@@ -516,13 +516,11 @@ function scrubKnownCredentials(host: HostCall, text: string): string {
     remember(connection.url)
     const parsed = URL.parse(connection.url)
     if (!parsed) continue
-    for (const part of [parsed.username, parsed.password]) {
-      values.add(part)
-      try {
-        remember(decodeURIComponent(part))
-      } catch {
-        // A malformed escape still leaves the exact component available above.
-      }
+    remember(parsed.password)
+    try {
+      remember(decodeURIComponent(parsed.password))
+    } catch {
+      // A malformed escape still leaves the URL's password available above.
     }
   }
   const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length)
@@ -539,7 +537,7 @@ function developmentException(host: HostCall, error: unknown, field: "message" |
       .replace(/rsp1_[A-Za-z0-9_-]+/gu, "[redacted]")
       .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
-      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu, "$1[redacted]@")
+      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>]+@/giu, "$1[redacted]@")
       .replace(/(\b(?:api[-_]?key|password|secret|token)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&#;,]+)/giu, "$1[redacted]")
   } catch {
     // An exception can have getters or a conversion that throws.

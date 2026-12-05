@@ -508,8 +508,9 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' const url = (host.connections as any).ledger.url;'
       + ' const { username, password } = new URL(url);'
       + ' const secret = (host.secrets as any)["sms-api-key"];'
-      + ' host.log({ level: "warn", function: "draft", message: [url, username, decodeURIComponent(username),'
-      + ' password, decodeURIComponent(password), secret, encodeURIComponent(secret)].join(" / ") });'
+      + ' host.log({ level: "warn", function: "draft", message: [url, encodeURIComponent(url),'
+      + ' username, decodeURIComponent(username), password, decodeURIComponent(password),'
+      + ' encodeURIComponent(password), secret, encodeURIComponent(secret)].join(" / ") });'
       + ' }'
       + ' if (request.headers.get("x-fixture-hold") === "1") {'
       + ' const moduleName = "node:fs/promises";'
@@ -653,7 +654,6 @@ test('a run gives each function only its declared secrets, connections and produ
   try {
     await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
-    for (const [functionConnections, message] of [
     await writeFile(runFile, JSON.stringify(run))
     for (const connections of [
       { ...manifest.connections, unused: { kind: 'udp' } },
@@ -664,6 +664,7 @@ test('a run gives each function only its declared secrets, connections and produ
       await assert.rejects(configure({ artifact: { ...manifest, connections }, deployment: file, runFile }),
         /manifest connections/u)
     }
+    for (const [functionConnections, message] of [
       [{ ledger: run.preview.functionConnections.ledger }, /mainframe/u],
       [{ ...run.preview.functionConnections, mainframe: { ...tcp, port: 0 } }, /mainframe/u],
       [{ ...run.preview.functionConnections, ledger: { ...ledgerMapping, urlFile: join(root, 'retired-url') } }, /mapping for connection ledger/u],
@@ -841,7 +842,8 @@ test('a run gives each function only its declared secrets, connections and produ
     runner.kill()
     await finished
   }
-  assert.ok(stderr.trim() === 'Function draft call without an ID [warn]: ' + Array(7).fill('[redacted]').join(' / '),
+  const expectedLog = ['[redacted]', '[redacted]', encodeURIComponent(username), username, ...Array(5).fill('[redacted]')]
+  assert.ok(stderr.trim() === 'Function draft call without an ID [warn]: ' + expectedLog.join(' / '),
     'the preview emitted an unredacted or unexpected diagnostic')
 })
 
