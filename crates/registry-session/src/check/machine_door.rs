@@ -269,24 +269,6 @@ impl<G: Grants> Checker<G> {
             false
         };
         let deadline = started + lifetime;
-        if deadline
-            .saturating_duration_since(destination.passes.now())
-            .as_millis()
-            == 0
-        {
-            return if coordinator {
-                machine_run_refusal(
-                    journal,
-                    &holder,
-                    facts,
-                    call_id,
-                    ProblemKind::CoordinatorTimeout,
-                )
-                .await
-            } else {
-                Decision::MachineRefused
-            };
-        }
         let pass = destination.passes.mint(PassGrant {
             holder: holder.clone(),
             function: function.id.as_str().to_owned(),
@@ -310,25 +292,6 @@ impl<G: Grants> Checker<G> {
                 return Decision::Unavailable;
             }
         };
-        if let Err(error) = journal
-            .record_holder(
-                Action::FunctionAdmit,
-                &holder,
-                facts.clone(),
-                outcome,
-                reason,
-            )
-            .await
-        {
-            tracing::error!(%error, "machine admission could not be audited");
-            return Decision::Unavailable;
-        }
-        let Some(pass) = pass else {
-            return Decision::CallRefused {
-                call_id,
-                answer: Box::new(Decision::RateLimited { retry_after: 1 }),
-            };
-        };
         let remaining = deadline
             .saturating_duration_since(destination.passes.now())
             .as_millis();
@@ -343,9 +306,22 @@ impl<G: Grants> Checker<G> {
                 )
                 .await
             } else {
-                Decision::Unavailable
+                Decision::MachineRefused
             };
         }
+        if let Err(error) = journal
+            .record_holder(Action::FunctionAdmit, &holder, facts, outcome, reason)
+            .await
+        {
+            tracing::error!(%error, "machine admission could not be audited");
+            return Decision::Unavailable;
+        }
+        let Some(pass) = pass else {
+            return Decision::CallRefused {
+                call_id,
+                answer: Box::new(Decision::RateLimited { retry_after: 1 }),
+            };
+        };
         Decision::Call(Box::new(CallHeaders {
             pass: pass.keep(),
             traceparent: format!("00-{call_id}-{span}-01"),

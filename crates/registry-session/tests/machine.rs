@@ -5,7 +5,8 @@ mod support;
 use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
-use support::{page, AuditSink, Harness, Options, Page, CITIZEN_CLIENT};
+use std::time::Duration;
+use support::{page, AuditSink, Harness, Options, Page, TestClock, CITIZEN_CLIENT};
 
 const AUDIENCE: &str = "urn:registry:service:permits:functions";
 
@@ -493,4 +494,44 @@ async fn a_machine_admission_fails_closed_when_the_journal_cannot_record_it() {
     assert_eq!(refused.header("registry-session-status"), Some("503"));
     assert!(refused.body.contains("session.unavailable"));
     assert_eq!(refused.header("registry-call-pass"), None);
+}
+
+#[tokio::test]
+async fn coordinator_admission_written_before_the_deadline_has_one_terminal_outcome() {
+    let journal = AuditSink::default();
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        functions: true,
+        machine: true,
+        audit_sink: Some(journal.clone()),
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
+    let run = [
+        ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
+        ("registry-run-step", "review"),
+        ("registry-run-attempt", "2"),
+        ("registry-run-timeout", "1200"),
+    ];
+    journal.advance_clock_on_next_write(clock, Duration::from_secs(2));
+    let answer = call(&harness, "renew", &token, &run).await;
+    let call_id = answer.header("registry-call-id").expect("call id");
+    let terminal: Vec<_> = journal
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| {
+            line["phase"] == "response"
+                && line["record"]["action"] == "function-admit"
+                && line["record"]["callId"] == call_id
+        })
+        .map(|line| line["record"]["outcome"].clone())
+        .collect();
+    assert_eq!(terminal, [json!("ok")], "one completed admission");
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(answer.header("registry-call-pass").is_some());
 }
