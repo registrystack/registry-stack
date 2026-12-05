@@ -6,12 +6,13 @@
 // straight to the reference host's page listener, which Session's relay reaches in Compose.
 import assert from 'node:assert/strict'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
-import { clientPackage, permitReviewBundle, probeHeaders, stubBreg } from './service-bundle.mjs'
+import { clientPackage, permitReviewBundle, probeHeaders, stubBreg, transportHeaders } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
@@ -190,6 +191,59 @@ test('a page function sees the same headers on both hosts, and the browser no co
     })
   }
   assert.ok(probeHeaders.includes('cookie'))
+})
+
+// One POST over plain HTTP, so the request carries only the headers named here: fetch adds an
+// Accept of its own.
+function rawPost(url, headers, body) {
+  return new Promise((resolve, reject) => {
+    const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } },
+      response => {
+        const chunks = []
+        response.on('data', chunk => chunks.push(chunk))
+        response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() }))
+        response.on('error', reject)
+      })
+    sent.on('error', reject)
+    sent.end(body)
+  })
+}
+
+test('a page call without Accept or a content type reaches the function alike', { skip }, async () => {
+  const dev = await rawPost(gateway.origin + '/api/functions/echo-request',
+    { origin: gateway.origin, 'registry-client': 'page' }, '{}')
+  const ref = await rawPost(reference.functionsOrigin + '/functions/echo-request', { authorization: person }, '{}')
+  assert.deepEqual([ref.status, dev.status], [200, 200])
+  assert.deepEqual(JSON.parse(ref.body), JSON.parse(dev.body))
+  // rstack dev's transport fills Accept and gives the body no content type.
+  assert.deepEqual(JSON.parse(ref.body), { accept: '*/*' })
+})
+
+// rstack dev's transport to its function host, Node's fetch, adds headers of its own beyond the
+// four application headers. The reference host passes none of them.
+test('only rstack dev hands a page function its HTTP client\'s own headers', { skip }, async () => {
+  const dev = await seen(gateway.origin + '/api/functions/transport-headers', { ...pageHeaders, origin: gateway.origin }, '{}')
+  const ref = await seen(reference.functionsOrigin + '/functions/transport-headers', { ...pageHeaders, authorization: person }, '{}')
+  assert.deepEqual(transportHeaders, ['accept-encoding', 'accept-language', 'sec-fetch-mode', 'user-agent'])
+  assert.deepEqual(JSON.parse(dev.body),
+    { 'accept-encoding': 'gzip, deflate', 'accept-language': '*', 'sec-fetch-mode': 'cors', 'user-agent': 'node' })
+  assert.deepEqual(JSON.parse(ref.body), {})
+})
+
+test('a page function redirect answers alike', { skip }, async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const answered = []
+  for (const status of [300, 301, 302, 303, 304, 307, 308]) {
+    const body = json({ status })
+    const browser = await seen(gateway.origin + '/api/functions/redirect-answer', { ...pageHeaders, origin: gateway.origin }, body)
+    const ref = await seen(reference.functionsOrigin + '/functions/redirect-answer', { ...pageHeaders, authorization: person }, body)
+    assert.deepEqual(ref, browser, String(status))
+    answered.push(ref.status)
+  }
+  // fetch refuses a redirect status when it may not follow it, so the rstack dev gateway
+  // answers 502 for each.
+  assert.deepEqual(answered, [300, 502, 502, 502, 304, 502, 502])
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments), Array(5).fill(['The preview could not complete a request.']))
 })
 
 test('each host loads a function as its own file in the bundle', { skip }, async () => {
