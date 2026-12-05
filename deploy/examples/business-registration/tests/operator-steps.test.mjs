@@ -3,7 +3,9 @@
 // the yaml package entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -88,6 +90,54 @@ test('the restore check reads and writes the private inputs as root on Linux, as
   assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
   assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" -xpzf "\$backup\/reference-config\.tgz"\n/)
   assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
+})
+
+// The README's archive and restore commands for the inputs outside
+// REFERENCE_CONFIG, without their `sudo`, so they run as this user in a scratch
+// directory.
+function outsideInputCommands(readme) {
+  const command = direction => {
+    const found = new RegExp('\\nsudo (tar -C / [^\\n]*-' + direction + 'pzf "\\$backup/outside-inputs\\.tgz"(?:[^\\n]*\\\\\\n[^\\n]*)*)\\n')
+      .exec(readme)
+    assert.ok(found, 'The README ' + (direction == 'c' ? 'archives' : 'restores') + ' the outside inputs.')
+    return found[1]
+  }
+  return { backup: command('c'), restore: command('x') }
+}
+
+test('the outside-input backup stores a linked input as its contents, so the restore needs no link target', t => {
+  const root = scratch(t)
+  const { backup, restore } = outsideInputCommands(readFileSync(join(recipe, 'README.md'), 'utf8'))
+  const live = join(root, 'live')
+  const release = join(live, 'releases/v1')
+  mkdirSync(release, { recursive: true })
+  writeFileSync(join(release, 'bregctl'), 'bregctl executable\n', { mode: 0o755 })
+  const inputs = {
+    REFERENCE_ARTIFACTS: join(live, 'artifacts'),
+    BUSINESS_BUNDLE: join(live, 'bundle'),
+    REFERENCE_HOST_CLIENT: join(live, 'host-client'),
+    REFERENCE_ENV: join(live, 'reference.env'),
+  }
+  symlinkSync(release, inputs.REFERENCE_ARTIFACTS)
+  mkdirSync(inputs.BUSINESS_BUNDLE)
+  writeFileSync(join(inputs.BUSINESS_BUNDLE, 'index.mjs'), 'bundle\n')
+  mkdirSync(inputs.REFERENCE_HOST_CLIENT)
+  writeFileSync(join(inputs.REFERENCE_HOST_CLIENT, 'client.mjs'), 'client\n')
+  writeFileSync(inputs.REFERENCE_ENV, 'REFERENCE_UID=1000\n', { mode: 0o600 })
+  const env = { ...process.env, ...inputs, backup: root }
+  const archived = spawnSync('bash', ['-c', 'set -euo pipefail\n' + backup], { env, encoding: 'utf8' })
+  assert.equal(archived.status, 0, archived.stderr)
+
+  // A new host: neither the inputs nor the link's target exist.
+  renameSync(live, join(root, 'old-host'))
+  const restored = spawnSync('bash', ['-c', 'set -euo pipefail\n' + restore], { env, encoding: 'utf8' })
+  assert.equal(restored.status, 0, restored.stderr)
+  assert.ok(lstatSync(inputs.REFERENCE_ARTIFACTS).isDirectory(), 'The linked input comes back as a directory.')
+  assert.equal(readFileSync(join(inputs.REFERENCE_ARTIFACTS, 'bregctl'), 'utf8'), 'bregctl executable\n')
+  assert.equal(statSync(join(inputs.REFERENCE_ARTIFACTS, 'bregctl')).mode & 0o777, 0o755)
+  assert.equal(readFileSync(join(inputs.BUSINESS_BUNDLE, 'index.mjs'), 'utf8'), 'bundle\n')
+  assert.equal(readFileSync(join(inputs.REFERENCE_HOST_CLIENT, 'client.mjs'), 'utf8'), 'client\n')
+  assert.equal(readFileSync(inputs.REFERENCE_ENV, 'utf8'), 'REFERENCE_UID=1000\n')
 })
 
 // On Linux the runner hands some inputs to a service's user with owner-only

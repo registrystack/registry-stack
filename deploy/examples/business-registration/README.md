@@ -677,9 +677,11 @@ databases, the issuer's keys and the audit files describe the same moment.
 
 The backup below archives the four inputs outside `REFERENCE_CONFIG` with
 their absolute paths, because the environment file names them and a restore
-on another host needs them at the same paths. It archives `REFERENCE_CONFIG`
-with `--dereference`, so a file there that is a link (such as a service's
-`service.yaml` linked into the source checkout) is stored as its contents.
+on another host needs them at the same paths. Both archives use
+`--dereference`, so a link is stored as its contents: a service's
+`service.yaml` in `REFERENCE_CONFIG` linked into the source checkout, or a
+`REFERENCE_ARTIFACTS` path that links to a release directory, restores without
+the link's target.
 
 The volume copies restore only into the same PostgreSQL major version as the
 pinned `postgres` image. Keep the backup directory private: it holds every
@@ -697,7 +699,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference -cpzf "$backup/reference-config.tgz" .
-sudo tar -C / -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
+sudo tar -C / --dereference -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 "${compose[@]}" up --detach --wait --no-build
 ```
