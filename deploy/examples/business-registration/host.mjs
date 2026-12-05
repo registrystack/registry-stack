@@ -24,6 +24,10 @@ const maxFunctionBodySize = 8 * 1024 * 1024
 // The limit on a function's answer, once decoded, that the dev gateway and this host collect.
 const maxAnswerSize = 4 * 1024 * 1024
 const defaultSecretsDir = '/run/secrets/functions'
+const defaultConnectionsDir = '/run/connections/functions'
+const connectionName = /^[a-z][a-z0-9-]{0,29}$/u
+const relayHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
+const maximumConnectionBytes = 16 * 1024
 // The host's own answers outside a function call carry a short body, never error text.
 const answers = new Map([[401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed']])
 // The methods a Fetch Request cannot carry.
@@ -81,20 +85,48 @@ async function bundlePaths(root, directory = '') {
 
 const counted = (value, maximum) => Number.isInteger(value) && value >= 1 && value <= maximum
 
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function connectionDeclarations(value) {
+  if (value === undefined) return new Map()
+  if (!object(value)) return undefined
+  const declarations = new Map()
+  for (const [name, entry] of Object.entries(value)) {
+    if (!connectionName.test(name) || !object(entry) || Object.keys(entry).length !== 1
+      || (entry.kind !== 'tcp' && entry.kind !== 'postgres')) return undefined
+    declarations.set(name, entry.kind)
+  }
+  return declarations
+}
+
+function connectionReferences(refs, declarations) {
+  if (!Array.isArray(refs)) return undefined
+  const names = new Set()
+  for (const entry of refs) {
+    if (!object(entry) || Object.keys(entry).length !== 2 || typeof entry.name !== 'string'
+      || typeof entry.kind !== 'string' || declarations.get(entry.name) !== entry.kind
+      || names.has(entry.name)) return undefined
+    names.add(entry.name)
+  }
+  return [...names]
+}
+
 // The functions the manifest declares, as export-preview writes them: one item per function,
 // with its module at functions/<id>.mjs, the secrets it declared and its limits. Which caller
 // may call a function is Session's to check, not the host's.
-function functionItems(functions) {
+function functionItems(functions, declarations) {
   if (!Array.isArray(functions) || functions.length > maximumFunctions) return undefined
   const items = functions.map(item => {
     const { id, entry, secrets, timeoutSeconds, bodyBytes, concurrency } = item ?? {}
-    const valid = typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
+    const connections = connectionReferences(item?.connections === undefined ? [] : item.connections, declarations)
+    const valid = connections && typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
+      && !secrets.some(name => name.startsWith('connection-') && declarations.get(name.slice(11)) === 'postgres')
       && counted(timeoutSeconds, 900) && counted(bodyBytes, maxFunctionBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total
-    return valid ? { id, secrets, timeoutSeconds, bodyBytes, concurrency } : undefined
+    return valid ? { id, secrets, connections, timeoutSeconds, bodyBytes, concurrency } : undefined
   })
   if (items.some(item => !item) || new Set(items.map(item => item.id)).size !== items.length) return undefined
   return items
@@ -148,7 +180,8 @@ async function readBundle(directory) {
     return buffer.subarray(0, length)
   })
   const manifest = parsedManifest(manifestBytes)
-  const functions = functionItems(manifest.functions)
+  const connections = connectionDeclarations(manifest.connections)
+  const functions = connections && functionItems(manifest.functions, connections)
   const page = previewPage(manifest.preview)
   // A relative static output with no empty, current or parent segment.
   if (!functions || !page || typeof manifest.declarationDigest !== 'string' || !digestHex.test(manifest.declarationDigest)
@@ -194,6 +227,8 @@ async function readBundle(directory) {
     digest,
     root,
     functions,
+    connections,
+    manifestDigest: createHash('sha256').update(manifestBytes).digest('hex'),
     declarationDigest: manifest.declarationDigest,
     serviceId: manifest.serviceId,
     pagePath: page,
@@ -417,6 +452,69 @@ async function functionSecrets(functions, directory) {
   return values
 }
 
+// Read only a bounded regular file. Kubernetes projects ConfigMaps and Secrets through links.
+async function readConnectionJson(path, refused) {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      if (!(await file.stat()).isFile()) throw refused
+      const buffer = Buffer.alloc(maximumConnectionBytes + 1)
+      let length = 0
+      while (length < buffer.length) {
+        const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
+        if (bytesRead === 0) break
+        length += bytesRead
+      }
+      if (length > maximumConnectionBytes) throw refused
+      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)))
+    } finally {
+      await file.close()
+    }
+  } catch {
+    // Neither parser errors nor I/O errors belong in the host's startup output.
+    throw refused
+  }
+}
+
+async function mountedConnections(declarations, directory, secretsDirectory) {
+  if (declarations.size && !isAbsolute(directory ?? '')) {
+    throw new HostError('Use an absolute function connections directory.')
+  }
+  if ([...declarations.values()].includes('postgres') && !isAbsolute(secretsDirectory ?? '')) {
+    throw new HostError('Use an absolute function secrets directory.')
+  }
+  const connections = new Map()
+  for (const [name, kind] of declarations) {
+    const invalidMapping = new HostError(`Connection ${name} is missing a valid mapping file.`)
+    const address = await readConnectionJson(join(directory, name + '.json'), invalidMapping)
+    const postgres = kind === 'postgres'
+    if (!object(address) || address.kind !== kind || typeof address.host !== 'string'
+      || address.host.length > 253 || !relayHost.test(address.host) || !counted(address.port, 65535)
+      || Object.keys(address).length !== (postgres ? 4 : 3)) throw invalidMapping
+    const { host, port } = address
+    if (!postgres) {
+      connections.set(name, { value: Object.freeze({ kind, host, port }), redact: [] })
+      continue
+    }
+    const { database } = address
+    if (typeof database !== 'string' || !database || !database.isWellFormed()
+      || Buffer.byteLength(database) > 63 || /[\x00-\x1f\x7f]/u.test(database)) throw invalidMapping
+    const invalidCredential = new HostError(`Connection ${name} is missing a valid credential file.`)
+    const credential = await readConnectionJson(join(secretsDirectory, 'connection-' + name), invalidCredential)
+    if (!object(credential) || Object.keys(credential).length !== 2
+      || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
+      throw invalidCredential
+    }
+    const { user, password } = credential
+    const url = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`
+    connections.set(name, {
+      value: Object.freeze({ kind, url }),
+      redact: [url, user, password, encodeURIComponent(user), encodeURIComponent(password)],
+    })
+  }
+  return connections
+}
+
 const diagnosticCredentials = [
   /\b(?:bearer|basic)[ \t]+[\w.~+/=-]+/u,
   /\beyJ[\w-]+\.[\w-]+\.[\w-]*/u,
@@ -424,16 +522,15 @@ const diagnosticCredentials = [
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#"'<>@]+@[^\s"'<>]+/u,
 ]
 
-function diagnosticScrubber(secrets) {
-  const values = Object.values(secrets).filter(Boolean).sort((a, b) => b.length - a.length)
+function diagnosticScrubber(credentials) {
+  const values = [...new Set(credentials.filter(Boolean))].sort((a, b) => b.length - a.length)
   const pattern = new RegExp([...diagnosticCredentials.map(pattern => pattern.source), ...values.map(RegExp.escape)].join('|'), 'giu')
   return value => value.replace(pattern, '[redacted]')
 }
 
 // A function's log: one JSON line per entry, attributed to the function. A line that holds a
 // call pass is a bug in the function or its binding, so the host drops it and says so.
-function functionLog(name, secrets) {
-  const scrub = diagnosticScrubber(secrets)
+function functionLog(name, scrub) {
   return line => {
     let text
     let hasPass = false
@@ -454,19 +551,25 @@ function functionLog(name, secrets) {
   }
 }
 
-// What the host hands each function's handler with every call: where the functions door is,
-// the function's own secrets, the digests and the function's limits. No credential: the call's
-// pass comes with the request, and the binding keeps it.
-function hostCalls(bundle, secrets, productsUrl) {
-  return new Map(bundle.functions.map(({ id, timeoutSeconds, bodyBytes }) => [id, Object.freeze({
-    productsUrl,
-    secrets: secrets.get(id),
-    bundleDigest: bundle.digest,
-    declarationDigest: bundle.declarationDigest,
-    serviceId: bundle.serviceId,
-    limits: Object.freeze({ timeoutSeconds, bodyBytes }),
-    log: functionLog(id, secrets.get(id)),
-  })]))
+// A call gets the function's own secrets, relay endpoints, and limits. Session supplies
+// the pass with the request. Only the binding consumes it.
+function hostCalls(bundle, secrets, connections, productsUrl) {
+  return new Map(bundle.functions.map(({ id, connections: names, timeoutSeconds, bodyBytes }) => {
+    const ownSecrets = secrets.get(id)
+    const ownConnections = names.map(name => [name, connections.get(name)])
+    const scrub = diagnosticScrubber([...Object.values(ownSecrets), ...ownConnections.flatMap(([, item]) => item.redact)])
+    const call = Object.freeze({
+      productsUrl,
+      secrets: ownSecrets,
+      connections: Object.freeze(Object.fromEntries(ownConnections.map(([name, item]) => [name, item.value]))),
+      bundleDigest: bundle.digest,
+      declarationDigest: bundle.declarationDigest,
+      serviceId: bundle.serviceId,
+      limits: Object.freeze({ timeoutSeconds, bodyBytes }),
+      log: functionLog(id, scrub),
+    })
+    return [id, { call, scrub }]
+  }))
 }
 
 // One line per call: the function the bundle names (or null), the caller kind and the status.
@@ -584,7 +687,7 @@ async function decodedAnswer(bytes, contentEncoding) {
 }
 
 // Scrub the binding's optional diagnostics on its failure problem. Other responses pass through.
-function scrubFailureDiagnostics(body, headers, secrets) {
+function scrubFailureDiagnostics(body, headers, scrub) {
   if (headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/problem+json') return body
   let answer
   try {
@@ -594,7 +697,6 @@ function scrubFailureDiagnostics(body, headers, secrets) {
     throw error
   }
   if (answer?.code !== 'function.failed') return body
-  const scrub = diagnosticScrubber(secrets)
   let changed = false
   for (const name of ['detail', 'message', 'stack']) {
     if (typeof answer[name] !== 'string') continue
@@ -609,7 +711,7 @@ function scrubFailureDiagnostics(body, headers, secrets) {
 // with failure diagnostics scrubbed. Past 4 MiB once decoded, the answer
 // is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
 // the rstack dev gateway answers both.
-async function functionAnswer(response, method, requestCallId, caller, secrets) {
+async function functionAnswer(response, method, requestCallId, caller, scrub) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
@@ -637,7 +739,7 @@ async function functionAnswer(response, method, requestCallId, caller, secrets) 
     }
   }
   const headers = new Headers(response.headers)
-  if (response.status === 500 && body !== null) body = scrubFailureDiagnostics(body, headers, secrets)
+  if (response.status === 500 && body !== null) body = scrubFailureDiagnostics(body, headers, scrub)
   for (const name of answerFraming) headers.delete(name)
   return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }
@@ -708,7 +810,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
     method: request.method, headers, body, signal: request.signal, duplex: 'half',
   })
   const module = host.modules.get(name)
-  const call = host.calls.get(name)
+  const { call, scrub } = host.calls.get(name)
   const state = host.concurrency.get(name)
   const callerInFlight = state.callers.get(key) ?? 0
   if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
@@ -737,7 +839,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
           live.headers.set('registry-call-timeout', String(left))
         }
       }
-      answered ??= await functionAnswer(await module.handle(live, call), request.method, callId, caller, call.secrets)
+      answered ??= await functionAnswer(await module.handle(live, call), request.method, callId, caller, scrub)
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
@@ -763,7 +865,7 @@ async function gatewayCall(request, host) {
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
     const status = name ? 405 : 404
-    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name))
+    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name).call)
     host.outcome(name, caller.via, status)
     return hostAnswer(status)
   }
@@ -857,14 +959,19 @@ async function clearStaleSocket(path) {
 
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
-  secretsDir = defaultSecretsDir, functionsListen, report = logOutcome,
+  secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256,
+  functionsListen, report = logOutcome,
 } = {}) {
   const functionListener = listenOptions(functionsListen, functionsPort)
   const origin = checkedPublicOrigin(publicOrigin)
   const door = checkedProductsUrl(productsUrl)
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
+  if (manifestSha256 !== undefined && bundle.manifestDigest !== manifestSha256) {
+    throw new HostError('The preview manifest digest differs from the deployment pin.')
+  }
   const secrets = await functionSecrets(bundle.functions, secretsDir)
+  const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
   if (functionListener.node) await clearStaleSocket(functionListener.node.path)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
@@ -879,7 +986,7 @@ export async function startHost(directory, expectedDigest, {
   const host = {
     publicOrigin: origin,
     modules,
-    calls: hostCalls(bundle, secrets, door),
+    calls: hostCalls(bundle, secrets, connections, door),
     concurrency: new Map(bundle.functions.map(({ id, concurrency }) => [id, {
       limits: concurrency, inFlight: 0, callers: new Map(),
     }])),
@@ -950,6 +1057,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         productsUrl: process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL,
         functionsListen: process.env.REGISTRY_FUNCTIONS_LISTEN,
         secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
+        connectionsDir: process.env.REGISTRY_FUNCTIONS_CONNECTIONS_DIR || undefined,
+        manifestSha256: process.env.REGISTRY_FUNCTIONS_MANIFEST_SHA256,
       })
       let fatal = false
       const stop = () => host.close().then(() => {
