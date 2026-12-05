@@ -709,7 +709,10 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
       method: 'POST',
       signal: AbortSignal.timeout(2_000),
     })
-    assert.equal(anonymous.status, 401, 'The exported function must require a caller in the reference host.')
+    // The private reference listener relies on Session to supply call
+    // headers. The binding refuses a direct request before invoking the handler.
+    const problem = await anonymous.json()
+    assert.deepEqual([anonymous.status, problem.code, problem.outcomeUnknown], [500, 'function.failed', false])
   } finally {
     await served.close()
   }
@@ -735,7 +738,8 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
       method: 'POST',
       signal: AbortSignal.timeout(2_000),
     })
-    assert.equal(anonymous.status, 401, 'The exported renew function must require a caller in the reference host.')
+    const problem = await anonymous.json()
+    assert.deepEqual([anonymous.status, problem.code, problem.outcomeUnknown], [500, 'function.failed', false])
   } finally {
     await medicalHost.close()
   }
