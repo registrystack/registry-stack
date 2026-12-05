@@ -1502,11 +1502,16 @@ fn products(
     workspace: &Path,
 ) -> Result<Vec<Product>, Report> {
     let mut entries = Vec::new();
-    let mut members = BTreeSet::new();
-    for (kind, manifest, named) in [
-        ("breg", "registry.yaml", references.breg),
-        ("coordinator", "workflow.yaml", references.coordinator),
-        ("evidence", "evidence.yaml", references.evidence),
+    let mut members = BTreeMap::new();
+    for (kind, label, manifest, named) in [
+        ("breg", "BReg", "registry.yaml", references.breg),
+        (
+            "coordinator",
+            "Coordinator",
+            "workflow.yaml",
+            references.coordinator,
+        ),
+        ("evidence", "Evidence", "evidence.yaml", references.evidence),
     ] {
         if let Some(named) = named {
             let pointer = format!("/products/{kind}/projects");
@@ -1521,9 +1526,12 @@ fn products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = (kind == "breg")
-                    .then(|| breg_member(&id, doc, &pointer, &mut members))
-                    .transpose()?;
+                let member = if kind == "breg" || id.as_str() != kind {
+                    let member = client_member(&id, label, doc, &pointer, &mut members)?;
+                    (kind == "breg").then_some(member)
+                } else {
+                    None
+                };
                 let source = format!("{pointer}/path");
                 let project = product_path(
                     doc,
@@ -1595,11 +1603,12 @@ fn products(
     Ok(entries)
 }
 
-fn breg_member(
+fn client_member(
     id: &LocalId,
+    label: &str,
     doc: &Document,
     pointer: &str,
-    members: &mut BTreeSet<String>,
+    members: &mut BTreeMap<String, LocalId>,
 ) -> Result<String, Report> {
     let member = camel_case(id.as_str());
     if RESERVED_CLIENT_MEMBERS.contains(&member.as_str()) {
@@ -1607,16 +1616,23 @@ fn breg_member(
             doc,
             "rstack.service.client-member",
             pointer,
-            "This BReg project name produces a reserved TypeScript client member.",
+            &format!("This {label} project name produces a reserved TypeScript client member."),
             "Choose a different project name.",
         ));
     }
-    if !members.insert(member.clone()) {
+    // The inventory reports repeated IDs at the project path. Here we
+    // catch distinct IDs that become the same client member.
+    if members
+        .insert(member.clone(), id.clone())
+        .is_some_and(|previous| &previous != id)
+    {
         return Err(problem(
             doc,
             "rstack.service.client-member",
             pointer,
-            "Two BReg project names produce the same client member.",
+            &format!(
+                "This {label} project name produces the same client member as another project."
+            ),
             "Choose distinct project names after converting hyphens to camel case.",
         ));
     }

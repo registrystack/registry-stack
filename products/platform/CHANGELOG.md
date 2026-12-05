@@ -16,6 +16,9 @@
   `evidence` and each of several by its project ID, and any other product by
   its kind. A kind written where the service names its projects is refused
   with `rstack.service.function-product-spelling`, which names them.
+  Coordinator and Evidence project IDs cannot produce reserved client members,
+  except for a project named after its own kind. Distinct BReg, Coordinator,
+  and Evidence project IDs must produce distinct camel-case client members.
   `asCaller` needs a person among the callers: a function only machines or
   Coordinator call is refused with
   `rstack.service.function-as-caller-without-person`. It may also name

@@ -687,6 +687,76 @@ fn a_product_reference_names_the_client_member_that_reaches_it() {
 }
 
 #[test]
+fn coordinator_and_evidence_projects_cannot_use_reserved_client_members() {
+    for (kind, label, fixture) in [
+        ("coordinator", "Coordinator", coordinator_service()),
+        (
+            "evidence",
+            "Evidence",
+            FUNCTION_SERVICE.replace(
+                "  casework: {path: casework}\n",
+                "  casework: {path: casework}\n  evidence:\n    projects:\n      permit-flow: {path: evidence}\n",
+            ),
+        ),
+    ] {
+        for name in ["to-string", "then", "casework"] {
+            let service = fixture.replace("permit-flow", name);
+            let diagnostic = refusal(
+                function_plan_with(&service, "")
+                    .err()
+                    .unwrap_or_else(|| panic!("reserved {kind} project name {name} was accepted")),
+            );
+            assert_eq!(diagnostic.code, "rstack.service.client-member");
+            assert_eq!(diagnostic.path, format!("/products/{kind}/projects/{name}"));
+            assert!(diagnostic.message.contains(label), "{diagnostic:?}");
+        }
+    }
+}
+
+#[test]
+fn a_coordinator_project_can_use_its_own_kind_as_its_client_member() {
+    let service = coordinator_service().replace(
+        "      permit-flow: {path: coordinator}\n",
+        "      permit-flow: {path: coordinator}\n      coordinator: {path: coordinator}\n",
+    );
+    let plan = function_plan_with(
+        &service,
+        "functions:\n  review-inbox:\n    asCaller: [coordinator, permit-flow]\n",
+    )
+    .expect("two Coordinator projects, including one named coordinator");
+    assert_eq!(
+        compiled(&plan, "review-inbox").as_caller,
+        [
+            product("coordinator", ProductKind::Coordinator, true, "coordinator"),
+            product("permit-flow", ProductKind::Coordinator, true, "permitFlow"),
+        ]
+    );
+    assert!(plan
+        .products
+        .iter()
+        .filter(|product| product.product == "coordinator")
+        .all(|product| product.member.is_none()));
+}
+
+#[test]
+fn projects_of_different_kinds_cannot_share_a_camel_case_client_member() {
+    let service = coordinator_service().replace(
+        "      permit-flow: {path: coordinator}\n",
+        "      permit-1: {path: coordinator}\n  evidence:\n    projects:\n      permit1: {path: evidence}\n",
+    );
+    let report = function_plan_with(&service, "")
+        .err()
+        .expect("permit-1 and permit1 both produce the member permit1");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.client-member",
+            "/products/evidence/projects/permit1",
+        )])
+    );
+}
+
+#[test]
 fn a_product_kind_is_refused_where_the_service_names_its_projects() {
     let two_flows = coordinator_service().replace(
         "      permit-flow: {path: coordinator}\n",
@@ -750,37 +820,24 @@ fn a_product_kind_is_refused_where_the_service_names_its_projects() {
 }
 
 #[test]
-fn a_spelling_two_products_share_is_refused() {
-    // Two Evidence projects go by their IDs, and one is called coordinator,
-    // which is also how the one Coordinator project is written.
+fn a_project_id_can_use_the_breg_kind_spelling() {
+    // Functions name BReg projects by ID. With two Evidence projects, breg
+    // can name one of them while permits still resolves to BReg.
     let service = coordinator_service().replace(
         "  casework: {path: casework}\n",
-        "  casework: {path: casework}\n  evidence:\n    projects:\n      coordinator: {path: evidence}\n      checks: {path: evidence}\n",
+        "  casework: {path: casework}\n  evidence:\n    projects:\n      breg: {path: evidence}\n      checks: {path: evidence}\n",
     );
-    let diagnostic = refusal(
-        function_plan_with(
-            &service,
-            "functions:\n  review-inbox:\n    asCaller: [coordinator]\n",
-        )
-        .err()
-        .expect("an ambiguous product is refused"),
-    );
-    assert_eq!(diagnostic.code, "rstack.service.function-product-spelling");
-    assert_eq!(diagnostic.path, "/functions/review-inbox/asCaller/0");
-    assert_eq!(
-        diagnostic.message,
-        "coordinator names two products of this service."
-    );
-
-    // The other names still resolve.
     let plan = function_plan_with(
         &service,
-        "functions:\n  review-inbox:\n    asCaller: [checks]\n",
+        "functions:\n  review-inbox:\n    asCaller: [breg, permits]\n",
     )
-    .expect("checks is one Evidence project");
+    .expect("each project ID names one product");
     assert_eq!(
-        compiled(&plan, "review-inbox").as_caller[0].kind,
-        ProductKind::Evidence
+        compiled(&plan, "review-inbox").as_caller,
+        [
+            product("breg", ProductKind::Evidence, true, "breg"),
+            product("permits", ProductKind::Breg, true, "permits"),
+        ]
     );
 }
 
