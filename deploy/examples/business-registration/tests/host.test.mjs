@@ -29,14 +29,16 @@ const bindingModule = `
   }
 `
 
-const manifestFor = (functions, coordinatorFunctions) => ({
+const manifestFor = (functions, coordinatorFunctions, page = '/') => ({
   product: { id: 'businesses', profile: 'business-registrar' },
-  preview: { page: '/', functions, ...coordinatorFunctions ? { coordinatorFunctions } : {} },
+  preview: { page, functions, ...coordinatorFunctions ? { coordinatorFunctions } : {} },
   functions: [...functions, ...coordinatorFunctions ?? []],
   staticOutput: 'project/web/dist',
 })
 
-async function fixture(t, { module = bindingModule, manifest = manifestFor(['register-business']) } = {}) {
+const businessPages = ['index.html', 'app.js', 'service.css']
+
+async function fixture(t, { module = bindingModule, manifest = manifestFor(['register-business']), pages = businessPages } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'reference-host-test-'))
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, 'functions'))
@@ -45,7 +47,8 @@ async function fixture(t, { module = bindingModule, manifest = manifestFor(['reg
   for (const name of manifest.functions ?? []) {
     if (typeof name === 'string' && /^[a-z][a-z0-9_-]*$/u.test(name)) await writeFile(join(root, 'functions', name + '.mjs'), module)
   }
-  for (const name of ['index.html', 'app.js', 'service.css']) {
+  for (const name of pages) {
+    await mkdir(join(root, 'project/web/dist', name, '..'), { recursive: true })
     await writeFile(join(root, 'project/web/dist', name), name)
   }
   return root
@@ -374,6 +377,38 @@ test('the host serves only the page assets', async t => {
   for (const path of ['/manifest.json', '/functions/register-business.mjs', '/project/web/dist/index.html']) {
     assert.equal((await fetch(host.pagesOrigin + path)).status, 404)
   }
+})
+
+test('the host serves the preview page and the static files rstack dev serves', async t => {
+  // medical-renewal's exported page layout: its page is /check.html, with no index.html.
+  const pages = ['check.html', 'confirmation.html', 'service.css', 'app.js', 'assets/govbb.css', 'assets/LICENSE-XStack', 'notes.txt']
+  const manifest = manifestFor(['renew'], undefined, '/check.html')
+  const { host } = await start(t, await fixture(t, { manifest, pages }))
+  const page = await fetch(host.pagesOrigin)
+  assert.equal(await page.text(), 'check.html')
+  assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8')
+  for (const [path, type] of [
+    ['/check.html', 'text/html; charset=utf-8'], ['/confirmation.html', 'text/html; charset=utf-8'],
+    ['/assets/govbb.css', 'text/css; charset=utf-8'], ['/app.js', 'text/javascript; charset=utf-8'],
+  ]) {
+    const response = await fetch(host.pagesOrigin + path)
+    assert.equal(response.status, 200, path)
+    assert.equal(response.headers.get('content-type'), type, path)
+    assert.equal(await response.text(), path.slice(1), path)
+  }
+  // rstack dev serves only files of a known type, so neither does the host.
+  for (const path of ['/index.html', '/assets/LICENSE-XStack', '/notes.txt', '/assets', '/assets/']) {
+    assert.equal((await fetch(host.pagesOrigin + path)).status, 404, path)
+  }
+})
+
+test('the preview page is a local HTML file the bundle holds', async t => {
+  for (const page of ['check.html', '/../check.html', '/check.htm', '/.check.html', null]) {
+    const root = await fixture(t, { manifest: manifestFor(['renew'], undefined, page), pages: ['check.html'] })
+    await assert.rejects(bundleDigest(root), /Use a preview bundle from rstack dev export-preview\./, String(page))
+  }
+  const root = await fixture(t, { manifest: manifestFor(['renew'], undefined, '/missing.html'), pages: ['check.html'] })
+  await assert.rejects(bundleDigest(root), { code: 'ENOENT' })
 })
 
 test('refuses changed bundles before importing function code', async t => {
