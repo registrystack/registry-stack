@@ -221,7 +221,8 @@ const hostedHandler = defineFunction(async (request, clients) => {
   return new Response(null, { status: 204 })
 })(prepared(54322))
 const server = await startFunctionHost(new Map([['renew', hostedHandler]]), {
-  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), log: message => hostLogs.push(message),
+  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(),
+  log: message => hostLogs.push(message),
 })
 const beforeHosted = calls.length
 try {
@@ -259,7 +260,8 @@ const sharedHandler = defineFunction(async (request, clients, context) => {
   return new Response(null, { status: 204 })
 })(prepared(54323))
 const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler]]), {
-  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), log: message => hostLogs.push(message),
+  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+  log: message => hostLogs.push(message),
 })
 const before = calls.length
 try {
@@ -410,8 +412,8 @@ assert.deepEqual(lines, [
   'Function review-queue call call-7: Work passed to waitUntil failed: synthetic background failure',
 ])
 
-// The person comes from the gateway's one header of facts. Without it the call names no person, an
-// issuer may be unknown, and facts the binding cannot read refuse the call before the handler runs.
+// The person comes from the gateway's one header of facts. Without it the call names no person, and
+// facts the binding cannot read, a missing issuer included, refuse the call before the handler runs.
 const people = []
 const who = defineFunction(async (_request, _clients, context) => {
   people.push(context.person)
@@ -432,6 +434,7 @@ const { iss: _iss, ...withoutIssuer } = officer
 for (const person of [
   'not base64url!', facts('not json'), facts([officer]), facts(withoutIssuer), facts({ ...officer, signIn: undefined }),
   facts({ ...officer, sub: '' }), facts({ ...officer, sub: 'officer\\nsubject' }), facts({ ...officer, iss: 7 }),
+  facts({ ...officer, iss: null }), facts({ ...officer, iss: '' }),
   facts({ ...officer, roles: ['officer'] }), facts({ subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }),
   facts({ ...officer, sub: 'x'.repeat(1025) }), Buffer.from([0x7b, 0xff, 0x7d]).toString('base64url'), 'a'.repeat(4097),
 ]) {

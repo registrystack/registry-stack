@@ -2,8 +2,8 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createCallPasses, releasePath, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts, productKinds,
-  readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts,
+  machineFunctions, productKinds, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
@@ -59,6 +59,7 @@ async function run() {
       const privateHost = await startFunctionHost(handlers, {
         authorize: functionHostAuthorizer(functionKey),
         coordinatorOnly: coordinatorFunctions,
+        machineFunctions: new Set(machineFunctions(artifact)),
         port: host.port,
         functionTimeouts: timeouts,
       })

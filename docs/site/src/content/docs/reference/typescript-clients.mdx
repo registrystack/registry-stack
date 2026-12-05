@@ -168,8 +168,9 @@ generates three entry points in the owned build directory. Import `createRegistr
 from `generated/service.ts` and `functions` from `generated/routes.ts` in your page.
 `functions.invoke(name, options)` calls a function on the page's own origin, as the page client
 calls its products. It gives each call that may write a new idempotency key and keeps that key
-on its one retry of a busy answer. `functionPaths` holds the same paths, relative to the
-preview origin. A function entry imports
+on its one retry of a busy answer. Its answer and its `RegistryError` carry the call's `callId`,
+which the page can show as a reference. An answer that names no call, such as a refused entry
+check, leaves it undefined. `functionPaths` holds the same paths, relative to the preview origin. A function entry imports
 `defineFunction` from `generated/server.ts`. Its default export is `defineFunction(handler)`.
 Keep the server entry in the function's import graph. The handler receives three arguments.
 
@@ -545,6 +546,7 @@ Every other failure throws one class, `RegistryError`.
 | `outcomeUnknown` | `true` when a mutation was sent and its result could not be established. |
 | `retryAfterSeconds` | Set for a validated Messaging `429`, and for a session part's busy answer, that carries a delay of 1 to 86,400 seconds. |
 | `idempotencyKey` | The key the call used or would have sent, for an operation that sends one. |
+| `callId` | A failed function call's ID, from its `Registry-Call-Id` answer header, for the page to show as a reference. |
 | `raw` | A copy of the response body. It can reflect request data. |
 
 Declared empty Casework 404 and 410 refusals throw a `RegistryError` with `kind: 'refused'` and the HTTP `status`.

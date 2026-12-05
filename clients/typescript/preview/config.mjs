@@ -43,24 +43,47 @@ export function productKinds(plan) {
 
 const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// A function's timeout when it declares none, and the longest a page caller
-// may wait.
+// A function's timeout when it declares none, the longest a page caller may
+// wait, and the longest any call may run.
 export const defaultFunctionTimeoutSeconds = 10
-export const maxFunctionTimeoutSeconds = 60
+export const maxPageFunctionTimeoutSeconds = 60
+export const maxFunctionTimeoutSeconds = 900
+
+// The functions the preview serves: those a page calls, then those only
+// machines call.
+const servedFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
 
 // Each served function's timeout in whole seconds, by function name: what the
-// build plan's `functionTimeouts` declares, or the default. The build writes
+// build plan's `functionTimeouts` declares, or the default. A function a page
+// calls runs at most 60 seconds, and any other at most 900. The build writes
 // the result into the bundle manifest and the run reads it back through here.
 // A value out of range is refused, never clamped.
 export function functionTimeouts(plan) {
-  const served = [...plan.preview.functions, ...(plan.preview.coordinatorFunctions ?? [])]
+  const { preview } = plan
+  const served = servedFunctions(preview)
   const declared = plan.functionTimeouts ?? {}
   if (!plainObject(declared) || Object.entries(declared).some(([name, seconds]) => !served.includes(name)
-    || !Number.isInteger(seconds) || seconds < 1 || seconds > maxFunctionTimeoutSeconds)) {
-    throw new Error("Expected each preview function's timeout as whole seconds from 1 to 60.")
+    || !Number.isInteger(seconds) || seconds < 1
+    || seconds > (preview.functions.includes(name) ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds))) {
+    throw new Error("Expected each preview function's timeout in whole seconds, up to 60 for a page function and 900 for any other.")
   }
   return Object.fromEntries(served.map(name =>
     [name, Object.hasOwn(declared, name) ? declared[name] : defaultFunctionTimeoutSeconds]))
+}
+
+// The served functions Coordinator may call, from the plan's
+// `machineFunctions`: each function that declares a machine caller. A
+// function no page calls is served for a machine caller, so it is always
+// among them. A plan that names none names an empty list.
+export function machineFunctions(plan) {
+  const served = servedFunctions(plan.preview)
+  const declared = plan.machineFunctions ?? []
+  if (!Array.isArray(declared) || new Set(declared).size !== declared.length
+    || declared.some(name => !served.includes(name))
+    || (plan.preview.coordinatorFunctions ?? []).some(name => !declared.includes(name))) {
+    throw new Error('Expected the served functions Coordinator may call, each once and with every function no page calls.')
+  }
+  return [...declared]
 }
 
 // The preview actors each page function admits, by function name: the actors
@@ -79,13 +102,14 @@ export function functionActors(preview) {
   return new Map(Object.entries(declared).map(([name, names]) => [name, new Set(names)]))
 }
 
-// The product IDs each served function declares, by function name. Until
-// service.yaml declares them, the build plan's `functionProducts` names them,
-// and a function it leaves out declares the BReg product alone. The build
-// writes the result into the bundle manifest, and the run reads it back
-// through here, so this is the one place that reads the declaration.
+// The product IDs each served function declares in service.yaml, by function
+// name, as the plan's `functionProducts` names them. It names every served
+// function, and a function that reaches no product as the person names an
+// empty list. The build writes the result into the bundle manifest, and the
+// run reads it back through here, so this is the one place that reads the
+// declaration.
 export function functionProducts(plan) {
-  const served = [...plan.preview.functions, ...(plan.preview.coordinatorFunctions ?? [])]
+  const served = servedFunctions(plan.preview)
   const declared = plan.functionProducts ?? {}
   const kinds = productKinds(plan)
   if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) {
@@ -100,8 +124,10 @@ export function functionProducts(plan) {
       throw new Error('A preview function declares one product of each kind.')
     }
   }
-  return Object.fromEntries(served.map(name =>
-    [name, Object.hasOwn(declared, name) ? [...declared[name]] : [plan.product.id]]))
+  if (served.some(name => !Object.hasOwn(declared, name))) {
+    throw new Error('The plan names no products for a function the preview serves.')
+  }
+  return Object.fromEntries(served.map(name => [name, [...declared[name]]]))
 }
 
 export function loopbackOrigin(value) {
@@ -139,7 +165,7 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else {
     checkActors(artifact, run, actors)
   }
-  if (artifact.preview.functions.length + (artifact.preview.coordinatorFunctions?.length ?? 0) > 0) {
+  if (servedFunctions(artifact.preview).length > 0) {
     const functionPort = functionHost?.port
     if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
       || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
@@ -162,9 +188,10 @@ function checkPeople(artifact, people) {
   const actors = artifact.preview.actors === undefined
     ? [artifact.preview.actor].filter(actor => actor !== undefined)
     : Object.keys(artifact.preview.actors)
+  const text = value => typeof value === 'string' && value !== ''
   if (!plainObject(people) || Object.entries(people).some(([actor, person]) => !actors.includes(actor)
     || !plainObject(person) || Object.keys(person).some(key => key !== 'subject' && key !== 'issuer')
-    || typeof person.subject !== 'string' || typeof person.issuer !== 'string')) {
+    || !text(person.subject) || !text(person.issuer))) {
     throw new Error('Expected preview people as a subject and an issuer for actors the plan names.')
   }
 }
@@ -182,7 +209,7 @@ export function functionPerson(preview, actor) {
 // hold their values, for functions the preview serves.
 function checkFunctionSecrets(artifact, secrets) {
   if (secrets === undefined) return
-  const served = [...artifact.preview.functions, ...(artifact.preview.coordinatorFunctions ?? [])]
+  const served = servedFunctions(artifact.preview)
   if (typeof secrets !== 'object' || secrets === null || Array.isArray(secrets)) {
     throw new Error('Expected preview function secrets by function name.')
   }

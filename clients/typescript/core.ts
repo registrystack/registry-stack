@@ -126,6 +126,7 @@ interface ErrorInfo {
   idempotencyKey?: string
   outcomeUnknown: boolean
   retryAfterSeconds?: number
+  callId?: string
 }
 
 // For developers, in `message` and `product`. The sentence a person reads names no module.
@@ -150,6 +151,8 @@ export class RegistryError extends Error implements ErrorInfo {
   readonly code?: string
   readonly detail?: string
   readonly traceId?: string
+  /** A failed function call's ID, from its `Registry-Call-Id` answer header, for a page to show as a reference. */
+  readonly callId?: string
 
   constructor(info: ErrorInfo) {
     super(info.reason === 'configuration' ? configurationMessage(info.product) : 'Registry request ' + info.kind)
@@ -165,6 +168,7 @@ export class RegistryError extends Error implements ErrorInfo {
     this.idempotencyKey = info.idempotencyKey
     this.outcomeUnknown = info.outcomeUnknown
     this.retryAfterSeconds = info.retryAfterSeconds
+    this.callId = info.callId
     const { code, detail, traceId } = info.problem ?? {}
     this.code = typeof code === 'string' ? code : undefined
     this.detail = typeof detail === 'string' ? detail : undefined
@@ -985,6 +989,8 @@ export interface FunctionAnswer {
   data: unknown
   /** The key the call was sent under, when it has one. */
   idempotencyKey?: string
+  /** The call's ID, from its `Registry-Call-Id` answer header, for a page to show as a reference. */
+  callId?: string
 }
 
 export interface FunctionInvokerOptions {
@@ -1007,6 +1013,12 @@ const invokerHeaders = ['authorization', 'cookie', 'idempotency-key', registryCl
 const functionPathPattern = /^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u
 const functionCallTimeoutMs = 65_000
 const readMethods = ['GET', 'HEAD']
+// A call ID as the session service or the preview gateway writes one: a bounded token, or none.
+const callIdPattern = /^[A-Za-z0-9._:-]{1,128}$/u
+const answerCallId = (headers: Headers | undefined): string | undefined => {
+  const value = headers?.get(functionCallHeaders.id)
+  return value != null && callIdPattern.test(value) ? value : undefined
+}
 
 interface FunctionAttempt {
   url: URL
@@ -1034,7 +1046,7 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>) => {
     const status = response?.status
     return new RegistryError({
-      kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey,
+      kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: reason === 'busy' ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
       outcomeUnknown: !notForwarded && mayWrite && dispatched && (
@@ -1070,7 +1082,7 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
     else if (isJsonMedia(media)) data = decodeJson(raw)
     else if (media.startsWith('text/')) data = decoder.decode(raw)
     else data = { bytes: raw, mediaType: media } satisfies WireBytes
-    return { status, headers: response.headers, data, idempotencyKey }
+    return { status, headers: response.headers, data, idempotencyKey, callId: answerCallId(response.headers) }
   } catch (error) {
     if (error instanceof RegistryError) throw error
     const reason = deadline.signal.aborted ? 'timeout' : callerSignal?.aborted ? 'aborted'

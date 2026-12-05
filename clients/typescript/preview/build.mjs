@@ -4,7 +4,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { artifactDirectory, digest, functionProducts, functionTimeouts, localId, productKinds, versionLine } from './config.mjs'
+import {
+  artifactDirectory, digest, functionProducts, functionTimeouts, localId, machineFunctions, productKinds, versionLine,
+} from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
 
 const runFile = promisify(execFile)
@@ -140,6 +142,7 @@ async function stagePreview(plan, directory) {
   }
   functionProducts(plan)
   functionTimeouts(plan)
+  machineFunctions(plan)
 
   await mkdir(directory, { mode: 0o700 })
   await copyFile(serviceFile, join(directory, 'service.yaml'))
@@ -188,6 +191,7 @@ export function previewManifest(plan, functions, staticOutput) {
     functions,
     functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
     functionTimeouts: Object.fromEntries(functions.map(name => [name, timeouts[name]])),
+    machineFunctions: machineFunctions(plan),
     staticOutput,
   }) + '\n'
 }

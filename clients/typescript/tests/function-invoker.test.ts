@@ -183,3 +183,43 @@ test('the invoker refuses a call it could not send as a page call', async t => {
   await assert.rejects(functions.invoke('renew'), /calls from a page/u)
   assert.throws(() => createFunctionInvoker({ renew: 'https://elsewhere.example/api/functions/renew' }), /page's own paths/u)
 })
+
+test('an answer and a failure name the call by the id the service gave it, so a page can show a reference', async t => {
+  const id = 'Kq3v9Zr0xYb1Wc2Vd3Ue4Tf5Sg6Rh7Qi8Pj9Ok0Nl1M'
+  const { functions } = invoker(t, [
+    () => Response.json({ recordId: 'r-1' }, { headers: { 'registry-call-id': id } }),
+    () => {
+      const answer = sessionAnswer('busy', 503)
+      answer.headers.set('registry-call-id', 'busy-' + id)
+      return answer
+    },
+    () => new Response(JSON.stringify({ code: 'function.failed', status: 500 }),
+      { status: 500, headers: { 'content-type': 'application/problem+json', 'registry-call-id': 'failed-' + id } }),
+    () => new Response(null, { status: 204, headers: { 'registry-call-id': 'not a call id' } }),
+    () => new Response(null, { status: 204 }),
+  ])
+  assert.equal((await functions.invoke('renew')).callId, id)
+  // A busy answer without Retry-After is not tried again.
+  assert.equal((await failure(functions.invoke('renew'))).callId, 'busy-' + id)
+  assert.equal((await failure(functions.invoke('renew'))).callId, 'failed-' + id)
+  // A value that cannot be a call id, or none, names no call.
+  assert.equal((await functions.invoke('renew')).callId, undefined)
+  assert.equal((await functions.invoke('renew')).callId, undefined)
+})
+
+test("the gateway's own 403 and 503, unmarked and naming no call, are plain failures", async t => {
+  // A refused entry check, and the answer when the session service cannot be reached.
+  const { functions, seen } = invoker(t, [
+    () => new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } }),
+    () => new Response(JSON.stringify({ type: sessionType + 'unavailable', title: 'Session', status: 503, code: 'session.unavailable' }),
+      { status: 503, headers: { 'content-type': 'application/problem+json', 'retry-after': '1' } }),
+  ])
+  const refused = await failure(functions.invoke('renew'))
+  assert.deepEqual([refused.kind, refused.reason, refused.status, refused.callId, refused.outcomeUnknown],
+    ['unexpected', 'status', 403, undefined, false])
+  const unavailable = await failure(functions.invoke('renew'))
+  // Only the session service's marked busy answer is tried again, and only its marked answers say nothing was sent.
+  assert.deepEqual([unavailable.kind, unavailable.reason, unavailable.status, unavailable.callId, unavailable.outcomeUnknown],
+    ['unreachable', 'status', 503, undefined, true])
+  assert.equal(seen.length, 2)
+})

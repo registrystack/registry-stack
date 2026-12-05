@@ -44,17 +44,16 @@ licence. The business example creates a synthetic Record in its own database.
 Use the run ID from the same output in `status` and `stop`.
 The `--clean` flag permanently removes that example's managed development data.
 
-Write the inventory in `service.yaml` and select the test actor, initial page, BReg routes,
-and functions in `dev.yaml` under `preview`. Key `audiences` by project ID and set
+Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
+and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
 `issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through the generated server binding.
 Start again after changing a page or function to build from the updated source.
 
-If your page only calls declared BReg routes, omit `functions` from `service.yaml`
-and set `functions: []` under `preview` in `dev.yaml`. You can omit the
-`functions/` directory. The gateway serves the page and relays the declared BReg routes.
+If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
+omit the `functions/` directory. The gateway serves the page and relays the declared BReg routes.
 
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
@@ -84,8 +83,9 @@ sign-in: the terminal prints it on a `Substitution` line, and the JSON report li
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
 Casework project and one Coordinator project at most.
-Every actor has a BReg grant, so functions in `preview.functions` are callable from every actor's origin,
-and each call reaches its declared products with that actor's own credentials.
+An actor may call a function with a page caller when the actor's person holds one of its page
+`roles`. Every actor may call one that names no roles. Each call reaches the function's declared
+products with that actor's own credentials.
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
 and it answers only the page: a request without `Registry-Client: page`, or with a foreign
@@ -125,7 +125,6 @@ actor's Casework credential alone and pins the actor's profile, so its lists kee
 ```yaml
 preview:
   page: /
-  functions: [assess-permit]
   actors:
     applicant:
       breg:
@@ -163,9 +162,10 @@ The options are:
 - `idempotencyKey`: the key of an earlier call to try again.
 - `signal`: aborts the call.
 
-The answer holds the `status`, the `headers`, the `data` and the `idempotencyKey`. The `data` is
-the parsed JSON, the text of a `text/*` answer, the bytes of any other answer, or `undefined` for
-an empty one.
+The answer holds the `status`, the `headers`, the `data`, the `idempotencyKey` and the `callId`.
+The `data` is the parsed JSON, the text of a `text/*` answer, the bytes of any other answer, or
+`undefined` for an empty one. The `callId` names the call, so the page can show it as a reference
+when someone reports a problem. A failed call's `RegistryError` carries it too.
 
 A failed call throws a `RegistryError` with the page client's reasons. When the session service
 answers busy with `Retry-After`, the invoker waits at most 2 seconds and tries once more under
@@ -186,8 +186,8 @@ The listener answers 401 to a call without a live pass, and 403 to a product the
 not declare. It also answers 403 to a path a product's own client would not send. Such a path
 has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `%`.
 
-The call's deadline is the function's timeout, 10 seconds by default, from the call's arrival at
-the gateway. The pass ends at the deadline, or earlier when the binding releases it: once the
+The call's deadline is the function's `limits.timeoutSeconds`, 10 seconds by default, from the
+call's arrival at the gateway. The pass ends at the deadline, or earlier when the binding releases it: once the
 handler has answered and the work passed to `context.waitUntil` has settled. The binding sends
 `DELETE /registry-call-pass` with the pass as its bearer to the listener, which answers 204, or
 401 when the pass is not live. Each actor's gateway
@@ -217,8 +217,14 @@ The handler receives `(request, clients, context)`:
 
 The gateway removes any `Set-Cookie` that names one of the session service's cookies from the
 function's answer, and adds `X-Content-Type-Options: nosniff`.
+Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID that stamps
+the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
+The gateway removes any `Registry-Call-Id` the function's answer sets. An answer the gateway gives
+before it routes the call to a function carries none. Examples are a refused entry check or an
+unknown function.
 
-A Coordinator `service-function` connection calls a preview function directly.
+A Coordinator `service-function` connection calls a preview function directly. Coordinator stands
+in for every machine caller, so it may call only a function with a `machine` caller.
 The run reserves a loopback port and writes an owner-only host key.
 Coordinator presents that key as its bearer. The host checks it and removes it from the Web
 Request headers. It then sets the call headers itself: caller `coordinator`, a new call ID and the
@@ -227,16 +233,51 @@ These protections apply to the binding's handler arguments. A custom handler tha
 `defineFunction` receives the call headers, the pass included, and the raw Node request can still
 contain the run host key.
 
-List functions in `preview.functions` to make them callable by both the page
-and Coordinator. Use `preview.coordinatorFunctions` for functions that only
-Coordinator may call. Each selection names a function declared in `service.yaml`.
-Each name can appear in one list. Use `functions: []` when you only need
-Coordinator functions. The gateway omits Coordinator-only routes from the page,
-and the function host refuses a gateway handoff for those routes.
+### Declare who may call a function
+
+Declare each function in `service.yaml` with the products it reaches as the person who calls it and
+its callers:
+
+```yaml
+functions:
+  assess-permit:
+    products: [permits]
+    callers:
+      page:
+        roles: [officer]
+      machine:
+        roles: [coordinator-service]
+    secrets: [scoring-key]
+    limits:
+      timeoutSeconds: 20
+```
+
+- `callers.page`: people of the listed human `roles` may call the function from a page. Without
+  `roles`, any signed-in person of the service may. A function without `callers` has a page caller
+  with no `roles`.
+- `callers.machine`: machine clients of the listed service `roles` may call the function.
+- `products`: the service products the function reaches as the person who calls it. Omit it for a
+  function that reaches no product.
+- `secrets`: the secret names the function receives in `context.secrets`.
+- `limits.timeoutSeconds`: how long one call may run, 10 seconds by default, at most 60 for a
+  function with a page caller and at most 900 for any other.
+
+The preview serves every function with a page or machine caller. The gateway routes only functions
+with a page caller from the page, and the function host refuses a gateway handoff for any other.
+`rstack dev` does not serve a function with a `principal` or with only a `webhook` caller yet, and
+refuses such a function.
+
+In `dev.yaml`, `preview.secrets` maps each secret name a served function declares to a
+`secret:file/<file>` reference to an owner-only file in `fixture/` beside `dev.yaml`. The run
+copies each value into an owner-only run file that only the functions declaring that secret read.
+
+The `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions` were removed. Declare
+the function's `callers` in `service.yaml` instead: a page function gets a `page` caller, and a
+function only Coordinator called gets a `machine` caller alone.
 
 The function runs with the function host process's permissions. Its code can read
 the run host key and the actor credential files. The run key admits Coordinator
-to every selected preview function.
+to every function with a machine caller.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
@@ -268,6 +309,7 @@ README lists the few answers that differ on purpose.
     crates/registry-rstack-dev/src/preview_export.rs;
     deploy/examples/business-registration/host.mjs, bundleDigest, startHost;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
+    crates/registry-platform-config/src/service_compiler.rs;
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
@@ -276,7 +318,7 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
     clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, callPersonHeader;
-    clients/typescript/preview/config.mjs, functionPerson, functionTimeouts;
+    clients/typescript/preview/config.mjs, functionPerson, functionTimeouts, functionProducts, machineFunctions;
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;

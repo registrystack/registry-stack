@@ -897,8 +897,8 @@ Enforcement:
   carry the key. A page call carries a call pass and no credential. A custom handler that bypasses
   the binding receives that pass, never the page actor's bearer.
   The binding strips credential and call headers, and gives a Coordinator-called function no
-  registry clients and no pass. The host rejects gateway handoffs to functions in
-  `preview.coordinatorFunctions`. Calls to `preview.functions` admit both caller kinds.
+  registry clients and no pass. The host rejects a gateway handoff to a function without a `page`
+  caller in `service.yaml`, and a Coordinator call to a function without a `machine` caller.
   It also generates a separate per-run review completion key, shared only by the run's Casework
   completion hook and Coordinator connection, and removes both keys first when the run stops.
   Its Coordinator bindings also register per-run machine client signing keys for the review

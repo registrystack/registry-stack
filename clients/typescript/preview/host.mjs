@@ -46,12 +46,18 @@ async function answerInTime(answer, timeoutMs, onLate) {
   }
 }
 
+// The gateway reaches every function but those in `coordinatorOnly`, which no
+// page calls. Coordinator reaches only those in `machineFunctions`, which
+// declare a machine caller.
 export async function startFunctionHost(handlers, {
-  authorize, coordinatorOnly, port = 0, functionTimeouts, log = message => console.error(message),
+  authorize, coordinatorOnly, machineFunctions, port = 0, functionTimeouts, log = message => console.error(message),
 }) {
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
   if (!(coordinatorOnly instanceof Set)) throw new TypeError('The private function host requires a Coordinator-only function set.')
+  if (!(machineFunctions instanceof Set)) {
+    throw new TypeError('The private function host requires the set of functions Coordinator may call.')
+  }
   const server = serve({
     hostname: '127.0.0.1',
     port,
@@ -73,7 +79,7 @@ export async function startFunctionHost(handlers, {
       if (caller !== 'coordinator' && caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
-      if (caller === 'gateway' && coordinatorOnly.has(name)) {
+      if (caller === 'gateway' ? coordinatorOnly.has(name) : !machineFunctions.has(name)) {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request

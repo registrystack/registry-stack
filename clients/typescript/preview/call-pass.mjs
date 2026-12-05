@@ -43,7 +43,7 @@ export const functionTimeoutMs = defaultFunctionTimeoutSeconds * 1000
 export function functionTimeoutFor(functionTimeouts = {}) {
   if (typeof functionTimeouts !== 'object' || functionTimeouts === null || Array.isArray(functionTimeouts)
     || Object.values(functionTimeouts).some(ms => !Number.isSafeInteger(ms) || ms < 1 || ms > maxFunctionTimeoutSeconds * 1000)) {
-    throw new Error("Expected each function's timeout as whole milliseconds up to 60 seconds.")
+    throw new Error("Expected each function's timeout as whole milliseconds up to 900 seconds.")
   }
   return name => Object.hasOwn(functionTimeouts, name) ? functionTimeouts[name] : functionTimeoutMs
 }

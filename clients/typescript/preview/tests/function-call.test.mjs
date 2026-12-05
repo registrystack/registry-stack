@@ -62,7 +62,7 @@ async function functionRun(t, {
   const internal = await startCallListener({ passes, log })
   t.after(() => internal.close())
   const host = await startFunctionHost(new Map(Object.entries(handlers)), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts, log,
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(), functionTimeouts, log,
   })
   t.after(() => host.close())
   const gateway = await startPreviewGateway({
@@ -154,13 +154,57 @@ test('a page call names only the person the run names, whatever the credential s
   }
 })
 
+test('every answer to a page function call carries its call id, which the function cannot set', async t => {
+  const breg = await product(t)
+  const callId = answer => answer.headers.get(functionCallHeaders.id)
+  const dev = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
+  const run = options => functionRun(t, {
+    products: officerProducts(breg.origin, 'http://127.0.0.1:9'), functionProducts: { who: ['permits'] }, ...options,
+  })
+  const received = []
+  const { page, gateway } = await run({
+    handlers: {
+      who: request => {
+        received.push(request.headers.get(functionCallHeaders.id))
+        return new Response(null, { status: 204, headers: { [functionCallHeaders.id]: 'forged' } })
+      },
+    },
+  })
+  const answers = [await page('/api/functions/who'), await page('/api/functions/who')]
+  assert.deepEqual(answers.map(answer => answer.status), [204, 204])
+  // The answer names the call the function was given, never the id the function wrote.
+  assert.deepEqual(answers.map(callId), received)
+  assert.ok(received.every(id => dev.test(id)) && received[0] !== received[1], JSON.stringify(received))
+
+  // The function's own failure, the gateway's refusals and its timeout name the call too.
+  const failing = await run({ handlers: { who: () => { throw new Error('synthetic failure') } } })
+  const refusing = await run({ handlers: { who: () => new Response(null) }, functionActors: { who: ['applicant'] } })
+  const passes = createCallPasses()
+  const busy = await run({ handlers: { who: () => new Response(null) }, passes: { ...passes, mint: () => undefined } })
+  const slow = await run({ handlers: { who: () => delay(300).then(() => new Response(null)) }, functionTimeouts: { who: 100 } })
+  for (const [{ page: call }, status] of [[failing, 500], [refusing, 403], [busy, 503], [slow, 504]]) {
+    const answer = await call('/api/functions/who')
+    assert.equal(answer.status, status)
+    assert.match(callId(answer) ?? '', dev, String(status))
+  }
+
+  // An answer the gateway gives before it routes a call to a function names none.
+  const notFromPage = await fetch(gateway.origin + '/api/functions/who', { method: 'POST' })
+  assert.equal(notFromPage.status, 403)
+  const unknown = await page('/api/functions/elsewhere')
+  assert.equal(unknown.status, 404)
+  assert.deepEqual([callId(notFromPage), callId(unknown)], [null, null])
+})
+
 test('the gateway refuses to start with person facts it could not send', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-person-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   for (const person of [
-    {}, { subject: 'officer-subject', signInKind: 'officer' }, { ...officer, signInKind: undefined }, { ...officer, subject: '' },
-    { ...officer, subject: 'officer\nsubject' }, { ...officer, issuer: 7 }, { ...officer, roles: ['officer'] }, 'officer-subject',
+    {}, { issuer: 'https://issuer.example', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer' },
+    { ...officer, signInKind: undefined }, { ...officer, subject: '' },
+    { ...officer, subject: 'officer\nsubject' }, { ...officer, issuer: 7 }, { ...officer, issuer: '' }, { ...officer, issuer: null },
+    { ...officer, issuer: undefined }, { ...officer, roles: ['officer'] }, { ...officer, iss: 'https://issuer.example' }, 'officer-subject',
   ]) {
     await assert.rejects(startPreviewGateway({
       origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
@@ -482,7 +526,9 @@ test('a Coordinator call to the function host carries no pass and names its own 
   const host = await startFunctionHost(new Map([['publish', request => {
     seen.push(Object.fromEntries(request.headers))
     return new Response(null, { status: 204 })
-  }]]), { authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(['publish']), log: () => {} })
+  }]]), {
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']), log: () => {},
+  })
   t.after(() => host.close())
   const forged = Object.fromEntries(Object.values(functionCallHeaders).map(name => [name, 'forged']))
   const sentAt = Date.now()
@@ -531,8 +577,8 @@ test('the function host answers a handler that fails or runs past its deadline, 
     ['slow', () => delay(300).then(() => new Response('late'))],
     ['patient', () => delay(300).then(() => new Response('in time'))],
   ]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts: { slow: 100 },
-    log: message => logs.push(message),
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['broken', 'slow', 'patient']),
+    functionTimeouts: { slow: 100 }, log: message => logs.push(message),
   })
   t.after(() => host.close())
   const call = name => fetch(host.origin + '/functions/' + name, { method: 'POST', headers: { authorization: 'Bearer ' + hostKey } })
@@ -573,17 +619,23 @@ test('the gateway and the host refuse a function timeout they would not run at',
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-timeout-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
-  for (const functionTimeouts of [{ who: 0 }, { who: 1.5 }, { who: '300' }, { who: 60_001 }, []]) {
-    const message = /Expected each function's timeout as whole milliseconds up to 60 seconds\./u
-    await assert.rejects(startFunctionHost(new Map([['who', () => new Response(null)]]), {
-      authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts,
-    }), message, JSON.stringify(functionTimeouts))
-    await assert.rejects(startPreviewGateway({
-      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
-      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
-      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
-    }), message, JSON.stringify(functionTimeouts))
+  const host = functionTimeouts => startFunctionHost(new Map([['who', () => new Response(null)]]), {
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(), functionTimeouts,
+  })
+  const gateway = functionTimeouts => startPreviewGateway({
+    origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
+    preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
+  })
+  for (const functionTimeouts of [{ who: 0 }, { who: 1.5 }, { who: '300' }, { who: 900_001 }, []]) {
+    const message = /Expected each function's timeout as whole milliseconds up to 900 seconds\./u
+    await assert.rejects(host(functionTimeouts), message, JSON.stringify(functionTimeouts))
+    await assert.rejects(gateway(functionTimeouts), message, JSON.stringify(functionTimeouts))
   }
+  // A page caller waits at most 60 seconds, so only the host runs a function for longer.
+  await assert.rejects(gateway({ who: 60_001 }), /Expected each page function's timeout as whole milliseconds up to 60 seconds\./u)
+  await (await host({ who: 900_000 })).close()
+  await (await gateway({ who: 60_000, publish: 900_000 })).close()
 })
 
 test('an actor without a credential for a declared product is refused that product, and still served the function', async t => {

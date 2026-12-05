@@ -9,7 +9,10 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
-import { configEnvironment, configure, healthPath, prepareRuntimeConfig, readHostKey } from '../config.mjs'
+import {
+  configEnvironment, configure, functionPerson, functionProducts, functionTimeouts, healthPath, machineFunctions,
+  prepareRuntimeConfig, readHostKey,
+} from '../config.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
@@ -33,11 +36,16 @@ test('preview policy matches both Record revision parameters without expanding m
 
 test('the preview manifest leaves out the BReg project path', () => {
   const product = { id: 'businesses', member: 'businesses', project: '/home/builder/service/project', audience: 'urn:example:businesses', profile: 'registrar' }
-  const plan = { declarationDigest: 'a'.repeat(64), product, preview: { page: '/', functions: ['register'] } }
+  const plan = {
+    declarationDigest: 'a'.repeat(64), product, preview: { page: '/', functions: ['register'] },
+    functionProducts: { register: ['businesses'] }, machineFunctions: [],
+  }
   const manifest = JSON.parse(previewManifest(plan, ['register'], 'project/web/dist'))
   assert.deepEqual(manifest.product, { id: 'businesses', member: 'businesses', audience: 'urn:example:businesses', profile: 'registrar' })
   assert.ok(!JSON.stringify(manifest).includes('/home/builder'))
   assert.deepEqual(manifest.functions, ['register'])
+  assert.deepEqual(manifest.functionProducts, { register: ['businesses'] })
+  assert.deepEqual(manifest.machineFunctions, [])
   assert.equal(manifest.staticOutput, 'project/web/dist')
   assert.equal(manifest.declarationDigest, plan.declarationDigest)
   assert.deepEqual(manifest.routeProducts, [])
@@ -66,6 +74,7 @@ test('preview build forwards the generator diagnostic', async (t) => {
       ui: { project: ui, output: join(ui, 'dist') },
       functions: { renew: entry },
       preview: { page: '/', breg: {}, functions: ['renew'] },
+      functionProducts: { renew: ['licenses'] },
     }, join(root, 'artifact')), { message: diagnostic })
   } finally {
     process.execPath = execPath
@@ -218,7 +227,10 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
       assert.equal(request.headers.get('registry-call-caller'), 'page')
       return new Response('renewed')
     }],
-  ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway', coordinatorOnly: new Set() })
+  ]), {
+    authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway',
+    coordinatorOnly: new Set(), machineFunctions: new Set(),
+  })
   t.after(() => privateHost.close())
   const product = createServer((request, response) => {
     productCount++
@@ -287,6 +299,7 @@ test('build refuses a changed declaration or a linked function before staging', 
     ui: { project: ui, output: join(ui, 'dist') },
     functions: { renew: entry },
     preview: { page: '/preview.html', breg: {}, functions: ['renew'] },
+    functionProducts: { renew: ['licenses'] },
   }
   await assert.rejects(buildPreview(plan, join(root, 'artifact')), /declaration changed/i)
   const linked = join(root, 'functions', 'linked')
@@ -300,7 +313,7 @@ test('build refuses a changed declaration or a linked function before staging', 
   }, join(root, 'artifact')), /source resolves outside/i)
 })
 
-test('preview build and run respect the page and Coordinator-only selections', async t => {
+test('preview build and run serve a page only page functions, and Coordinator only machine functions', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-selection-')))
   t.after(() => rm(root, { recursive: true }))
   const file = join(root, 'service.yaml')
@@ -325,16 +338,19 @@ test('preview build and run respect the page and Coordinator-only selections', a
     product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
     ui: { project: ui, output: join(ui, 'dist') }, functions,
     preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
+    functionProducts: { draft: ['permits'], publish: ['permits'] },
+    machineFunctions: ['publish'],
   }
   const coordinatorArtifact = join(root, 'coordinator-artifact')
   const execPath = process.execPath
   process.execPath = generator
   try {
     await buildPreview(plan, artifact)
-    const coordinatorOnly = { ...plan, preview: { ...plan.preview, functions: [] } }
+    const coordinatorOnly = { ...plan, preview: { ...plan.preview, functions: [] }, functionProducts: { publish: ['permits'] } }
     await buildPreview(coordinatorOnly, coordinatorArtifact)
     const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
     assert.deepEqual(coordinatorManifest.functions, ['publish'])
+    assert.deepEqual(coordinatorManifest.machineFunctions, ['publish'])
     await assert.rejects(buildPreview({
       ...coordinatorOnly, preview: { ...coordinatorOnly.preview, coordinatorFunctions: ['unlisted'] },
     }, join(root, 'invalid-artifact')), /Declare each preview function in the service inventory/u)
@@ -343,6 +359,7 @@ test('preview build and run respect the page and Coordinator-only selections', a
   }
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.functions.sort(), ['draft', 'publish'])
+  assert.deepEqual(manifest.machineFunctions, ['publish'])
   assert.deepEqual((await readdir(join(artifact, 'functions'))).sort(), ['draft.mjs', 'publish.mjs'])
   const args = generatorArguments(plan, join(artifact, 'project'))
   assert.deepEqual(args.filter((_, index) => args[index - 1] === '--preview-function'), ['draft'])
@@ -370,14 +387,13 @@ test('preview build and run respect the page and Coordinator-only selections', a
     await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     await writeFile(runFile, JSON.stringify(run))
-    const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
-    const prepared = await configure({ artifact: coordinatorManifest, deployment: file, runFile })
+    const prepared = await configure({ artifact: manifest, deployment: file, runFile })
     await writeFile(configFile, JSON.stringify(prepared))
   } finally {
     await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
   }
 
-  const runner = spawn(process.execPath, [join(coordinatorArtifact, 'run.mjs')], {
+  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
     env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
@@ -393,13 +409,13 @@ test('preview build and run respect the page and Coordinator-only selections', a
       return false
     }
     assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
-    const endpoint = 'http://127.0.0.1:' + hostPort + '/functions/publish'
-    const page = await fetch(endpoint, { method: 'POST', headers: {
-      authorization: 'Bearer synthetic.actor.token', 'x-registry-preview-function': key,
-    } })
-    assert.equal(page.status, 404)
-    const coordinator = await fetch(endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
-    assert.equal(coordinator.status, 200)
+    const call = async (name, headers) =>
+      (await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name, { method: 'POST', headers })).status
+    const page = { authorization: 'Bearer synthetic.actor.token', 'x-registry-preview-function': key }
+    const coordinator = { authorization: 'Bearer ' + key }
+    // The page reaches only its own function, and Coordinator only the function that declares a machine caller.
+    assert.deepEqual([await call('draft', page), await call('publish', page)], [200, 404])
+    assert.deepEqual([await call('publish', coordinator), await call('draft', coordinator)], [200, 404])
   } finally {
     runner.kill()
     await finished
@@ -444,22 +460,36 @@ test('a run gives each function only its own secrets and the products it declare
       page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'officer', breg: {},
       functionActors: { draft: ['officer'] },
     },
-    functionProducts: { publish: ['permits', 'review'] },
-    functionTimeouts: { draft: 20 },
+    functionProducts: { draft: ['permits'], publish: ['permits', 'review'] },
+    // A function only machines call may run longer than a page caller waits.
+    functionTimeouts: { draft: 20, publish: 120 },
+    machineFunctions: ['draft', 'publish'],
   }
-  for (const functionTimeouts of [[], { publish: 0 }, { publish: 61 }, { publish: 1.5 }, { publish: '10' }, { unlisted: 10 }]) {
+  for (const functionTimeouts of [
+    [], { draft: 0 }, { draft: 61 }, { publish: 901 }, { publish: 1.5 }, { publish: '10' }, { unlisted: 10 },
+  ]) {
     await assert.rejects(buildPreview({ ...plan, functionTimeouts }, join(root, 'refused')),
-      /Expected each preview function's timeout as whole seconds from 1 to 60\./u, JSON.stringify(functionTimeouts))
+      /Expected each preview function's timeout in whole seconds, up to 60 for a page function and 900 for any other\./u,
+      JSON.stringify(functionTimeouts))
+  }
+  for (const machineFunctions of ['publish', [], ['draft'], ['publish', 'publish'], ['publish', 'unlisted'], [7]]) {
+    await assert.rejects(buildPreview({ ...plan, machineFunctions }, join(root, 'refused')),
+      /Expected the served functions Coordinator may call, each once and with every function no page calls\./u,
+      JSON.stringify(machineFunctions))
   }
   for (const functionActors of [[], { publish: ['officer'] }, { unlisted: ['officer'] }, { draft: 'officer' },
     { draft: ['applicant'] }, { draft: ['officer', 'officer'] }]) {
     await assert.rejects(buildPreview({ ...plan, preview: { ...plan.preview, functionActors } }, join(root, 'refused')),
       /Expected the preview actors each page function admits, by function name\./u, JSON.stringify(functionActors))
   }
-  await assert.rejects(buildPreview({ ...plan, functionProducts: { publish: ['elsewhere'] } }, join(root, 'refused')),
-    /declares a product the service does not run/u)
-  await assert.rejects(buildPreview({ ...plan, functionProducts: { unlisted: ['permits'] } }, join(root, 'refused')),
-    /declares products for a function the preview does not serve/u)
+  await assert.rejects(buildPreview({ ...plan, functionProducts: { ...plan.functionProducts, publish: ['elsewhere'] } },
+    join(root, 'refused')), /declares a product the service does not run/u)
+  await assert.rejects(buildPreview({ ...plan, functionProducts: { ...plan.functionProducts, unlisted: ['permits'] } },
+    join(root, 'refused')), /declares products for a function the preview does not serve/u)
+  for (const functionProducts of [undefined, { publish: ['permits'] }]) {
+    await assert.rejects(buildPreview({ ...plan, functionProducts }, join(root, 'refused')),
+      /The plan names no products for a function the preview serves\./u, JSON.stringify(functionProducts))
+  }
   const execPath = process.execPath
   process.execPath = generator
   try {
@@ -469,8 +499,9 @@ test('a run gives each function only its own secrets and the products it declare
   }
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.functionProducts, { draft: ['permits'], publish: ['permits', 'review'] })
-  // Each served function's timeout, declared or the 10 second default.
-  assert.deepEqual(manifest.functionTimeouts, { draft: 20, publish: 10 })
+  assert.deepEqual(manifest.machineFunctions, ['draft', 'publish'])
+  // Each served function's timeout, as the plan declares it.
+  assert.deepEqual(manifest.functionTimeouts, { draft: 20, publish: 120 })
   // The generated client includes a typed client for each product kind a function declares.
   const generatorArgs = (await readFile(join(root, 'generator-arguments'), 'utf8')).trim().split('\n')
   assert.deepEqual(generatorArgs.slice(generatorArgs.indexOf('--products'), generatorArgs.indexOf('--products') + 2), ['--products', 'casework'])
@@ -522,14 +553,21 @@ test('a run gives each function only its own secrets and the products it declare
     }
     for (const people of [
       [], { applicant: { subject: 'applicant', issuer: 'https://issuer.example' } }, { officer: 'officer-subject' },
-      { officer: {} }, { officer: { subject: 'officer-subject' } }, { officer: { subject: 7, issuer: 'https://issuer.example' } },
-      { officer: { subject: 'officer-subject', issuer: null } },
-      { officer: { subject: 'officer-subject', roles: ['officer'] } },
+      { officer: {} }, { officer: { issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject' } },
+      { officer: { subject: 7, issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject', issuer: null } },
+      { officer: { subject: '', issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject', issuer: '' } },
+      { officer: { subject: 'officer-subject', issuer: 'https://issuer.example', roles: ['officer'] } },
     ]) {
       await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, people } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
         /Expected preview people as a subject and an issuer for actors the plan names\./u, JSON.stringify(people))
     }
+    // The run's subject and issuer for the actor, with the actor as the sign-in kind.
+    await writeFile(runFile, JSON.stringify(run))
+    const named = await configure({ artifact: manifest, deployment: file, runFile })
+    assert.deepEqual(functionPerson(named.preview, 'officer'),
+      { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
+    assert.deepEqual(functionPerson(named.preview, 'applicant'), null)
     await writeFile(runFile, JSON.stringify(run))
     await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
   } finally {
@@ -565,7 +603,7 @@ test('a run gives each function only its own secrets and the products it declare
     const [draft, draftDeadline, draftSent] = await prepared('draft')
     const [publish, publishDeadline, publishSent] = await prepared('publish')
     assert.ok(within(draftDeadline, draftSent, 20), String(draftDeadline - draftSent))
-    assert.ok(within(publishDeadline, publishSent, 10), String(publishDeadline - publishSent))
+    assert.ok(within(publishDeadline, publishSent, 120), String(publishDeadline - publishSent))
     const listener = { release: '/registry-call-pass', sameListener: true, module: 'file:', person: null }
     // A page call through the gateway names the person the run names for its actor.
     const pageSent = Date.now()
@@ -608,7 +646,7 @@ test('preview policy bounds the combined function selection', () => {
 
 test('the function host refuses an unrecognized caller kind', async t => {
   const host = await startFunctionHost(new Map([['renew', () => new Response(null, { status: 204 })]]), {
-    authorize: () => 'unknown', coordinatorOnly: new Set(),
+    authorize: () => 'unknown', coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
   })
   t.after(() => host.close())
   const response = await fetch(host.origin + '/functions/renew', {
@@ -617,7 +655,7 @@ test('the function host refuses an unrecognized caller kind', async t => {
   assert.equal(response.status, 401)
 })
 
-test('a Coordinator-only function refuses the page gateway and only admits the host key', async t => {
+test('a Coordinator-only function refuses the page gateway, and Coordinator reaches only machine functions', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-coordinator-only-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Preview</p>')
@@ -628,7 +666,7 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
     return new Response(null, { status: 204 })
   }
   const host = await startFunctionHost(new Map([['publish', handle], ['draft', handle]]), {
-    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']),
+    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']),
   })
   t.after(() => host.close())
   const gateway = await startPreviewGateway({
@@ -654,14 +692,35 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
   assert.equal((await post(host.origin + '/functions/publish', {
     authorization: 'Bearer ' + key, 'x-registry-preview-caller-kind': 'page',
   })).status, 204)
+  // A function that declares no machine caller is not Coordinator's to call.
+  assert.equal((await post(host.origin + '/functions/draft', { authorization: 'Bearer ' + key })).status, 404)
   assert.deepEqual(admitted, [['page', null], ['coordinator', null]])
 })
 
-test('the function host requires an explicit Coordinator-only policy', async () => {
-  for (const coordinatorOnly of [undefined, []]) {
-    const start = startFunctionHost(new Map(), { authorize: () => false, coordinatorOnly })
-    await assert.rejects(start.then(host => host.close()), /requires a Coordinator-only function set/u)
+test('the function host requires explicit Coordinator-only and machine function sets', async () => {
+  for (const [coordinatorOnly, machineFunctions, message] of [
+    [undefined, new Set(), /requires a Coordinator-only function set/u],
+    [[], new Set(), /requires a Coordinator-only function set/u],
+    [new Set(), undefined, /requires the set of functions Coordinator may call/u],
+    [new Set(), ['publish'], /requires the set of functions Coordinator may call/u],
+  ]) {
+    const start = startFunctionHost(new Map(), { authorize: () => false, coordinatorOnly, machineFunctions })
+    await assert.rejects(start.then(host => host.close()), message)
   }
+})
+
+test('the plan readers default a timeout, allow a function no products, and read no machine functions as none', () => {
+  const plan = {
+    product: { id: 'permits' }, routeProducts: [],
+    preview: { page: '/', functions: ['draft', 'notify'], breg: {} },
+    functionProducts: { draft: ['permits'], notify: [] },
+    functionTimeouts: { draft: 60 },
+  }
+  assert.deepEqual(functionTimeouts(plan), { draft: 60, notify: 10 })
+  assert.deepEqual(functionProducts(plan), { draft: ['permits'], notify: [] })
+  assert.deepEqual(machineFunctions(plan), [])
+  const none = { product: { id: 'permits' }, preview: { page: '/', functions: [], breg: {} } }
+  assert.deepEqual([functionTimeouts(none), functionProducts(none), machineFunctions(none)], [{}, {}, []])
 })
 
 test('the function host binds its reserved port and admits only the run host key', async (t) => {
@@ -692,7 +751,7 @@ test('the function host binds its reserved port and admits only the run host key
       seen = request.headers.get('authorization')
       return new Response('renewed')
     }],
-  ]), { authorize, coordinatorOnly: new Set(), port })
+  ]), { authorize, coordinatorOnly: new Set(), machineFunctions: new Set(['renew']), port })
   t.after(() => host.close())
   assert.equal(host.origin, 'http://127.0.0.1:' + port)
   const route = host.origin + '/functions/renew'
@@ -1013,10 +1072,13 @@ test('each actor gateway carries only its own credentials and routes', async t =
 
 test('an actors preview names no Proposal author and refuses a register with Proposals', () => {
   const product = { id: 'permits', member: 'permits', project: '/project', profile: 'permit-applicant' }
-  const single = generatorArguments({ product, preview: { functions: ['assess-permit'] } }, '/staged')
+  const functionProducts = { 'assess-permit': [] }
+  const single = generatorArguments({ product, preview: { functions: ['assess-permit'] }, functionProducts }, '/staged')
   assert.deepEqual(single.slice(single.indexOf('--author-profile'), single.indexOf('--author-profile') + 2),
     ['--author-profile', 'permits=permit-applicant'])
-  const actors = generatorArguments({ product, preview: { functions: ['assess-permit'], actors: { applicant: {} } } }, '/staged')
+  const actors = generatorArguments({
+    product, preview: { functions: ['assess-permit'], actors: { applicant: {} } }, functionProducts,
+  }, '/staged')
   assert.equal(actors.includes('--author-profile'), false)
   const proposals = generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message
   // The generator's own diagnostic comes first, then the preview's hint.
