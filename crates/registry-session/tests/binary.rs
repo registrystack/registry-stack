@@ -1036,6 +1036,75 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         8100,
         json!([stub_route("/", 200, &upstream)]),
     ));
+    // Function hosts that are down: copies of the generated function route,
+    // each to its own host. One has nothing listening, one closes every
+    // connection it takes, and one answers after the route's timeout.
+    listeners.push(json!({
+        "name": "stub-reset",
+        "address": {"socket_address": {"address": "127.0.0.1", "port_value": 8301}},
+        "filter_chains": [{"filters": [{
+            "name": "envoy.filters.network.direct_response",
+            "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.network.direct_response.v3.Config"},
+        }]}],
+    }));
+    let mut slow = stub_listener("stub-slow", 8302, json!([stub_route("/", 200, &[])]));
+    slow["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"]
+        .as_array_mut()
+        .expect("filters")
+        .insert(
+            0,
+            json!({
+                "name": "envoy.filters.http.fault",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault",
+                    "delay": {
+                        "fixed_delay": "5s",
+                        "percentage": {"numerator": 100, "denominator": "HUNDRED"},
+                    },
+                },
+            }),
+        );
+    listeners.push(slow);
+    let down = [
+        ("down", 8999, "22s"),
+        ("reset", 8301, "22s"),
+        ("slow", 8302, "1s"),
+    ];
+    let clusters = document
+        .pointer_mut("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("clusters");
+    let host = clusters
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster")
+        .clone();
+    for (name, port, _) in down {
+        let mut cluster = host.clone();
+        cluster["name"] = json!(format!("stub-{name}"));
+        cluster["load_assignment"]["cluster_name"] = json!(format!("stub-{name}"));
+        cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] =
+            json!({"socket_address": {"address": "127.0.0.1", "port_value": port}});
+        clusters.push(cluster);
+    }
+    let routes = document
+        .pointer_mut(
+            "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes",
+        )
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("routes");
+    let at = routes
+        .iter()
+        .position(|route| route["name"] == "function-renew")
+        .expect("the function route");
+    for (name, _, timeout) in down {
+        let mut route = routes[at].clone();
+        route["name"] = json!(format!("function-renew-{name}"));
+        route["match"] = json!({"path_separated_prefix": format!("/api/functions/renew/{name}")});
+        route["route"]["cluster"] = json!(format!("stub-{name}"));
+        route["route"]["timeout"] = json!(timeout);
+        routes.insert(at, route);
+    }
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
 
     let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
@@ -1160,7 +1229,9 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     // The check's own 503 matches the generated mapper for a failed check,
     // which answers in its place: a busy function call reaches the page as
     // the gateway's marked session.unavailable, without Retry-After or the
-    // call id.
+    // call id. Envoy's HTTP check client takes any 5xx from the check as a
+    // failed check and drops its answer, headers included, so no mapper can
+    // tell the two apart.
     let busy = get("/api/functions/renew/busy").await.expect("answer");
     assert_eq!(busy.status(), 503);
     assert_eq!(header(&busy, "registry-session-answer"), ["1"]);
@@ -1168,6 +1239,59 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(header(&busy, "registry-call-id"), Vec::<String>::new());
     let problem: serde_json::Value = busy.json().await.expect("a problem");
     assert_eq!(problem["code"], "session.unavailable");
+
+    // A function host that is down: the gateway answers itself, in the
+    // binding's problem shape, with the call id the check set.
+    for (name, status, code, unknown) in [
+        ("down", 503, "function.not-started", false),
+        ("reset", 502, "function.upstream-failed", true),
+        ("slow", 502, "function.upstream-failed", true),
+    ] {
+        let answer = get(&format!("/api/functions/renew/{name}"))
+            .await
+            .expect("answer");
+        assert_eq!(answer.status(), status, "{name}");
+        assert_eq!(
+            header(&answer, "registry-call-id"),
+            [ok_id.as_str()],
+            "{name}"
+        );
+        assert_eq!(
+            header(&answer, "registry-session-answer"),
+            Vec::<String>::new(),
+            "{name}"
+        );
+        assert_eq!(
+            header(&answer, "content-type"),
+            ["application/problem+json"],
+            "{name}"
+        );
+        assert_eq!(
+            header(&answer, "cache-control"),
+            ["private, no-store"],
+            "{name}"
+        );
+        assert_eq!(
+            header(&answer, "x-content-type-options"),
+            ["nosniff"],
+            "{name}"
+        );
+        let retry: &[&str] = if unknown { &[] } else { &["1"] };
+        assert_eq!(header(&answer, "retry-after"), retry, "{name}");
+        let problem: serde_json::Value = answer.json().await.expect("a problem");
+        assert_eq!(problem["code"], code, "{name}");
+        assert_eq!(problem["status"], status, "{name}");
+        assert_eq!(problem["outcomeUnknown"], unknown, "{name}");
+        assert_eq!(problem["traceId"], ok_id.as_str(), "{name}");
+        assert_eq!(
+            problem["type"],
+            format!(
+                "https://id.registrystack.org/problems/registry-platform/{}",
+                code.replace('.', "/")
+            ),
+            "{name}"
+        );
+    }
 
     // A path no function holds reaches the check, never the function host
     // or a page, and its answer passes as the check gave it.

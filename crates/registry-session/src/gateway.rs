@@ -25,8 +25,8 @@ use crate::{
     },
     sender::shapes::{Shape, SHAPES},
     wire::{
-        ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS, CALL_HEADER_PREFIX,
-        CALL_ID_HEADER, CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS,
+        FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS,
+        CALL_HEADER_PREFIX, CALL_ID_HEADER, CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS,
         SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
     },
 };
@@ -228,7 +228,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         },
         GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(sender.as_ref()),
+            content: local_reply(sender.as_ref(), internal.is_some()),
         },
     ];
     if sender.is_some() {
@@ -1649,6 +1649,23 @@ const SENDER_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
 /// those match the sender's own.
 const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
+/// The flags Envoy sets on its 503 for a function call that never reached the
+/// function's host, so the host did nothing: the connection failed or was
+/// refused, there was no healthy host, the cluster's circuit breaker was full,
+/// the cluster was missing, or the host's name did not resolve.
+const FUNCTION_UNSENT_FLAGS: [&str; 5] = ["UF", "UH", "UO", "NC", "DF"];
+
+/// The flags Envoy sets on its 503 for a function call whose connection was
+/// reset or ended once it was open, or that a local reset ended: the request
+/// may have reached the host, which may have acted. Retries are off on a
+/// function route, so `URX` only follows one of these.
+const FUNCTION_SENT_FLAGS: [&str; 4] = ["UR", "UC", "URX", "LR"];
+
+/// The flags Envoy sets on its 504 for a function call that ran out of time
+/// once the request had arrived: the route timeout, an idle stream, or a
+/// longest duration downstream or upstream. The host may have acted.
+const FUNCTION_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
+
 /// The local reply mappers. With a source pair, a sender call that finds the
 /// sender cluster full (`UO`, its circuit breaker, which repeats the sender's
 /// global cap) gets the answer the sender gives at that cap: a marked
@@ -1664,10 +1681,19 @@ const SENDER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestor
 /// malformed, carries neither. The sender routes' timeouts outlast the
 /// sender's deadline, so the timeout answers come only from a gateway or
 /// sender fault.
-fn local_reply(sender: Option<&Sender>) -> String {
-    let order = "local reply configuration, to splice into the host's HTTP connection manager as \
-                 its first mappers, in this order: the answer when the check itself fails, then \
-                 the answer when the service's own routes under /session/ cannot reach it";
+fn local_reply(sender: Option<&Sender>, functions: bool) -> String {
+    let mut order = "local reply configuration, to splice into the host's HTTP connection manager \
+                     as its first mappers, in this order: the answer when the check itself fails, \
+                     then the answer when the service's own routes under /session/ cannot reach \
+                     it"
+    .to_owned();
+    if functions {
+        order.push_str(
+            ", then the answers when a function's host cannot be reached: before the call is \
+             sent, then after it may have been, ended for time, or by a protocol error",
+        );
+    }
+    let order = order.as_str();
     let mut out = match sender {
         None => header(order),
         Some(_) => header(&format!(
@@ -1695,6 +1721,9 @@ fn local_reply(sender: Option<&Sender>) -> String {
         Some(&path_prefix_filter(SESSION_PREFIX)),
         &[],
     );
+    if functions {
+        function_mappers(&mut out);
+    }
     if let Some(sender) = sender {
         let filter = sender_filter(sender);
         problem_mapper(
@@ -1738,6 +1767,74 @@ fn local_reply(sender: Option<&Sender>) -> String {
     out
 }
 
+/// The answers on a function route when the function's host is down, in the
+/// shape of the binding's own `function.*` problems. Each matches only
+/// Envoy's own flags for an upstream failure, never `UAEX`, so the check's
+/// refusals, which Envoy flags `UAEX`, pass as the check gave them. With a
+/// function, no module or page holds `/api/functions/`, so a path under it is
+/// a function call or the check's 404 for a function that does not exist.
+/// The call id the check set reaches the body from the strip's metadata, and
+/// the answer header from the head filter, as on every answer to a call.
+fn function_mappers(out: &mut String) {
+    let filter = path_prefix_filter(FUNCTIONS_PREFIX);
+    for (problem, status, flags) in [
+        (FunctionProblem::NotStarted, 503, &FUNCTION_UNSENT_FLAGS[..]),
+        (
+            FunctionProblem::UpstreamFailed,
+            503,
+            &FUNCTION_SENT_FLAGS[..],
+        ),
+        (
+            FunctionProblem::UpstreamFailed,
+            504,
+            &FUNCTION_TIMEOUT_FLAGS[..],
+        ),
+        // A host that answers something that is not HTTP.
+        (FunctionProblem::UpstreamFailed, 502, &["UPE"][..]),
+    ] {
+        mapper_filter(out, status, flags, Some(&filter));
+        let mut headers = vec![
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+        ];
+        if problem == FunctionProblem::NotStarted {
+            headers.push(("retry-after", "1"));
+        }
+        out.push_str("      headers_to_add:\n");
+        for (key, value) in headers {
+            out.push_str(&format!(
+                "\x20       - header:\n\
+                 \x20           key: {key}\n\
+                 \x20           value: {}\n\
+                 \x20         append_action: OVERWRITE_IF_EXISTS_OR_ADD\n",
+                quoted(value)
+            ));
+        }
+        let answer = problem.http_status();
+        if answer != status {
+            out.push_str(&format!("      status_code: {answer}\n"));
+        }
+        out.push_str(&format!(
+            "\x20     body_format_override:\n\
+             \x20       json_format:\n\
+             \x20         type: {problem_type}\n\
+             \x20         title: {title}\n\
+             \x20         status: {answer}\n\
+             \x20         code: {code}\n\
+             \x20         detail: {detail}\n\
+             \x20         traceId: {trace}\n\
+             \x20         outcomeUnknown: {unknown}\n\
+             \x20       content_type: application/problem+json\n",
+            problem_type = quoted(&problem.type_uri()),
+            title = quoted(problem.title()),
+            code = quoted(&problem.code()),
+            detail = quoted(problem.detail()),
+            trace = quoted(&format!("%DYNAMIC_METADATA({CALL_NAMESPACE}:id)%")),
+            unknown = problem.outcome_unknown(),
+        ));
+    }
+}
+
 /// A mapper filter for a request path under `prefix`.
 fn path_prefix_filter(prefix: &str) -> String {
     format!(
@@ -1778,17 +1875,9 @@ fn sender_filter(sender: &Sender) -> String {
     out
 }
 
-/// A mapper that answers Envoy's own `status` with one of `flags`, and, when
-/// given, a request that `request_filter` matches, with the marked problem
-/// `kind`, its status, and the `extra` headers.
-fn problem_mapper(
-    out: &mut String,
-    kind: ProblemKind,
-    status: u16,
-    flags: &[&str],
-    request_filter: Option<&str>,
-    extra: &[(&str, &str)],
-) {
+/// A mapper's filter: Envoy's own `status`, with one of `flags`, and, when
+/// given, a request that `request_filter` matches.
+fn mapper_filter(out: &mut String, status: u16, flags: &[&str], request_filter: Option<&str>) {
     out.push_str(&format!(
         "\x20   - filter:\n\
          \x20       and_filter:\n\
@@ -1809,6 +1898,20 @@ fn problem_mapper(
     if let Some(request_filter) = request_filter {
         out.push_str(request_filter);
     }
+}
+
+/// A mapper that answers Envoy's own `status` with one of `flags`, and, when
+/// given, a request that `request_filter` matches, with the marked problem
+/// `kind`, its status, and the `extra` headers.
+fn problem_mapper(
+    out: &mut String,
+    kind: ProblemKind,
+    status: u16,
+    flags: &[&str],
+    request_filter: Option<&str>,
+    extra: &[(&str, &str)],
+) {
+    mapper_filter(out, status, flags, request_filter);
     out.push_str(&format!(
         "\x20     headers_to_add:\n\
          \x20       - header:\n\
@@ -4217,6 +4320,117 @@ end
                 .map(Vec::len),
             Some(2)
         );
+    }
+
+    /// When the function host is down, the gateway answers a function call
+    /// itself in the shape of the binding's own problems: 503
+    /// `function.not-started` when the call never reached the host, and 502
+    /// `function.upstream-failed`, whose outcome is unknown, when it failed
+    /// after it was sent. No such mapper names `UAEX`, so the check's own
+    /// refusals keep their answers.
+    #[test]
+    fn the_local_reply_answers_for_a_function_host_that_is_down() {
+        let reply = fragment_of(&files(&functions_fixture()), "local-reply.yaml");
+        let mappers = reply
+            .pointer("/local_reply_config/mappers")
+            .and_then(Value::as_array)
+            .expect("mappers");
+        assert_eq!(mappers.len(), 6);
+        assert_eq!(
+            mappers[0].pointer("/filter/and_filter/filters/1/response_flag_filter/flags"),
+            Some(&json!(["UAEX"]))
+        );
+        let mut seen = Vec::new();
+        for (index, status, flags, answer, code, unknown) in [
+            (
+                2,
+                503,
+                json!(["UF", "UH", "UO", "NC", "DF"]),
+                503,
+                "not-started",
+                false,
+            ),
+            (
+                3,
+                503,
+                json!(["UR", "UC", "URX", "LR"]),
+                502,
+                "upstream-failed",
+                true,
+            ),
+            (
+                4,
+                504,
+                json!(["UT", "SI", "DT", "UMSDR"]),
+                502,
+                "upstream-failed",
+                true,
+            ),
+            (5, 502, json!(["UPE"]), 502, "upstream-failed", true),
+        ] {
+            let mapper = &mappers[index];
+            let filters = mapper
+                .pointer("/filter/and_filter/filters")
+                .and_then(Value::as_array)
+                .expect("an and_filter");
+            assert_eq!(filters.len(), 3, "{index}");
+            assert_eq!(
+                filters[0].pointer("/status_code_filter/comparison/value/default_value"),
+                Some(&json!(status))
+            );
+            assert_eq!(filters[1]["response_flag_filter"]["flags"], flags);
+            for flag in flags.as_array().expect("flags") {
+                assert_ne!(flag, "UAEX");
+                assert!(!seen.contains(flag), "{flag} in two mappers");
+                seen.push(flag.clone());
+            }
+            let matches = |path: &str| reply_filter_matches(&mapper["filter"], "POST", path);
+            assert!(matches("/api/functions/renew"));
+            assert!(matches("/api/functions/renew/step?x=1"));
+            for path in ["/api/registry/records", "/session/me", "/api/functionsx"] {
+                assert!(!matches(path), "{path}");
+            }
+            if answer == status {
+                assert!(mapper.get("status_code").is_none());
+            } else {
+                assert_eq!(mapper["status_code"], json!(answer));
+            }
+            let mut headers = vec![
+                json!({"header": {"key": "cache-control", "value": "private, no-store"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                json!({"header": {"key": "x-content-type-options", "value": "nosniff"},
+                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+            ];
+            if code == "not-started" {
+                headers.push(json!({"header": {"key": "retry-after", "value": "1"},
+                                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}));
+            }
+            // Not the service's own answer: no marker.
+            assert_eq!(mapper["headers_to_add"], json!(headers));
+            let body = &mapper["body_format_override"];
+            assert_eq!(body["content_type"], json!("application/problem+json"));
+            let problem = &body["json_format"];
+            assert_eq!(
+                problem["type"],
+                json!(format!(
+                    "https://id.registrystack.org/problems/registry-platform/function/{code}"
+                ))
+            );
+            assert_eq!(problem["code"], json!(format!("function.{code}")));
+            assert_eq!(problem["status"], json!(answer));
+            assert_eq!(problem["outcomeUnknown"], json!(unknown));
+            assert_eq!(
+                problem["traceId"],
+                json!(format!("%DYNAMIC_METADATA({CALL_NAMESPACE}:id)%"))
+            );
+            assert!(problem["title"].as_str().is_some_and(|t| !t.is_empty()));
+            assert!(problem["detail"].as_str().is_some_and(|d| !d.is_empty()));
+        }
+        // Without a function there is no function mapper.
+        let reply = fragment_of(&files(&fixture()), "local-reply.yaml");
+        assert!(!serde_json::to_string(&reply)
+            .expect("json")
+            .contains("/function/"));
     }
 
     #[tokio::test]

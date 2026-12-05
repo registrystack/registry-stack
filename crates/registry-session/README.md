@@ -426,6 +426,28 @@ answer the gateway gives before the service decides carries none: the
 `registry-session.csrf` filter's plain 403, and the 503
 `session.unavailable` when the service cannot be reached.
 
+When the function's host is down, the gateway answers the call itself,
+with the call id the check set, as `application/problem+json` in the shape
+of the binding's own problems: `type`
+`https://id.registrystack.org/problems/registry-platform/function/<suffix>`,
+`title`, `status`, `code`, `detail`, `traceId` (the call id) and
+`outcomeUnknown`. These answers carry `Cache-Control: private, no-store` and
+`X-Content-Type-Options: nosniff`, and no answer marker: they are not the
+service's own.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `function.not-started` | 503 | The call never reached the host: the connection failed or was refused, no host was healthy, the cluster was full, or the host's name did not resolve. `outcomeUnknown: false`. Carries `Retry-After: 1`. |
+| `function.upstream-failed` | 502 | The connection was reset or ended after the call was sent, the call ran out of time, or the host answered something that is not HTTP. `outcomeUnknown: true`: the call may have acted. |
+
+These answers match only the gateway's own flags for an unreachable or
+failed upstream, never the check's, so the service's refusals keep their
+status, code, `Retry-After` and call id. One exception predates them: a
+503 from the check itself (`session.busy`, `session.unavailable`) reaches
+the page as the gateway's `session.unavailable`, without `Retry-After` or
+the call id, because Envoy's HTTP check client takes any 5xx from the check
+as a failed check and drops its answer.
+
 Each admission and each swap writes a `function-admit` or `function-swap` audit
 record that names the sign-in kind, the client and person pseudonyms, the
 function, the call id and, for a swap, the module id. It names no path,

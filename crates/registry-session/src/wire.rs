@@ -277,6 +277,85 @@ impl ProblemKind {
     }
 }
 
+/// The prefix of every function problem's `type` URI: Session's, with
+/// `function` in place of `session`.
+const FUNCTION_PROBLEM_TYPE_PREFIX: &str =
+    "https://id.registrystack.org/problems/registry-platform/function/";
+
+/// The function problems the gateway answers itself, on a function route,
+/// when the function's host is down. The binding answers the others. They
+/// are not the service's own answers, so they carry no answer marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FunctionProblem {
+    /// The call never reached the host: nothing it would do was done.
+    NotStarted,
+    /// The call failed after it was sent to the host: it may have acted.
+    UpstreamFailed,
+}
+
+impl FunctionProblem {
+    /// The suffix of the code and of the `type` URI.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not-started",
+            Self::UpstreamFailed => "upstream-failed",
+        }
+    }
+
+    /// The problem's `code` member.
+    #[must_use]
+    pub fn code(self) -> String {
+        format!("function.{}", self.suffix())
+    }
+
+    /// The problem's `type` URI.
+    #[must_use]
+    pub fn type_uri(self) -> String {
+        format!("{FUNCTION_PROBLEM_TYPE_PREFIX}{}", self.suffix())
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub const fn http_status(self) -> u16 {
+        match self {
+            Self::NotStarted => 503,
+            Self::UpstreamFailed => 502,
+        }
+    }
+
+    /// The problem's `title` member.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::NotStarted => "Function not started",
+            Self::UpstreamFailed => "Function failed",
+        }
+    }
+
+    /// The problem's `detail` member.
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::NotStarted => {
+                "The function's host could not be reached, so the call did not start. Retry \
+                 after the seconds Retry-After gives."
+            }
+            Self::UpstreamFailed => {
+                "The connection to the function's host failed after the call was sent. The \
+                 call may have acted."
+            }
+        }
+    }
+
+    /// The problem's `outcomeUnknown` member: whether the call may have
+    /// acted.
+    #[must_use]
+    pub const fn outcome_unknown(self) -> bool {
+        matches!(self, Self::UpstreamFailed)
+    }
+}
+
 /// A no-store problem answer for `kind` with the answer marker. Nothing from
 /// the request is echoed. A busy answer, and one to a pass from before a
 /// restart, say to retry after one second.
