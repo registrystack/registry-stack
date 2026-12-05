@@ -1292,6 +1292,11 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     );
     let mut served = false;
     for (place, manager) in &managers {
+        if credential_tracing(manager) {
+            findings.push(format!(
+                "{place}: tracing references a credential header or an input other than correlation"
+            ));
+        }
         // The generated internal listener is held whole, above: its route to
         // the pass cluster and its catch-all virtual host are its own.
         if internal.is_some_and(|internal| *place == internal)
@@ -2123,6 +2128,84 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Tracing applies to both the manager and routes. Envoy merges route tags
+/// with the manager tags, and both scopes can format span names.
+fn credential_tracing(manager: &Value) -> bool {
+    let routes = array(&manager["route_config"], "virtual_hosts")
+        .iter()
+        .flat_map(|host| array(host, "routes"));
+    std::iter::once(manager)
+        .chain(routes)
+        .filter_map(|entry| entry.get("tracing"))
+        .any(|tracing| {
+            tracing.as_object().is_none_or(|members| {
+                members.iter().any(|(key, value)| match key.as_str() {
+                    "operation" | "upstream_operation" => {
+                        !value.as_str().is_some_and(correlation_format)
+                    }
+                    "custom_tags" => !value
+                        .as_array()
+                        .is_some_and(|tags| tags.iter().all(correlation_tag)),
+                    "client_sampling"
+                    | "random_sampling"
+                    | "overall_sampling"
+                    | "verbose"
+                    | "max_path_tag_length"
+                    | "provider"
+                    | "spawn_upstream_span"
+                    | "no_context_propagation" => false,
+                    _ => true,
+                })
+            })
+        })
+}
+
+fn correlation_tag(tag: &Value) -> bool {
+    tag.as_object().is_some_and(|fields| {
+        fields.len() == 2
+            && text(tag, "tag").is_some()
+            && (tag
+                .get("literal")
+                .and_then(|literal| text(literal, "value"))
+                .is_some()
+                || text(tag, "value").is_some_and(correlation_format)
+                || tag
+                    .get("request_header")
+                    .and_then(|header| text(header, "name"))
+                    .is_some_and(correlation_header))
+    })
+}
+
+fn correlation_header(header: &str) -> bool {
+    [
+        "x-request-id",
+        "x-correlation-id",
+        "traceparent",
+        "registry-call-id",
+    ]
+    .iter()
+    .any(|allowed| header.eq_ignore_ascii_case(allowed))
+}
+
+fn correlation_format(format: &str) -> bool {
+    let mut parts = format.split('%');
+    parts.next();
+    while let Some(command) = parts.next() {
+        if parts.next().is_none() {
+            return false;
+        }
+        if !matches!(command, "" | "TRACE_ID" | "SPAN_ID")
+            && !command
+                .strip_prefix("REQ(")
+                .and_then(|header| header.strip_suffix(')'))
+                .is_some_and(correlation_header)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn log_can_read_credentials(value: &Value) -> bool {
@@ -4278,6 +4361,47 @@ end
     #[test]
     fn a_complete_assembled_configuration_passes() {
         verified_against(FIXTURE, &assembled()).expect("passes");
+    }
+
+    #[test]
+    fn tracing_refuses_credential_tags_and_opaque_formats() {
+        for header in CREDENTIAL_HEADERS {
+            let mut document = assembled();
+            manager(&mut document)["tracing"] = json!({
+                "custom_tags": [{"tag": "fixture", "request_header": {"name": header.to_ascii_uppercase()}}]
+            });
+            refuses(&document, "tracing references a credential");
+        }
+        for (field, value) in [
+            ("operation", "%REQ(authorization)%"),
+            ("upstream_operation", "%REQ(registry-call-pass)%"),
+            ("operation", "%CEL('fixture')%"),
+        ] {
+            let mut document = assembled();
+            host_routes(&mut document)[0]["tracing"][field] = json!(value);
+            refuses(&document, "tracing references a credential");
+        }
+        let mut document = assembled();
+        host_routes(&mut document)[0]["tracing"]["custom_tags"] = json!([
+            {"tag": "fixture", "environment": {"name": "TRACE_TEST_ONLY"}}
+        ]);
+        refuses(&document, "tracing references a credential");
+    }
+
+    #[test]
+    fn correlation_only_tracing_passes() {
+        let mut document = assembled();
+        manager(&mut document)["tracing"] = json!({
+            "custom_tags": [{"tag": "request", "request_header": {"name": "X-Request-Id"}}],
+            "operation": "gateway %REQ(x-request-id)%"
+        });
+        let mut route = marker_removing_route("correlated", json!({"prefix": "/other/"}));
+        route["tracing"] = json!({
+            "custom_tags": [{"tag": "trace", "value": "%REQ(traceparent)%"}],
+            "upstream_operation": "product %REQ(registry-call-id)%"
+        });
+        host_routes(&mut document).push(route);
+        verified_against(FIXTURE, &document).expect("correlation tracing passes");
     }
 
     // Additional assembly checks with the review door configured.
