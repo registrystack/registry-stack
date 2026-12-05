@@ -331,7 +331,7 @@ python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-ses
   --output "$PWD/one-host"
 ```
 
-`one-host/` then holds `session.yaml` and `envoy.json` for the Session ConfigMap, `breg-runtime.yaml`, from which [Prepare and start BReg](#prepare-and-start-breg) makes `runtime.yaml`, and `identity-deployment.yaml` with the public origin in its client redirects, the deployment file the [ThunderID reference](identity/README.md) generates the issuer from. Each source file must name `session.yaml`'s origins, so a file from another deployment is refused. In BReg's issuer entries and the identity deployment's session app fields, the generator reads plain block YAML only: it refuses anchors, aliases, tags, flow collections, quoted keys, wrapped values, inline comments and a second document there, naming the line.
+`one-host/` then holds `session.yaml` and `envoy.json` for the Session ConfigMap, `breg-runtime.yaml`, from which [Prepare and start BReg](#prepare-and-start-breg) makes `runtime.yaml`, and `identity-deployment.yaml` with the public origin in its client redirects, the deployment file the [ThunderID reference](identity/README.md) generates the issuer from. Each source file must name `session.yaml`'s origins, so a file from another deployment is refused. In BReg's issuer entries and the identity deployment's session app fields, the generator reads plain block YAML and one-line lists of plain values only: it refuses anchors, aliases, tags, flow mappings, quoted keys, wrapped values and inline comments there, and a second document anywhere in the file, naming the line.
 
 Copy the bundle and the generated files to the server as for BReg. The archive holds no secrets: you create them on the server below.
 

@@ -445,8 +445,9 @@ deployment with the public origin in its client redirects, which the
 Each source must name `session.yaml`'s origins, so a file from another
 deployment is refused rather than half rewritten. In BReg's issuer entries and
 the identity deployment's session app fields, the generator reads plain block
-YAML only: it refuses anchors, aliases, tags, flow collections, quoted keys,
-wrapped values, inline comments and a second document there, naming the line.
+YAML and one-line lists of plain values only: it refuses anchors, aliases, tags,
+flow mappings, quoted keys, wrapped values and inline comments there, and a
+second document anywhere in the file, naming the line.
 
 Generation happens when you author the inputs, not inside the cluster, so the
 generated gateway is the reviewed file. The init containers verify it again
