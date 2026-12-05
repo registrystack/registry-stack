@@ -1113,7 +1113,7 @@ fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
     text.replace("passCheckListener:", &format!("machineCheckListener: \"{address}\"\npassCheckListener:"))
         .replace("functions:\n", "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n")
         .replace("          signIns: [citizen, staff]\n", &format!(
-            "          signIns: [citizen, staff]\n        machine:\n          - {{clientId: permits-functions-caller}}\n          - {{clientId: scheduler-client, role: scheduler}}\n          - {{clientId: {CITIZEN_CLIENT}, role: scheduler}}\n        coordinator:\n          - {{clientId: coordinator-client}}\n"
+            "          signIns: [citizen, staff]\n        machine:\n          - {{clientId: scheduler-client, role: scheduler}}\n          - {{clientId: {CITIZEN_CLIENT}, role: scheduler}}\n        coordinator:\n          - {{clientId: coordinator-client}}\n"
         ))
         .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\npages:\n")
 }

@@ -101,7 +101,6 @@ functions:
         page:
           signIns: [citizen, staff]
         machine:
-          - {clientId: permits-functions-caller}
           - {clientId: scheduler-client, role: scheduler}
         coordinator:
           - {clientId: coordinator-client}

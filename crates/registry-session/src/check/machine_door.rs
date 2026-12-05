@@ -126,15 +126,7 @@ impl MachineVerifier {
             .iter()
             .find(|entry| entry.client_id.as_str() == client)
         {
-            let default = client
-                .strip_suffix("-functions-caller")
-                .is_some_and(|service| {
-                    config
-                        .functions
-                        .as_ref()
-                        .and_then(|block| block.service_id.as_ref())
-                        .is_some_and(|id| id.as_str() == service)
-                });
+            let default = config.is_default_machine_client(client);
             let named = function
                 .callers
                 .machine

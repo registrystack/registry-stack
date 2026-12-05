@@ -155,6 +155,17 @@ impl RuntimeConfig {
             .any(SessionFunction::has_machine_caller)
     }
 
+    pub(crate) fn is_default_machine_client(&self, client: &str) -> bool {
+        client
+            .strip_suffix("-functions-caller")
+            .zip(
+                self.functions
+                    .as_ref()
+                    .and_then(|block| block.service_id.as_ref()),
+            )
+            .is_some_and(|(service, id)| id.as_str() == service)
+    }
+
     pub(crate) fn private_door_socket(&self, socket: std::net::SocketAddr) -> bool {
         !socket.ip().to_canonical().is_loopback()
             && (PrivateListenerConfig {
@@ -408,6 +419,28 @@ fn one_function(
             "platform.session-runtime.function-client-repeated", &format!("{base}/callers"),
             "a clientId is listed more than once among the function's machine and Coordinator callers",
             "Name each clientId exactly once.",
+        ));
+    }
+    let named_machine_roles = function
+        .callers
+        .machine
+        .iter()
+        .any(|entry| entry.role.is_some());
+    for (index, entry) in function.callers.machine.iter().enumerate() {
+        let default = config.is_default_machine_client(entry.client_id.as_str());
+        let action = match (default, named_machine_roles, entry.role.is_some()) {
+            (true, true, _) => "For a function with named roles, remove the default client.",
+            (false, _, false) => "Use the default client or assign a role to this client.",
+            _ => continue,
+        };
+        findings.push(Finding::new(
+            "platform.session-runtime.function-machine-caller",
+            &format!("{base}/callers/machine/{index}"),
+            &format!(
+                "function {} lists a machine client that cannot be admitted",
+                function.id
+            ),
+            action,
         ));
     }
     if let Some(service) = &function.as_service {
@@ -879,6 +912,39 @@ pub(crate) mod tests {
         assert_eq!(diagnostic.code, "config.out-of-range");
         assert_eq!(diagnostic.path, "/functions/entries/daily/timeoutSeconds");
         refused(&text, &diagnostic.code, &diagnostic.path);
+    }
+
+    #[test]
+    fn the_runtime_refuses_machine_clients_that_cannot_be_admitted() {
+        let valid = include_str!("../../tests/gateway/runtime-machine.yaml");
+        assert!(findings_of(&valid).is_empty());
+        let named = "          - {clientId: scheduler-client, role: scheduler}\n";
+        for (entry, reason) in [
+            (
+                "{clientId: permits-functions-caller}",
+                "remove the default client",
+            ),
+            ("{clientId: extra-client}", "assign a role"),
+            (
+                "{clientId: permits-functions-caller, role: scheduler}",
+                "remove the default client",
+            ),
+        ] {
+            let text = valid.replace(named, &format!("{named}          - {entry}\n"));
+            let (_dir, path) = super::super::tests::written(&text);
+            let diagnostics =
+                super::super::check_runtime(&path, true, super::super::tests::TEST_DEVELOPMENT);
+            let [diagnostic] = diagnostics.diagnostics.as_slice() else {
+                panic!("expected one refusal for {entry}");
+            };
+            assert_eq!(diagnostic.code, code("function-machine-caller"));
+            assert_eq!(
+                diagnostic.path,
+                "/functions/entries/renew/callers/machine/1"
+            );
+            assert!(diagnostic.message.contains("renew"));
+            assert!(diagnostic.suggested_action.contains(reason));
+        }
     }
 
     #[test]
