@@ -46,11 +46,15 @@ and every named module present and covered by the bundle digest. It loads each
 module under its own file URL in the bundle, as `rstack dev` does, from the
 bytes it hashed. The URL carries a query unique to each host start, so a module
 the process imported before from the same file never stands in for those
-bytes. The host refuses any other import of a bundle file, both by the path a
-function asks for and by the file that path resolves to, so it never reads the
-bundle again. The digest therefore covers each function's entry bytes and the
-bundle files no function can import. It does not cover code a function builds
-while it runs, such as a `data:` module, which Node allows. The host reads
+bytes. A function's build bundles everything but Node's builtins into it, so
+the host refuses any other import from a function, a native addon included,
+before Node resolves it: a function's imports never read the bundle again. It
+refuses any other module's import that resolves to a bundle file too, compared
+after links and letter case. The digest
+therefore covers each function's entry bytes and the bundle files no function
+can import. It does not cover code a function builds or loads by its own means
+while it runs, such as a `data:` module or a file it reads itself, which Node
+allows. The host reads
 the whole request body before any function runs, and refuses one over 32 KiB
 with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
 function's whole answer to a page too, and answers 502 to one over 4 MiB or to
