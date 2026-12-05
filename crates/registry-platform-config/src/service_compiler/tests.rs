@@ -699,7 +699,7 @@ fn coordinator_and_evidence_projects_cannot_use_reserved_client_members() {
             ),
         ),
     ] {
-        for name in ["to-string", "then", "casework"] {
+        for name in ["to-string", "then", "casework", "adapter", "render"] {
             let service = fixture.replace("permit-flow", name);
             let diagnostic = refusal(
                 function_plan_with(&service, "")

@@ -219,13 +219,13 @@ function generateProject(): void {
     throw new Error('--preview-function and --preview-machine-function require --preview.')
   }
   const [previewMember, previewRegister] = [...requested][0]!
-  const previewProduct = values.preview && /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(previewRegister.routePrefix ?? '')?.[1]
-  // A preview page reaches only its register. The function binding also offers the Casework and
-  // Coordinator products its functions declare.
-  if (values.preview && (!previewProduct || requested.size !== 1 || previewRegister.source.kind !== 'breg'
-    || products.some(product => product !== 'casework' && product !== 'coordinator') || basename(output) !== 'service.ts')) {
-    throw new Error('Preview generation requires one BReg register, its /registry/<id> prefix, a service.ts output'
-      + ' and no products but casework and coordinator.')
+  const routedRegisters = Object.fromEntries([...requested].flatMap(([member, register]) => {
+    const reference = /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(register.routePrefix ?? '')?.[1]
+    return reference === undefined ? [] : [[reference, { member, kind: register.source.kind }]]
+  }))
+  const previewProduct = values.preview && previewRegister.source.kind === 'breg' && Object.keys(routedRegisters).length === requested.size
+  if (values.preview && (!previewProduct || basename(output) !== 'service.ts')) {
+    throw new Error('Preview generation requires a primary BReg register, a distinct /registry/<id> prefix per register and a service.ts output.')
   }
   // A function a page calls names the products it acts on as its caller: `id=product:kind,...`.
   // A function only machines call acts on none.
@@ -306,18 +306,17 @@ function generateProject(): void {
         : { register, authorProfiles: previewProduct && !hasProposalOperations(code) ? [] : authors }
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
-    const service = generateService({ registers, products: previewProduct ? [] : products }, {
+    const service = generateService({ registers: previewProduct ? { [previewMember]: registers[previewMember]! } : registers, products: previewProduct ? [] : products }, {
       registers: settings,
       entry: previewProduct ? 'preview-page' : undefined,
     })
     if (previewProduct) {
-      const member = settings[previewMember]!
       const server = generateService({ registers, products }, {
-        registers: { [previewMember]: { ...member, routePrefix: undefined } },
+        registers: Object.fromEntries(Object.entries(settings).map(([name, setting]) => [name, { ...setting, routePrefix: undefined }])),
         entry: 'preview-server',
       })
       generated.set(previewServer, server + '\n'
-        + generatePreviewFunctionBinding(previewProduct, previewMember, { products, functions: previewFunctions }))
+        + generatePreviewFunctionBinding({ registers: routedRegisters, products, functions: previewFunctions }))
       generated.set(previewRoutes, generatePreviewRoutes(Object.keys(previewFunctions).filter(id => previewFunctions[id]!.page)))
     }
     const parent = dirname(output)

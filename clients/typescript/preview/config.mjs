@@ -36,7 +36,7 @@ export const artifactDirectory = dirname(fileURLToPath(import.meta.url))
 // The kind of each product a preview reaches, by service product ID: the
 // BReg product and each routed product.
 export function productKinds(plan) {
-  const kinds = new Map((plan.routeProducts ?? []).map(product => [product.id, product.kind]))
+  const kinds = new Map((plan.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.kind]))
   kinds.set(plan.product.id, 'breg')
   return kinds
 }
@@ -121,9 +121,6 @@ export function functionProducts(plan) {
     if (!served.includes(name)) throw new Error('The plan declares products for a function the preview does not serve.')
     if (!Array.isArray(products) || new Set(products).size !== products.length || products.some(id => !kinds.has(id))) {
       throw new Error('A preview function declares a product the service does not run, or one twice.')
-    }
-    if (new Set(products.map(id => kinds.get(id))).size !== products.length) {
-      throw new Error('A preview function declares one product of each kind.')
     }
   }
   if (served.some(name => !Object.hasOwn(declared, name))) {
@@ -210,7 +207,7 @@ export function functionPerson(preview, actor) {
 // Each function's own secrets, as secret names and the absolute files that
 // hold their values, for functions the preview serves.
 function checkFunctionSecrets(artifact, secrets) {
-  if (secrets === undefined) return
+  if (secrets === undefined) secrets = {}
   const served = servedFunctions(artifact.preview)
   if (typeof secrets !== 'object' || secrets === null || Array.isArray(secrets)) {
     throw new Error('Expected preview function secrets by function name.')
@@ -220,6 +217,15 @@ function checkFunctionSecrets(artifact, secrets) {
     if (typeof files !== 'object' || files === null || Array.isArray(files)
       || Object.entries(files).some(([key, file]) => !localId.test(key) || typeof file !== 'string' || !isAbsolute(file))) {
       throw new Error('Expected preview function secrets as secret names and absolute files.')
+    }
+  }
+  for (const { id, secrets: names } of artifact.functions ?? []) {
+    const files = Object.hasOwn(secrets, id) ? secrets[id] : {}
+    for (const name of names) {
+      if (!Object.hasOwn(files, name)) throw new Error('Function ' + id + ' declares secret ' + name + ', which has no development value.')
+    }
+    for (const name of Object.keys(files)) {
+      if (!names.includes(name)) throw new Error('Function ' + id + ' does not declare secret ' + name + '.')
     }
   }
 }
@@ -241,7 +247,7 @@ export async function readFunctionSecrets(preview, name) {
 
 // Each actor has its own loopback origin, and for each product it may reach
 // the product's origin and audience as checked, the access profile the
-// gateway pins (none for the Coordinator), and its own credential file.
+// gateway pins when the product selects one by query, and its own credential file.
 function checkActors(artifact, run, actors) {
   const names = Object.keys(artifact.preview.actors)
   const products = new Map((artifact.routeProducts ?? []).map(product => [product.id, product]))
@@ -275,7 +281,7 @@ function checkActors(artifact, run, actors) {
         throw new Error("A preview actor reaches a product on the actor's own origin.")
       }
       if (product.audience !== checked.audience
-        || (checked.kind === 'coordinator' ? product.profile !== null : typeof product.profile !== 'string')
+        || (['breg', 'casework', 'scheduling'].includes(checked.kind) ? typeof product.profile !== 'string' : product.profile !== null)
         || typeof product.authorizationFile !== 'string' || !isAbsolute(product.authorizationFile)) {
         throw new Error('A preview actor product differs from the checked plan.')
       }

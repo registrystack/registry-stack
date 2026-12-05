@@ -27,6 +27,12 @@
   and concurrency limits from the bundle manifest. Overlapping calls above
   either concurrency limit receive `function.not-started` with `Retry-After: 1`.
 
+- Functions in an actors preview can reach Adapter, Documents, Evidence,
+  Messaging, Render and Scheduling through the synthetic actor's product
+  grant. Coordinator and Evidence use the service's authored function
+  reference on the pass door. The preview checks each declared secret has
+  an owner-only development value before starting the function host.
+
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
   `rstack.service.function-list-form`, which shows the mapping. A declaration

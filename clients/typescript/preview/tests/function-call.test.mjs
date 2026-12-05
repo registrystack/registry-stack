@@ -61,7 +61,7 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
 
 // A run with one officer gateway, its function host and the internal listener.
 async function functionRun(t, {
-  handlers, products, functionProducts, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
+  handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
 }) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
   t.after(() => rm(root, { recursive: true }))
@@ -79,7 +79,7 @@ async function functionRun(t, {
     preview: {
       page: '/', functions: Object.keys(handlers), actors: { officer: {}, applicant: {} }, ...(functionActors && { functionActors }),
     },
-    actor: 'officer', products, passes, functionProducts, functionTimeouts, person, log,
+    actor: 'officer', products, passes, functionProducts, functionProductAliases, functionTimeouts, person, log,
   })
   t.after(() => gateway.close())
   const page = (path, { method = 'POST', headers = {}, body, redirect } = {}) => fetch(gateway.origin + path, {
@@ -169,6 +169,46 @@ test('a function declaring two products calls both through its pass', async t =>
     assert.deepEqual(Object.keys(call.headers).filter(name => name.startsWith('registry-')), [])
   }
   assert.deepEqual(logs, [])
+})
+
+test('the function door routes an authored product reference to that actor\'s checked runtime', async t => {
+  const evidence = await product(t)
+  const route = { origin: evidence.origin, profile: null, allows: () => false,
+    authorization: async () => 'Bearer synthetic.evidence' }
+  const { page, internal } = await functionRun(t, {
+    handlers: { check: async request => {
+      const headers = { authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
+      const accepted = await fetch(internal.origin + '/products/evidence/.well-known/jwks.json', { headers })
+      const refused = await fetch(internal.origin + '/products/resident-claims/.well-known/jwks.json', { headers })
+      return Response.json([accepted.status, refused.status])
+    } },
+    products: { 'resident-claims': route },
+    functionProducts: { check: ['evidence'] },
+    functionProductAliases: new Map([['evidence', 'resident-claims']]),
+  })
+  assert.deepEqual(await (await page('/api/functions/check')).json(), [200, 403])
+  assert.deepEqual(evidence.seen.map(call => [call.url, call.headers.authorization]),
+    [['/.well-known/jwks.json', 'Bearer synthetic.evidence']])
+  assert.equal((await page('/registry/resident-claims/.well-known/jwks.json', { method: 'GET' })).status, 404)
+})
+
+test('Scheduling receives its pinned profile only on routes that select one', async t => {
+  const scheduling = await product(t)
+  const { page, internal } = await functionRun(t, {
+    handlers: { check: async request => {
+      const headers = { authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
+      for (const path of ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic']) {
+        await fetch(internal.origin + '/products/scheduling' + path, { headers })
+      }
+      return new Response(null, { status: 204 })
+    } },
+    products: { scheduling: { kind: 'scheduling', origin: scheduling.origin, profile: 'scheduler', allows: () => false,
+      authorization: async () => 'Bearer synthetic.scheduling' } },
+    functionProducts: { check: ['scheduling'] },
+  })
+  assert.equal((await page('/api/functions/check')).status, 204)
+  assert.deepEqual(scheduling.seen.map(call => call.url),
+    ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic&accessProfile=scheduler'])
 })
 
 test('a page call names only the person the run names, and a page cannot send a call header', async t => {

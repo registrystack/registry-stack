@@ -1099,6 +1099,16 @@ impl<'a> ProductRunner<'a> {
                     .context("BReg compiler path needs valid UTF-8")?
                     .to_owned(),
             );
+            if let Some(adapter) = self.input.binaries.get(&Product::Adapter) {
+                environment.insert(
+                    "RSTACK_ADAPTERCTL_BIN".to_owned(),
+                    adapter
+                        .tool
+                        .to_str()
+                        .context("Adapter compiler path needs valid UTF-8")?
+                        .to_owned(),
+                );
+            }
         }
         let mut command = guard::Command::isolated(self.root, name, node, root, &environment)?;
         command.arg(entry).args(arguments);
@@ -4937,7 +4947,10 @@ pub(super) fn preview_actor_inputs(
                     .as_str()
                     .to_owned()
             };
-            let profile = if *product == Product::Coordinator {
+            let profile = if !matches!(
+                product,
+                Product::Breg | Product::Casework | Product::Scheduling
+            ) {
                 None
             } else {
                 Some(

@@ -52,7 +52,7 @@ export function generatorArguments(plan, staged) {
   const kinds = productKinds(plan)
   const declared = functionProducts(plan)
   const used = new Set(Object.values(declared).flat().map(product => kinds.get(product)))
-  const products = ['casework', 'coordinator'].filter(kind => used.has(kind))
+  const products = [...used].filter(kind => kind !== 'breg' && kind !== 'adapter').sort()
   for (const name of plan.preview.coordinatorFunctions ?? []) {
     if (declared[name].length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
@@ -64,6 +64,7 @@ export function generatorArguments(plan, staged) {
     join(clientPackage, 'registry-generate.js'),
     '--register', member + '=' + project,
     '--route-prefix', member + '=/registry/' + id,
+    ...(used.has('adapter') ? ['--register', 'adapter=' + plan.adapterProject, '--route-prefix', 'adapter=/registry/adapter'] : []),
     ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
     ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
@@ -149,6 +150,7 @@ async function stagePreview(plan, directory) {
   if (await digest(serviceFile) !== plan.declarationDigest) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
+  if (plan.adapterProject !== undefined) await checkedSource(workspace, plan.adapterProject)
   functionProducts(plan)
   manifestFunctionLimits(plan.preview, plan.manifestFunctions ?? [])
   machineFunctions(plan)

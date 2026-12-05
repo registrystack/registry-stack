@@ -67,22 +67,29 @@ function releaseAfterAnswer(answer, release) {
     return answer
   }
   const reader = answer.body.getReader()
+  let cancelled = false
   const body = new ReadableStream({
     async pull(controller) {
+      let next
       try {
-        const next = await reader.read()
-        if (next.done) {
-          release()
-          controller.close()
-        } else {
-          controller.enqueue(next.value)
-        }
+        next = await reader.read()
       } catch (error) {
+        if (!cancelled) {
+          release()
+          controller.error(error)
+        }
+        return
+      }
+      if (cancelled) return
+      if (next.done) {
         release()
-        controller.error(error)
+        controller.close()
+      } else {
+        controller.enqueue(next.value)
       }
     },
     cancel(reason) {
+      cancelled = true
       release()
       return reader.cancel(reason)
     },

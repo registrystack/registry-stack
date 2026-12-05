@@ -117,6 +117,9 @@ impl ActorRoutes {
 pub(super) struct RouteProduct {
     pub id: LocalId,
     pub kind: String,
+    /// The function reference, when it differs from the runtime project ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_reference: Option<LocalId>,
     pub audience: String,
     /// Whether the gateway sends the actor's BReg credential and profile as
     /// the source pair on this product's Casework review routes. Only a
@@ -152,6 +155,8 @@ pub(super) struct BuildPlan {
     pub warnings: Vec<Diagnostic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_products: Vec<RouteProduct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adapter_project: Option<PathBuf>,
     /// The service ID the bundle manifest names, `service.publicService`.
     /// A service without functions may name none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,7 +308,7 @@ fn serve_functions(
             let product_id = product.name.as_str();
             let (message, next) = match product.kind {
                 ProductKind::Breg if bregs == 1 => continue,
-                ProductKind::Casework | ProductKind::Coordinator if multi => continue,
+                kind if multi && kind != ProductKind::Breg => continue,
                 ProductKind::Breg => (
                     format!("Function {name} reaches {product_id}, but the preview routes one BReg product and this service declares more."),
                     "Keep one BReg project in service.yaml to preview this function.".to_owned(),
@@ -353,14 +358,13 @@ fn serve_functions(
         if function.callers.machine.is_some() || function.callers.coordinator {
             served.machine.insert(id.clone());
         }
-        // The plan names each product by its route ID: the project ID for
-        // BReg and the Coordinator, and the kind for any other product.
+        // The pass door uses the reference the function author declared.
         served.products.insert(
             id.clone(),
             function
                 .as_caller
                 .iter()
-                .map(|product| product.project.as_ref().unwrap_or(&product.name).clone())
+                .map(|product| product.name.clone())
                 .collect(),
         );
         if !function.secrets.is_empty() {
@@ -482,9 +486,9 @@ impl Preview {
             )
             .map_err(Into::into);
         }
-        // Casework and the Coordinator are reachable only through actors.
-        let route_kinds =
-            |product: Product| multi && matches!(product, Product::Casework | Product::Coordinator);
+        // Outside the primary register, the preview reaches products only
+        // in actors mode, where each actor can hold a separate product grant.
+        let route_kinds = |product: Product| multi && product != Product::Discovery;
         let root = root.canonicalize()?;
         let service_file = root.join("service.yaml");
         if service_file.canonicalize()? != service_file {
@@ -534,12 +538,7 @@ impl Preview {
         let Some(ui) = service.ui else {
             return refusal().map_err(Into::into);
         };
-        let kind = |product: &service::Product| match product.product {
-            "breg" => Some(Product::Breg),
-            "casework" => Some(Product::Casework),
-            "coordinator" => Some(Product::Coordinator),
-            _ => None,
-        };
+        let kind = |product: &service::Product| Product::from_name(product.product);
         if service.file != service_file
             || service
                 .products
@@ -612,14 +611,23 @@ impl Preview {
             check_routes(routes, "/preview/breg")?;
         }
         self.check_secrets(&root, &served.secrets)?;
+        let adapter_project = service
+            .products
+            .iter()
+            .find(|product| product.product == "adapter")
+            .map(|product| product.project.clone());
         let mut route_products: Vec<RouteProduct> = service
             .products
             .iter()
             .filter_map(|product| {
                 let kind = kind(product).filter(|kind| *kind != Product::Breg)?;
+                let function_reference = matches!(kind, Product::Coordinator | Product::Evidence)
+                    .then(|| LocalId::new(kind.name()).expect("product kind is a local identifier"))
+                    .filter(|reference| reference != &product.id);
                 Some(RouteProduct {
                     id: product.id.clone(),
                     kind: kind.name().to_owned(),
+                    function_reference,
                     audience: native.product(kind).audience.clone(),
                     source_pair: kind == Product::Casework
                         && native.bindings.casework_context_provider.is_some(),
@@ -627,8 +635,8 @@ impl Preview {
             })
             .collect();
         route_products.sort_by(|a, b| a.kind.cmp(&b.kind));
-        // Each actor holds one credential per product kind, so a second
-        // project of a routed kind would have no credential to reach it.
+        // The development plan starts one runtime and issues one credential
+        // per product kind.
         if route_products
             .windows(2)
             .any(|pair| pair[0].kind == pair[1].kind)
@@ -636,22 +644,28 @@ impl Preview {
             return plan::refuse(
                 "/preview/actors",
                 "An actors preview reaches one project of each routed product.",
-                "Keep one Casework project and one Coordinator project in service.yaml.",
+                "Keep one native project for each product kind in service.yaml.",
             )
             .map_err(Into::into);
+        }
+        for product in &service.products {
+            ensure!(
+                product.project
+                    == root
+                        .join(
+                            &native
+                                .product(kind(product).expect("checked product kind"))
+                                .project
+                        )
+                        .canonicalize()?,
+                "A service product changed while reading the development plan. Start again."
+            );
         }
         let product = service
             .products
             .into_iter()
             .find(|product| product.product == "breg")
             .context("missing preview product")?;
-        ensure!(
-            product.project
-                == root
-                    .join(&native.product(Product::Breg).project)
-                    .canonicalize()?,
-            "The service product changed while reading the development plan. Start again."
-        );
         ensure!(
             declaration == read_declaration()?,
             "The service declaration changed while checking the preview. Start again."
@@ -688,6 +702,7 @@ impl Preview {
             declaration_digest: service::declaration_digest(&declaration),
             warnings: service.warnings,
             route_products,
+            adapter_project,
             service_id,
             manifest_functions: served.manifest,
         })
@@ -844,9 +859,33 @@ pub(super) fn authorization(
             .people
             .get(name.as_str())
             .context("missing preview actor")?;
+        let mut used: BTreeSet<Product> = routes
+            .by_product()
+            .into_iter()
+            .filter_map(|(product, routes)| {
+                (product == Product::Breg || !routes.is_empty()).then_some(product)
+            })
+            .collect();
+        if let Some(build) = &input.preview {
+            for (function, references) in &build.plan.function_products {
+                if !build.plan.preview["functionActors"][function.as_str()]
+                    .as_array()
+                    .is_some_and(|actors| actors.iter().any(|actor| actor == name.as_str()))
+                {
+                    continue;
+                }
+                used.extend(build.plan.route_products.iter().filter_map(|route| {
+                    let reference = route.function_reference.as_ref().unwrap_or(&route.id);
+                    references
+                        .contains(reference)
+                        .then(|| Product::from_name(&route.kind))
+                        .flatten()
+                }));
+            }
+        }
         let mut files = BTreeMap::new();
-        for (product, routes) in routes.by_product() {
-            if product == Product::Breg || !routes.is_empty() {
+        for product in used {
+            if person.grants.contains_key(&product) {
                 let file = format!("{AUTHORIZATION_FILE}-{}-{}", name.as_str(), product.name());
                 files.insert(product, write(root.join(file), person, product)?);
             }
@@ -1404,29 +1443,86 @@ functions:
     }
 
     #[test]
-    fn the_preview_names_each_function_product_it_does_not_route() {
-        let (report, found) = service_findings(build_with(actors(), |root| {
-            fs::create_dir_all(root.join("messaging")).unwrap();
-            fs::write(root.join("messaging/messaging.yaml"), "{}\n").unwrap();
-            declare(
-                root,
-                "  messaging: {path: messaging}\n",
-                "functions:\n  remind:\n    asCaller: [permits, messaging]\n",
-                &["remind"],
+    fn an_actors_preview_binds_every_callable_kind_by_its_authored_reference() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        let extra = [
+            (Product::Adapter, "project.yaml"),
+            (Product::Render, "render.yaml"),
+            (Product::Messaging, "messaging.yaml"),
+            (Product::Scheduling, "scheduling.yaml"),
+            (Product::Documents, "documents.yaml"),
+            (Product::Evidence, "evidence.yaml"),
+        ];
+        let mut projects = String::new();
+        let mut plan = native(actors());
+        for (kind, manifest) in extra {
+            let name = kind.name();
+            fs::create_dir(root.path().join(name)).unwrap();
+            fs::write(root.path().join(name).join(manifest), "{}\n").unwrap();
+            if kind == Product::Evidence {
+                projects.push_str("  evidence:\n    projects:\n      claims: {path: evidence}\n");
+            } else {
+                projects.push_str(&format!("  {name}: {{path: {name}}}\n"));
+            }
+            plan.products.push(
+                serde_json::from_value(json!({
+                    "product": name, "project": name, "audience": format!("urn:{name}"),
+                }))
+                .unwrap(),
             );
-        }));
-        assert_eq!(
-            found,
-            findings(&[(
-                "rstack.dev.preview-function-product",
-                "/functions/remind/asCaller/1"
-            )])
+        }
+        declare(
+            root.path(),
+            &projects,
+            "functions:\n  inspect:\n    asCaller: [permits, adapter, render, messaging, scheduling, documents, evidence, coordinator, casework]\n    callers: {page: {roles: [officer]}}\n",
+            &["inspect"],
         );
+        let build = plan
+            .preview
+            .as_ref()
+            .unwrap()
+            .build_plan(root.path(), &plan, &people_roles())
+            .unwrap();
         assert_eq!(
-            message(&report, "/functions/remind/asCaller/1"),
-            "Function remind reaches messaging, a messaging product the preview does not route yet."
+            serde_json::to_value(&build).unwrap()["functionProducts"]["inspect"],
+            json!([
+                "permits",
+                "adapter",
+                "render",
+                "messaging",
+                "scheduling",
+                "documents",
+                "evidence",
+                "coordinator",
+                "casework"
+            ]),
         );
+        assert_eq!(build.route_products.len(), 8);
 
+        let mut input = run_input();
+        input.plan.products = plan.products;
+        for actor in input.plan.people.values_mut() {
+            actor.grants.insert(
+                Product::Render,
+                serde_json::from_value(grant("render-reader")).unwrap(),
+            );
+        }
+        input.preview = Some(Build {
+            helper: root.path().join("preview.mjs"),
+            plan: build,
+        });
+        let signer = Issuer::create(root.path()).unwrap();
+        let files = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        assert_eq!(
+            claims(&files.actors["officer"][&Product::Render])["aud"],
+            "urn:render"
+        );
+        assert!(!files.actors["applicant"].contains_key(&Product::Render));
+    }
+
+    #[test]
+    fn the_preview_names_each_function_product_it_does_not_route() {
         let (report, _) = service_findings(build_with(actors(), |root| {
             fs::create_dir_all(root.join("licensing")).unwrap();
             fs::write(root.join("licensing/registry.yaml"), "{}\n").unwrap();
@@ -1650,7 +1746,7 @@ functions:
             serde_json::to_value(&build.route_products).unwrap(),
             json!([
                 {"id": "casework", "kind": "casework", "audience": "urn:review", "sourcePair": false},
-                {"id": "permit-flow", "kind": "coordinator", "audience": "urn:flow", "sourcePair": false}
+                {"id": "permit-flow", "kind": "coordinator", "functionReference": "coordinator", "audience": "urn:flow", "sourcePair": false}
             ])
         );
     }
@@ -1774,7 +1870,7 @@ functions:
     }
 
     #[test]
-    fn an_actors_preview_refuses_a_product_it_cannot_route() {
+    fn an_actors_preview_refuses_a_product_the_run_does_not_start() {
         let messaging = build_with(actors(), |root| {
             fs::create_dir_all(root.join("messaging")).unwrap();
             fs::write(root.join("messaging/messaging.yaml"), "{}\n").unwrap();
@@ -1803,7 +1899,7 @@ functions:
         });
         assert_eq!(
             refusal(two),
-            "dev.yaml /preview/actors: An actors preview reaches one project of each routed product. Next: Keep one Casework project and one Coordinator project in service.yaml."
+            "dev.yaml /preview/actors: An actors preview reaches one project of each routed product. Next: Keep one native project for each product kind in service.yaml."
         );
     }
 

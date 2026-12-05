@@ -94,11 +94,11 @@ test('preview generation splits page and function bindings and keeps request cre
   for (const [flags, message] of [
     [['--preview-function', 'renew', '--preview-function', 'renew'], /duplicate preview function/iu],
     [['--preview-function', 'renew', '--preview-machine-function', 'renew'], /duplicate preview function/iu],
-    [['--products', 'documents'], /Preview generation requires/u],
+    [['--products', 'discovery'], /Unknown product discovery/u],
     [['--preview-function', 'renew=licence-registry'], /Write id=product:kind/u],
     [['--preview-function', 'renew=licence-registry:breg,licence-registry:breg'], /Write id=product:kind/u],
     [['--preview-machine-function', 'digest=licence-registry:breg'], /Invalid preview function ID/u],
-    [['--preview-function', 'renew=other:breg'], /serves one breg product, licence-registry, not other/u],
+    [['--preview-function', 'renew=other:breg'], /names an unknown breg project: other/u],
     [['--preview-function', 'renew=review:casework'], /declares a casework product. Generate the binding with that product/u],
     [['--products', 'casework', '--preview-function', 'a=review:casework', '--preview-function', 'b=queue:casework'],
       /serves one casework product, review, not queue/u],
@@ -530,4 +530,64 @@ assert.deepEqual(reached, [
   ['DELETE', '/registry-call-pass', 'Bearer ' + pass, undefined],
 ])
 `, compiled, socketDirectory)
+})
+
+test('declared function references select typed clients for every callable product', t => {
+  const { generated, generate, compile } = previewProject(t)
+  const adapter = fileURLToPath(new URL('../../../products/adapter/examples/breg-govstack', import.meta.url))
+  const registers = ['--register', 'civilRecords=' + join(generated, '../project'),
+    '--route-prefix', 'civilRecords=/registry/civil-records',
+    '--register', 'adapter=' + adapter, '--route-prefix', 'adapter=/registry/adapter']
+  const products = ['licence-registry:breg', 'civil-records:breg', 'adapter:adapter', 'render:render',
+    'messaging:messaging', 'scheduling:scheduling', 'coordinator:coordinator', 'evidence:evidence',
+    'casework:casework', 'documents:documents']
+  const result = generate(...registers, '--products', 'render,messaging,scheduling,coordinator,evidence,casework,documents',
+    '--preview-function', 'process=' + products.join(','))
+  assert.equal(result.status, 0, result.stderr)
+  const entry = join(generated, 'process.ts')
+  writeFileSync(entry, [
+    "import { defineFunction } from './server.js'",
+    "import { createRegistryClient } from './service.js'",
+    "export const pageTypes = () => {",
+    "const page = createRegistryClient()",
+    "// @ts-expect-error Render is server-only",
+    "void page.render",
+    "// @ts-expect-error Adapter is server-only",
+    "void page.adapter",
+    "}",
+    "export const process = defineFunction('process', async (_request, { asCaller }) => {",
+    "  await Promise.allSettled([",
+    "    asCaller.licences.list('licence', { accessProfile: 'licence-officer' }),",
+    "    asCaller.civilRecords.list('licence', { accessProfile: 'licence-officer' }),",
+    "    asCaller.adapter.call('getCallerCapabilities'),",
+    "    asCaller.render.call('getV1DocumentTypes'),",
+    "    asCaller.messaging.call('getReady'),",
+    "    asCaller.scheduling.call('getHealth'),",
+    "    asCaller.coordinator.call('live'),",
+    "    asCaller.evidence.call('getEvidenceJwks'),",
+    "    asCaller.casework.call('listReviewResults'),",
+    "    asCaller.documents.listDocumentsPage(),",
+    "  ])",
+    "  return new Response(null, { status: 204 })",
+    "})",
+  ].join('\n'))
+  const compiled = compile(entry)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { process } = await import(new URL('process.js', pathToFileURL(globalThis.process.argv[2] + '/')))
+const references = []
+globalThis.fetch = async (url, init) => {
+  const [, door, reference] = new URL(url).pathname.split('/')
+  if (init.method !== 'DELETE') {
+    assert.equal(door, 'products')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + pass)
+    references.push(reference)
+  }
+  return new Response(null, { status: 503 })
+}
+const answer = await process.handle(new Request('http://127.0.0.1:8080/api/functions/process', { headers: platformHeaders() }), hostCall())
+assert.equal(answer.status, 204)
+assert.deepEqual(references.sort(), JSON.parse(globalThis.process.argv[3]).sort())
+`, compiled, JSON.stringify(products.map(entry => entry.split(':')[0])))
 })

@@ -39,9 +39,10 @@ const productClients = {
   evidence: 'EvidenceClient',
   'evidence-oid4vci': 'Oid4vciClient',
   messaging: 'MessagingClient',
+  render: 'RenderClient',
   scheduling: 'SchedulingClient',
 } as const
-const serverOnly: readonly string[] = ['coordinator', 'evidence-oid4vci', 'messaging']
+const serverOnly: readonly string[] = ['coordinator', 'evidence-oid4vci', 'messaging', 'render']
 
 function proposalStartRows(source: string): string[] {
   return source.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
@@ -51,7 +52,7 @@ export function hasProposalOperations(source: string): boolean {
   return proposalStartRows(source).length > 0 || /^ {2}"proposals\.get": /mu.test(source)
 }
 
-function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string) {
+function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string, requireAuthors: boolean) {
   if (kind === 'adapter') {
     if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
       throw new Error('Invalid Adapter module ' + register)
@@ -68,7 +69,7 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
   // The operations table declares the profiles for each start, independently of Proposal reads.
   const startRows = proposalStartRows(registerText)
   const hasProposals = hasProposalOperations(registerText)
-  if (hasProposals && authors.length === 0) {
+  if (hasProposals && authors.length === 0 && requireAuthors) {
     throw new Error('The register ' + member + ' has Proposals, so the service description needs authorProfiles.')
   }
   const granted = new Set<string>()
@@ -120,7 +121,7 @@ export function generateService(description: ServiceDescription, settings: Servi
   const members = memberEntries.map(member => {
     checkRegisterMember(member.name)
     const source = member.setting?.source ?? fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url))
-    return { ...member, hasTypedProposals: registerDetails(member.name, member, source) }
+    return { ...member, hasTypedProposals: registerDetails(member.name, member, source, settings.entry !== 'preview-server') }
   })
   const bregMembers = members.filter(member => member.kind === 'breg')
   const adapterMembers = members.filter(member => member.kind === 'adapter')
@@ -392,7 +393,9 @@ export interface PreviewFunction {
 }
 
 export interface PreviewBindingSettings {
-  /** The products the server client installs besides the register: `casework`, `coordinator` or both. */
+  /** The register clients installed by the server, keyed by authored reference. */
+  registers: Readonly<Record<string, { member: string; kind: 'breg' | 'adapter' }>>
+  /** The products the server client installs besides the registers. */
   products?: readonly string[]
   /** The functions the binding serves, by name. */
   functions?: Readonly<Record<string, PreviewFunction>>
@@ -751,8 +754,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     return door.fetch(input, { ...init, headers, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
   }) as typeof fetch
   const asCaller: Record<string, unknown> = {}
-  for (const [product, kind] of Object.entries(declared.products)) {
-    const member = productMembers[kind]!
+  for (const [product, { member, client, kind }] of Object.entries(declared.products)) {
     if (pass === null) {
       Object.defineProperty(asCaller, member, {
         enumerable: true,
@@ -760,7 +762,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       })
     } else {
       const baseUrl = door.base + "/products/" + product
-      asCaller[member] = callerClient(kind, new Transport({ baseUrl, token: () => pass, fetch: doorFetch }), baseUrl)
+      asCaller[member] = callerClient(kind, client, new Transport({ baseUrl, token: () => pass, fetch: doorFetch }), baseUrl)
     }
   }
   const work: Promise<unknown>[] = []
@@ -868,63 +870,76 @@ export function defineFunction<N extends FunctionName>(
 }
 `
 
-export function generatePreviewFunctionBinding(productId: string, member: string, settings: PreviewBindingSettings = {}): string {
+export function generatePreviewFunctionBinding(settings: PreviewBindingSettings): string {
   const products = [...(settings.products ?? [])]
-  if (products.some(product => product !== 'casework' && product !== 'coordinator')
+  if (products.some(product => !Object.hasOwn(productClients, product))
     || new Set(products).size !== products.length) {
-    throw new Error('A preview function binding takes only the casework and coordinator products.')
+    throw new Error('A preview function binding requires distinct generated products.')
   }
-  const kinds = ['breg', ...products]
-  const members: Record<string, string> = { breg: member, casework: 'casework', coordinator: 'coordinator' }
   const functions = Object.entries(settings.functions ?? {})
-  // One product of each kind, named the same way by every function.
-  const references = new Map<string, string>([['breg', productId]])
-  for (const [name, { page, products: declared }] of functions) {
+  const fixedReferences = new Map<string, string>()
+  const table = functions.map(([name, { page, products: declared }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
     }
-    for (const [reference, kind] of entries) {
+    const members = new Set<string>()
+    const clients = entries.map(([reference, kind]) => {
       if (!functionIdPattern.test(reference)) throw new Error('Invalid product reference ' + JSON.stringify(reference) + '.')
-      if (!kinds.includes(kind)) {
-        throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
+      const register = Object.hasOwn(settings.registers, reference) ? settings.registers[reference] : undefined
+      let member: string
+      let client: string
+      if (kind === 'breg' || kind === 'adapter') {
+        if (register?.kind !== kind) throw new Error('Function ' + name + ' names an unknown ' + kind + ' project: ' + reference + '.')
+        client = register.member
+        member = kind === 'adapter' ? 'adapter' : client
+      } else {
+        if (!products.includes(kind) || register !== undefined) {
+          throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
+        }
+        client = productField(kind)
+        if (kind === 'coordinator' || kind === 'evidence') {
+          member = reference.replace(/-+([a-z0-9_])/gu, (_, letter: string) => letter.toUpperCase()).replace(/-+$/u, '')
+        } else {
+          const previous = fixedReferences.get(kind)
+          if (previous !== undefined && previous !== reference) {
+            throw new Error('The preview binding serves one ' + kind + ' product, ' + previous + ', not ' + reference + '.')
+          }
+          fixedReferences.set(kind, reference)
+          member = client
+        }
       }
-      if (references.has(kind) && references.get(kind) !== reference) {
-        throw new Error('The preview binding serves one ' + kind + ' product, ' + references.get(kind) + ', not ' + reference + '.')
-      }
-      references.set(kind, reference)
-    }
-    if (new Set(entries.map(([, kind]) => kind)).size !== entries.length) {
-      throw new Error('Function ' + name + ' declares one product of each kind.')
-    }
-  }
-  const table = functions.map(([name, { page, products: declared }]) => '  ' + JSON.stringify(name) + ': { page: ' + page
-    + ', products: ' + JSON.stringify(declared) + ' },')
+      if (members.has(member)) throw new Error('Function ' + name + ' uses the member ' + member + ' more than once.')
+      members.add(member)
+      return [reference, { kind, member, client }] as const
+    })
+    return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({ page, products: Object.fromEntries(clients) }) + ','
+  })
   return [
     'import { functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
     '',
-    '// The functions service.yaml declares: whether a person\'s page calls each, and the products it',
-    '// acts on as its caller, each named as service.yaml names it, with its kind.',
+    '// The functions service.yaml declares and the clients they get, keyed by authored product reference.',
     'const declaredFunctions = {',
     ...table,
     '} as const',
-    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, string>> }',
+    'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
+    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>> }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
-    '// The client member each product kind has on asCaller.',
-    'const productMembers: Readonly<Record<string, string>> = ' + JSON.stringify(Object.fromEntries(kinds.map(kind => [kind, members[kind]]))),
-    'type ProductMembers = ' + JSON.stringify(Object.fromEntries(kinds.map(kind => [kind, members[kind]]))),
-    'type MemberOf<K> = ProductMembers[K & keyof ProductMembers] & keyof RegistryServerClient',
+    'type ClientOf<P> = P extends Product ? RegistryServerClient[P["client"]] : never',
+    'type MemberOf<P> = P extends Product ? P["member"] : never',
     '/** One client per product the function declares, acting as the person who called. */',
     'export type CallerClients<N extends FunctionName> = {',
-    '  readonly [P in keyof Declared<N>["products"] as MemberOf<Declared<N>["products"][P]>]: RegistryServerClient[MemberOf<Declared<N>["products"][P]>]',
+    '  readonly [P in keyof Declared<N>["products"] as MemberOf<Declared<N>["products"][P]>]: ClientOf<Declared<N>["products"][P]>',
     '}',
     '',
-    'function callerClient(kind: string, transport: Transport, baseUrl: string): unknown {',
-    '  if (kind === "breg") return registerMembers(transport, { baseUrl })[' + JSON.stringify(member) + ']',
-    ...products.map(kind => '  if (kind === ' + JSON.stringify(kind) + ') return serverProducts(transport).' + kind),
-    '  throw new TypeError("The generated client has no " + kind + " client.")',
+    'function callerClient(kind: string, client: keyof RegistryServerClient, transport: Transport, baseUrl: string): unknown {',
+    '  if (kind === "breg") return registerMembers(transport, { baseUrl })[client as keyof ReturnType<typeof registerMembers>]',
+    ...(Object.values(settings.registers).some(register => register.kind === 'adapter') ? [
+      '  if (kind === "adapter") return serverRegisterMembers(transport, { baseUrl, token: () => "" })[client as keyof ReturnType<typeof serverRegisterMembers>]',
+    ] : []),
+    '  return serverProducts(transport)[client as keyof ReturnType<typeof serverProducts>]',
     '}',
     functionBindingRuntime,
   ].join('\n')

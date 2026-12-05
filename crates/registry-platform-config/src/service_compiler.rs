@@ -56,6 +56,7 @@ const DEV_FORMAT: FormatSpec = FormatSpec {
 
 // Client fields reserved by generate-service.ts that can be derived from a LocalId.
 const RESERVED_CLIENT_MEMBERS: &[&str] = &[
+    "adapter",
     "casework",
     "constructor",
     "coordinator",
@@ -66,6 +67,7 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "messaging",
     "oid4vci",
     "propertyIsEnumerable",
+    "render",
     "scheduling",
     "then",
     "toLocaleString",

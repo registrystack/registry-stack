@@ -495,11 +495,11 @@ test('a run gives each function only its own secrets and the products it declare
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; dev?: object }) => new Promise(resolve => setTimeout(() => resolve(Response.json({ secrets: host.secrets,'
+      + ' bundleDigest: string; serviceId: string; dev?: object }) => Response.json({ secrets: host.secrets,'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
-      + ' module: new URL(import.meta.url).protocol })), Number(request.headers.get("x-fixture-hold") ?? 0))) }')
+      + ' module: new URL(import.meta.url).protocol }) }')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -603,12 +603,12 @@ test('a run gives each function only its own secrets and the products it declare
       [{ draft: { '-api-key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
       [{ draft: { 'api.key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
       [{ draft: { 'api-key': 'relative-file' } }, /secret names/u],
-      [{ draft: { 'api-key': await secret('shared-secret', 'shared', 0o640) } }, /owner-only/u],
-      [{ draft: { 'api-key': join(artifact, 'manifest.json') } }, /owner-only/u],
-      [{ draft: { 'api-key': join(root, 'missing-secret') } }, /owner-only/u],
+      [{ draft: { 'sms-api-key': await secret('shared-secret', 'shared', 0o640) } }, /owner-only/u],
+      [{ draft: { 'sms-api-key': join(artifact, 'manifest.json') } }, /owner-only/u],
+      [{ draft: { 'sms-api-key': join(root, 'missing-secret') } }, /owner-only/u],
     ]
     for (const [functionSecrets, message] of refusals) {
-      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets } }))
+      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: { ...run.preview.functionSecrets, ...functionSecrets } } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message, JSON.stringify(functionSecrets))
     }
     for (const people of [
@@ -622,6 +622,17 @@ test('a run gives each function only its own secrets and the products it declare
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
         /Expected preview people as a subject and an issuer for actors the plan names\./u, JSON.stringify(people))
     }
+    await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: null } }))
+    await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
+      /Expected preview function secrets by function name/u)
+    const missing = { publish: run.preview.functionSecrets.publish }
+    await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: missing } }))
+    await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
+      /Function draft declares secret sms-api-key, which has no development value/u)
+    const extra = { ...run.preview.functionSecrets, draft: { ...run.preview.functionSecrets.draft,
+      'unlisted-key': run.preview.functionSecrets.publish.signing_key } }
+    await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: extra } }))
+    await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), /draft does not declare secret unlisted-key/u)
     // The run's subject and issuer for the actor, with the actor as the sign-in kind.
     await writeFile(runFile, JSON.stringify(run))
     const named = await configure({ artifact: manifest, deployment: file, runFile })
@@ -678,28 +689,14 @@ test('a run gives each function only its own secrets and the products it declare
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
     assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' } })
-    const call = (body, headers) => fetch(origin + '/api/functions/draft', {
-      method: 'POST', headers: { origin, 'registry-client': 'page', ...headers }, body,
+    const call = body => fetch(origin + '/api/functions/draft', {
+      method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close' }, body,
     })
-    assert.equal((await call('a'.repeat(2 * 1024 * 1024))).status, 200)
+    const maximum = await call('a'.repeat(2 * 1024 * 1024))
+    assert.equal(maximum.status, 200)
+    await maximum.arrayBuffer()
     const oversized = await call('a'.repeat(2 * 1024 * 1024 + 1))
     assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
-
-    const wait = { 'x-fixture-hold': '400' }
-    const first = call('', wait)
-    await delay(80)
-    const busy = await call('', { 'x-registry-preview-caller': 'spoofed' })
-    assert.deepEqual([busy.status, busy.headers.get('retry-after'), (await busy.json()).code],
-      [503, '1', 'function.not-started'])
-    const machine = fetch('http://127.0.0.1:' + hostPort + '/functions/draft', {
-      method: 'POST', headers: { authorization: 'Bearer ' + key, ...wait },
-    })
-    await delay(80)
-    // A different function has its own slots.
-    assert.equal((await coordinator('publish')).timeout, 120_000)
-    assert.equal((await first).status, 200)
-    assert.equal((await machine).status, 200)
-    assert.equal((await call('')).status, 200)
 
   } finally {
     runner.kill()
@@ -779,13 +776,24 @@ test('a Coordinator-only function refuses the page gateway, and Coordinator reac
   assert.deepEqual(admitted, [['page', null], ['coordinator', null]])
 })
 
-test('the manifest concurrency caps span callers and hold until the response body ends', async t => {
-  const streams = []
+test('the manifest concurrency caps span callers and hold until the response body ends', { timeout: 5000 }, async t => {
+  const streams = new Set()
+  const cancelled = Promise.withResolvers()
   const module = {
-    handle: () => new Response(new ReadableStream({ start: controller => {
-      streams.push(controller)
-      controller.enqueue(new TextEncoder().encode('started'))
-    } })),
+    handle: () => {
+      let body
+      return new Response(new ReadableStream({
+        start(controller) {
+          body = controller
+          streams.add(controller)
+          controller.enqueue(new TextEncoder().encode('started'))
+        },
+        cancel() {
+          streams.delete(body)
+          cancelled.resolve()
+        },
+      }))
+    },
     notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
   }
   const host = await startFunctionHost(new Map([['draft', module]]), {
@@ -793,7 +801,7 @@ test('the manifest concurrency caps span callers and hold until the response bod
     functionLimits: { draft: { timeoutSeconds: 10, bodyBytes: 4, concurrency: { perCaller: 1, total: 2 } } },
   })
   t.after(() => {
-    for (const controller of streams.slice(1)) controller.close()
+    for (const controller of streams) controller.close()
     return host.close()
   })
   const call = caller => fetch(host.origin + '/functions/draft', { headers: { 'x-registry-preview-caller': caller } })
@@ -805,9 +813,15 @@ test('the manifest concurrency caps span callers and hold until the response bod
     assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
       [503, '1', 'function.not-started'])
   }
-  streams[0].close()
+  const firstStream = streams.values().next().value
+  streams.delete(firstStream)
+  firstStream.close()
   assert.equal(await first.text(), 'started')
   assert.equal((await call('three')).status, 200)
+  await second.body.cancel()
+  await cancelled.promise
+  assert.equal((await call('four')).status, 200)
+  assert.equal((await call('five')).status, 503)
 })
 
 test('the function host requires explicit Coordinator-only and machine function sets', async () => {

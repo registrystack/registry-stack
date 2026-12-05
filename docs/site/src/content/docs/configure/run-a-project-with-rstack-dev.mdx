@@ -346,8 +346,11 @@ leave the key out instead.
 | `limits.concurrency.perCaller` | 8 | 1 to 64, and not above `total` |
 | `limits.concurrency.total` | 32 | 1 to 256 |
 
-The check enforces each range. `rstack dev` applies `timeoutSeconds`. It takes a request body
-up to 1 MiB whatever `bodyBytes` says, and does not apply `concurrency` yet.
+`rstack dev` applies the limits from each function's manifest entry. A request past
+`bodyBytes` receives 413 `function.body-too-large`. A call above either concurrency limit
+receives 503 `function.not-started` with `Retry-After: 1`.
+
+{/* Evidence: clients/typescript/preview/run.mjs manifestFunctionLimits, clients/typescript/preview/host.mjs startFunctionHost, clients/typescript/preview/gateway.mjs relayFunction. */}
 
 Name each product in `asCaller` and `asService.products` as the service's generated client
 does. The member on `ctx.asCaller` follows the same name:
@@ -403,9 +406,19 @@ that acts as a service yet. It refuses the removed `dev.yaml` key `preview.funct
 `preview.coordinatorFunctions` too, and names `coordinator: {}` with no page caller under those
 callers instead.
 
+Use `preview.actors` when a function needs a product other than the primary BReg. Give
+the actor a role with a grant for that product. The function uses the name it declared in
+`asCaller`. You only need a page route for requests the page sends directly to a product.
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs authorization, clients/typescript/preview/gateway.mjs actorGatewayOptions. */}
+
 In `dev.yaml`, `preview.secrets` maps each secret name a served function declares to a
-`secret:file/<file>` reference to an owner-only file in `fixture/` beside `dev.yaml`. The run
-copies each value into an owner-only run file that only the functions declaring that secret read.
+`secret:file/<file>` reference. Put the value in an owner-only file under `fixture/`
+beside `dev.yaml`. The run copies it into an owner-only run file and puts the value in
+`ctx.secrets` for each function that declares it. When you leave out a declared value, the
+run reports `Function <function> declares secret <name>, which has no development value.`
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs check_secrets, crates/registry-rstack-dev/src/products.rs add_preview_function_secrets, clients/typescript/preview/config.mjs readFunctionSecrets. */}
 
 The function runs with the function host process's permissions. Its code can read
 the run host key and the actor credential files. The run key admits Coordinator

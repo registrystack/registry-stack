@@ -20,6 +20,9 @@ const timeout = 15_000
 // The session service's default send deadline, from a call's arrival to
 // Casework's answer.
 const sourcePairDeadline = 9_000
+// Scheduling rejects unknown query fields. Only these public operations
+// select an access profile in the query.
+const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
@@ -88,6 +91,8 @@ export function actorGatewayOptions(artifact, actors) {
   const policy = previewPolicy(artifact.preview)
   const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
   kinds.set(artifact.product.id, 'breg')
+  const functionProductAliases = new Map((artifact.routeProducts ?? [])
+    .filter(product => product.functionReference !== undefined).map(product => [product.functionReference, product.id]))
   const paired = new Set((artifact.routeProducts ?? [])
     .filter(product => product.kind === 'casework' && product.sourcePair === true).map(product => product.id))
   const none = compileRoutes({})
@@ -98,6 +103,7 @@ export function actorGatewayOptions(artifact, actors) {
       const kind = kinds.get(id)
       return [id, {
         origin: product.baseUrl,
+        kind,
         profile: product.profile,
         authorization: () => readAuthorization(product.authorizationFile),
         allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
@@ -112,6 +118,7 @@ export function actorGatewayOptions(artifact, actors) {
       port: actor.port,
       actor: actor.name,
       products,
+      functionProductAliases,
     }
   })
 }
@@ -533,6 +540,7 @@ export async function startPreviewGateway({
   passes = createCallPasses(),
   // The product IDs each function declares, by function name.
   functionProducts = {},
+  functionProductAliases = new Map(),
   // Each function's timeout in milliseconds, by function name.
   functionTimeouts,
   functionLimits = {},
@@ -570,7 +578,7 @@ export async function startPreviewGateway({
     bodyLimit = maxProductBodySize, timeoutMs = timeout, traceparent,
   } = {}) {
     const headers = new Headers({ authorization: await authorization() })
-    for (const name of ['accept', 'content-type', 'if-match', 'idempotency-key']) {
+    for (const name of ['accept', 'content-type', 'if-match', 'if-none-match', 'idempotency-key']) {
       const value = request.headers[name]
       if (typeof value === 'string') headers.set(name, value)
     }
@@ -775,10 +783,12 @@ export async function startPreviewGateway({
       log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
       plain(403)
     }
-    const product = products.get(id)
-    if (!product || path.length + rawQuery.length > 8192 || !path.slice(1).split('/').every(part => segment.test(part))
+    const runtimeId = functionProductAliases.get(id) ?? id
+    const product = products.get(runtimeId)
+    // The pass listener already checked each product path segment.
+    if (!product || path.length + rawQuery.length > 8192
       || (product.sourcePair && (sourcePairShape(request.method, path) !== undefined
-        || sourcePairOtherDoor(request.method, '/registry/' + id + path)))) {
+        || sourcePairOtherDoor(request.method, '/registry/' + runtimeId + path)))) {
       refuse()
       return
     }
@@ -790,7 +800,9 @@ export async function startPreviewGateway({
           refuse()
           return
         }
-        url.searchParams.set('accessProfile', product.profile)
+        if (product.kind !== 'scheduling' || schedulingProfilePaths.has(path)) {
+          url.searchParams.set('accessProfile', product.profile)
+        }
       }
       await relay(request, response, product.origin + path + url.search, product.authorization, {
         bodyLimit: defaultFunctionBodyBytes, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
