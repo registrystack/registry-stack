@@ -75,6 +75,8 @@ export function generatorArguments(plan, staged) {
     ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
     ...Object.entries(service).flatMap(([name, entry]) => ['--preview-service-function',
       name + '=' + entry.products.map(product => product + ':' + kinds.get(product)).join(',')]),
+    ...(plan.manifestFunctions ?? []).flatMap(({ id: name, secrets }) => secrets?.length
+      ? ['--preview-function-secret', name + '=' + secrets.join(',')] : []),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
 }
@@ -99,8 +101,9 @@ async function runGenerator(plan, staged) {
   }
 }
 
-function typecheck(entries, staged) {
-  const program = ts.createProgram(entries, {
+function typecheck(page, functions, staged) {
+  const generated = join(staged, 'generated', 'server.ts')
+  const program = ts.createProgram([page, ...functions.map(([, path]) => path), ...(ts.sys.fileExists(generated) ? [generated] : [])], {
     noEmit: true,
     strict: true,
     allowImportingTsExtensions: true,
@@ -117,6 +120,19 @@ function typecheck(entries, staged) {
       return `${relative(staged, file.fileName)}:${line + 1}:${character + 1} TS${code}`
     })
     throw new Error('Preview TypeScript check failed.\n' + details.join('\n'))
+  }
+  const checker = program.getTypeChecker()
+  for (const [name, path] of functions) {
+    const exported = program.getSourceFile(path)?.statements.find(statement => ts.isExportAssignment(statement))
+    const call = exported?.expression
+    if (!call || !ts.isCallExpression(call) || call.arguments.length === 0) continue
+    const symbol = checker.getSymbolAtLocation(call.expression)
+    const target = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+    if (target?.name !== 'defineFunction') continue
+    const declaredName = checker.getTypeAtLocation(call.arguments[0])
+    if (declaredName.isStringLiteral() && declaredName.value !== name) {
+      throw new Error('Function ' + name + ' defines ' + JSON.stringify(declaredName.value) + ' in its entry.')
+    }
   }
 }
 
@@ -240,7 +256,7 @@ export async function buildPreview(plan, directory) {
   }
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory)
   await runGenerator(plan, staged)
-  typecheck([pageEntry, ...entries.map(([, path]) => path)], staged)
+  typecheck(pageEntry, entries, staged)
   await copySource(publicInput, staticOutput)
 
   const browser = await bundle({
@@ -268,6 +284,14 @@ export async function buildPreview(plan, directory) {
     // checkout are, and free of host directories.
     absWorkingDir: staged,
     preserveSymlinks: true,
+    plugins: [{
+      name: 'service-function-binding',
+      setup(builder) {
+        const binding = join(staged, 'generated', 'server.ts')
+        builder.onResolve({ filter: /^@registrystack\/client\/functions$/ }, args =>
+          args.importer === binding ? undefined : { path: binding })
+      },
+    }],
     entryPoints: {
       run: join(artifactDirectory, 'run.mjs'),
       configure: join(artifactDirectory, 'configure.mjs'),

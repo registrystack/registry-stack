@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The TypeScript package's `functions` entry uses the service's generated
+  handler types and exposes only the secret names that function declares.
+
 - TypeScript function tests can use `fakeContext` for explicit product stubs
   and `expectRetrySafe` to compare answers to the same keyed call.
 

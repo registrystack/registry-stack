@@ -108,7 +108,7 @@ test('preview generation splits page and function bindings and keeps request cre
     assert.match(result.stderr, message)
   }
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew=licence-registry:breg',
-    '--preview-function', 'register-business', '--preview-machine-function', 'digest')
+    '--preview-function-secret', 'renew=sms-key', '--preview-function', 'register-business', '--preview-machine-function', 'digest')
   assert.equal(result.status, 0, result.stderr)
   const page = readFileSync(join(generated, 'service.ts'), 'utf8')
   assert.doesNotMatch(page, /server\.js|import .*node:|export function createRegistryServerClient/u)
@@ -394,6 +394,40 @@ assert.equal(answer.status, 200)
 assert.deepEqual(await answer.json(), { id, step: 'notify', attempt: 2 })
 assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authority]),
   [['/products/licence-registry/v1/records/licences', 'service']])
+`, compiled)
+})
+
+test('the package handler has the generated names and only the declared secrets', t => {
+  const { generate, compile, generated } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew',
+    '--preview-function-secret', 'renew=sms-key')
+  assert.equal(result.status, 0, result.stderr)
+  const typed = join(generated, 'typed-public-handler.ts')
+  writeFileSync(typed, [
+    "import { defineFunction } from '@registrystack/client/functions'",
+    "import { fakeContext } from '@registrystack/client/functions/testing'",
+    "export default defineFunction('renew', (_request, ctx) => {",
+    "  const key: string = ctx.secrets['sms-key']",
+    "  // @ts-expect-error This function declares only sms-key.",
+    "  void ctx.secrets['other-key']",
+    "  return Response.json({ key, names: Object.keys(ctx.secrets) })",
+    '})',
+    '// @ts-expect-error This service does not declare another function.',
+    "export const unknown = () => defineFunction('other', () => new Response(null))",
+    "export const authored = fakeContext('renew', { secrets: { 'sms-key': 'synthetic' } })",
+  ].join('\n'))
+  const compiled = compile(typed)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const output = pathToFileURL(process.argv[2] + '/')
+await import(new URL('server.js', output))
+const { default: renew } = await import(new URL('typed-public-handler.js', output))
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const answer = await renew.handle(new Request('http://127.0.0.1/api/functions/renew', { headers: platformHeaders() }),
+  hostCall({ secrets: { 'sms-key': 'synthetic', 'other-key': 'synthetic-extra' } }))
+assert.equal(answer.status, 200)
+assert.deepEqual(await answer.json(), { key: 'synthetic', names: ['sms-key'] })
 `, compiled)
 })
 
@@ -861,7 +895,8 @@ assert.deepEqual([logs, ran], [[], false])
 test('a function gets a typed client per declared product and its own secrets, and its call ends after its afterResponse work', t => {
   const { generated, generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'casework',
-    '--preview-function', 'review-queue=licence-registry:breg,review:casework', '--preview-function', 'other=review:casework')
+    '--preview-function', 'review-queue=licence-registry:breg,review:casework', '--preview-function', 'other=review:casework',
+    '--preview-function-secret', 'other=token')
   assert.equal(result.status, 0, result.stderr)
   // The page entry stays on the register alone. Only the function binding gains Casework.
   assert.doesNotMatch(readFileSync(join(generated, 'service.ts'), 'utf8'), /products\/casework/u)

@@ -49,7 +49,7 @@ and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and
 `issuer: run`. The preview builds one UI with optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
-Each `functions/<id>/index.ts` exports its handler through `defineFunction` from the generated server binding.
+Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `@registrystack/client/functions`.
 Start again after changing a page or function to build from the updated source.
 
 If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
@@ -210,7 +210,7 @@ Each function's `functions/NAME/index.ts` exports the function as `defineFunctio
 `generated/server.ts`. The first argument is the function's name, which is also its folder name:
 
 ```ts
-import { defineFunction } from '../../generated/server.js'
+import { defineFunction } from '@registrystack/client/functions'
 
 export default defineFunction('renew', async (request, ctx) => {
   if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })

@@ -781,7 +781,8 @@ export class Transport {
         product: pageMode && status === 401 && (reason === 'configuration' || reason === 'too-large')
           ? operation.product ?? 'registry' : undefined,
         idempotencyKey: token && idempotencyKey?.includes(token) ? undefined : idempotencyKey,
-        retryAfterSeconds: status === 429 || status === 503 || reason === 'busy'
+        retryAfterSeconds: (this.#options.onFailure && (status === 429 || status === 503))
+          || (operation.messaging && status === 429 && problem) || reason === 'busy'
           ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
         outcomeUnknown,
       })

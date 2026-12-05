@@ -24,6 +24,38 @@ export type FunctionName = [keyof FunctionContexts] extends [never] ? string : E
 export type FunctionContext<N extends FunctionName = FunctionName> =
   N extends keyof FunctionContexts ? FunctionContexts[N] : GenericFunctionContext
 
+export interface HostCall {
+  readonly productsUrl: string
+  readonly secrets: Readonly<Record<string, string>>
+  readonly bundleDigest: string
+  readonly declarationDigest: string
+  readonly serviceId: string
+  readonly limits: { readonly timeoutSeconds: number; readonly bodyBytes: number }
+  log(line: Record<string, unknown>): void
+  readonly dev?: { readonly showErrors: true }
+}
+
+export interface FunctionModule {
+  readonly name: string
+  handle(request: Request, host: HostCall): Promise<Response>
+  notStarted(request: Request): Response
+}
+
+type Binding = (name: never, handler: never) => FunctionModule
+let createModule: Binding | undefined
+
+/** @internal Installs the service-local declarations for an import of the built entry. */
+export function registerFunctionBinding(binding: Binding): void {
+  createModule = binding
+}
+
+/** Defines a named handler using the service's generated binding. */
+export function defineFunction<N extends FunctionName>(name: N,
+    handler: (request: Request, context: FunctionContext<N>) => Response | Promise<Response>): FunctionModule {
+  if (!createModule) throw new TypeError('Build the function with its generated service binding before loading it.')
+  return createModule(name as never, handler as never)
+}
+
 type TestClients = Record<string, Record<string, (...args: unknown[]) => unknown>>
 export interface GenericFunctionContext {
   readonly caller: { kind: 'person'; via: string; person: { subject: string; issuer: string; signInKind: string; claims: Record<string, unknown> } }

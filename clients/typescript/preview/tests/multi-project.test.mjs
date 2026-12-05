@@ -63,7 +63,7 @@ test('a function can write and read separate BReg projects through their authore
   // The function uses the generated clients and the same unique registration
   // number in both projects. Sharing either the runtime or database would fail.
   await writeFile(join(project, 'functions/register-business/index.ts'), [
-    "import { defineFunction } from '../../generated/server.js'",
+    "import { defineFunction } from '@registrystack/client/functions'",
     "export default defineFunction('register-business', async (_request, ctx) => {",
     "  const options = { accessProfile: 'business-registrar' } as const",
     "  const registrationNumber = 'BR-PROJECT-01'",

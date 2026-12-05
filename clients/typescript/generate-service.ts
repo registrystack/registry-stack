@@ -392,6 +392,7 @@ export interface PreviewFunction {
   products: Readonly<Record<string, string>>
   /** Products the function reaches under its declared service identity. */
   serviceProducts?: Readonly<Record<string, string>>
+  secrets?: readonly string[]
 }
 
 export interface PreviewBindingSettings {
@@ -453,31 +454,14 @@ type CallContext = {
  * What a handler gets beside the request. A function a person's page calls also gets
  * asCaller: one client per product it declares, acting as the person who called.
  */
-export type FunctionContext<N extends FunctionName> = CallContext
+export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets">
   & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
   & (keyof Declared<N>["serviceProducts"] extends never ? Record<never, never> : { readonly asService: ServiceClients<N> })
+  & { readonly secrets: Readonly<Record<Declared<N>["secrets"][number], string>> }
 
-/** What the host gives the binding for each call. */
-export type HostCall = {
-  /** Where the function reaches its products: <host>:<port>, or unix: and an absolute socket path. */
-  readonly productsUrl: string
-  /** Only the secrets this function declares. */
-  readonly secrets: Readonly<Record<string, string>>
-  readonly bundleDigest: string
-  readonly declarationDigest: string
-  readonly serviceId: string
-  readonly limits: { readonly timeoutSeconds: number; readonly bodyBytes: number }
-  log(line: Record<string, unknown>): void
-  /** Set by rstack dev only: a failure's answer then names the error. */
-  readonly dev?: { readonly showErrors: true }
-}
-/** What defineFunction returns: the default export of a function's module, which its host loads. */
-export type FunctionModule = {
-  readonly name: string
-  /** Serves one call as the platform sent it, and answers by the call's deadline. */
-  handle(request: Request, host: HostCall): Promise<Response>
-  /** The answer for a call the host will not start. */
-  notStarted(request: Request): Response
+type ServiceFunctionContexts = { [N in FunctionName]: FunctionContext<N> }
+declare module "@registrystack/client/functions" {
+  interface FunctionContexts extends ServiceFunctionContexts {}
 }
 
 type Handler = (request: Request, ctx: CallContext & { readonly asCaller?: unknown }) => Response | Promise<Response>
@@ -939,7 +923,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     ...(Object.keys(asService).length ? { asService } : {}),
     ...(run ? { run } : {}),
     caller,
-    secrets: Object.freeze({ ...host.secrets }),
+    secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
+      Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
     signal,
     deadline,
     timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
@@ -1081,6 +1066,7 @@ export function defineFunction<N extends FunctionName>(
     notStarted,
   })
 }
+registerFunctionBinding(defineFunction)
 `
 
 export function generatePreviewFunctionBinding(settings: PreviewBindingSettings): string {
@@ -1091,7 +1077,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   }
   const functions = Object.entries(settings.functions ?? {})
   const fixedReferences = new Map<string, string>()
-  const table = functions.map(([name, { page, products: declared, serviceProducts = {} }]) => {
+  const table = functions.map(([name, { page, products: declared, serviceProducts = {}, secrets = [] }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
@@ -1130,20 +1116,21 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
       }))
     }
     return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({
-      page, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)),
+      page, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)), secrets,
     }) + ','
   })
   return [
     'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
-    'import { deriveFunctionKey, FunctionProblem } from ' + JSON.stringify(packageName + '/functions'),
+    'import { deriveFunctionKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
+    'export type { FunctionModule, HostCall }',
     '',
     '// The functions service.yaml declares and the clients they get, keyed by authored product reference.',
     'const declaredFunctions = {',
     ...table,
     '} as const',
     'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
-    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>> }',
+    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[] }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
     'type ClientOf<P> = P extends Product ? RegistryServerClient[P["client"]] : never',

@@ -178,6 +178,7 @@ function generateProject(): void {
     'preview-function': { type: 'string', multiple: true },
     'preview-machine-function': { type: 'string', multiple: true },
     'preview-service-function': { type: 'string', multiple: true },
+    'preview-function-secret': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -217,7 +218,8 @@ function generateProject(): void {
   const pageFunctions = values['preview-function'] ?? []
   const machineOnlyFunctions = values['preview-machine-function'] ?? []
   const serviceFunctions = values['preview-service-function'] ?? []
-  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length > 0) {
+  const functionSecrets = values['preview-function-secret'] ?? []
+  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length + functionSecrets.length > 0) {
     throw new Error('Preview function options require --preview.')
   }
   const [previewMember, previewRegister] = [...requested][0]!
@@ -255,6 +257,16 @@ function generateProject(): void {
       throw new Error('A service product list must name one preview function and at least one product.')
     }
     entry.serviceProducts = parseProducts(id, declared)
+  }
+  for (const value of functionSecrets) {
+    const [id, names] = assignment(value)
+    const entry = previewFunctions[id]
+    const secrets = names.split(',')
+    if (!entry || entry.secrets !== undefined || new Set(secrets).size !== secrets.length
+      || secrets.some(secret => !/^[a-z][a-z0-9-]{0,62}$/u.test(secret))) {
+      throw new Error('Expected unique secret names for a declared preview function. Write id=secret,...')
+    }
+    entry.secrets = secrets
   }
   const previewServer = join(dirname(output), 'server.ts')
   const previewRoutes = join(dirname(output), 'routes.ts')
