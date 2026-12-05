@@ -125,20 +125,30 @@ pub struct PassTable {
 #[derive(Default)]
 struct Inner {
     grants: HashMap<[u8; 32], PassGrant>,
-    per_session: HashMap<SessionKey, usize>,
+    /// The digests of each session's live passes.
+    per_session: HashMap<SessionKey, Vec<[u8; 32]>>,
 }
 
 impl Inner {
     fn remove(&mut self, key: &[u8; 32]) -> Option<PassGrant> {
         let grant = self.grants.remove(key)?;
         let session = grant.session();
-        if let Some(count) = self.per_session.get_mut(&session) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(keys) = self.per_session.get_mut(&session) {
+            keys.retain(|held| held != key);
+            if keys.is_empty() {
                 self.per_session.remove(&session);
             }
         }
         Some(grant)
+    }
+
+    /// Remove every pass of `session`; how many there were.
+    fn remove_session(&mut self, session: &SessionKey) -> usize {
+        let keys = self.per_session.remove(session).unwrap_or_default();
+        for key in &keys {
+            self.grants.remove(key);
+        }
+        keys.len()
     }
 
     fn reap(&mut self, now: Instant) {
@@ -155,7 +165,7 @@ impl Inner {
 
     fn full(&self, session: SessionKey, per_session: usize, live: usize) -> bool {
         self.grants.len() >= live
-            || self.per_session.get(&session).copied().unwrap_or(0) >= per_session
+            || self.per_session.get(&session).map_or(0, Vec::len) >= per_session
     }
 }
 
@@ -196,6 +206,15 @@ impl PassTable {
     /// Mint a pass for `grant`. A session, or the table, at its bound is
     /// refused busy once the passes past their deadline are gone.
     pub fn mint(&self, grant: PassGrant) -> Result<Pass, MintError> {
+        self.mint_drawn(grant, || Ok(format!("{PASS_PREFIX}{}", random_token()?)))
+    }
+
+    /// [`PassTable::mint`] with the pass drawn by `draw`.
+    fn mint_drawn(
+        &self,
+        grant: PassGrant,
+        draw: impl FnOnce() -> Result<String, registry_platform_crypto::RandomTokenError>,
+    ) -> Result<Pass, MintError> {
         let session = grant.session();
         let mut inner = self.inner();
         if inner.full(session, self.maximum_per_session, self.maximum_live) {
@@ -204,15 +223,35 @@ impl PassTable {
                 return Err(MintError::Busy);
             }
         }
-        let pass = Zeroizing::new(format!("{PASS_PREFIX}{}", random_token()?));
+        let pass = Zeroizing::new(draw()?);
         let key = digest(&pass);
-        if inner.grants.insert(key, grant).is_some() {
-            // Two equal draws of 256 random bits: the source is broken.
-            inner.remove(&key);
+        if inner.grants.contains_key(&key) {
+            // Two equal draws of 256 random bits: the source is broken. The
+            // live pass keeps its grant.
             return Err(MintError::Busy);
         }
-        *inner.per_session.entry(session).or_default() += 1;
+        inner.grants.insert(key, grant);
+        inner.per_session.entry(session).or_default().push(key);
         Ok(Pass(pass))
+    }
+
+    /// Remove every pass of a session that has ended; how many there were.
+    pub fn revoke_session(&self, session: &SessionKey) -> usize {
+        self.inner().remove_session(session)
+    }
+
+    /// Keep only the passes of the sessions `live` admits.
+    pub fn retain_sessions(&self, live: impl Fn(&SessionKey) -> bool) {
+        let mut inner = self.inner();
+        let gone: Vec<SessionKey> = inner
+            .per_session
+            .keys()
+            .filter(|session| !live(session))
+            .copied()
+            .collect();
+        for session in &gone {
+            inner.remove_session(session);
+        }
     }
 
     /// The grant of a live pass. A pass of the wrong shape, unknown, or past
@@ -305,10 +344,60 @@ mod tests {
         let pass = table.mint(grant(&clock, "a", 10)).expect("minted");
         let inner = table.inner();
         assert!(inner.grants.contains_key(&digest(pass.expose())));
-        let held: Vec<u8> = inner.grants.keys().flatten().copied().collect();
-        assert!(!held
-            .windows(PASS_LENGTH)
-            .any(|window| window == pass.expose().as_bytes()));
+        // Neither the pass nor its random part appears in what the table
+        // holds, keys and grants alike.
+        let held = format!("{:?} {:?}", inner.grants, inner.per_session);
+        assert!(!held.contains(pass.expose()), "{held}");
+        assert!(
+            !held.contains(&pass.expose()[PASS_PREFIX.len()..]),
+            "{held}"
+        );
+    }
+
+    /// Two equal draws are refused, and the pass already live keeps its
+    /// grant and its place in the session's count.
+    #[test]
+    fn a_repeated_draw_leaves_the_live_pass_alone() {
+        let (clock, table) = table(2, 4096);
+        let value = || Ok(format!("{PASS_PREFIX}{}", "A".repeat(TOKEN_LENGTH)));
+        let first = grant(&clock, "a", 10);
+        let pass = table.mint_drawn(first.clone(), value).expect("minted");
+        let mut other = grant(&clock, "b", 10);
+        other.function = "other".to_owned();
+        assert!(matches!(
+            table.mint_drawn(other, value),
+            Err(MintError::Busy)
+        ));
+        assert_eq!(table.find(pass.expose()), Some(first));
+        assert_eq!(table.live(), 1);
+        table.mint(grant(&clock, "a", 10)).expect("a second slot");
+        assert!(matches!(
+            table.mint(grant(&clock, "a", 10)),
+            Err(MintError::Busy)
+        ));
+        assert!(table.mint(grant(&clock, "b", 10)).is_ok());
+    }
+
+    #[test]
+    fn a_session_that_ends_takes_its_passes_with_it() {
+        let (clock, table) = table(16, 4096);
+        let a = [
+            table.mint(grant(&clock, "a", 10)).expect("minted"),
+            table.mint(grant(&clock, "a", 10)).expect("minted"),
+        ];
+        let b = table.mint(grant(&clock, "b", 10)).expect("minted");
+        assert_eq!(table.revoke_session(&SessionKey::of_cookie("a")), 2);
+        for pass in &a {
+            assert_eq!(table.find(pass.expose()), None);
+        }
+        assert!(table.find(b.expose()).is_some());
+        assert_eq!(table.revoke_session(&SessionKey::of_cookie("a")), 0);
+        let c = table.mint(grant(&clock, "c", 10)).expect("minted");
+        let kept = SessionKey::of_cookie("c");
+        table.retain_sessions(|session| *session == kept);
+        assert_eq!(table.find(b.expose()), None);
+        assert!(table.find(c.expose()).is_some());
+        assert_eq!(table.live(), 1);
     }
 
     #[test]

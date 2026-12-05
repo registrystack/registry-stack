@@ -436,7 +436,7 @@ service alone under one runtime identity.
   Anyone who reads a pass from the host, or reaches the internal listener with it, can do the same for that time.
   The host may keep or pass on what it reads, and its answer to the page is its own.
 - Mitigation: run only trusted code as a function host, keep `timeoutSeconds` short, give passes back early, and keep the internal listener reachable only by the hosts.
-  A sign-out or a refused renewal ends every pass at once.
+  A sign-out, a refused renewal or any other end of the session removes every pass of that session at once, and a swap whose renewal was under way when the pass or session ended carries no token.
 
 {/* Evidence: crates/registry-session/src/pass.rs PassTable;
     crates/registry-session/src/check/pass_door.rs decide_pass;

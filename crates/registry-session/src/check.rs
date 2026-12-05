@@ -75,7 +75,6 @@ pub enum Decision {
 }
 
 /// What the check tells a function's host about one call.
-#[derive(Debug)]
 pub struct CallHeaders {
     pass: Pass,
     call_id: String,
@@ -83,6 +82,18 @@ pub struct CallHeaders {
     person: String,
     /// The pass's deadline in Unix milliseconds.
     deadline: u128,
+}
+
+impl std::fmt::Debug for CallHeaders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CallHeaders")
+            .field("pass", &self.pass)
+            .field("call_id", &self.call_id)
+            .field("person", &"..")
+            .field("deadline", &self.deadline)
+            .finish()
+    }
 }
 
 fn header_value(value: &str) -> HeaderValue {
@@ -222,6 +233,7 @@ impl<G: Grants> Checker<G> {
     #[must_use]
     pub fn new(config: Arc<RuntimeConfig>, store: Arc<Store>, grants: G) -> Self {
         let passes = Arc::new(PassTable::new(config.call_passes, store.clock()));
+        store.attach_passes(passes.clone());
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -441,7 +453,10 @@ impl<G: Grants> Checker<G> {
         };
         let deadline = unix_milliseconds(SystemTime::now() + lifetime);
         let pass = match inner.passes.mint(grant) {
-            Ok(pass) => pass,
+            Ok(pass) => MintedPass {
+                table: &inner.passes,
+                pass: Some(pass),
+            },
             Err(MintError::Busy) => return Decision::Busy,
             Err(MintError::Random(error)) => {
                 tracing::error!(%error, "the operating system random source failed");
@@ -457,18 +472,40 @@ impl<G: Grants> Checker<G> {
             .record_call(Action::CallAdmitted, &live.kind, Some(&pseudonym), facts)
             .await
         {
-            inner.passes.release(pass.expose());
             tracing::error!(%error, "a function call was refused: it could not be audited");
             return Decision::Unavailable;
         }
         Decision::Call(CallHeaders {
-            pass,
+            pass: pass.keep(),
             call_id,
             person: person_header(&issuer, &subject, &live.kind),
             deadline,
         })
     }
+}
 
+/// A pass minted for a call not yet given out: released when dropped, so a
+/// call refused or dropped before [`MintedPass::keep`] leaves no pass behind.
+struct MintedPass<'a> {
+    table: &'a PassTable,
+    pass: Option<Pass>,
+}
+
+impl MintedPass<'_> {
+    fn keep(mut self) -> Pass {
+        self.pass.take().expect("a minted pass is kept once")
+    }
+}
+
+impl Drop for MintedPass<'_> {
+    fn drop(&mut self) {
+        if let Some(pass) = &self.pass {
+            self.table.release(pass.expose());
+        }
+    }
+}
+
+impl<G: Grants> Checker<G> {
     async fn module_call(
         &self,
         module: &ModuleConfig,
@@ -1059,10 +1096,18 @@ pub(crate) mod tests {
     pub(crate) struct AuditLines {
         lines: Arc<std::sync::Mutex<Vec<u8>>>,
         failing: Arc<std::sync::atomic::AtomicBool>,
+        /// While set, a write waits until [`AuditLines::resume`].
+        held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     }
 
     impl std::io::Write for AuditLines {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (held, resumed) = &*self.held;
+            let mut waiting = held.lock().expect("held");
+            while *waiting {
+                waiting = resumed.wait(waiting).expect("held");
+            }
+            drop(waiting);
             if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(std::io::Error::other("the audit sink is down"));
             }
@@ -1079,6 +1124,16 @@ pub(crate) mod tests {
         pub(crate) fn fail(&self) {
             self.failing
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Hold every write until [`AuditLines::resume`].
+        pub(crate) fn hold(&self) {
+            *self.held.0.lock().expect("held") = true;
+        }
+
+        pub(crate) fn resume(&self) {
+            *self.held.0.lock().expect("held") = false;
+            self.held.1.notify_all();
         }
 
         pub(crate) fn text(&self) -> String {

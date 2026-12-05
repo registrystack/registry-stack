@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::grants::{RefreshToken, Renewed};
+use crate::pass::PassTable;
 use crate::revoker::EndedSessions;
 
 /// The length of a base64url encoding of 32 random bytes.
@@ -380,6 +381,8 @@ struct Sessions {
     /// The last time a full store was swept for sessions that are over, so
     /// sign-ins into a full store do not each walk it.
     last_sweep: Option<Instant>,
+    /// The call passes minted for these sessions, which end with them.
+    passes: Option<Arc<PassTable>>,
 }
 
 impl Sessions {
@@ -395,8 +398,12 @@ impl Sessions {
         self.entries.insert(key, session);
     }
 
+    /// Every way a session ends comes here, and takes its call passes.
     fn take(&mut self, key: &Key) -> Option<Session> {
         let session = self.entries.remove(key)?;
+        if let Some(passes) = &self.passes {
+            passes.revoke_session(key);
+        }
         let person = Self::person(&session);
         if let Some(keys) = self.by_person.get_mut(&person) {
             keys.retain(|held| held != key);
@@ -438,6 +445,12 @@ impl Store {
             ended: None,
             admitted: AtomicU64::new(0),
         }
+    }
+
+    /// End the call passes of each session with it, and sweep those of
+    /// sessions already gone with the sessions that are over.
+    pub fn attach_passes(&self, passes: Arc<PassTable>) {
+        lock(&self.sessions).passes = Some(passes);
     }
 
     /// End a session that no request has presented for `lifetime`.
@@ -589,9 +602,15 @@ impl Store {
                 .filter(|(_, held)| self.over(held, now))
                 .map(|(key, _)| *key)
                 .collect();
-            over.iter()
+            let ended = over
+                .iter()
                 .filter_map(|key| sessions.take(key))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // A pass minted while its session ended outlives it until here.
+            if let Some(passes) = &sessions.passes {
+                passes.retain_sessions(|key| sessions.entries.contains_key(key));
+            }
+            ended
         };
         for session in &ended {
             self.release(session);

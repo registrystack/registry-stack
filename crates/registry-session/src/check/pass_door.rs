@@ -125,11 +125,29 @@ impl<G: Grants> Checker<G> {
         let Some(live) = self.inner.store.live(session) else {
             return Answer::Decided(Decision::Expired);
         };
-        let decision = self.module_call(module, session, &live, deadline).await;
-        if matches!(decision, Decision::Allow { .. }) {
-            return Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await);
+        // A swap the journal cannot record is refused before the issuer is
+        // asked to renew the token.
+        match &self.inner.journal {
+            Some(journal) if journal.ready().await => {}
+            Some(_) => {
+                tracing::error!("a pass swap was refused: the audit journal is not ready");
+                return Answer::Decided(Decision::Unavailable);
+            }
+            None => {
+                tracing::error!("a pass swap was refused: the service has no audit journal");
+                return Answer::Decided(Decision::Unavailable);
+            }
         }
-        Answer::Decided(decision)
+        let decision = self.module_call(module, session, &live, deadline).await;
+        if !matches!(decision, Decision::Allow { .. }) {
+            return Answer::Decided(decision);
+        }
+        // A renewal can take a while: the pass may have been released, or
+        // its session ended, meanwhile.
+        if self.inner.passes.find(pass).is_none() || self.inner.store.live(session).is_none() {
+            return Answer::Decided(Decision::Expired);
+        }
+        Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await)
     }
 
     /// Record the swap, then let `allowed` out; a swap the journal cannot
@@ -398,6 +416,159 @@ mod tests {
         let reply = harness.swap(&pass, "/pass/api/registry/records").await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_takes_its_passes_with_it() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let (kept, _) = harness.pass_for("citizen").await;
+        harness
+            .store
+            .remove(&SessionKey::of_cookie(&cookie))
+            .expect("signed out");
+        assert_eq!(harness.checker.passes().find(&pass), None);
+        assert!(harness.checker.passes().find(&kept).is_some());
+        assert_eq!(harness.checker.passes().live(), 1);
+    }
+
+    /// A pass minted for a session that ended while the pass was being
+    /// minted goes at the next sweep, not at its deadline.
+    #[tokio::test]
+    async fn the_sweep_takes_the_passes_of_sessions_that_are_gone() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (kept, _) = harness.pass_for("citizen").await;
+        let orphan = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("gone"),
+                    kind: "citizen".to_owned(),
+                },
+                function: "renew".to_owned(),
+                modules: vec!["breg".to_owned()],
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        harness.store.reap();
+        assert_eq!(harness.checker.passes().find(orphan.expose()), None);
+        assert!(harness.checker.passes().find(&kept).is_some());
+    }
+
+    /// The token leaves only if the pass and its session still live once a
+    /// renewal is over.
+    #[tokio::test]
+    async fn a_pass_released_or_signed_out_during_a_renewal_carries_no_token() {
+        for sign_out in [false, true] {
+            let lines = AuditLines::default();
+            let harness = harness(&lines);
+            let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
+            let pass = harness.pass_of(&cookie).await;
+            harness.clock.advance(Duration::from_secs(5));
+            harness.issuer.close_gate();
+            let bearer = format!("Bearer {pass}");
+            let (reply, ()) =
+                tokio::join!(harness.swap(&pass, "/pass/api/registry/records"), async {
+                    harness.issuer.refresh_started().await;
+                    if sign_out {
+                        harness
+                            .store
+                            .remove(&SessionKey::of_cookie(&cookie))
+                            .expect("signed out");
+                    } else {
+                        let released = harness
+                            .door(
+                                "DELETE",
+                                "/pass/registry-call-pass",
+                                &[("authorization", &bearer)],
+                            )
+                            .await;
+                        assert_eq!(released.status, StatusCode::NO_CONTENT);
+                    }
+                    harness.issuer.open_gate();
+                });
+            assert_eq!(
+                reply.status,
+                StatusCode::UNAUTHORIZED,
+                "sign out: {sign_out}"
+            );
+            assert_eq!(reply.authorization(), None, "sign out: {sign_out}");
+            assert!(!lines.text().contains("call-swap"), "sign out: {sign_out}");
+        }
+    }
+
+    /// A journal that can no longer record refuses the swap before the
+    /// issuer is asked to renew the token.
+    #[tokio::test]
+    async fn a_swap_the_journal_cannot_record_renews_nothing() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
+        let pass = harness.pass_of(&cookie).await;
+        lines.fail();
+        let other = harness.sign_in("citizen");
+        assert_eq!(
+            harness.function(&other, "POST").await.status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        harness.clock.advance(Duration::from_secs(5));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.authorization(), None);
+        assert_eq!(harness.issuer.refresh_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn call_headers_print_neither_the_pass_nor_the_person() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let pass = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                },
+                function: "renew".to_owned(),
+                modules: vec![],
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        let value = pass.expose().to_owned();
+        let headers = super::super::CallHeaders {
+            pass,
+            call_id: "call-id-shown".to_owned(),
+            person: "person-canary".to_owned(),
+            deadline: 7,
+        };
+        let printed = format!("{headers:?}");
+        assert!(printed.contains("call-id-shown"), "{printed}");
+        assert!(!printed.contains("person-canary"), "{printed}");
+        assert!(!printed.contains(&value[4..]), "{printed}");
+    }
+
+    /// A page call the gateway gives up on while its admission is being
+    /// recorded leaves no pass behind.
+    #[tokio::test]
+    async fn a_call_dropped_while_it_is_recorded_leaves_no_pass() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let cookie = harness.sign_in("citizen");
+        lines.hold();
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(200),
+            harness.function(&cookie, "POST"),
+        )
+        .await;
+        assert!(dropped.is_err(), "the call was not held");
+        assert_eq!(harness.checker.passes().live(), 0);
+        lines.resume();
     }
 
     #[tokio::test]
