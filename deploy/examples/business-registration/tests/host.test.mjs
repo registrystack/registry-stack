@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
@@ -43,8 +44,11 @@ async function fixture(t, { module = bindingModule, manifest = manifestFor(['reg
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, 'functions'))
   await mkdir(join(root, 'project/web/dist'), { recursive: true })
-  await writeFile(join(root, 'manifest.json'), JSON.stringify(manifest))
-  for (const name of manifest.functions ?? []) {
+  await writeFile(join(root, 'manifest.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest))
+  const named = typeof manifest === 'string' ? (() => {
+    try { return JSON.parse(manifest)?.functions } catch { return undefined }
+  })() : manifest?.functions
+  for (const name of Array.isArray(named) ? named : []) {
     if (typeof name === 'string' && /^[a-z][a-z0-9_-]*$/u.test(name)) await writeFile(join(root, 'functions', name + '.mjs'), module)
   }
   for (const name of pages) {
@@ -273,6 +277,44 @@ test('the outcome log carries no submitted value and no credential', async t => 
   }
 })
 
+// A function exported as a plain factory, not through defineFunction, so it sees the request
+// the host hands it.
+const requestModule = `
+  export default () => request => Response.json({
+    native: Object.getPrototypeOf(request) === Request.prototype,
+    runtime: 'runtime' in request,
+    headers: [...request.headers.keys()],
+  })
+`
+
+test('each listener hands a function a fresh request without credential headers', async t => {
+  const { host } = await start(t, await fixture(t, { module: requestModule }), { hostKeyFile: await keyFile(t) })
+  const headers = { cookie: 'session=browser', 'proxy-authorization': 'Basic c3ludGhldGlj', 'x-trace': 'one' }
+  const coordinator = await (await fetch(host.coordinatorOrigin + route, {
+    method: 'POST', body: '{}', headers: { ...headers, authorization: 'Bearer ' + hostKey },
+  })).json()
+  assert.equal(coordinator.native, true)
+  assert.equal(coordinator.runtime, false)
+  assert.ok(coordinator.headers.includes('x-trace'))
+  for (const name of ['authorization', 'cookie', 'proxy-authorization']) assert.ok(!coordinator.headers.includes(name), name)
+  const page = await (await fetch(host.functionsOrigin + route, {
+    method: 'POST', body: '{}', headers: { ...headers, authorization: 'Bearer synthetic.caller.token' },
+  })).json()
+  assert.deepEqual(page, { native: true, runtime: false, headers: ['authorization'] })
+})
+
+test('host answers carry the headers of the rstack dev part that gives them', async t => {
+  const { host } = await start(t, await fixture(t), { hostKeyFile: await keyFile(t) })
+  const significant = response => Object.fromEntries([...response.headers].filter(([name]) => !transport.has(name)))
+  // The rstack dev function host answers the Coordinator with its text alone.
+  assert.deepEqual(significant(await post(host.coordinatorOrigin, { authorization: null })),
+    { 'content-type': 'text/plain;charset=UTF-8' })
+  // The rstack dev gateway adds its own headers to whatever a page gets.
+  assert.deepEqual(significant(await post(host.functionsOrigin, { authorization: null })), {
+    'cache-control': 'no-store', 'content-type': 'text/plain;charset=UTF-8', 'x-content-type-options': 'nosniff',
+  })
+})
+
 test('the Coordinator listener admits the host key and hands the function no credential', async t => {
   const { host, outcomes } = await start(t, await fixture(t), { hostKeyFile: await keyFile(t) })
   for (const authorization of [
@@ -316,6 +358,18 @@ test('without a key file the host opens no Coordinator listener', async t => {
   )
 })
 
+test('the key file is a regular file', async t => {
+  const root = await fixture(t)
+  const digest = await bundleDigest(root)
+  const folder = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
+  t.after(() => rm(folder, { recursive: true }))
+  const fifo = join(folder, 'fifo')
+  execFileSync('mkfifo', [fifo])
+  for (const path of [folder, fifo]) {
+    await assert.rejects(startHost(root, digest, { hostKeyFile: path }), /Use a regular function host key file\./, path)
+  }
+})
+
 test('the key file is an absolute path holding one well-formed key', async t => {
   const root = await fixture(t)
   const digest = await bundleDigest(root)
@@ -337,6 +391,16 @@ test('a function without a defineFunction binding is refused at start', async t 
       /Cannot initialize function register-business\. Export the generated defineFunction binding\./,
     )
   }
+})
+
+test('the manifest is one JSON object of at most 1 MiB, as export-preview writes it', async t => {
+  for (const manifest of ['null', '[]', '"manifest"', '{']) {
+    await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle from rstack dev export-preview\./, manifest)
+  }
+  const valid = JSON.stringify(manifestFor(['register-business']))
+  const full = valid + ' '.repeat(1024 * 1024 - valid.length)
+  assert.match(await bundleDigest(await fixture(t, { manifest: full })), /^[0-9a-f]{64}$/u)
+  await assert.rejects(bundleDigest(await fixture(t, { manifest: full + ' ' })), /The preview manifest exceeds 1 MiB\./)
 })
 
 test('the manifest names distinct, well-formed functions that match its preview selection', async t => {
@@ -514,6 +578,8 @@ test('refuses a bundle without a file the host serves', async t => {
 
 test('refuses a symbolic link anywhere in the bundle, whatever it names', async t => {
   for (const [path, target] of [
+    ['manifest.json', 'project/web/dist/index.html'],
+    ['functions/register-business.mjs', '../project/web/dist/app.js'],
     ['project/web/dist/app.js', '/etc/hosts'],
     ['project/web/dist/app.js', 'index.html'],
     ['project/web/dist/extra.txt', 'index.html'],
