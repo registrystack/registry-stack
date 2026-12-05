@@ -1950,8 +1950,9 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
             ):
                 raise RehearsalError("Evidence predecessor runtime has an unexpected apiVersion")
             # Keep the predecessor's runtime and carry its deployment bindings
-            # into the successor with just the stable runtime envelope.
-            successor_runtime = evidence.runtime.with_name("runtime-successor.yaml")
+            # into the successor with just the stable runtime envelope. Both
+            # documents need the basename required by Evidence.
+            successor_runtime = private_directory(evidence.work / "successor-runtime") / "runtime.yaml"
             dump_yaml(successor_runtime,
                       {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION})
             successor_runtime.chmod(0o444)
