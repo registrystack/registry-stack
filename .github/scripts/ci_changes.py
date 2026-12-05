@@ -2016,6 +2016,8 @@ def classify(
             "deploy/**",
             # The operator tests read the successor warnings bregctl prints.
             "crates/registry-bregctl/src/apply_lifecycle.rs",
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
         ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
