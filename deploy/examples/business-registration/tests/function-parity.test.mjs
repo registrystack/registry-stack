@@ -15,7 +15,9 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
-import { clientPackage, permitReviewBundle, probeHeaders, startSession, stubBreg, transportHeaders } from './service-bundle.mjs'
+import {
+  clientPackage, manifestTimeoutsMs, permitReviewBundle, probeHeaders, startSession, stubBreg, transportHeaders,
+} from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
@@ -83,17 +85,17 @@ before(async () => {
   const passes = createCallPasses()
   devSession = await startSession({ manifest, breg: breg.origin, credential, person: signedIn, passes })
   const handlers = new Map()
-  for (const { id: name } of manifest.functions) {
+  for (const { id: name, timeoutSeconds } of manifest.functions) {
     const hostCall = Object.freeze({
       productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: '',
       declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
-      limits: Object.freeze({ timeoutSeconds: manifest.functionTimeouts[name], bodyBytes: maxRequestBodySize }),
+      limits: Object.freeze({ timeoutSeconds, bodyBytes: maxRequestBodySize }),
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
     })
     const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
     handlers.set(name, request => module.handle(request, hostCall))
   }
-  const timeouts = Object.fromEntries(Object.entries(manifest.functionTimeouts).map(([name, seconds]) => [name, seconds * 1000]))
+  const timeouts = manifestTimeoutsMs(manifest)
   development = await startFunctionHost(handlers, {
     authorize: functionHostAuthorizer(hostKey),
     coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,

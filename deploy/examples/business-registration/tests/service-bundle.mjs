@@ -211,7 +211,6 @@ export async function permitReviewBundle(scratch) {
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: { page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'] },
     functionProducts: Object.fromEntries(functions.map(name => [name, name === 'list-records' ? ['permits'] : []])),
-    functionTimeouts: Object.fromEntries(deadlineFunctions.map(name => [name, 1])),
     machineFunctions: ['digest-application', 'list-records'],
     // The service and each function's manifest item, as rstack dev's plan names them.
     serviceId: 'review-a-permit',
@@ -223,12 +222,18 @@ export async function permitReviewBundle(scratch) {
 
   const bundle = join(root, 'bundle')
   const manifest = JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8'))
+  // Exercise deployed bundles whose timeout is present only on each manifest item.
+  delete manifest.functionTimeouts
   await mkdir(join(bundle, 'functions'), { recursive: true })
-  await copyFile(join(built, 'manifest.json'), join(bundle, 'manifest.json'))
+  await writeFile(join(bundle, 'manifest.json'), JSON.stringify(manifest))
   for (const { entry } of manifest.functions) await copyFile(join(built, entry), join(bundle, entry))
   await mkdir(dirname(join(bundle, manifest.staticOutput)), { recursive: true })
   await cp(join(built, manifest.staticOutput), join(bundle, manifest.staticOutput), { recursive: true })
   return { root, bundle, manifest }
+}
+
+export function manifestTimeoutsMs(manifest) {
+  return Object.fromEntries(manifest.functions.map(({ id, timeoutSeconds }) => [id, timeoutSeconds * 1000]))
 }
 
 // A stub BReg that records each call's path, profile and bearer.
@@ -278,9 +283,8 @@ export async function startSession({ manifest, breg, credential, person, passes 
     while ([...minted.values()].some(until => performance.now() < until)) await new Promise(resolve => setTimeout(resolve, 50))
   }
   const refusals = []
+  const timeoutFor = wire.functionTimeoutFor(manifestTimeoutsMs(manifest))
   const door = await wire.startCallListener({ passes: store, log: message => refusals.push(message) })
-  const timeoutFor = wire.functionTimeoutFor(Object.fromEntries(
-    Object.entries(manifest.functionTimeouts).map(([name, seconds]) => [name, seconds * 1000])))
   const caller = wire.callerHeader(wire.pageCaller(person))
   const owner = Symbol('session')
 
