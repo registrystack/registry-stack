@@ -1,0 +1,1107 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Resolve a native review pair from the products' offline compiler reports.
+
+use crate::service_compiler::{Product, ReviewContextContract, ReviewWiring};
+use crate::sha256_uri;
+use registry_platform_canonical_json::{
+    canonicalize_json, parse_json_preserving_integers, parse_json_strict,
+};
+use registry_platform_yaml::{
+    Diagnostic, Digest, Document, ExternalId, LocalId, Reader, Report, Severity, Url,
+    MAXIMUM_DOCUMENT_BYTES,
+};
+use rustix::{
+    fs::{fcntl_getfl, fcntl_setfl, open, openat, statat, AtFlags, FileType, Mode, OFlags},
+    io::Errno,
+    process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions},
+};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BREG_CTL_REPORT: &str = "id.registrystack.org/formats/breg/ctl-report/v1alpha1";
+const BREG_ACTIONS: &str = "id.registrystack.org/formats/breg/actions-explanation/v1";
+const CASEWORK_CTL_REPORT: &str = "id.registrystack.org/formats/casework/report/v1";
+const REVIEW_PROTOCOL: &str = "id.registrystack.org/protocols/review/v1";
+const REVIEW_INDEX: &str = "generated/review-context-schemas/index.json";
+const SCHEMA_REVISION: &str = "x-registry-definition-revision";
+const PAIR_INPUT_LIMIT: u64 = 1024 * 1024;
+const NOFOLLOW_DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const REPORT_LIMIT: u64 = 16 * 1024 * 1024;
+const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_POLL: Duration = Duration::from_millis(10);
+const TOOL_UNAVAILABLE: &str = "rstack.service.review-tool-unavailable";
+const TOOL_FAILED: &str = "rstack.service.review-inspection";
+const TOOL_INTERRUPTED: &str = "rstack.service.review-interrupted";
+
+pub enum ReviewToolFailure {
+    Unavailable,
+    Refused,
+    Failed,
+    Interrupted,
+}
+
+pub struct ReviewToolOutput {
+    exit: Option<i32>,
+    report: Value,
+}
+
+pub fn review_tool_failure(report: &Report) -> Option<&Diagnostic> {
+    report.diagnostics().iter().find(|item| {
+        matches!(
+            item.code.as_str(),
+            TOOL_UNAVAILABLE | TOOL_FAILED | TOOL_INTERRUPTED
+        )
+    })
+}
+
+/// Run a selected local authoring tool without collecting its stderr or
+/// exposing its report. Tools are never selected by project content.
+pub fn run_review_tool(
+    tool: &Path,
+    args: &[&OsStr],
+    terminate: &AtomicBool,
+) -> Result<ReviewToolOutput, ReviewToolFailure> {
+    run_review_tool_with_timeout(tool, args, TOOL_TIMEOUT, terminate)
+}
+
+fn run_review_tool_with_timeout(
+    tool: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+    terminate: &AtomicBool,
+) -> Result<ReviewToolOutput, ReviewToolFailure> {
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
+    let mut child = Command::new(tool)
+        .args(["--format", "json"])
+        .args(args)
+        .env_remove("RSTACK_DEV_DATABASE_URL")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => ReviewToolFailure::Unavailable,
+            _ => ReviewToolFailure::Failed,
+        })?;
+    let captured = collect_review_stdout(&mut child, Instant::now() + timeout, terminate);
+    let status = reap_review_tool(&mut child).map_err(|_| ReviewToolFailure::Failed)?;
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
+    let bytes = captured.map_err(|_| ReviewToolFailure::Failed)?;
+    let report = parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+    Ok(ReviewToolOutput {
+        exit: status.code(),
+        report,
+    })
+}
+
+fn collect_review_stdout(
+    child: &mut Child,
+    deadline: Instant,
+    terminate: &AtomicBool,
+) -> io::Result<Vec<u8>> {
+    let stdout = child.stdout.take().expect("piped authoring report");
+    fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
+    let mut stdout = Some(stdout);
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    let pid = Pid::from_child(child);
+    while Instant::now() < deadline {
+        if terminate.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        if let Some(pipe) = &mut stdout {
+            match pipe.read(&mut chunk) {
+                Ok(0) => stdout = None,
+                Ok(count) => {
+                    if (bytes.len() + count) as u64 > REPORT_LIMIT {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    bytes.extend_from_slice(&chunk[..count]);
+                    continue;
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        } else if review_tool_exited(pid)? {
+            return Ok(bytes);
+        }
+        thread::sleep(TOOL_POLL);
+    }
+    Err(ErrorKind::TimedOut.into())
+}
+
+fn review_tool_exited(pid: Pid) -> io::Result<bool> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn reap_review_tool(child: &mut Child) -> io::Result<ExitStatus> {
+    // Reserve the leader's PID until the group is signaled, even if the
+    // leader already exited and another member still holds stdout open.
+    let pid = Pid::from_child(child);
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => child.wait(),
+        // Darwin can return EPERM for the group of an exited leader when
+        // the group has no signalable members.
+        Err(rustix::io::Errno::PERM)
+            if cfg!(target_os = "macos") && matches!(review_tool_exited(pid), Ok(true)) =>
+        {
+            child.wait()
+        }
+        Err(error) => {
+            child.kill()?;
+            child.wait()?;
+            Err(error.into())
+        }
+    }
+}
+
+/// Read compiler metadata only when the service includes Casework and an
+/// authored BReg review authority. Resolve only selections of policies this
+/// Casework project declares, and require exclusive use of the runtime bindings
+/// the pair would occupy. The caller selects each executable.
+pub fn inspect_review(
+    service: &Document,
+    products: &[Product],
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Option<ReviewWiring>, Report> {
+    let Some(casework) = products
+        .iter()
+        .find(|product| product.product == "casework")
+    else {
+        return Ok(None);
+    };
+    let mut wiring = None;
+    let mut casework_facts = None;
+    for breg in products.iter().filter(|product| product.product == "breg") {
+        if !has_review_authority(service, breg)? {
+            continue;
+        }
+        let breg_facts = breg_explanation(&run, breg)
+            .map_err(|failure| inspection_error(service, breg, failure))?;
+        let facts = &breg_facts.explanation;
+        let actions = facts
+            .actions
+            .iter()
+            .filter_map(|action| {
+                let Execution::Proposal { proposal } = &action.execution else {
+                    return None;
+                };
+                let Review::Required {
+                    authority,
+                    source,
+                    policy,
+                } = &proposal.review
+                else {
+                    return None;
+                };
+                facts
+                    .review_authorities
+                    .iter()
+                    .any(|entry| &entry.id == authority && entry.protocol == REVIEW_PROTOCOL)
+                    .then_some((&action.id, authority, source, policy, proposal))
+            })
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            continue;
+        }
+        if casework_facts.is_none() {
+            casework_facts = Some(
+                casework_explanation(&run, casework)
+                    .map_err(|failure| inspection_error(service, casework, failure))?,
+            );
+        }
+        let cases = casework_facts
+            .as_ref()
+            .expect("the Casework project was inspected");
+        let mut contracts = None;
+        for &(action, authority, source, selection, proposal) in &actions {
+            let Some(policy_id) = cases
+                .review_policies
+                .iter()
+                .map(|policy| &policy.binding.id)
+                .find(|id| id.as_str() == selection.id.as_str())
+            else {
+                continue;
+            };
+            let Some((policy, provider, contract, strict_policy_producers)) =
+                casework_pair(cases, source, policy_id, selection)
+            else {
+                return Err(problem(
+                    service, "rstack.service.review-unresolved", casework.source_pointer(),
+                    "The BReg review selection has no matching Casework approval policy and current-source provider for its source namespace.",
+                    "Align the BReg Action's policy selection and source with the Casework policy and its context provider.",
+                ));
+            };
+            // Native pairing requires the BReg tool build to match Casework's.
+            if breg_facts.version != cases.version {
+                return Err(inspection_error(service, breg, ReviewToolFailure::Failed));
+            }
+            // The local runner supplies one status-reader identity. Human
+            // display uses the caller's own source credential.
+            if provider.capabilities.iter().any(|capability| {
+                !matches!(capability.as_str(), "human-display" | "service-status")
+            }) {
+                return Err(problem(
+                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                    "Automatic local review wiring supports only human-display and service-status and supplies one status-reader identity.",
+                    "Use a provider limited to those capabilities for the local pair, or configure the provider and its separate credentials outside automatic wiring.",
+                ));
+            }
+            if actions.iter().any(|&(other_action, other_authority, ..)| {
+                other_action != action && other_authority == authority
+            }) {
+                return Err(problem(
+                    service, "rstack.service.review-authority-shared", breg.source_pointer(),
+                    "The review authority selected for the local pair is also used by another reviewed BReg Action. Both Actions would use the same runtime binding.",
+                    "Give the other reviewed Actions a different review authority in the BReg project.",
+                ));
+            }
+            if cases.context_providers.iter().any(|other| {
+                other.id != provider.id && other.deployment_ref == provider.deployment_ref
+            }) {
+                return Err(problem(
+                    service, "rstack.service.review-deployment-ref-shared", casework.source_pointer(),
+                    "The Casework context provider selected for the local pair shares its deploymentRef with another provider. Both providers would use the same runtime binding.",
+                    "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
+                ));
+            }
+            let context_id = proposal.review_context.as_ref().map(|context| &context.id);
+            if context_id.is_some() && contracts.is_none() {
+                contracts = Some(
+                    breg_contracts(&run, breg, &breg_facts.revision, &cases.version)
+                        .map_err(|failure| inspection_error(service, breg, failure))?,
+                );
+            }
+            let native = match (&contracts, context_id) {
+                (Some(contracts), Some(context_id)) => contracts
+                    .verified_contract(action, source, context_id)
+                    .map_err(|failure| inspection_error(service, breg, failure))?,
+                _ => None,
+            };
+            if !native.is_some_and(|native| native.matches(contract))
+                || cases.review_policies.iter().any(|other| {
+                    matches!(&other.context, Context::CurrentSource { provider: id, contract: pin }
+                        if id == &provider.id && pin != contract)
+                })
+            {
+                return Err(problem(
+                    service, "rstack.service.review-contract", casework.source_pointer(),
+                    "The Casework policies for this provider must all pin the exact native BReg Action export.",
+                    "Pair the Casework provider against this BReg package and Action, and use the export's exact contract ID, revision, and schema digest in each policy.",
+                ));
+            }
+            if wiring.is_some() {
+                return Err(problem(
+                    service, "rstack.service.review-ambiguous", "/products",
+                    "The service has multiple authored BReg and Casework review pairs. The development runner has one authority and one context-provider credential slot.",
+                    "Use a separate service for each review pair.",
+                ));
+            }
+            if policy.stages.iter().any(|stage| stage.exclude_initiator)
+                && !proposal.permissions.iter().any(|permission| {
+                    matches!(permission.actor_kind, None | Some(ActorKind::Human))
+                        && permission
+                            .operations
+                            .iter()
+                            .any(|operation| operation == "submit")
+                })
+            {
+                return Err(problem(
+                    service, "rstack.service.review-human-submit-required", breg.source_pointer(),
+                    "A stage of the selected Casework policy excludes the initiator, but the BReg Action has no Proposal Submit permission that can admit a human.",
+                    "Select a policy without initiator exclusion or configure the intended human Submit permission for the BReg Action.",
+                ));
+            }
+            let pair = ReviewWiring {
+                breg_project: breg.id.clone(),
+                casework_project: casework.id.clone(),
+                authority: authority.clone(),
+                action: action.clone(),
+                policy: policy_id.clone(),
+                context_provider: provider.id.clone(),
+                source_namespace: source.clone(),
+                context_contract: contract.clone(),
+                deployment_ref: provider.deployment_ref.clone(),
+                admitted_producer_issuers: cases
+                    .trusted_producers
+                    .iter()
+                    .filter(|producer| {
+                        producer.source_namespaces.contains(source)
+                            && producer.review_policies.contains(policy_id)
+                    })
+                    .map(|producer| (producer.id.clone(), producer.issuer.clone()))
+                    .collect(),
+                strict_policy_producers: strict_policy_producers
+                    .iter()
+                    .map(|producer| producer.id.clone())
+                    .collect(),
+            };
+            wiring = Some((pair, provider.description.clone()));
+        }
+    }
+    let Some((pair, declared_description)) = wiring else {
+        return Ok(None);
+    };
+    if LocalId::new(pair.deployment_ref.as_str()).is_err() {
+        return Err(problem(
+            service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),
+            "The selected Casework provider's deploymentRef must be a local identifier to serve as a runtime contextProviders key.",
+            "Set deploymentRef to a local identifier of at most 64 characters, starting with a lowercase ASCII letter and using lowercase ASCII letters, digits, hyphens, or underscores.",
+        ));
+    }
+    let cases = casework_facts.expect("the Casework project was inspected");
+    let mut retained = cases
+        .context_providers
+        .iter()
+        .filter(|provider| provider.id != pair.context_provider);
+    // The owner reads descriptions by path components, which absorb interior
+    // dots and repeated separators. The runner copies only files and directories.
+    let default_description = format!("context-providers/{}.json", pair.context_provider);
+    let description = declared_description
+        .as_deref()
+        .unwrap_or(&default_description);
+    let destination = Path::new(description);
+    if retained.clone().any(|provider| {
+        provider
+            .description
+            .as_deref()
+            .is_some_and(|path| Path::new(path) == destination)
+    }) {
+        return Err(problem(
+            service, "rstack.service.review-provider-description-shared", casework.source_pointer(),
+            "Native pairing would write to a description file already used by another Casework context provider.",
+            "Copy the description to a separate file and update the retained providers that use it in the Casework project.",
+        ));
+    }
+    if !usable_pair_description(
+        &casework.project,
+        description,
+        declared_description.is_some(),
+    ) {
+        return Err(problem(
+            service, "rstack.service.review-provider-description", casework.source_pointer(),
+            "The selected Casework provider description cannot be written in the development copy.",
+            "Leave the native default destination unused. For an authored description use a file path below context-providers/ without double dots. An existing destination must be a regular file, and existing parents must be directories. Remove any symlinks along that path.",
+        ));
+    }
+    // Pairing supplies only the selected description. Casework's production
+    // package check requires one for every provider in the project.
+    if retained.any(|provider| provider.description.is_none()) {
+        return Err(problem(
+            service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
+            "A retained Casework context provider has no paired description required by the production package check.",
+            "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
+        ));
+    }
+    Ok(Some(pair))
+}
+
+fn usable_pair_description(project: &Path, relative: &str, description_is_declared: bool) -> bool {
+    // Native pairing writes below context-providers. A trailing slash or dot
+    // makes the OS require a directory even though Path::components strips it.
+    if !relative.starts_with("context-providers/")
+        || relative.contains("..")
+        || relative.contains('\0')
+        || relative.ends_with('/')
+        || relative.ends_with("/.")
+    {
+        return false;
+    }
+    let mut components = Path::new(relative).components();
+    let Some(Component::Normal(filename)) = components.next_back() else {
+        return false;
+    };
+    let Ok(mut directory) = open(project, NOFOLLOW_DIR_FLAGS, Mode::empty()) else {
+        return false;
+    };
+    // The runner copies only files and directories. Inspect the selected path
+    // without following links and let native pairing create missing parents.
+    for component in components {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        match openat(&directory, name, NOFOLLOW_DIR_FLAGS, Mode::empty()) {
+            Ok(child) => directory = child,
+            Err(Errno::NOENT) => return true,
+            Err(_) => return false,
+        }
+    }
+    match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
+        // Pairing can replace the selected provider's declared description.
+        // An existing file at an implicit destination could be a project input.
+        Ok(metadata) => {
+            description_is_declared
+                && FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
+        }
+        Err(Errno::NOENT) => true,
+        Err(_) => false,
+    }
+}
+
+fn has_review_authority(service: &Document, product: &Product) -> Result<bool, Report> {
+    let file = product.project.join("registry.yaml");
+    let bytes = file
+        .canonicalize()
+        .ok()
+        .filter(|path| path.starts_with(&product.project))
+        .and_then(|path| read(&path, MAXIMUM_DOCUMENT_BYTES as u64));
+    let reader = Reader::new(file.display().to_string());
+    match bytes {
+        Some(bytes) => Ok(reader
+            .scan(&bytes)?
+            .is_some_and(|node| node.pointer("/reviewAuthorities").is_some())),
+        None => Err(problem(
+            service,
+            "rstack.service.review-source-unreadable",
+            product.source_pointer(),
+            "The BReg project file could not be read within the project and document limits.",
+            "Check the registry.yaml path and size.",
+        )),
+    }
+}
+
+fn breg_explanation(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &Product,
+) -> Result<BregExplanationReport, ReviewToolFailure> {
+    let report = owner_report(
+        run,
+        product,
+        &[
+            "explain".as_ref(),
+            "actions".as_ref(),
+            product.project.as_os_str(),
+        ],
+    )?;
+    if report["explanation"]["apiVersion"] != BREG_ACTIONS
+        || report["explanation"]["kind"] != "BRegActionsExplanation"
+    {
+        return Err(ReviewToolFailure::Failed);
+    }
+    serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
+}
+
+fn breg_contracts(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &Product,
+    revision: &Digest,
+    version: &str,
+) -> Result<GeneratedContracts, ReviewToolFailure> {
+    let scratch = tempfile::tempdir().map_err(|_| ReviewToolFailure::Failed)?;
+    let scratch_root = File::open(scratch.path()).map_err(|_| ReviewToolFailure::Failed)?;
+    let output = scratch.path().join("schemas");
+    let report = owner_report(
+        run,
+        product,
+        &[
+            "generate".as_ref(),
+            "schemas".as_ref(),
+            product.project.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ],
+    )?;
+    if report["revision"] != revision.as_str() || report["version"] != version {
+        return Err(ReviewToolFailure::Failed);
+    }
+    let root = openat(&scratch_root, "schemas", NOFOLLOW_DIR_FLAGS, Mode::empty())
+        .map_err(|_| ReviewToolFailure::Failed)?;
+    let bytes = read_generated(&root, REVIEW_INDEX)?;
+    let contracts =
+        parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+    let contracts = serde_json::from_value(contracts).map_err(|_| ReviewToolFailure::Failed)?;
+    Ok(GeneratedContracts {
+        contracts,
+        root,
+        _scratch: scratch,
+    })
+}
+
+fn read_generated(root: &OwnedFd, relative: &str) -> Result<Vec<u8>, ReviewToolFailure> {
+    let mut components = Path::new(relative).components();
+    let Some(Component::Normal(filename)) = components.next_back() else {
+        return Err(ReviewToolFailure::Failed);
+    };
+    // Resolve each member under the opened output directory and reject
+    // symlinks in every component of the generated tree.
+    let mut parent = None;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(ReviewToolFailure::Failed);
+        };
+        let directory = openat(
+            parent.as_ref().unwrap_or(root),
+            name,
+            NOFOLLOW_DIR_FLAGS,
+            Mode::empty(),
+        )
+        .map_err(|_| ReviewToolFailure::Failed)?;
+        parent = Some(directory);
+    }
+    let file = openat(
+        parent.as_ref().unwrap_or(root),
+        filename,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|_| ReviewToolFailure::Failed)?;
+    if !file
+        .metadata()
+        .map_err(|_| ReviewToolFailure::Failed)?
+        .is_file()
+    {
+        return Err(ReviewToolFailure::Failed);
+    }
+    read_bounded(file, PAIR_INPUT_LIMIT).ok_or(ReviewToolFailure::Failed)
+}
+
+fn casework_explanation(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &Product,
+) -> Result<CaseworkExplanation, ReviewToolFailure> {
+    let report = owner_report(
+        run,
+        product,
+        &["explain".as_ref(), product.project.as_os_str()],
+    )?;
+    serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
+}
+
+fn casework_pair<'a>(
+    explanation: &'a CaseworkExplanation,
+    source: &ExternalId,
+    policy_id: &LocalId,
+    selection: &PolicySelection,
+) -> Option<(
+    &'a CaseworkPolicy,
+    &'a ContextProvider,
+    &'a ReviewContextContract,
+    &'a [Producer],
+)> {
+    let policy = exactly_one(
+        explanation
+            .review_policies
+            .iter()
+            .filter(|policy| &policy.binding.id == policy_id && policy.purpose == "approval"),
+    )?;
+    let strict_policy_producers: &[_] = match (&selection.version, &selection.digest) {
+        (None, None) => &[],
+        (Some(version), Some(digest))
+            if version == &policy.binding.version && digest == &policy.binding.digest =>
+        {
+            policy.dependencies.trusted_producers.as_slice()
+        }
+        _ => return None,
+    };
+    let Context::CurrentSource { provider, contract } = &policy.context else {
+        return None;
+    };
+    let provider = exactly_one(
+        explanation
+            .context_providers
+            .iter()
+            .filter(|entry| &entry.id == provider && &entry.source_namespace == source),
+    )?;
+    Some((policy, provider, contract, strict_policy_producers))
+}
+
+fn exactly_one<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn owner_report(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &Product,
+    args: &[&OsStr],
+) -> Result<Value, ReviewToolFailure> {
+    let (api, kind) = match product.product {
+        "breg" => (BREG_CTL_REPORT, "BRegCtlReport"),
+        "casework" => (CASEWORK_CTL_REPORT, "CaseworkReport"),
+        _ => return Err(ReviewToolFailure::Failed),
+    };
+    let command = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .ok_or(ReviewToolFailure::Failed)?;
+    let ReviewToolOutput { exit, report } = run(product.product, args)?;
+    if report["apiVersion"] != api
+        || report["kind"] != kind
+        || report["command"] != command
+        || report["version"]
+            .as_str()
+            .is_none_or(|version| version.trim().is_empty())
+    {
+        return Err(ReviewToolFailure::Failed);
+    }
+    match (exit, report["status"].as_str(), report["ok"].as_bool()) {
+        (Some(0), Some("complete"), Some(true)) => Ok(report),
+        (Some(1), Some("domain-refusal"), Some(false))
+            if valid_domain_refusal(&report, product.product == "breg") =>
+        {
+            Err(ReviewToolFailure::Refused)
+        }
+        _ => Err(ReviewToolFailure::Failed),
+    }
+}
+
+fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
+    let Some(diagnostics) = report["diagnostics"].as_array() else {
+        return false;
+    };
+    diagnostics.iter().any(|entry| entry["severity"] == "error")
+        && diagnostics
+            .iter()
+            .all(|entry| valid_owner_diagnostic(entry, breg))
+}
+
+fn valid_owner_diagnostic(diagnostic: &Value, breg: bool) -> bool {
+    let severity = diagnostic["severity"].as_str();
+    // Classification uses only the common diagnostic members and never
+    // forwards the owner's message, source location or additional fields.
+    (matches!(severity, Some("error" | "warning")) || (breg && severity == Some("finding")))
+        && ["code", "path", "message", "suggestedAction"]
+            .into_iter()
+            .all(|key| diagnostic[key].is_string())
+}
+
+fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if !path.is_file() {
+        return None;
+    }
+    read_bounded(File::open(path).ok()?, limit)
+}
+
+fn read_bounded(file: File, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFailure) -> Report {
+    let (code, message, action) = match failure {
+        ReviewToolFailure::Unavailable => (
+            TOOL_UNAVAILABLE,
+            "The owning authoring tool is unavailable for review inspection.",
+            "Install matching bregctl and caseworkctl tools or select their local executable overrides.",
+        ),
+        ReviewToolFailure::Refused => (
+            "rstack.service.review-project-refused",
+            "The owning authoring tool refused the project during review inspection.",
+            "Run the owning tool's check on the referenced project and resolve its diagnostics.",
+        ),
+        ReviewToolFailure::Failed => (
+            TOOL_FAILED,
+            "The owning authoring tool did not complete with compatible review metadata.",
+            "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",
+        ),
+        ReviewToolFailure::Interrupted => (
+            TOOL_INTERRUPTED,
+            "Review inspection was interrupted.",
+            "Run the command again when ready to complete review inspection.",
+        ),
+    };
+    problem(service, code, product.source_pointer(), message, action)
+}
+
+fn problem(service: &Document, code: &str, path: &str, message: &str, next: &str) -> Report {
+    service.report_with([service.diagnostic_at_value(Severity::Error, code, path, message, next)])
+}
+
+#[derive(Deserialize)]
+struct BregExplanationReport {
+    version: String,
+    revision: Digest,
+    explanation: BregExplanation,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BregExplanation {
+    actions: Vec<Action>,
+    review_authorities: Vec<Authority>,
+}
+
+#[derive(Deserialize)]
+struct Action {
+    id: LocalId,
+    execution: Execution,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+enum Execution {
+    Proposal { proposal: Proposal },
+    Immediate,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Proposal {
+    review: Review,
+    review_context: Option<BregReviewContext>,
+    permissions: Vec<ProposalPermission>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProposalPermission {
+    actor_kind: Option<ActorKind>,
+    operations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ActorKind {
+    Human,
+    Agent,
+    Service,
+}
+
+#[derive(Deserialize)]
+struct BregReviewContext {
+    id: LocalId,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Review {
+    Required {
+        authority: LocalId,
+        source: ExternalId,
+        policy: PolicySelection,
+    },
+    None,
+}
+
+#[derive(Deserialize)]
+struct Authority {
+    id: LocalId,
+    protocol: String,
+}
+
+#[derive(Deserialize)]
+struct PolicySelection {
+    #[serde(deserialize_with = "review_policy_id")]
+    id: ExternalId,
+    #[serde(default, deserialize_with = "deserialize_present_pin")]
+    version: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_pin")]
+    digest: Option<Digest>,
+}
+
+fn deserialize_present_pin<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn review_policy_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ExternalId, D::Error> {
+    let id = ExternalId::deserialize(deserializer)?;
+    // The BReg PolicySelectionSource applies the Review protocol's UTF-8 byte limit.
+    if id.trim().is_empty() || id.len() > 128 {
+        return Err(serde::de::Error::custom(
+            "expected a nonblank review policy ID of at most 128 UTF-8 bytes",
+        ));
+    }
+    Ok(id)
+}
+
+#[derive(Deserialize)]
+struct BregContract {
+    id: ExternalId,
+    revision: Digest,
+    digest: Digest,
+    path: String,
+}
+
+impl BregContract {
+    fn matches(&self, contract: &ReviewContextContract) -> bool {
+        self.id == contract.id
+            && self.revision == contract.revision
+            && self.digest == contract.schema_digest
+    }
+}
+
+struct GeneratedContracts {
+    contracts: BTreeMap<LocalId, BregContract>,
+    root: OwnedFd,
+    _scratch: tempfile::TempDir,
+}
+
+impl GeneratedContracts {
+    fn verified_contract(
+        &self,
+        action: &LocalId,
+        source: &ExternalId,
+        context_id: &LocalId,
+    ) -> Result<Option<&BregContract>, ReviewToolFailure> {
+        let Some(contract) = self.contracts.get(action) else {
+            return Ok(None);
+        };
+        let bytes = read_generated(&self.root, &contract.path)?;
+        if sha256_uri(&bytes) != contract.digest.as_str() {
+            return Err(ReviewToolFailure::Failed);
+        }
+        let mut schema = parse_json_strict(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+        let context = &schema["x-registry-review-context"];
+        if schema["$schema"] != "https://json-schema.org/draft/2020-12/schema"
+            || schema["$id"] != contract.id.as_str()
+            || context["actionId"] != action.as_str()
+            || context["sourceNamespace"] != source.as_str()
+            || context["contextId"] != context_id.as_str()
+        {
+            return Err(ReviewToolFailure::Failed);
+        }
+        let revision = schema
+            .as_object_mut()
+            .and_then(|object| object.remove(SCHEMA_REVISION));
+        if revision.as_ref().and_then(Value::as_str) != Some(contract.revision.as_str()) {
+            return Err(ReviewToolFailure::Failed);
+        }
+        // Native pairing derives the meaning revision from the schema without
+        // its revision member. The digest above covers the exact file bytes.
+        let canonical = canonicalize_json(&schema).map_err(|_| ReviewToolFailure::Failed)?;
+        if sha256_uri(&canonical) != contract.revision.as_str() {
+            return Err(ReviewToolFailure::Failed);
+        }
+        Ok(Some(contract))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkExplanation {
+    version: String,
+    review_policies: Vec<CaseworkPolicy>,
+    context_providers: Vec<ContextProvider>,
+    trusted_producers: Vec<Producer>,
+}
+
+#[derive(Deserialize)]
+struct CaseworkPolicy {
+    binding: PolicyBinding,
+    purpose: String,
+    context: Context,
+    dependencies: PolicyDependencies,
+    stages: Vec<CaseworkStage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkStage {
+    exclude_initiator: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyDependencies {
+    trusted_producers: Vec<Producer>,
+}
+
+#[derive(Deserialize)]
+struct PolicyBinding {
+    id: LocalId,
+    version: String,
+    digest: Digest,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+enum Context {
+    CurrentSource {
+        provider: LocalId,
+        contract: ReviewContextContract,
+    },
+    Submitted,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextProvider {
+    id: LocalId,
+    source_namespace: ExternalId,
+    deployment_ref: ExternalId,
+    capabilities: Vec<String>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Producer {
+    id: LocalId,
+    issuer: Url,
+    source_namespaces: Vec<ExternalId>,
+    review_policies: Vec<LocalId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn interrupted_inspection_is_an_operational_failure() {
+        let report = Report::new(vec![Diagnostic::error(
+            "rstack.service.review-interrupted",
+            "/products/breg/projects/workshops/path",
+            "Review inspection was interrupted.",
+            "Run the command again when ready to complete review inspection.",
+        )]);
+        assert_eq!(
+            review_tool_failure(&report).map(|finding| finding.code.as_str()),
+            Some("rstack.service.review-interrupted")
+        );
+    }
+
+    #[test]
+    fn interrupted_review_does_not_launch_owner() {
+        let scratch = tempfile::tempdir().unwrap();
+        let missing = scratch.path().join("owner");
+        assert!(matches!(
+            run_review_tool(&missing, &[], &AtomicBool::new(true)),
+            Err(ReviewToolFailure::Interrupted)
+        ));
+    }
+
+    #[test]
+    fn interrupted_review_reaps_running_owner() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("owner");
+        let ready = scratch.path().join("ready");
+        fs::write(
+            &tool,
+            "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$$\" > \"$3\"\nexec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        let terminate = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            let owner = scope.spawn(|| run_review_tool(&tool, &[ready.as_os_str()], &terminate));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let pid = loop {
+                if let Some(pid) = fs::read_to_string(&ready).ok().and_then(|value| {
+                    value
+                        .strip_suffix('\n')
+                        .and_then(|value| value.parse().ok())
+                        .and_then(Pid::from_raw)
+                }) {
+                    break Some(pid);
+                }
+                if Instant::now() >= deadline {
+                    break None;
+                }
+                thread::sleep(TOOL_POLL);
+            };
+            terminate.store(true, Ordering::Relaxed);
+            assert!(matches!(
+                owner.join().unwrap(),
+                Err(ReviewToolFailure::Interrupted)
+            ));
+            assert_eq!(
+                rustix::process::getpgid(Some(pid.expect("owner started"))),
+                Err(rustix::io::Errno::SRCH)
+            );
+        });
+    }
+
+    #[test]
+    fn timeout_reaps_the_owner_and_closes_its_descendants_pipes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("owner");
+        let retained_pipe = scratch.path().join("retained-pipe");
+        assert!(Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&retained_pipe)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(
+            &tool,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+exec 3>"$3"
+sleep 5 &
+printf '%s\n' "$$" >&3
+if [ "$4" = wait ]; then
+    wait
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+        for action in ["wait", "exit"] {
+            let mut pipe = File::from(
+                rustix::fs::open(
+                    &retained_pipe,
+                    OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .unwrap(),
+            );
+            let started = Instant::now();
+            let timeout = Duration::from_secs(1);
+            let result = run_review_tool_with_timeout(
+                &tool,
+                &[retained_pipe.as_os_str(), action.as_ref()],
+                timeout,
+                &AtomicBool::new(false),
+            );
+            assert!(matches!(result, Err(ReviewToolFailure::Failed)));
+            assert!((timeout..Duration::from_secs(4)).contains(&started.elapsed()));
+
+            let mut pid_text = Vec::new();
+            let settling = Instant::now() + Duration::from_secs(1);
+            loop {
+                match pipe.read_to_end(&mut pid_text) {
+                    Ok(_) => break,
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < settling =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("a descendant still owns the test pipe: {error}"),
+                }
+            }
+            let pid_text = std::str::from_utf8(&pid_text).unwrap();
+            let pid = Pid::from_raw(pid_text.trim().parse().unwrap()).unwrap();
+            assert_eq!(
+                rustix::process::getpgid(Some(pid)),
+                Err(rustix::io::Errno::SRCH)
+            );
+        }
+    }
+}

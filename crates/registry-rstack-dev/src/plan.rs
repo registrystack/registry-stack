@@ -3,7 +3,12 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
-use registry_platform_config::service_compiler::DevelopmentSources;
+use registry_platform_config::service_authoring::{
+    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
+};
+use registry_platform_config::service_compiler::{
+    development_plan_with_review, DevelopmentSources,
+};
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
@@ -20,6 +25,7 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Refuses every `${...}` substitution expression in a development file: the
@@ -120,12 +126,25 @@ pub(crate) fn schema() -> schemars::Schema {
         .expect("Plan has a properties mapping");
     properties.insert("products".to_owned(), products.to_value());
     properties.insert("audiences".to_owned(), audiences.to_value());
-    // The native product list item is internal once products is the mapping.
-    schema
+    // The local connector may leave these structural members to the service
+    // projection. Native plans and retained snapshots always carry the IDs.
+    let definitions = schema
         .get_mut("$defs")
         .and_then(Value::as_object_mut)
-        .expect("Plan has definitions")
-        .remove("ProductPlan");
+        .expect("Plan has definitions");
+    for (name, members) in [
+        ("BregReviewAuthority", &["id"][..]),
+        ("CaseworkContextProvider", &["id", "action"][..]),
+    ] {
+        definitions
+            .get_mut(name)
+            .and_then(|binding| binding.get_mut("required"))
+            .and_then(Value::as_array_mut)
+            .expect("a native review binding requires its IDs")
+            .retain(|value| !value.as_str().is_some_and(|field| members.contains(&field)));
+    }
+    // The native product list item is internal once products is the mapping.
+    definitions.remove("ProductPlan");
     let required = schema
         .get_mut("required")
         .and_then(Value::as_array_mut)
@@ -403,6 +422,9 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
+    /// Set by the service projection and used during authored-plan inspection.
+    #[serde(skip)]
+    pub automatic_review: bool,
     /// Chooses the test person for a BReg fixture step in tests/journeys.yaml, keyed by journey identifier and then step identifier. Needed only when several people could run the step; every named person needs a BReg grant.
     #[serde(default)]
     #[cfg_attr(
@@ -1065,8 +1087,12 @@ struct AuthoredPlan<Person = TestPerson> {
     sources: Option<DevelopmentSources>,
 }
 
-fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, AuthoredDigests)> {
-    let (authored, dev) = decode_authored_plan(root)?;
+fn read_plan(
+    root: &Path,
+    offline_check: bool,
+    terminate: &AtomicBool,
+) -> Result<(AuthoredPlan, AuthoredDigests)> {
+    let (authored, dev) = decode_authored_plan(root, terminate)?;
     authored
         .value
         .validate_structure(root)
@@ -1117,6 +1143,7 @@ fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, Authored
 
 fn decode_authored_plan(
     root: &Path,
+    terminate: &AtomicBool,
 ) -> Result<(AuthoredPlan<super::roles::AuthoredPerson>, String)> {
     let file = root.join("dev.yaml");
     let bytes = read(
@@ -1131,9 +1158,41 @@ fn decode_authored_plan(
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    let projection = registry_platform_config::service_compiler::development_plan(root, &document)?;
+    let projection = development_plan_with_review(
+        root,
+        &document,
+        Some(&|service, products| {
+            inspect_review(service, products, |product, args| {
+                if terminate.load(Ordering::Relaxed) {
+                    return Err(ReviewToolFailure::Interrupted);
+                }
+                let product = match product {
+                    "breg" => Product::Breg,
+                    "casework" => Product::Casework,
+                    _ => return Err(ReviewToolFailure::Unavailable),
+                };
+                let tool =
+                    super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
+                run_review_tool(&tool, args, terminate)
+            })
+        }),
+    )
+    .map_err(|report| {
+        let Some(item) = review_tool_failure(&report) else {
+            return anyhow::Error::from(report);
+        };
+        let mut failure = super::products::InspectionUnavailable::new(
+            &item.path,
+            &item.message,
+            &item.suggested_action,
+        );
+        if let Some(location) = item.source.clone() {
+            failure = failure.at(&item.path, location);
+        }
+        failure.into()
+    })?;
     let bytes = serde_json::to_vec(&projection.native)?;
-    let decoded = Reader::new(&name)
+    let mut decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
         .map_err(|mut report| {
             // The reader positioned these diagnostics in the projected JSON.
@@ -1185,6 +1244,7 @@ fn decode_authored_plan(
             }
             report
         })?;
+    decoded.value.automatic_review = projection.automatic_review;
     Ok((
         AuthoredPlan {
             value: decoded.value,
@@ -1293,16 +1353,15 @@ pub(super) struct LoadedPlan {
     pub preview: Option<super::preview::BuildPlan>,
 }
 
-pub(crate) fn check(root: &Path) -> Result<Report> {
-    let (decoded, authored_digests) = read_plan(root, true)?;
+pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
+    let (decoded, authored_digests) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
-    let terminate = super::signals()?;
-    let inspection = super::products::inspect(root, &decoded.value, &terminate);
+    let inspection = super::products::inspect(root, &decoded.value, terminate);
     if let Some(preview) = preview {
         authored_digests.verify_preview_native(&preview.product.project)?;
     }
@@ -1321,8 +1380,8 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
     Ok(decoded.document.report_with(Vec::new()))
 }
 
-pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
-    let (decoded, authored_digests) = read_plan(root, false)?;
+pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
+    let (decoded, authored_digests) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
@@ -1333,6 +1392,11 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
         scenario_digest,
         authored_digests,
     })
+}
+
+#[cfg(test)]
+pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
+    load_with_signals(root, &AtomicBool::new(false))
 }
 
 fn preview_plan(
@@ -2328,6 +2392,40 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_dev_decode_skips_review_tool_resolution() {
+        use registry_platform_config::service_compiler::{SERVICE_API_VERSION, SERVICE_FORMAT};
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("registry.yaml"), "reviewAuthorities: {}\n").unwrap();
+        fs::write(root.path().join("casework.yaml"), "{}\n").unwrap();
+        fs::write(
+            root.path().join("service.yaml"),
+            format!(
+                "apiVersion: {SERVICE_API_VERSION}\nkind: {}\n\
+                 products: {{breg: {{projects: {{breg: {{path: .}}}}}}, casework: {{path: .}}}}\n",
+                SERVICE_FORMAT.kind
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}\nkind: {KIND}\nbindings: {{bregReviewAuthority: {{}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(true))
+            .err()
+            .expect("review inspection was interrupted");
+        let failure = error
+            .downcast_ref::<super::super::products::InspectionUnavailable>()
+            .expect("an interrupted owner inspection is operational");
+        assert_eq!(failure.field(), "/products/breg/projects/breg/path");
+        assert_eq!(failure.reason(), "Review inspection was interrupted.");
+    }
+
+    #[test]
     fn authored_grants_name_roles_and_service_yaml_before_other_inputs_are_read() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
@@ -2337,7 +2435,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let error = decode_authored_plan(root.path()).err().unwrap();
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+            .err()
+            .unwrap();
         let report = error.downcast_ref::<Report>().unwrap();
         let diagnostic = report
             .diagnostics()
@@ -2372,7 +2472,9 @@ mod tests {
                 ),
             )
             .unwrap();
-            let error = decode_authored_plan(root.path()).err().unwrap();
+            let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+                .err()
+                .unwrap();
             let report = error.downcast_ref::<Report>().unwrap();
             let [diagnostic] = report.diagnostics() else {
                 panic!("expected exactly one diagnostic: {report}");

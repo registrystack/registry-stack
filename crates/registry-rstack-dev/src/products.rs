@@ -2,8 +2,12 @@
 //! Activate ordinary packages and serve them on the run's private bindings.
 
 use anyhow::{bail, ensure, Context, Result};
-use registry_platform_config::DatabaseTransport;
-use serde::Serialize;
+use registry_platform_config::{
+    identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
+    DatabaseTransport,
+};
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Node, Report, Source};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -59,6 +63,7 @@ pub(super) const FIELD_KEY: &str = "field-key";
 
 /// The largest tool report the runner reads or retains.
 const MAX_TOOL_REPORT: u64 = 4 * 1024 * 1024;
+const TOOL_REPORT_WAIT: Duration = Duration::from_secs(30);
 
 /// The format of the file `bregctl test --credentials` reads. The published
 /// schema is `products/breg/generated/tools/schema-test-credentials.v1.schema.json`.
@@ -394,6 +399,7 @@ pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
     preview_project: Option<PathBuf>,
+    bound_casework_project: Option<PathBuf>,
     terminate: &'a AtomicBool,
     deadline: Instant,
     runtime: tokio::runtime::Runtime,
@@ -435,6 +441,7 @@ impl<'a> ProductRunner<'a> {
             input,
             root,
             preview_project: None,
+            bound_casework_project: None,
             terminate,
             deadline: Instant::now() + Duration::from_secs(300),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -577,6 +584,73 @@ impl<'a> ProductRunner<'a> {
             self.tool(entry.product, "check", &[project.as_os_str()])?;
         }
         Ok(())
+    }
+
+    pub(super) fn prepare_casework_run_issuer(&mut self) -> Result<()> {
+        let plan = &self.input.plan;
+        if !self.input.automatic_review || !has_run_source(plan) {
+            return Ok(());
+        }
+        self.ensure_active()?;
+        let project = product_root(&self.input.project, plan, Product::Casework)?
+            .context("missing Casework project for automatic review")?;
+        let bound = SelectedProduct {
+            field: project.field,
+            root: self.root.join("casework-bound"),
+        };
+        bind_casework_run_issuer(plan, &project.root, &bound.root)?;
+        let report = self.projected_casework_report(&bound.root);
+        check_projected_casework(&bound, report, stopping(self.root, self.terminate))?;
+        self.bound_casework_project = Some(bound.root);
+        Ok(())
+    }
+
+    fn projected_casework_report(&self, project: &Path) -> Result<(ExitStatus, Value)> {
+        self.ensure_active()?;
+        // Drain the report while polling the guard so a blocked pipe cannot
+        // delay the supervisor's response to a stop request.
+        let (report, stdout) = std::io::pipe()?;
+        let flags = rustix::fs::fcntl_getfl(&report)?;
+        rustix::fs::fcntl_setfl(&report, flags | rustix::fs::OFlags::NONBLOCK)?;
+        let mut report = report.take(MAX_TOOL_REPORT + 1);
+        let mut bytes = Vec::new();
+        let mut read_report = || -> Result<()> {
+            match report.read_to_end(&mut bytes) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+            ensure!(
+                bytes.len() as u64 <= MAX_TOOL_REPORT,
+                "the caseworkctl check report exceeds the size limit"
+            );
+            Ok(())
+        };
+        let mut child = spawn_guarded_tool(
+            &self.input.binaries[&Product::Casework].tool,
+            &[
+                "--format".as_ref(),
+                "json".as_ref(),
+                "check".as_ref(),
+                project.as_os_str(),
+            ],
+            self.root,
+            ("caseworkctl", "check"),
+            stdout.into(),
+            Stdio::null(),
+        )?;
+        let deadline = Instant::now() + TOOL_REPORT_WAIT;
+        let status = wait_for_guarded_tool(&mut child, || {
+            self.ensure_active()?;
+            ensure!(Instant::now() < deadline, "caseworkctl check timed out");
+            read_report()
+        })?;
+        self.ensure_active()?;
+        read_report()?;
+        Ok((
+            status,
+            parse_tool_report(&bytes, "caseworkctl", "check", true)?,
+        ))
     }
 
     /// Where each Messaging provider's sent messages can be read, by provider
@@ -1455,7 +1529,9 @@ impl<'a> ProductRunner<'a> {
         breg_package: Option<&Path>,
     ) -> Result<PathBuf> {
         let bound;
-        let project = if has_run_source(&self.input.plan) {
+        let project = if let Some(bound) = &self.bound_casework_project {
+            bound.as_path()
+        } else if has_run_source(&self.input.plan) {
             bound = self.root.join("casework-bound");
             bind_casework_run_issuer(&self.input.plan, project, &bound)?;
             self.tool(Product::Casework, "check", &[bound.as_os_str()])?;
@@ -2381,15 +2457,14 @@ fn run_logged_tool(
 ) -> Result<()> {
     let name = format!("{product}-{stage}");
     let mut output = tempfile::tempfile_in(root)?;
-    let mut command = guard::Command::new(root, &format!("tool-{product}-{stage}"), binary)
-        .map_err(operational)?;
-    let mut child = command
-        .args(args)
-        .stdout(output.try_clone()?)
-        .stderr(open_log(root, &name)?)
-        .spawn()
-        .with_context(|| format!("cannot start {product} {stage}"))
-        .map_err(operational)?;
+    let mut child = spawn_guarded_tool(
+        binary,
+        args,
+        root,
+        (product, stage),
+        output.try_clone()?.into(),
+        open_log(root, &name)?.into(),
+    )?;
     let status = wait_for_guarded_tool(&mut child, active)?;
     if stage == "apply" && !status.success() {
         let unchanged = match product {
@@ -2416,6 +2491,24 @@ fn run_logged_tool(
         retain_tool_receipt(&mut output, root, product, stage)?;
     }
     Ok(())
+}
+
+fn spawn_guarded_tool(
+    binary: &Path,
+    args: &[&std::ffi::OsStr],
+    root: &Path,
+    (product, stage): (&str, &str),
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<guard::Child> {
+    guard::Command::new(root, &format!("tool-{product}-{stage}"), binary)
+        .map_err(operational)?
+        .args(args)
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .with_context(|| format!("cannot start {product} {stage}"))
+        .map_err(operational)
 }
 
 fn retain_tool_receipt(
@@ -2706,6 +2799,10 @@ fn casework_config(
 }
 
 fn authored_document(path: &Path) -> Result<Value> {
+    Ok(authored_tree(path)?.to_json_value())
+}
+
+fn authored_tree(path: &Path) -> Result<Node> {
     use registry_platform_yaml::{Reader, MAXIMUM_DOCUMENT_BYTES};
     let mut bytes = Vec::new();
     fs::File::open(path)?
@@ -2717,7 +2814,6 @@ fn authored_document(path: &Path) -> Result<Value> {
     );
     Reader::new(path.display().to_string())
         .scan(&bytes)?
-        .map(|node| node.to_json_value())
         .context("project document is empty")
 }
 
@@ -2800,7 +2896,7 @@ pub(super) struct InspectionUnavailable {
 }
 
 impl InspectionUnavailable {
-    fn new(field: &str, reason: &str, remedy: &str) -> Self {
+    pub(super) fn new(field: &str, reason: &str, remedy: &str) -> Self {
         Self {
             field: field.to_owned(),
             location: None,
@@ -2849,6 +2945,15 @@ pub(super) fn inspection_failed(
     if terminate.load(Ordering::Relaxed) {
         return error;
     }
+    inspection_unavailable(product, field, action, error)
+}
+
+fn inspection_unavailable(
+    product: Product,
+    field: &str,
+    action: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
     let (tool, variable) = super::product_tool_info(product);
     InspectionUnavailable::new(
         field,
@@ -2914,9 +3019,9 @@ pub(super) fn inspect_with(
     })
 }
 
-fn product_root(
+fn product_root<Person>(
     root: &Path,
-    plan: &Plan,
+    plan: &Plan<Person>,
     product: Product,
 ) -> plan::SemanticResult<Option<SelectedProduct>> {
     let Some((index, entry)) = plan
@@ -3021,6 +3126,7 @@ fn breg_authority(
         }
     }
     check_breg_grants(&facts, &plan.people)?;
+    validate_automatic_review_status(plan, &facts)?;
     let principal = breg_principal(plan, &facts.principal_claims)?;
     Ok(Some(BregAuthority {
         principal,
@@ -3098,9 +3204,8 @@ fn validate_breg_binding_ids(bindings: &Bindings, facts: &BregFacts) -> plan::Se
 
 /// Every BReg grant must name an access profile the project declares,
 /// including profiles that carry only proposal permissions and so belong to no
-/// entity. Scopes are not checked here: a profile's required scopes are a
-/// per-entity rule the runtime applies, and a mismatch surfaces when the
-/// journey runs.
+/// entity. BReg applies each operation's required scopes at runtime. The
+/// automatic review pair checks its exact service-status grant separately.
 fn check_breg_grants(
     facts: &BregFacts,
     people: &BTreeMap<String, plan::TestPerson>,
@@ -3121,10 +3226,144 @@ fn check_breg_grants(
     Ok(())
 }
 
+fn validate_automatic_review_status(plan: &Plan, facts: &BregFacts) -> plan::SemanticResult<()> {
+    if !plan.automatic_review {
+        return Ok(());
+    }
+    let provider = plan
+        .bindings
+        .casework_context_provider
+        .as_ref()
+        .expect("automatic review resolves a Casework context provider binding");
+    let authority = plan
+        .bindings
+        .breg_review_authority
+        .as_ref()
+        .expect("automatic review resolves a BReg review authority binding");
+    let grant = &plan.people[&provider.identity].grants[&Product::Breg];
+    let field = super::bindings::roles_field(&provider.identity);
+    let key = (
+        provider.action.clone(),
+        authority.id.clone(),
+        grant.profile.clone(),
+    );
+    let scopes = facts.review_status_scopes.get(&key).ok_or_else(|| {
+        plan::SemanticRefusal::new(
+            &field,
+            "The BReg grant lacks get-review-status for the selected Action and review authority.",
+            "Give the status profile a get-review-status permission for the paired Action and its reviewAuthority.",
+        )
+    })?;
+    plan::require(
+        scopes.iter().all(|scope| grant.scopes.contains(scope)),
+        &field,
+        "The BReg status grant lacks required scopes for the selected Action.",
+        "Supply the scopes the selected BReg status profile requires in the binding identity's grant.",
+    )?;
+    // The local machine issuer signs the resolved grant, including any
+    // omissions applied by tokenFixtures. BReg requires a service caller for
+    // the compiled named review-authority status permission.
+    plan::require(
+        grant.claims.get(ACTOR_KIND_CLAIM).and_then(Value::as_str)
+            == Some(ActorKind::Service.as_str()),
+        &field,
+        "The BReg status grant must carry the service actor kind.",
+        "Assign a service role to the status identity and retain registry_actor_kind in its BReg token fixture.",
+    )
+}
+
+/// Check the completion declarations before Casework generates identity facts.
+/// The facts runtime can load authored destinations, but the development
+/// runtime only renders the hook owned by its bound Coordinator producer.
+pub(super) fn check_automatic_review_completions<Person>(
+    root: &Path,
+    plan: &Plan<Person>,
+) -> Result<()> {
+    if !plan.automatic_review {
+        return Ok(());
+    }
+    let Some(project) = product_root(root, plan, Product::Casework)? else {
+        return Ok(());
+    };
+    let source = project.root.join("casework.yaml");
+    let tree = authored_tree(&source)?;
+    let policy = tree.to_json_value();
+    let breg_producer = plan
+        .bindings
+        .breg_review_authority
+        .as_ref()
+        .map(|binding| &binding.producer);
+    let mut findings = Vec::new();
+    for (producer, entry) in policy["trustedProducers"].as_object().into_iter().flatten() {
+        let Some(destination) = entry["completion"]["destinationId"].as_str() else {
+            continue;
+        };
+        let receiver = plan
+            .bindings
+            .coordinator_review_producer
+            .as_ref()
+            .filter(|binding| binding.completion_destination == destination);
+        let (message, remedy) = match receiver {
+            _ if breg_producer == Some(producer) => (
+                "The automatic BReg review producer uses polling and cannot declare a completion hook.",
+                "Remove completion from the BReg review producer. Use a separate producer for the Coordinator hook.",
+            ),
+            Some(binding) if &binding.producer == producer => continue,
+            Some(_) => (
+                "The local completion destination belongs to the bound Coordinator producer.",
+                "Remove completion from this producer. Keep the local hook on the bound Coordinator producer.",
+            ),
+            None => (
+                "This producer declares a completion destination the development run does not configure.",
+                "Remove completion from this producer or use the destination of its bound Coordinator connection.",
+            ),
+        };
+        findings.push(casework_completion_diagnostic(
+            &source,
+            &tree,
+            producer,
+            "destinationId",
+            message,
+            remedy,
+        ));
+    }
+    if findings.is_empty() {
+        return Ok(());
+    }
+    Err(Report::new(findings).into())
+}
+
+fn casework_completion_diagnostic(
+    source: &Path,
+    tree: &Node,
+    producer: &str,
+    member: &str,
+    message: &str,
+    remedy: &str,
+) -> Diagnostic {
+    let pointer = format!(
+        "/trustedProducers/{}/completion/{member}",
+        escape_pointer_segment(producer)
+    );
+    let position = tree.pointer(&pointer).map(|node| node.span.start);
+    let mut diagnostic = Diagnostic::error(
+        "rstack.dev.invalid-review-completion",
+        pointer,
+        message,
+        remedy,
+    );
+    diagnostic.source = Some(Source {
+        file: source.display().to_string(),
+        line: position.map(|pos| pos.line),
+        column: position.map(|pos| pos.column),
+    });
+    diagnostic
+}
+
 fn casework_principals(
     root: &Path,
     plan: &Plan,
-    _breg: Option<&BregAuthority>,
+    breg: Option<&BregAuthority>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -3172,8 +3411,28 @@ fn casework_principals(
         .and_then(|person| person.grants.get(&Product::Breg))
         .map(|grant| grant.profile.as_str());
     validate_casework_binding_ids(&plan.bindings, &facts, status_profile)?;
+    if plan.automatic_review {
+        let policy = authored_document(&project.root.join("casework.yaml")).map_err(|_| {
+            plan::SemanticRefusal::new(
+                &project.field,
+                "The Casework policy could not be read to check the selected producer's scopes.",
+                "Restore the Casework policy and run the development check again.",
+            )
+        })?;
+        validate_automatic_review_producer(plan, &facts, breg, &policy)?;
+    }
     if has_run_source(plan) {
-        checked_casework_run_issuer(plan, &project.root)?;
+        let document = checked_casework_run_issuer(plan, &project.root)?;
+        if plan.automatic_review {
+            let scratch = tempfile::tempdir()?;
+            let bound = SelectedProduct {
+                field: project.field.clone(),
+                root: scratch.path().join("casework-bound"),
+            };
+            let issuer = casework_projection_issuer(&document)?;
+            write_bound_casework_project(plan, &project.root, &bound.root, document, &issuer)?;
+            inspect_projected_casework(&tool, &bound, terminate)?;
+        }
     }
     if let Some(coordinator) = product_root(root, plan, Product::Coordinator)? {
         checked_coordinator_review_producer(plan, &project.root, &coordinator.root)?;
@@ -3313,7 +3572,7 @@ fn read_tool_report(
         stdout.take(MAX_TOOL_REPORT + 1).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + TOOL_REPORT_WAIT;
     let status = wait_for_tool(&mut child, || {
         ensure!(
             !terminate.load(Ordering::Relaxed),
@@ -3329,13 +3588,16 @@ fn read_tool_report(
         bytes.len() as u64 <= MAX_TOOL_REPORT,
         "the {name} {command} report exceeds the size limit"
     );
+    Ok((status, parse_tool_report(&bytes, name, command, strict)?))
+}
+
+fn parse_tool_report(bytes: &[u8], name: &str, command: &str, strict: bool) -> Result<Value> {
     let malformed = || anyhow::anyhow!("{name} {command} did not emit a JSON report");
-    let report = if strict {
-        registry_platform_crypto::parse_json_strict(&bytes).map_err(|_| malformed())?
+    if strict {
+        registry_platform_crypto::parse_json_strict(bytes).map_err(|_| malformed())
     } else {
-        serde_json::from_slice(&bytes).map_err(|_| malformed())?
-    };
-    Ok((status, report))
+        serde_json::from_slice(bytes).map_err(|_| malformed())
+    }
 }
 
 fn casework_domain_refusal(report: &Value, command: &str) -> bool {
@@ -3367,8 +3629,8 @@ const CHECK_BIND: &str = "127.0.0.1:1";
 
 /// Renders the Casework runtime configuration the run writes and lets the
 /// selected `caseworkctl check` decide whether Casework would accept the
-/// context provider binding in it. A refusal lands on the plan field that
-/// produced the member Casework names.
+/// context provider binding in it or require task authority the run cannot
+/// supply. A refusal lands on the relevant authored plan field.
 fn check_casework_binding(
     tool: &Path,
     project: &SelectedProduct,
@@ -3420,8 +3682,14 @@ fn check_casework_binding(
             ))
         }
     };
-    match casework_binding_check(status.code(), &report, &binding.id) {
+    match casework_binding_check(status.code(), &report, binding.deployment_ref()) {
         BindingCheck::Accepted => Ok(()),
+        BindingCheck::TaskAuthorityRequired => Err(plan::SemanticRefusal::new(
+            &project.field,
+            "Casework requires taskAuthority for this project, and the development runner cannot supply it.",
+            "Select a Casework project without taskTemplates for this run, or deploy Casework with its own configured task authority.",
+        )
+        .into()),
         BindingCheck::Refused { member, message } => Err(plan::SemanticRefusal::new(
             super::bindings::casework_binding_field(plan, binding, &member),
             format!(
@@ -3444,6 +3712,8 @@ fn check_casework_binding(
 #[derive(Debug, Eq, PartialEq)]
 enum BindingCheck {
     Accepted,
+    /// The project needs the task authority that the development run omits.
+    TaskAuthorityRequired,
     /// Casework refused `member`, a JSON pointer relative to the binding.
     Refused {
         member: String,
@@ -3455,10 +3725,10 @@ enum BindingCheck {
 
 /// What a `caseworkctl check` that exited with `code` and printed `report`
 /// decided about the context provider binding `id` in the configuration the
-/// run writes. Only refusals at the binding count: the rest of the file names
-/// stand-in paths and the project is not yet paired, and `start` checks both
-/// as they are. A refusal by the shared loader elsewhere in the file means
-/// Casework never read the binding.
+/// run writes. The overall file uses stand-in paths and the project has yet
+/// to be paired, so `start` checks those inputs when they are available.
+/// A required task authority stays absent at startup. A shared loader
+/// refusal elsewhere in the file means Casework never read the binding.
 fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> BindingCheck {
     if code == Some(0)
         && report["apiVersion"] == CASEWORK_REPORT_API_VERSION
@@ -3477,6 +3747,7 @@ fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> Bindin
         registry_platform_yaml::escape_pointer_segment(id)
     );
     let mut unread = false;
+    let mut task_authority_required = false;
     for diagnostic in report["diagnostics"].as_array().into_iter().flatten() {
         if diagnostic["severity"] != "error" || diagnostic["artifact"] != "CaseworkRuntimeConfig" {
             continue;
@@ -3496,9 +3767,13 @@ fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> Bindin
                 };
             }
         }
+        task_authority_required |=
+            code == "casework.runtime.invalid-task-authority" && path == "/taskAuthority";
         unread |= !code.starts_with("casework.runtime.");
     }
-    if unread {
+    if task_authority_required {
+        BindingCheck::TaskAuthorityRequired
+    } else if unread {
         BindingCheck::Unchecked
     } else {
         BindingCheck::Accepted
@@ -3529,10 +3804,9 @@ fn casework_findings(report: &Value) -> String {
         .join("; ")
 }
 
-#[derive(Debug, Eq, PartialEq)]
 struct CaseworkFacts {
     profiles: BTreeMap<String, String>,
-    trusted_producers: BTreeSet<String>,
+    trusted_producers: BTreeMap<String, Value>,
     /// Each context provider's ID with the profile its policy names for the
     /// `service-status` capability, when it names one.
     context_providers: BTreeMap<String, Option<String>>,
@@ -3567,7 +3841,7 @@ fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
     }
     Ok(CaseworkFacts {
         profiles: principals,
-        trusted_producers: casework_report_ids(report, "trustedProducers")?,
+        trusted_producers: casework_trusted_producers(report)?,
         context_providers: casework_context_providers(report)?,
     })
 }
@@ -3592,21 +3866,21 @@ fn casework_context_providers(report: &Value) -> Result<BTreeMap<String, Option<
     Ok(providers)
 }
 
-fn casework_report_ids(report: &Value, member: &str) -> Result<BTreeSet<String>> {
-    let entries = report[member]
+fn casework_trusted_producers(report: &Value) -> Result<BTreeMap<String, Value>> {
+    let entries = report["trustedProducers"]
         .as_array()
-        .with_context(|| format!("caseworkctl explain did not report {member}"))?;
-    let mut ids = BTreeSet::new();
+        .context("caseworkctl explain did not report trustedProducers")?;
+    let mut producers = BTreeMap::new();
     for entry in entries {
         let id = entry["id"]
             .as_str()
-            .with_context(|| format!("a caseworkctl explain {member} entry has no ID"))?;
+            .context("a caseworkctl explain trustedProducers entry has no ID")?;
         ensure!(
-            ids.insert(id.to_owned()),
-            "caseworkctl explain returned duplicate {member} IDs"
+            producers.insert(id.to_owned(), entry.clone()).is_none(),
+            "caseworkctl explain returned duplicate trustedProducers IDs"
         );
     }
-    Ok(ids)
+    Ok(producers)
 }
 
 fn validate_casework_binding_ids(
@@ -3616,7 +3890,7 @@ fn validate_casework_binding_ids(
 ) -> plan::SemanticResult<()> {
     if let Some(binding) = &bindings.breg_review_authority {
         plan::require(
-            facts.trusted_producers.contains(&binding.producer),
+            facts.trusted_producers.contains_key(&binding.producer),
             "/bindings/bregReviewAuthority/producer",
             "The BReg review producer does not name a trusted producer in the Casework project.",
             "Set producer to a trusted producer defined by the Casework project.",
@@ -3644,6 +3918,120 @@ fn validate_casework_binding_ids(
         )?;
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkProducerAuthority {
+    issuer: String,
+    profile: String,
+    subject: String,
+    trusted_initiator_issuer: Option<String>,
+    trusted_initiator_principal_claim: Option<String>,
+}
+
+fn validate_automatic_review_producer(
+    plan: &Plan,
+    facts: &CaseworkFacts,
+    breg: Option<&BregAuthority>,
+    policy: &Value,
+) -> plan::SemanticResult<()> {
+    if !plan.automatic_review {
+        return Ok(());
+    }
+    const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
+    const IDENTITY: &str = "/bindings/bregReviewAuthority/identity";
+    let binding = plan
+        .bindings
+        .breg_review_authority
+        .as_ref()
+        .expect("automatic review resolves a BReg review authority binding");
+    let producer = facts
+        .trusted_producers
+        .get(&binding.producer)
+        .and_then(|entry| CaseworkProducerAuthority::deserialize(entry).ok())
+        .ok_or_else(|| {
+            plan::SemanticRefusal::new(
+                PRODUCER,
+                "The Casework explanation does not describe the selected producer's authority.",
+                "Check the trusted producer with the matching Casework tool.",
+            )
+        })?;
+    let person = &plan.people[&binding.identity];
+    let grant = &person.grants[&Product::Casework];
+    let run_issuer = plan.issuer == "run";
+    plan::require(
+        run_issuer || producer.issuer == plan.issuer,
+        "/issuer",
+        "The fixed development issuer must match the selected Casework producer's issuer.",
+        "Set issuer to the issuer pinned by the selected trustedProducers entry.",
+    )?;
+    // BReg explicitly requests the grant's primary profile. The issuer puts
+    // the same person subject in sub and any Casework-selected principal claim.
+    plan::require(
+        producer.profile == grant.profile,
+        IDENTITY,
+        "The identity's Casework grant profile must match the selected trusted producer's profile.",
+        "Assign a role that selects the producer's Casework profile for this identity.",
+    )?;
+    plan::require(
+        producer.subject == person.subject,
+        IDENTITY,
+        "The identity's subject must match the selected trusted producer's subject.",
+        "Use a test identity whose subject matches the Casework trusted producer.",
+    )?;
+    check_casework_producer_scopes(&binding.identity, grant, policy)?;
+    // Casework drops untrusted initiator identities when the policy permits it.
+    if producer.trusted_initiator_issuer.is_none()
+        && producer.trusted_initiator_principal_claim.is_none()
+    {
+        return Ok(());
+    }
+    if run_issuer {
+        plan::require(
+            binding
+                .run_issuer_binding
+                .as_ref()
+                .is_some_and(|guard| guard.initiator.is_some()),
+            "/bindings/bregReviewAuthority/runIssuerBinding",
+            "The selected producer's trusted initiator issuer must follow the run issuer.",
+            "Set an initiator guard matching the issuer pinned by the selected trusted producer.",
+        )?;
+    } else {
+        plan::require(
+            producer.trusted_initiator_issuer.as_deref() == Some(plan.issuer.as_str()),
+            "/issuer",
+            "The fixed development issuer must match the selected producer's trusted initiator issuer.",
+            "Align issuer and the selected trusted producer's trustedInitiatorIssuer for this development pair.",
+        )?;
+    }
+    plan::require(
+        breg.is_some_and(|authority| {
+            producer.trusted_initiator_principal_claim.as_deref()
+                == Some(authority.principal.as_str())
+        }),
+        PRODUCER,
+        "The selected producer's trusted initiator claim must match the BReg principal claim.",
+        "Align trustedInitiatorPrincipalClaim with the principal claim selected by the BReg project.",
+    )
+}
+
+fn check_casework_producer_scopes(
+    identity: &str,
+    grant: &plan::Grant,
+    policy: &Value,
+) -> plan::SemanticResult<()> {
+    let mut required = policy["accessProfiles"][&grant.profile]["requiredScopes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    plan::require(
+        required.all(|scope| grant.scopes.iter().any(|granted| granted == scope)),
+        &super::bindings::roles_field(identity),
+        "The identity's Casework grant lacks required scopes for the producer's profile.",
+        "Assign a role that supplies the required Casework scopes.",
+    )
 }
 
 impl Drop for ProductRunner<'_> {
@@ -3684,7 +4072,7 @@ pub(super) fn wait_for_tool(
 
 fn wait_for_guarded_tool(
     child: &mut guard::Child,
-    active: impl Fn() -> Result<()>,
+    mut active: impl FnMut() -> Result<()>,
 ) -> Result<ExitStatus> {
     loop {
         if let Err(error) = active() {
@@ -4067,17 +4455,26 @@ fn guarded_producers(plan: &Plan) -> Vec<GuardedProducer<'_>> {
 /// binding names an initiator. The caller then runs the public `caseworkctl
 /// check` and `package` on the copy, which refuse every other policy error.
 fn bind_casework_run_issuer(plan: &Plan, project: &Path, bound: &Path) -> Result<()> {
-    let mut document = checked_casework_run_issuer(plan, project)?;
+    let document = checked_casework_run_issuer(plan, project)?;
     ensure!(
         is_loopback_run_issuer(&plan.issuer),
-        "the run issuer {} is not a loopback URL of the form http://127.0.0.1:<port>",
-        plan.issuer
+        "the run issuer is not a loopback URL of the form http://127.0.0.1:<port>"
     );
+    write_bound_casework_project(plan, project, bound, document, &plan.issuer)
+}
+
+fn write_bound_casework_project(
+    plan: &Plan,
+    project: &Path,
+    bound: &Path,
+    mut document: Value,
+    issuer: &str,
+) -> Result<()> {
     for bound_producer in guarded_producers(plan) {
         let entry = &mut document["trustedProducers"][bound_producer.producer];
-        entry["issuer"] = json!(plan.issuer);
+        entry["issuer"] = json!(issuer);
         if bound_producer.initiator.is_some() {
-            entry["trustedInitiatorIssuer"] = json!(plan.issuer);
+            entry["trustedInitiatorIssuer"] = json!(issuer);
         }
     }
     copy_project(project, bound)?;
@@ -4085,6 +4482,92 @@ fn bind_casework_run_issuer(plan: &Plan, project: &Path, bound: &Path) -> Result
         &bound.join("casework.yaml"),
         serde_norway::to_string(&document)?.as_bytes(),
     )
+}
+
+/// Avoid a collision caused only by a stand-in. Startup checks the allocated
+/// issuer on the private copy it will pair and package.
+fn casework_projection_issuer(policy: &Value) -> Result<String> {
+    let authored_issuers: BTreeSet<_> = policy["trustedProducers"]
+        .as_object()
+        .into_iter()
+        .flat_map(serde_json::Map::values)
+        .filter_map(|producer| producer["issuer"].as_str())
+        .collect();
+    (1..=u16::MAX)
+        .map(|port| format!("http://127.0.0.1:{port}"))
+        .find(|issuer| !authored_issuers.contains(issuer.as_str()))
+        .context("no unused stand-in issuer for Casework review inspection")
+}
+
+fn inspect_projected_casework(
+    tool: &Path,
+    project: &SelectedProduct,
+    terminate: &AtomicBool,
+) -> Result<()> {
+    let report = strict_tool_report(
+        tool,
+        "caseworkctl",
+        "check",
+        &[project.root.as_os_str()],
+        terminate,
+    );
+    check_projected_casework(project, report, terminate.load(Ordering::Relaxed))
+}
+
+/// Reuse Casework's project authority checks after rebinding. Report the
+/// native refusal class at its plan field without carrying producer values.
+fn check_projected_casework(
+    project: &SelectedProduct,
+    report: Result<(ExitStatus, Value)>,
+    interrupted: bool,
+) -> Result<()> {
+    let unavailable = |error| {
+        if interrupted {
+            return error;
+        }
+        inspection_unavailable(
+            Product::Casework,
+            &project.field,
+            "check the Casework project with the run issuer",
+            error,
+        )
+    };
+    let (status, report) = report.map_err(unavailable)?;
+    if status.success()
+        && report["apiVersion"] == CASEWORK_REPORT_API_VERSION
+        && report["kind"] == "CaseworkReport"
+        && report["command"] == "check"
+        && report["status"] == "complete"
+        && report["ok"] == true
+    {
+        return Ok(());
+    }
+    if status.code() == Some(1) && casework_domain_refusal(&report, "check") {
+        let duplicate = report["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|finding| {
+                finding["severity"] == "error"
+                    && finding["code"] == "casework.review-producer.duplicate-principal"
+            });
+        if duplicate {
+            return Err(plan::SemanticRefusal::new(
+                "/bindings/bregReviewAuthority/runIssuerBinding",
+                "The run issuer gives two Casework producers the same profile, issuer and subject.",
+                "Give each producer a distinct profile or subject and align its development binding.",
+            ).into());
+        }
+        return Err(plan::SemanticRefusal::new(
+            &project.field,
+            "Casework refused the project with the projected run issuer.",
+            "Correct the Casework producer bindings and run the development check again.",
+        )
+        .into());
+    }
+    Err(unavailable(anyhow::anyhow!(
+        "caseworkctl check did not report a project result"
+    )))
 }
 
 /// Reads the Casework project's `casework.yaml` and refuses, at the dev.yaml
@@ -4118,10 +4601,6 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
         let run_issuer_binding = format!("{binding}/runIssuerBinding");
         let identity = &plan.people[alias];
         let grant = &identity.grants[&Product::Casework];
-        let person = format!(
-            "/people/{}",
-            registry_platform_yaml::escape_pointer_segment(alias)
-        );
         let producer = document["trustedProducers"][id].clone();
         if !producer.is_object() {
             return Err(refuse(
@@ -4156,21 +4635,7 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
                 "Set expectedSubject and the identity's subject to the producer's subject.",
             ));
         }
-        let required = document["accessProfiles"][&expected.expected_profile]["requiredScopes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if let Some(missing) = required
-            .iter()
-            .filter_map(Value::as_str)
-            .find(|scope| !grant.scopes.iter().any(|granted| granted == scope))
-        {
-            return Err(refuse(
-                format!("{person}/roles"),
-                &format!("The identity's Casework grant lacks the scope {missing} that the producer's profile requires."),
-                "Assign a role whose Casework profile supplies the required scope.",
-            ));
-        }
+        check_casework_producer_scopes(alias, grant, &document)?;
         if let Some(initiator) = initiator {
             if producer["trustedInitiatorIssuer"].as_str()
                 != Some(initiator.expected_issuer.as_str())
@@ -4186,7 +4651,7 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
     Ok(document)
 }
 
-/// Refuses, at the dev.yaml pointer, a Coordinator review producer the run
+/// Refuses, at the authored field, a Coordinator review producer the run
 /// cannot bind exactly: a `casework-review-producer` connection without the
 /// binding, a binding whose connection, producer, profile or completion does
 /// not match the Coordinator runtime and `casework.yaml`, or a producer whose
@@ -4284,6 +4749,19 @@ fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Va
         ));
     }
     if completion["recipientBinding"].as_str() != Some(recipient) {
+        if plan.automatic_review {
+            let source = casework.join("casework.yaml");
+            let tree = authored_tree(&source)?;
+            return Err(Report::new(vec![casework_completion_diagnostic(
+                &source,
+                &tree,
+                &binding.producer,
+                "recipientBinding",
+                "The completion recipientBinding must match the bound Coordinator connection.",
+                "Use the same recipientBinding in the producer's completion and the Coordinator connection.",
+            )])
+            .into());
+        }
         return Err(refuse(
             format!("{BINDING}/connection"),
             "The Coordinator connection's completion recipientBinding is not the one casework.yaml names for this producer.",
@@ -4847,12 +5325,14 @@ mod tests {
             .unwrap()
             .push(json!({"id": "reviewer", "principalClaim": "different"}));
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("duplicate profiles are refused")
             .to_string()
             .contains("duplicate"));
         report["command"] = json!("check");
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("a different report command is refused")
             .to_string()
             .contains("incompatible report"));
     }
@@ -4897,7 +5377,7 @@ mod tests {
     fn casework_authority_restrictions_are_typed_and_located() {
         let facts = |principal: &str| CaseworkFacts {
             profiles: BTreeMap::from([("reviewer".to_owned(), principal.to_owned())]),
-            trusted_producers: BTreeSet::new(),
+            trusted_producers: BTreeMap::new(),
             context_providers: BTreeMap::new(),
         };
 
@@ -4935,10 +5415,171 @@ mod tests {
                 id: "proposal-context".to_owned(),
                 identity: "context-reader".to_owned(),
                 action: "review-action".to_owned(),
+                deployment_ref: None,
             }),
             coordinator_review_producer: None,
             coordinator_breg_client: None,
         }
+    }
+
+    #[test]
+    fn automatic_review_agrees_with_the_machine_grant_and_breg_initiator() {
+        let mut plan = authority_plan(json!({}), json!({}));
+        plan.automatic_review = true;
+        plan.bindings = product_bindings();
+        plan.bindings
+            .breg_review_authority
+            .as_mut()
+            .unwrap()
+            .identity = "operator".to_owned();
+        plan.bindings
+            .casework_context_provider
+            .as_mut()
+            .unwrap()
+            .identity = "operator".to_owned();
+        let breg = BregAuthority {
+            principal: breg_principal(&plan, &BTreeSet::from(["person_handle".to_owned()]))
+                .unwrap(),
+            purpose: false,
+            named_clients: BTreeSet::new(),
+            requires_postgis: false,
+            encrypts_fields: false,
+        };
+        let mut report = json!({
+            "apiVersion": CASEWORK_REPORT_API_VERSION,
+            "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
+            "accessProfiles": [{"id": "reviewer", "principalClaim": "machine_handle"}],
+            "trustedProducers": [{
+                "id": "review-producer", "issuer": plan.issuer, "profile": "reviewer",
+                "subject": "operator", "trustedInitiatorIssuer": plan.issuer,
+                "trustedInitiatorPrincipalClaim": "person_handle"
+            }],
+            "contextProviders": []
+        });
+        let policy = json!({
+            "accessProfiles": {"reviewer": {"requiredScopes": ["casework:staff"]}}
+        });
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .scopes
+            .push("casework:staff".to_owned());
+        let validate = |plan: &Plan, report: &Value| {
+            validate_automatic_review_producer(
+                plan,
+                &casework_report_facts(report).unwrap(),
+                Some(&breg),
+                &policy,
+            )
+        };
+        validate(&plan, &report).unwrap();
+        let grant = plan
+            .people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap();
+        grant.scopes.clear();
+        let missing_scope = validate(&plan, &report).unwrap_err().to_string();
+        assert!(
+            missing_scope.contains("/people/operator/roles"),
+            "{missing_scope}"
+        );
+        assert!(!missing_scope.contains("casework:staff"), "{missing_scope}");
+        plan.automatic_review = false;
+        validate(&plan, &report).unwrap();
+        plan.automatic_review = true;
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .scopes
+            .push("casework:staff".to_owned());
+
+        // A held secondary profile is never the profile BReg writes into the request.
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Casework)
+            .unwrap()
+            .additional_profiles
+            .push("profile-canary".to_owned());
+        for (member, value, pointer, reason) in [
+            (
+                "profile",
+                "profile-canary",
+                "/bindings/bregReviewAuthority/identity",
+                "Casework grant profile",
+            ),
+            (
+                "subject",
+                "subject-canary",
+                "/bindings/bregReviewAuthority/identity",
+                "subject",
+            ),
+            (
+                "issuer",
+                "https://producer-canary.example.invalid",
+                "/issuer",
+                "producer's issuer",
+            ),
+            (
+                "trustedInitiatorIssuer",
+                "https://initiator-canary.example.invalid",
+                "/issuer",
+                "initiator issuer",
+            ),
+            (
+                "trustedInitiatorPrincipalClaim",
+                "claim-canary",
+                "/bindings/bregReviewAuthority/producer",
+                "BReg principal claim",
+            ),
+        ] {
+            let mut mismatch = report.clone();
+            mismatch["trustedProducers"][0][member] = json!(value);
+            let error = validate(&plan, &mismatch).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("dev.yaml {pointer}: ")),
+                "{error}"
+            );
+            assert!(error.contains(reason) && !error.contains(value), "{error}");
+
+            plan.automatic_review = false;
+            validate(&plan, &mismatch).unwrap();
+            plan.automatic_review = true;
+        }
+
+        plan.issuer = "run".to_owned();
+        let missing_guard = validate(&plan, &report).unwrap_err().to_string();
+        assert!(missing_guard.contains("/bindings/bregReviewAuthority/runIssuerBinding"));
+        let issuer = &report["trustedProducers"][0]["issuer"];
+        plan.bindings.breg_review_authority.as_mut().unwrap().run_issuer_binding =
+            Some(serde_json::from_value(json!({
+                "producer": {"expectedIssuer": issuer, "expectedProfile": "reviewer", "expectedSubject": "operator"},
+                "initiator": {"expectedIssuer": issuer, "trust": "run-test-people"}
+            })).unwrap());
+        validate(&plan, &report).unwrap();
+
+        let producer = report["trustedProducers"][0].as_object_mut().unwrap();
+        producer.remove("trustedInitiatorIssuer");
+        producer.remove("trustedInitiatorPrincipalClaim");
+        plan.bindings
+            .breg_review_authority
+            .as_mut()
+            .unwrap()
+            .run_issuer_binding
+            .as_mut()
+            .unwrap()
+            .initiator = None;
+        validate(&plan, &report).unwrap();
     }
 
     /// A Casework and Coordinator plan whose Coordinator `review` connection is
@@ -5000,6 +5641,146 @@ mod tests {
         )
         .unwrap();
         (casework, project)
+    }
+
+    #[test]
+    fn automatic_review_accepts_the_rendered_coordinator_hook_and_breg_polling() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (plan, mut policy, mut runtime) = coordinator_producer_fixture();
+        let mut plan: Plan = serde_json::from_value(plan).unwrap();
+        plan.automatic_review = true;
+        plan.products[0].project = PathBuf::from("project");
+        policy["trustedProducers"]["breg-producer"] = json!({});
+        let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
+
+        check_automatic_review_completions(&root, &plan).unwrap();
+        checked_coordinator_review_producer(&plan, &casework, &coordinator).unwrap();
+        let mut sender = json!({});
+        super::super::bindings::render_for_check(&plan, Product::Casework, &mut sender);
+        super::super::bindings::render_for_check(&plan, Product::Coordinator, &mut runtime);
+        let completion = &policy["trustedProducers"]["coordinator"]["completion"];
+        let destination = completion["destinationId"].as_str().unwrap();
+        let hook = &sender["destinations"]["hooks"][destination];
+        let receiver = &runtime["connections"]["review"]["completion"];
+        assert_eq!(
+            sender["destinations"]["hooks"].as_object().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            hook["url"],
+            format!(
+                "{}{}",
+                super::super::bindings::CHECK_ORIGIN,
+                super::super::bindings::REVIEW_COMPLETIONS_PATH
+            )
+        );
+        assert!(hook["hmacSha256KeyRef"].is_string());
+        assert_eq!(hook["hmacSha256KeyRef"], receiver["hmacSha256KeyRef"]);
+        assert_eq!(completion["recipientBinding"], receiver["recipientBinding"]);
+
+        // A shared producer ID must not divert BReg's review results to the
+        // Coordinator even if the configured destination and recipient match.
+        let mut breg = product_bindings().breg_review_authority.unwrap();
+        breg.producer = plan
+            .bindings
+            .coordinator_review_producer
+            .as_ref()
+            .unwrap()
+            .producer
+            .clone();
+        plan.bindings.breg_review_authority = Some(breg);
+        let error = check_automatic_review_completions(&root, &plan).unwrap_err();
+        let report = error.downcast_ref::<Report>().unwrap();
+        assert_eq!(
+            report.diagnostics()[0].path,
+            "/trustedProducers/coordinator/completion/destinationId"
+        );
+        assert!(report.diagnostics()[0]
+            .message
+            .contains("BReg review producer uses polling"));
+    }
+
+    #[test]
+    fn automatic_review_without_coordinator_has_no_completion_destination() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut plan = plan::paired_test_plan();
+        plan.automatic_review = true;
+        plan.products[1].project = PathBuf::from("project");
+        let policy = json!({"trustedProducers": {"registry": {}}});
+        let project = write_casework_project(&root, &policy);
+        check_automatic_review_completions(&root, &plan).unwrap();
+        let mut config = json!({});
+        super::super::bindings::render_for_check(&plan, Product::Casework, &mut config);
+        assert!(config.get("destinations").is_none());
+
+        let source = project.join("casework.yaml");
+        let mut policy = policy;
+        policy["trustedProducers"]["registry"]["completion"] = json!({
+            "destinationId": "unserved-canary", "recipientBinding": "recipient-canary"
+        });
+        fs::write(&source, serde_norway::to_string(&policy).unwrap()).unwrap();
+        let error = check_automatic_review_completions(&root, &plan).unwrap_err();
+        let report = error.downcast_ref::<Report>().unwrap();
+        assert_eq!(
+            report.diagnostics()[0].path,
+            "/trustedProducers/registry/completion/destinationId"
+        );
+        assert!(!error.to_string().contains("-canary"));
+        plan.automatic_review = false;
+        check_automatic_review_completions(&root, &plan).unwrap();
+    }
+
+    #[test]
+    fn automatic_review_refuses_all_unserved_completion_declarations_at_the_policy() {
+        for (producer, destination, recipient, member) in [
+            (
+                "other-producer",
+                "unserved-canary",
+                "coordinator-v1",
+                "destinationId",
+            ),
+            (
+                "breg-producer",
+                "coordinator-wake",
+                "coordinator-v1",
+                "destinationId",
+            ),
+            (
+                "coordinator",
+                "coordinator-wake",
+                "recipient-canary",
+                "recipientBinding",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (plan, mut policy, runtime) = coordinator_producer_fixture();
+            let mut plan: Plan = serde_json::from_value(plan).unwrap();
+            plan.automatic_review = true;
+            plan.products[0].project = PathBuf::from("project");
+            policy["trustedProducers"][producer]["completion"] = json!({
+                "destinationId": destination, "recipientBinding": recipient
+            });
+            let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
+
+            let error = check_automatic_review_completions(&root, &plan)
+                .and_then(|()| checked_coordinator_review_producer(&plan, &casework, &coordinator))
+                .unwrap_err();
+            let report = error
+                .downcast_ref::<registry_platform_yaml::Report>()
+                .unwrap();
+            let finding = &report.diagnostics()[0];
+            assert_eq!(
+                finding.path,
+                format!("/trustedProducers/{producer}/completion/{member}")
+            );
+            let source = finding.source.as_ref().unwrap();
+            assert!(source.file.ends_with("casework.yaml"));
+            assert!(source.line.is_some() && source.column.is_some());
+            assert!(!error.to_string().contains("-canary"));
+        }
     }
 
     #[test]
@@ -5363,6 +6144,69 @@ mod tests {
     }
 
     #[test]
+    fn automatic_review_requires_the_selected_breg_status_grant() {
+        let mut plan = plan::paired_test_plan();
+        plan.automatic_review = true;
+        let mut facts = BregFacts::default();
+        for key in [
+            ("another-action", "casework", "review-status"),
+            ("correct-status", "another-authority", "review-status"),
+            ("correct-status", "casework", "another-profile"),
+        ] {
+            facts.review_status_scopes.insert(
+                (key.0.to_owned(), key.1.to_owned(), key.2.to_owned()),
+                BTreeSet::new(),
+            );
+        }
+        let error = validate_automatic_review_status(&plan, &facts)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/people/context-status/roles"), "{error}");
+        assert!(error.contains("get-review-status"), "{error}");
+        assert!(!error.contains("correct-status"), "{error}");
+        plan.automatic_review = false;
+        validate_automatic_review_status(&plan, &facts).unwrap();
+        plan.automatic_review = true;
+
+        let key = (
+            "correct-status".to_owned(),
+            "casework".to_owned(),
+            "review-status".to_owned(),
+        );
+        facts
+            .review_status_scopes
+            .insert(key.clone(), BTreeSet::from(["scope-canary".to_owned()]));
+        let error = validate_automatic_review_status(&plan, &facts)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("required scopes") && !error.contains("scope-canary"),
+            "{error}"
+        );
+        facts
+            .review_status_scopes
+            .insert(key, BTreeSet::from(["registry:review-status".to_owned()]));
+        validate_automatic_review_status(&plan, &facts).unwrap();
+
+        let grant = plan
+            .people
+            .get_mut("context-status")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap();
+        // A BReg synthetic token fixture can omit this claim from the final grant.
+        grant.claims.remove(ACTOR_KIND_CLAIM).unwrap();
+        let error = validate_automatic_review_status(&plan, &facts)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/people/context-status/roles"), "{error}");
+        assert!(error.contains("service actor kind"), "{error}");
+        plan.automatic_review = false;
+        validate_automatic_review_status(&plan, &facts).unwrap();
+    }
+
+    #[test]
     fn casework_binding_ids_use_the_existing_explain_facts() {
         let bindings = product_bindings();
         let mut report = json!({
@@ -5441,7 +6285,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_casework_refusal_at_the_binding_refuses_the_binding() {
+    fn casework_binding_check_distinguishes_task_authority_from_deferred_refusals() {
         let report = |status: &str, diagnostics: Value| {
             json!({
                 "apiVersion": "id.registrystack.org/formats/casework/report/v1",
@@ -5489,6 +6333,15 @@ mod tests {
                 )]),
                 refused(""),
             ),
+            (
+                Some(1),
+                json!([diagnostic(
+                    runtime,
+                    "casework.runtime.invalid-task-authority",
+                    "/taskAuthority"
+                )]),
+                BindingCheck::TaskAuthorityRequired,
+            ),
             // Another provider, Casework rules about the stand-in files or
             // the unpaired project, and project diagnostics are not this
             // binding's.
@@ -5505,6 +6358,7 @@ mod tests {
                         "casework.runtime.context-providers-mismatch",
                         "/contextProviders"
                     ),
+                    diagnostic(runtime, "casework.runtime.invalid-audit", "/audit/path"),
                     diagnostic(
                         "CaseworkProject",
                         "casework.project.invalid",
@@ -5790,7 +6644,8 @@ mod tests {
             ]}}]
         });
         assert!(casework_report_facts(&report)
-            .unwrap_err()
+            .err()
+            .expect("an absent profile list is refused")
             .to_string()
             .contains("did not report access profiles"));
     }
@@ -6154,6 +7009,58 @@ mod tests {
         .unwrap();
         fs::write(project.join("notes.txt"), "kept as written").unwrap();
         project
+    }
+
+    #[test]
+    fn projected_casework_uses_the_native_principal_uniqueness_check() {
+        let (plan, mut casework) = run_issuer_fixture(false);
+        let mut plan: Plan = serde_json::from_value(plan).unwrap();
+        plan.products[1].project = PathBuf::from("project");
+        casework["trustedProducers"]["other-producer"] = json!({
+            "issuer": plan.issuer, "profile": "review-producer", "subject": "breg-producer"
+        });
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let project = write_casework_project(&root, &casework);
+        let tool = root.join("caseworkctl");
+        crate::write_executable_fixture(&tool, r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3" == '--format json check' ]]
+[[ "$4" == */casework-bound ]]
+cat <<'EOF'
+{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"domain-refusal","ok":false,"diagnostics":[{"severity":"error","code":"casework.review-producer.duplicate-principal","path":"/trustedProducers/other-producer","message":"diagnostic-canary","suggestedAction":"Correct it."}]}
+EOF
+exit 1
+"#).unwrap();
+        let run = root.join("run");
+        private_directory(&run).unwrap();
+        let bound = SelectedProduct {
+            field: "/products/1/project".to_owned(),
+            root: run.join("casework-bound"),
+        };
+        bind_casework_run_issuer(&plan, &project, &bound.root).unwrap();
+        let terminate = AtomicBool::new(false);
+        let error = inspect_projected_casework(&tool, &bound, &terminate)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/bindings/bregReviewAuthority/runIssuerBinding"),
+            "{error}"
+        );
+        assert!(
+            error.contains("same profile, issuer and subject"),
+            "{error}"
+        );
+        assert!(!error.contains("diagnostic-canary"), "{error}");
+        assert_eq!(
+            authored_document(&project.join("casework.yaml")).unwrap(),
+            casework
+        );
+        let projected = authored_document(&run.join("casework-bound/casework.yaml")).unwrap();
+        assert_eq!(
+            projected["trustedProducers"]["producer"]["issuer"],
+            casework["trustedProducers"]["other-producer"]["issuer"]
+        );
     }
 
     #[test]
@@ -6911,6 +7818,7 @@ mod tests {
             application_root: None,
             application_node: None,
             preview: None,
+            automatic_review: false,
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": "breg", "project": ".", "audience": "registry"}],
@@ -7212,7 +8120,9 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
 
         let terminate = AtomicBool::new(false);
         let missing = Path::new("/nonexistent/caseworkctl");
-        let error = explain_casework_facts(missing, Path::new("."), &terminate).unwrap_err();
+        let error = explain_casework_facts(missing, Path::new("."), &terminate)
+            .err()
+            .expect("the owning tool is absent");
         let failed = inspection_failed(
             Product::Casework,
             "products[0]",

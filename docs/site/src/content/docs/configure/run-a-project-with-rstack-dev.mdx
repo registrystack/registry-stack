@@ -864,7 +864,46 @@ tokens under the issuer's own policy.
 
 ### Native review handoff
 
-For a native review handoff, `bindings.bregReviewAuthority` identifies the Casework producer, and `bindings.caseworkContextProvider` identifies the BReg context provider and action.
+Declare the BReg and Casework projects under `products` in `service.yaml`.
+With the matching `bregctl` and `caseworkctl` tools installed, inspect the reusable review wiring:
+
+```sh
+rstack service plan service.yaml --format json
+```
+
+The `reviewWiring` output names the BReg Action, the Casework policy and provider, and their exact context contract.
+The planner matches Actions to policies declared by the service's Casework project.
+Use `bregctl` and `caseworkctl` from the same build.
+Use a separate service per local review pair. The development runner has one authority and one provider slot.
+Choose a provider with `human-display` and `service-status` for this pair. If it declares a `description`, use a path under `context-providers/`.
+If you omit `description`, leave its default destination `context-providers/<provider-id>.json` unused.
+Give every other Casework provider its own description file when you [pair its export](../casework/#pair-and-verify-the-export).
+Set deployment URLs and credential references in each product's runtime configuration.
+In `casework.yaml`, `trustedProducers` pins each producer's issuer, access profile and subject.
+Set any initiator trust and requester-read rules in the same Casework policy.
+If a selected review stage excludes the initiator, the BReg Action must grant Proposal Submit to a profile that can admit a human.
+
+In `dev.yaml`, keep the issuer, audiences, test people and journey file. The two bindings choose the Casework producer and the local identities:
+
+```yaml title="dev.yaml"
+bindings:
+  bregReviewAuthority:
+    producer: review-producer
+    identity: review-requester
+  caseworkContextProvider:
+    identity: source-status
+```
+
+Choose a `trustedProducers` entry that admits the authored policy and source namespace.
+Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
+Use the same fixed issuer in the plan and the producer when retaining active reviews across starts. Each run with `issuer: run` chooses an ephemeral issuer URL. Casework keeps the original producer issuer on active reviews.
+Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
+Set each `identity` to a test person whose role grants the matching access profile.
+The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
+If the producer pins the human initiator, use the same issuer as BReg and its selected principal claim. Include an initiator guard in `runIssuerBinding` when using `issuer: run`.
+You can also keep an existing `dev.yaml` with its own `products` and complete explicit bindings.
+When upgrading a policy that sets `trustedInitiatorIssuer`, read BReg's principal claim from `bregctl explain access --format json PROJECT`.
+Use the same claim in the Casework producer's `trustedInitiatorPrincipalClaim` and [all human Casework access profiles](../casework/#read-the-review-policy-and-its-producer).
 `rstack dev check` refuses a binding that names a review authority or action the BReg project does not declare, or a producer or context provider the Casework project does not declare.
 `start` refuses it before it provisions anything.
 `check` also writes each binding's product configuration exactly as `start` does.
@@ -884,7 +923,15 @@ Authored journey steps that call Casework with `Registry-Source-Profile` automat
 The retired `caseworkContext` key on a person is refused with migration guidance.
 The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` shows this layout.
 
-{/* Evidence: crates/registry-rstack-dev/src/products.rs service-status;
+{/* Evidence: crates/registry-platform-config/src/service_authoring.rs usable_pair_description;
+    crates/registry-casework/src/pinned_work.rs compare_pinned_work. */}
+
+{/* Evidence: crates/registry-platform-config/src/service_authoring.rs inspect_review;
+    crates/registry-platform-config/src/service_compiler.rs connect_review;
+    crates/registry-breg/src/runtime_config.rs ReviewAuthorityConfig;
+    crates/registry-casework-breg/src/config.rs BregBinding;
+    crates/registry-casework-core/src/config.rs ReviewProducerPolicy;
+    crates/registry-rstack-dev/src/products.rs service-status;
     crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, humanSourceAuthentication;
     crates/registry-rstack-dev/src/plan.rs caseworkContext;
     products/breg/acceptance/reviewed-evidence-journey/dev.yaml. */}
@@ -1155,8 +1202,13 @@ Each start allocates a reservation and signing key and prepares and packages the
 The kernel may later recycle a port; that does not reuse an old key or run.
 Fixed HTTPS product-only plans remain unchanged.
 
-An authored exact Casework policy version or digest selection is never rewritten by source binding.
-If the newly packaged policy no longer matches that selection, the ordinary product refusal remains authoritative.
+A strict BReg policy selection pins both the version and the digest.
+The compiled digest includes every trusted producer that lists the policy.
+Changing either issuer field on one of those producers changes the digest and leaves the BReg pin intact.
+With abbreviated review bindings, `check` and `start` refuse such a `runIssuerBinding` before provisioning.
+To keep the pin, use a fixed issuer and omit `runIssuerBinding` for the policy's producers.
+To bind one of those producers to the run issuer, select the policy by ID alone.
+Casework refuses a new review request when its pin differs from the active policy.
 
 Without `application`, the exact paired binding starts only product APIs.
 It requires no application root, Node, or host build and admits no browser client.
@@ -1168,6 +1220,12 @@ The worker holds the reservation until cleanup.
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people;
     crates/registry-rstack-dev/src/plan.rs runIssuerBinding;
     crates/registry-rstack-dev/src/lib.rs casework-bound;
+    crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer;
+    crates/registry-platform-config/src/service_compiler.rs connect_review;
+    crates/registry-casework-core/src/config.rs policy_dependencies;
+    crates/registry-casework-core/src/review.rs digest_with;
+    crates/registry-casework/src/review.rs ReviewRuntimeError::PolicyMismatch;
+    crates/registry-review-protocol/src/lib.rs PolicySelection::matches;
     crates/registry-rstack/tests/dev_run.rs casework_run_issuer_mismatch_names_the_dev_yaml_pointer. */}
 
 ### Bind the Coordinator as a Casework review producer

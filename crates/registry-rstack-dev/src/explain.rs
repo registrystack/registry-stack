@@ -5,7 +5,13 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
+
+type ReviewStatusScopes = BTreeMap<(String, String, String), BTreeSet<String>>;
 
 /// What `bregctl explain access` and `bregctl explain model` report about one
 /// project, limited to the members the runner needs.
@@ -22,6 +28,8 @@ pub(super) struct BregFacts {
     pub access_profiles: BTreeSet<String>,
     pub actions: BTreeSet<String>,
     pub review_authorities: BTreeSet<String>,
+    /// Required scopes for compiled status grants, keyed by Action, review authority, and profile.
+    pub review_status_scopes: ReviewStatusScopes,
 }
 
 /// The owning tool refused the project. `findings` carries its own diagnostics
@@ -152,7 +160,46 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
         access_profiles: ids(model, "accessProfiles")?,
         actions: ids(model, "actions")?,
         review_authorities: ids(model, "reviewAuthorities")?,
+        review_status_scopes: review_status_scopes(access)?,
     })
+}
+
+fn review_status_scopes(access: &Value) -> Result<ReviewStatusScopes> {
+    let mut grants = BTreeMap::new();
+    for action in access["actions"]["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        for permission in action["execution"]["proposal"]["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(authority) = permission["reviewAuthority"].as_str() else {
+                continue;
+            };
+            if !permission["operations"]
+                .as_array()
+                .is_some_and(|operations| operations.iter().any(|op| op == "get-review-status"))
+            {
+                continue;
+            }
+            let action = action["id"]
+                .as_str()
+                .context("an explained BReg Action has no ID")?;
+            let profile = permission["profileId"]
+                .as_str()
+                .context("an explained BReg status grant has no profile")?;
+            let scopes = strings(&permission["requiredScopes"])
+                .context("an explained BReg status grant has no required scope list")?;
+            grants.insert(
+                (action.to_owned(), authority.to_owned(), profile.to_owned()),
+                scopes,
+            );
+        }
+    }
+    Ok(grants)
 }
 
 fn strings(value: &Value) -> Option<BTreeSet<String>> {
@@ -198,7 +245,16 @@ mod tests {
                     "purposeRequired": true,
                     "requesterClients": ["applier", "context-status", "staff"]
                 },
-                "consent": {"clients": [{"client": "recipient", "other": 1}]}
+                "consent": {"clients": [{"client": "recipient", "other": 1}]},
+                "actions": {"actions": [{
+                    "id": "correct-status",
+                    "execution": {"mode": "proposal", "proposal": {"permissions": [
+                        {"profileId": "operator", "operations": ["get"]},
+                        {"profileId": "reviewer", "operations": ["get-review-status"]},
+                        {"profileId": "status-reader", "reviewAuthority": "casework",
+                         "operations": ["get-review-status"], "requiredScopes": ["read-status"]}
+                    ]}}
+                }]}
             }
         });
         let model = json!({
@@ -233,6 +289,14 @@ mod tests {
                 access_profiles: set(&["operator", "reviewer"]),
                 actions: set(&["correct-status"]),
                 review_authorities: set(&["casework"]),
+                review_status_scopes: BTreeMap::from([(
+                    (
+                        "correct-status".to_owned(),
+                        "casework".to_owned(),
+                        "status-reader".to_owned()
+                    ),
+                    set(&["read-status"]),
+                )]),
             }
         );
     }

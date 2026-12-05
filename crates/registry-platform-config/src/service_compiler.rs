@@ -10,8 +10,8 @@ use crate::{
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
-    ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, ExternalId, FormatSpec,
-    LocalId, Reader, Report, Source, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+    ApiVersion, Decoded, Diagnostic, Digest, Document, EnvelopeRule, Expect, ExternalId,
+    FormatSpec, LocalId, Reader, Report, Source, UniqueList, Url, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -170,6 +170,45 @@ pub struct Product {
     source: String,
 }
 
+impl Product {
+    pub fn source_pointer(&self) -> &str {
+        &self.source
+    }
+}
+
+/// Authoring references needed to connect one native BReg review handoff.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWiring {
+    pub breg_project: LocalId,
+    pub casework_project: LocalId,
+    pub authority: LocalId,
+    pub action: LocalId,
+    pub policy: LocalId,
+    pub context_provider: LocalId,
+    pub source_namespace: ExternalId,
+    pub context_contract: ReviewContextContract,
+    /// Logical key the Casework package expects in its runtime binding map.
+    pub deployment_ref: ExternalId,
+    /// Admitted producers and their exact issuers, used only to check a local connector.
+    #[serde(skip)]
+    pub admitted_producer_issuers: BTreeMap<LocalId, Url>,
+    /// Producer IDs included in the Casework policy digest when the Action pins it.
+    #[serde(skip)]
+    pub strict_policy_producers: BTreeSet<LocalId>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewContextContract {
+    pub id: ExternalId,
+    pub revision: Digest,
+    pub schema_digest: Digest,
+}
+
+pub type ReviewInspector<'a> =
+    dyn Fn(&Document, &[Product]) -> Result<Option<ReviewWiring>, Report> + 'a;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServicePlan {
@@ -178,6 +217,8 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     service: Option<ManifestReference>,
     pub products: Vec<Product>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_wiring: Option<ReviewWiring>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
@@ -200,6 +241,7 @@ pub struct Options<'a> {
     pub checked_routes: Option<&'a Path>,
     pub route_selections: &'a [String],
     pub for_client: bool,
+    pub inspect_review: Option<&'a ReviewInspector<'a>>,
 }
 
 pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
@@ -291,30 +333,44 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             options.route_selections,
         )?)
     };
-    let (dev_root, dev_plan) = match options.dev_config {
+    let (review_wiring, dev_root, dev_plan) = match options.dev_config {
         Some(path) => {
             let path = path.canonicalize().map_err(|_| unreadable(path))?;
             let root = path.parent().ok_or_else(|| unreadable(&path))?;
             let settings = Reader::new(path.display().to_string())
                 .with_hook(&mut AuthoredExpressions)
                 .read(&read(&path)?, &Expect::one(&DEV_FORMAT))?;
-            let projection = if settings.span_of("/products").is_none() {
-                project_dev(root, &settings, &products, doc)?
+            let (review, projection) = if settings.span_of("/products").is_none() {
+                let review = inspect_dev_review(&settings, doc, &products, options.inspect_review)?;
+                let projection = project_dev(root, &settings, &products, doc, review.as_ref())?;
+                (review, projection)
             } else if products.is_empty() {
                 let entries = dev_inventory(root, &settings)?;
-                project_dev(root, &settings, &entries, &settings)?
+                (
+                    None,
+                    project_dev(root, &settings, &entries, &settings, None)?,
+                )
             } else {
                 return Err(two_inventories(&settings, doc));
             };
-            (Some(root.to_owned()), Some(projection.native))
+            (review, Some(root.to_owned()), Some(projection.native))
         }
-        None => (None, None),
+        None => (
+            options
+                .inspect_review
+                .map(|inspect| inspect(doc, &products))
+                .transpose()?
+                .flatten(),
+            None,
+            None,
+        ),
     };
     Ok(ServicePlan {
         file,
         workspace_root: workspace,
         service,
         products,
+        review_wiring,
         ui,
         functions,
         session,
@@ -463,8 +519,50 @@ pub fn development_product_kinds(root: &Path) -> Result<Vec<&'static str>, Repor
 /// Apply the directory's product inventory to dev.yaml while leaving native
 /// dev validation to its runner.
 pub fn development_plan(root: &Path, settings: &Document) -> Result<DevelopmentPlan, Report> {
+    development_plan_with_review(root, settings, None)
+}
+
+pub fn development_plan_with_review(
+    root: &Path,
+    settings: &Document,
+    inspect_review: Option<&ReviewInspector<'_>>,
+) -> Result<DevelopmentPlan, Report> {
     let (inventory, entries) = development_inventory(root, settings)?;
-    project_dev(root, settings, &entries, &inventory)
+    let review = inspect_dev_review(settings, &inventory, &entries, inspect_review)?;
+    project_dev(root, settings, &entries, &inventory, review.as_ref())
+}
+
+fn inspect_dev_review(
+    settings: &Document,
+    inventory: &Document,
+    entries: &[Product],
+    inspect_review: Option<&ReviewInspector<'_>>,
+) -> Result<Option<ReviewWiring>, Report> {
+    match inspect_review {
+        Some(inspect)
+            if settings.span_of("/products").is_none() && needs_review_wiring(settings) =>
+        {
+            inspect(inventory, entries)
+        }
+        _ => Ok(None),
+    }
+}
+
+const REVIEW_AUTHORITY: &str = "/bindings/bregReviewAuthority";
+const CONTEXT_PROVIDER: &str = "/bindings/caseworkContextProvider";
+
+fn needs_review_wiring(settings: &Document) -> bool {
+    [
+        (REVIEW_AUTHORITY, &["id"][..]),
+        (CONTEXT_PROVIDER, &["id", "action"][..]),
+    ]
+    .into_iter()
+    .any(|(pointer, fields)| {
+        settings.root().pointer(pointer).is_some_and(|binding| {
+            matches!(binding.value, registry_platform_yaml::NodeValue::Mapping(_))
+                && fields.iter().any(|field| binding.get(field).is_none())
+        })
+    })
 }
 
 fn products(
@@ -671,6 +769,8 @@ fn route_selection_error() -> Report {
 pub struct DevelopmentPlan {
     pub native: Value,
     pub sources: DevelopmentSources,
+    /// The shorthand bindings were resolved from the service's review pair.
+    pub automatic_review: bool,
 }
 
 pub struct DevelopmentSources {
@@ -712,6 +812,7 @@ fn project_dev(
     doc: &Document,
     products: &[Product],
     inventory: &Document,
+    review: Option<&ReviewWiring>,
 ) -> Result<DevelopmentPlan, Report> {
     if products.is_empty() {
         return Err(problem(
@@ -776,6 +877,7 @@ fn project_dev(
         ));
     }
     let mut dev = doc.to_json_value();
+    let automatic_review = connect_review(doc, &mut dev, review)?;
     let dev_mapping = dev
         .as_object_mut()
         .expect("the reader checked the envelope");
@@ -783,11 +885,147 @@ fn project_dev(
     dev_mapping.insert("products".to_owned(), Value::Array(native_products));
     Ok(DevelopmentPlan {
         native: dev,
+        automatic_review,
         sources: DevelopmentSources {
             inventory: inventory.clone(),
             products: sources,
         },
     })
+}
+
+fn connect_review(
+    settings: &Document,
+    dev: &mut Value,
+    review: Option<&ReviewWiring>,
+) -> Result<bool, Report> {
+    const DEPLOYMENT_REF: &str = "/bindings/caseworkContextProvider/deploymentRef";
+    if settings.span_of(DEPLOYMENT_REF).is_some() {
+        return Err(problem(
+            settings,
+            "rstack.service.review-binding",
+            DEPLOYMENT_REF,
+            "The provider's deployment binding key is declared in the Casework project.",
+            "Remove deploymentRef from dev.yaml.",
+        ));
+    }
+    if !needs_review_wiring(settings) {
+        return Ok(false);
+    }
+    let refusal = |pointer, message, next| {
+        problem(
+            settings,
+            "rstack.service.review-binding",
+            pointer,
+            message,
+            next,
+        )
+    };
+    let review = review.ok_or_else(|| {
+        refusal(
+        "/bindings",
+        "The abbreviated review bindings require one exact authored review pair in service.yaml.",
+        "Resolve the service review wiring or supply the complete explicit bindings.",
+    )
+    })?;
+    const EXTERNAL_JWKS: &str = "/externalJwksUri";
+    if settings.span_of(EXTERNAL_JWKS).is_some() {
+        return Err(refusal(
+            EXTERNAL_JWKS,
+            "The abbreviated review bindings need the run's own key set, so they cannot use externalJwksUri.",
+            "Remove externalJwksUri and use a runner-managed issuer, or supply the complete explicit bindings.",
+        ));
+    }
+    for (binding, field, expected) in [
+        (REVIEW_AUTHORITY, "id", &review.authority),
+        (CONTEXT_PROVIDER, "id", &review.context_provider),
+        (CONTEXT_PROVIDER, "action", &review.action),
+    ] {
+        let value = dev.pointer_mut(binding).and_then(Value::as_object_mut).ok_or_else(|| {
+            refusal(
+                "/bindings",
+                "The local review connector requires both machine bindings.",
+                "Supply bregReviewAuthority and caseworkContextProvider with their local identities.",
+            )
+        })?;
+        if let Some(authored) = value.get(field) {
+            if authored.as_str() != Some(expected.as_str()) {
+                return Err(refusal(
+                    &format!("{binding}/{field}"),
+                    "This explicit binding value conflicts with the authored review pair.",
+                    "Remove this value to use the service review wiring, or supply complete explicit bindings.",
+                ));
+            }
+        } else {
+            value.insert(field.into(), json!(expected));
+        }
+    }
+    const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
+    let Some(admitted_issuer) = dev
+        .pointer(PRODUCER)
+        .and_then(Value::as_str)
+        .and_then(|producer| LocalId::new(producer).ok())
+        .and_then(|producer| review.admitted_producer_issuers.get(&producer))
+    else {
+        return Err(refusal(
+            if settings.span_of(PRODUCER).is_some() {
+                PRODUCER
+            } else {
+                REVIEW_AUTHORITY
+            },
+            "The local producer must be trusted for the authored policy and source namespace.",
+            "Set producer to an existing trustedProducers entry that admits this policy and source.",
+        ));
+    };
+    for binding in [REVIEW_AUTHORITY, "/bindings/coordinatorReviewProducer"] {
+        let guard = format!("{binding}/runIssuerBinding");
+        if dev.pointer(&guard).is_some_and(Value::is_object)
+            && dev
+                .pointer(&format!("{binding}/producer"))
+                .and_then(Value::as_str)
+                .is_some_and(|producer| {
+                    review
+                        .strict_policy_producers
+                        .iter()
+                        .any(|id| id.as_str() == producer)
+                })
+        {
+            return Err(refusal(
+                &guard,
+                "This run issuer binding would change the digest of the Casework policy pinned by the BReg Action.",
+                "Use a fixed issuer without rewriting the pinned policy's producers, or select the policy by ID alone in the BReg Action.",
+            ));
+        }
+    }
+    const BREG_RUN_GUARD: &str = "/bindings/bregReviewAuthority/runIssuerBinding";
+    match dev["issuer"].as_str() {
+        Some("run") if !dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object) => {
+            return Err(refusal(
+                if settings.span_of(BREG_RUN_GUARD).is_some() {
+                    BREG_RUN_GUARD
+                } else {
+                    REVIEW_AUTHORITY
+                },
+                "The selected BReg review producer needs its own runIssuerBinding to accept tokens from the run issuer.",
+                "Supply the exact run issuer guards on bregReviewAuthority, or use the fixed issuer of the selected Casework producer.",
+            ));
+        }
+        Some("run") => {}
+        Some(issuer) if issuer != admitted_issuer.as_str() => {
+            return Err(refusal(
+                "/issuer",
+                "The fixed development issuer must match the selected Casework producer's issuer.",
+                "Set issuer to the issuer pinned by the selected trustedProducers entry.",
+            ));
+        }
+        _ => {}
+    }
+    if review.deployment_ref.as_str() != review.context_provider.as_str() {
+        dev.pointer_mut(CONTEXT_PROVIDER)
+            .and_then(Value::as_object_mut)
+            .expect("the connector checked the mapping")
+            .insert("deploymentRef".into(), json!(review.deployment_ref));
+    }
+    Ok(true)
 }
 
 fn resolve(
