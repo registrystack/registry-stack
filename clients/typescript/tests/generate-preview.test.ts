@@ -992,6 +992,58 @@ await settle()
 `, compile())
 })
 
+test('a streaming native HTTP write counts before the outgoing request ends', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { pathToFileURL } from 'node:url'
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let firstChunk
+const peer = createServer((incoming, response) => {
+  incoming.once('data', chunk => firstChunk.resolve(chunk.toString()))
+  incoming.resume()
+  incoming.on('end', () => response.writeHead(204).end())
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+try {
+  for (const typed of [false, true]) {
+    firstChunk = Promise.withResolvers()
+    let outgoing
+    let settled
+    const handler = defineFunction('renew', async () => {
+      outgoing = request(origin, { method: 'POST' }, response => response.resume())
+      settled = once(outgoing, 'close')
+      outgoing.write('started')
+      assert.equal(await firstChunk.promise, 'started')
+      assert.equal(outgoing.writableEnded, false)
+      if (typed) throw new FunctionProblem(422, 'application.refused', 'Fixture refusal')
+      return new Response(null, { status: 429 })
+    })
+    try {
+      const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+        headers: platformHeaders(),
+      }), hostCall())
+      assert.equal(answer.status, typed ? 422 : 503)
+      assert.equal((await answer.json()).outcomeUnknown, true)
+    } finally {
+      outgoing?.end()
+      await settled
+    }
+  }
+} finally {
+  await settle()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
+})
+
 test('unserializable author problems return a typed failure and release the call', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')

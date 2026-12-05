@@ -670,7 +670,8 @@ function installOutboundTracking(): OutboundTracking | undefined {
     globalThis.fetch = trackedFetch
   }
   diagnostics.subscribe("undici:request:create", trackWrite)
-  diagnostics.subscribe("http.client.request.start", trackWrite)
+  // A native request can send body chunks before request.start fires.
+  diagnostics.subscribe("http.client.request.created", trackWrite)
   wrapFetch()
   return { context, active, wrapFetch }
 }
