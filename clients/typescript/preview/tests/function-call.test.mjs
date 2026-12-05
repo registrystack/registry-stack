@@ -34,6 +34,9 @@ const officerCaller = {
 }
 const passShape = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const callerOf = value => value === undefined ? undefined : JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+const declaration = 'a'.repeat(64)
+const swapHeaders = { [functionDoorHeaders.authority]: 'caller',
+  [functionDoorHeaders.declarationDigest]: declaration, [functionDoorHeaders.bundleDigest]: 'b'.repeat(64) }
 const permitsPath = '/products/permits/v1/records/permit-applications'
 // The status, the session service's answer marker and the problem code of a refusal.
 const refusal = async answer => [answer.status, answer.headers.get('registry-session-answer'), (await answer.json()).code]
@@ -62,7 +65,7 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
 // A run with one officer gateway, its function host and the internal listener.
 async function functionRun(t, {
   handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
-  functionServiceProducts, serviceProducts, declarationDigest,
+  functionServiceProducts, serviceProducts, declarationDigest = declaration,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
   t.after(() => rm(root, { recursive: true }))
@@ -88,7 +91,7 @@ async function functionRun(t, {
     method, body, redirect, headers: { origin: gateway.origin, 'registry-client': 'page', ...headers },
   })
   const internalCall = (pass, path, init = {}) => fetch(internal.origin + path, {
-    ...init, headers: { ...(pass === undefined ? {} : { authorization: 'Bearer ' + pass }), ...init.headers },
+    ...init, headers: { ...(path.startsWith('/products/') ? swapHeaders : {}), ...(pass === undefined ? {} : { authorization: 'Bearer ' + pass }), ...init.headers },
   })
   const release = (pass, headers = {}) => internalCall(pass, '/registry-call-pass', { method: 'DELETE', headers })
   return { gateway, internal, host, page, internalCall, release, logs }
@@ -205,7 +208,7 @@ test('the function door routes an authored product reference to that actor\'s ch
     authorization: async () => 'Bearer synthetic.evidence' }
   const { page, internal } = await functionRun(t, {
     handlers: { check: async request => {
-      const headers = { authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
+      const headers = { ...swapHeaders, authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
       const accepted = await fetch(internal.origin + '/products/evidence/.well-known/jwks.json', { headers })
       const refused = await fetch(internal.origin + '/products/resident-claims/.well-known/jwks.json', { headers })
       return Response.json([accepted.status, refused.status])
@@ -224,7 +227,7 @@ test('Scheduling receives its pinned profile only on routes that select one', as
   const scheduling = await product(t)
   const { page, internal } = await functionRun(t, {
     handlers: { check: async request => {
-      const headers = { authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
+      const headers = { ...swapHeaders, authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
       for (const path of ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic']) {
         await fetch(internal.origin + '/products/scheduling' + path, { headers })
       }
@@ -350,7 +353,7 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
         const pass = request.headers.get(functionCallHeaders.pass)
         passes.push(pass)
         const status = async (url, headers) => (await fetch(url, { headers })).status
-        const bearer = { authorization: 'Bearer ' + pass }
+        const bearer = { ...swapHeaders, authorization: 'Bearer ' + pass }
         outcomes.push(
           ['declared', await status(run.internal.origin + permitsPath, bearer)],
           ['undeclared', await status(run.internal.origin + '/products/casework/v1/review-results', bearer)],
@@ -453,7 +456,7 @@ function rawRequest(origin, path, method, headers) {
 // Sends a path exactly as written, which fetch would normalise first.
 function rawCall(origin, path, pass) {
   return new Promise((resolve, reject) => {
-    const sent = httpRequest(origin + '/', { path, headers: { authorization: 'Bearer ' + pass } }, answer => {
+    const sent = httpRequest(origin + '/', { path, headers: { ...swapHeaders, authorization: 'Bearer ' + pass } }, answer => {
       answer.resume()
       answer.once('end', () => resolve(answer.statusCode))
     })
@@ -505,7 +508,7 @@ test('the internal listener itself forwards only a path whose segments mean what
   const internal = await startCallListener({ passes, log: message => logs.push(message) })
   t.after(() => internal.close())
   const pass = passes.mint({
-    owner: 'officer', functionName: 'paths', callId: 'call-1', products: ['permits'], deadline: performance.now() + 60_000,
+    owner: 'officer', functionName: 'paths', callId: 'call-1', products: ['permits'], declarationDigest: declaration, deadline: performance.now() + 60_000,
     forward: async (_request, response, product, path, query) => {
       forwarded.push([product, path, query])
       response.writeHead(204).end()

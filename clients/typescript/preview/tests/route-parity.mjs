@@ -555,6 +555,35 @@ test('function doors return the Session statuses, codes and headers', async t =>
 
 })
 
+test('the preview checks the declaration digest and one explicit authority like Session', async t => {
+  const passes = createCallPasses()
+  const door = await startCallListener({ passes, log() {} })
+  t.after(() => door.close())
+  const declarationDigest = 'd'.repeat(64)
+  let forwarded = 0
+  const mint = digest => passes.mint({ owner: 'actor', functionName: 'draft', callId: 'f'.repeat(32),
+    products: ['records'], declarationDigest: digest, deadline: performance.now() + 3000,
+    forward: async (_request, response) => { forwarded++; response.writeHead(204).end() },
+  })
+  const call = (pass, headers = {}) => fetch(door.origin + '/products/records/v1/records', {
+    headers: { authorization: 'Bearer ' + pass, ...headers },
+  })
+  const answer = async (response, expected) => {
+    assert.equal(response.status, expected[0])
+    assert.deepEqual([response.status, response.headers.get('registry-session-answer'), (await response.json()).code], expected)
+  }
+  const pass = mint(declarationDigest)
+  const digests = { 'registry-declaration-digest': declarationDigest, 'registry-bundle-digest': 'b'.repeat(64) }
+  await answer(await call(pass, { ...digests, 'registry-function-authority': 'caller',
+    'registry-declaration-digest': 'a'.repeat(64) }), [409, '1', 'session.declaration-mismatch'])
+  await answer(await call(pass, digests), [403, '1', 'session.refused'])
+  await answer(await call(pass, { ...digests, 'registry-function-authority': 'caller, caller' }), [403, '1', 'session.refused'])
+  await answer(await call(mint(undefined)), [403, '1', 'session.refused'])
+  assert.equal(forwarded, 0)
+  assert.equal((await call(pass, { ...digests, 'registry-function-authority': 'caller' })).status, 204)
+  assert.equal(forwarded, 1)
+})
+
 test('the preview pass door charges the person once, on the first service swap', async t => {
   const calls = []
   const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })

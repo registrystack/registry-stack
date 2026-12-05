@@ -99,7 +99,7 @@ async function run() {
       shared.passes = passes
       shared.functionProducts = declared
       shared.functionServiceProducts = functionServiceProducts(artifact)
-      shared.declarationDigest = config.preview.bundleDigest === undefined ? undefined : artifact.declarationDigest
+      shared.declarationDigest = artifact.declarationDigest
       shared.machine = config.preview.machine
       const audiences = new Map((artifact.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.audience]))
       audiences.set(artifact.product.id, artifact.product.audience)

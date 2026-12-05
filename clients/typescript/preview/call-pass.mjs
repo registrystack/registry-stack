@@ -245,8 +245,7 @@ export async function startCallListener({ passes, port = 0, log = message => con
     const [rawPath, ...search] = rawTarget.split('?')
     const [empty, prefix, product, ...rest] = rawPath.split('/')
     const authorityHeader = headersDistinct[functionDoorHeaders.authority]
-    const authority = authorityHeader?.length === 1 ? authorityHeader[0]
-      : authorityHeader === undefined && call.declarationDigest === undefined ? 'caller' : undefined
+    const authority = authorityHeader?.length === 1 ? authorityHeader[0] : undefined
     const allowed = authority === 'caller' ? call.products : authority === 'service' ? call.serviceProducts : undefined
     // A function host holds no cookie and selects no source profile.
     if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
@@ -256,18 +255,16 @@ export async function startCallListener({ passes, port = 0, log = message => con
       refused(response)
       return
     }
-    if (call.declarationDigest !== undefined) {
-      const declarations = headersDistinct[functionDoorHeaders.declarationDigest]
-      const bundles = headersDistinct[functionDoorHeaders.bundleDigest]
-      const digestShape = /^[0-9a-f]{64}$/u
-      if (declarations?.length !== 1 || bundles?.length !== 1 || !digestShape.test(declarations[0]) || !digestShape.test(bundles[0])) {
-        refused(response)
-        return
-      }
-      if (declarations[0] !== call.declarationDigest) {
-        refuse(response, 409, 'declaration-mismatch', 'Declaration mismatch')
-        return
-      }
+    const declarations = headersDistinct[functionDoorHeaders.declarationDigest]
+    const bundles = headersDistinct[functionDoorHeaders.bundleDigest]
+    const digestShape = /^[0-9a-f]{64}$/u
+    if (declarations?.length !== 1 || bundles?.length !== 1 || !digestShape.test(declarations[0]) || !digestShape.test(bundles[0])) {
+      refused(response)
+      return
+    }
+    if (declarations[0] !== call.declarationDigest) {
+      refuse(response, 409, 'declaration-mismatch', 'Declaration mismatch')
+      return
     }
     const retry = authority === 'service' ? call.chargeService() : undefined
     if (retry !== undefined) {
