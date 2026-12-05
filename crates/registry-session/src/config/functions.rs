@@ -917,7 +917,7 @@ pub(crate) mod tests {
     #[test]
     fn the_runtime_refuses_machine_clients_that_cannot_be_admitted() {
         let valid = include_str!("../../tests/gateway/runtime-machine.yaml");
-        assert!(findings_of(&valid).is_empty());
+        assert!(findings_of(valid).is_empty());
         let named = "          - {clientId: scheduler-client, role: scheduler}\n";
         for (entry, reason) in [
             (
