@@ -984,7 +984,8 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
             &relative,
         )?;
         let projected = CaseworkProject::read(&name, &bytes)?;
-        if registry_platform_config::has_denied_warnings(&projected.document.warnings()) {
+        let warnings = projected.document.warnings();
+        if registry_platform_config::has_denied_warnings(warnings.diagnostics()) {
             return Err(refused());
         }
         (projected.value, bytes)
