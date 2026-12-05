@@ -83,6 +83,35 @@ for mode in default allow-private; do
     sleep 0.25
   done
   "$ready"
+  # Send absolute request targets directly so client URL handling cannot
+  # reject or rewrite a target before Squid applies its policy. In the
+  # allow-private mode the protocol checks must precede the private exception.
+  docker run --rm -i --network "$name-front" --ip 172.30.51.3 \
+    --cap-drop ALL --security-opt no-new-privileges "$node_image" node --input-type=module - "$mode" <<'JS'
+import assert from 'node:assert/strict'
+import { get } from 'node:http'
+
+const targetHost = process.argv[2] === 'allow-private' ? 'allowed.private.test:80' : 'public-egress.test:80'
+const refused = [
+  [`cache_object://${targetHost}/test-deny`, targetHost],
+  [`http://${targetHost}/squid-internal-mgr/test-deny`, targetHost],
+  [`ftp://${targetHost}/test-deny`, targetHost],
+  ['http://[::c000:201]/', '[::c000:201]'],
+  ['http://[64:ff9b:1::c000:201]/', '[64:ff9b:1::c000:201]'],
+]
+for (const [path, host] of refused) {
+  const status = await new Promise((resolve, reject) => {
+    get({
+      hostname: 'egress', port: 3128, path, headers: { host },
+      signal: AbortSignal.timeout(3_000),
+    }, response => {
+      response.resume()
+      resolve(response.statusCode)
+    }).once('error', reject)
+  })
+  assert.equal(status, 403, path)
+}
+JS
   docker run --rm --name "$name-client-$mode" --network "$name-front" --ip 172.30.51.3 \
     --cap-drop ALL --security-opt no-new-privileges \
     -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
