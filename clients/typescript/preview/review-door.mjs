@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash } from 'node:crypto'
-import { createServer, request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest, ServerResponse } from 'node:http'
 
 const sourcePrefix = '/source'
 const registry = '/v1/registry'
@@ -15,14 +15,16 @@ const problems = {
 
 function problem(response, status) {
   const [kind, title] = problems[status]
+  const body = JSON.stringify({
+    type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind,
+    title, status, code: 'session.' + kind,
+  })
   response.writeHead(status, {
     'cache-control': 'no-store',
     'content-type': 'application/problem+json',
+    'content-length': Buffer.byteLength(body),
     'registry-session-answer': '1',
-  }).end(JSON.stringify({
-    type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind,
-    title, status, code: 'session.' + kind,
-  }))
+  }).end(body)
 }
 
 function sourceRead(path) {
@@ -173,6 +175,16 @@ export async function startReviewDoor({ port, fd, source, profile, actors, log =
   }
   const server = createServer((request, response) => {
     request.resume()
+    void review(request, response)
+  })
+  // Node delivers CONNECT on a separate event. Use the same decision and
+  // close the socket after the refusal, without opening a tunnel.
+  server.on('connect', (request, socket) => {
+    const response = new ServerResponse(request)
+    response.assignSocket(socket)
+    response.setHeader('connection', 'close')
+    response.once('finish', () => socket.end())
+    socket.once('error', () => response.destroy())
     void review(request, response)
   })
   await new Promise((resolve, reject) => {

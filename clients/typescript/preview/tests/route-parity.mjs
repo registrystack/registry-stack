@@ -403,10 +403,10 @@ test('preview review authorization keeps a replaced Casework bearer only until i
   assert.equal(await credentials.has('Bearer unknown'), false)
 })
 
-test('the private preview review door applies the 25 checked Session shapes and swaps the actor credential', async t => {
+test('the private preview review door applies the shared Session shapes and swaps the actor credential', async t => {
   const { startReviewDoor } = await import('../review-door.mjs')
   const cases = JSON.parse(await readFile(join(root, 'crates/registry-session/tests/fixtures/review-door.json'), 'utf8'))
-  assert.equal(cases.length, 25)
+  assert.equal(cases.length, 26)
   const seen = []
   const breg = createServer((req, res) => {
     seen.push({ method: req.method, path: req.url, headers: req.headers })
@@ -455,6 +455,14 @@ test('the private preview review door applies the 25 checked Session shapes and 
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }))
     })
     outgoing.on('error', reject)
+    outgoing.on('connect', (res, socket, head) => {
+      let body = head.toString('utf8')
+      socket.setEncoding('utf8')
+      socket.on('data', chunk => { body += chunk })
+      socket.on('error', reject)
+      socket.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }))
+      socket.resume()
+    })
     outgoing.end()
   })
   const problem = (reply, status, kind, title) => {

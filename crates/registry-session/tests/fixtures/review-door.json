@@ -6,6 +6,7 @@
   ["HEAD", "/source/v1/proposals/proposal-123/review-context?include=answers&accessProfile=reviewer&include=messages", 200],
   ["HEAD", "/source/v1/proposals/review-context?accessProfile=reviewer&ids=proposal-123%2Cproposal-456", 200],
   ["POST", "/source/v1/registry?accessProfile=reviewer", 403],
+  ["CONNECT", "127.0.0.1:9", 403],
   ["GET", "/source/v1/records?accessProfile=reviewer", 403],
   ["GET", "/source/v1/registry", 403],
   ["GET", "/source/v1/registry?accessProfile=other", 403],

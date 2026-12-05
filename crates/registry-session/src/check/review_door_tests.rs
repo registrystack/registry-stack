@@ -41,7 +41,12 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
     let cases: Vec<(String, String, u16)> =
         serde_json::from_str(include_str!("../../tests/fixtures/review-door.json")).unwrap();
     for (method, path, status) in cases {
-        let answer = review(&harness, &method, &format!("/review{path}"), authorization).await;
+        let target = if method == "CONNECT" {
+            path.clone()
+        } else {
+            format!("/review{path}")
+        };
+        let answer = review(&harness, &method, &target, authorization).await;
         assert_eq!(answer.status.as_u16(), status, "{method} {path}");
         if status == 200 {
             assert!(answer.authorization() == Some(breg.clone()));
@@ -59,7 +64,7 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
         }
     }
     let swaps = lines.responses("source-swap");
-    assert_eq!(swaps.len(), 25);
+    assert_eq!(swaps.len(), 26);
     assert_eq!(swaps[0]["outcome"], "ok");
     assert_eq!(swaps[0]["door"], "review");
     assert_eq!(swaps[0]["module"], "registry");
