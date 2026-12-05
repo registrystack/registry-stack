@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,29 @@ SPEC = importlib.util.spec_from_file_location("identifier_catalog_generate", SCR
 assert SPEC is not None and SPEC.loader is not None
 generate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(generate)
+
+
+class FunctionProblemCatalogTest(unittest.TestCase):
+    def test_catalog_covers_function_binding_problem_codes(self) -> None:
+        client = generate.REPO_ROOT / "clients/typescript"
+        sources = "\n".join(
+            (client / name).read_text(encoding="utf-8")
+            for name in ("core.ts", "generate-service.ts")
+        )
+        codes = set(re.findall(r"""['"](function\.[a-z][a-z0-9-]*)['"]""", sources))
+        # The generated binding's problem helper takes the code suffix separately.
+        suffixes = re.findall(
+            r"""\bproblem\(\s*\d+\s*,\s*['"]([a-z][a-z0-9-]*)['"]""", sources
+        )
+        self.assertTrue(suffixes, "No function binding problem calls found")
+        codes.update(f"function.{suffix}" for suffix in suffixes)
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        active = {
+            entry["problem"]["code"]
+            for entry in entries
+            if entry["kind"] == "problem" and entry["status"] == "active"
+        }
+        self.assertEqual(sorted(codes - active), [])
 
 
 class DiscoverySchemaSourcesTest(unittest.TestCase):

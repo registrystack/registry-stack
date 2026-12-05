@@ -40,6 +40,7 @@ REFERENCE_TEMPLATES = {
     f"{BASE_URL}/problems/..",
     f"{BASE_URL}/problems/",
     f"{BASE_URL}/problems/registry-platform/session/",
+    f"{BASE_URL}/problems/registry-platform/function/",
     f"{BASE_URL}/schemas/",
     f"{BASE_URL}/schemas/breg/",
 }

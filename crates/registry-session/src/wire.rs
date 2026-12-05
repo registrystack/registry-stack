@@ -301,8 +301,79 @@ impl ProblemKind {
 
 /// The prefix of every function problem's `type` URI: Session's, with
 /// `function` in place of `session`.
-const FUNCTION_PROBLEM_TYPE_PREFIX: &str =
+pub const FUNCTION_PROBLEM_TYPE_PREFIX: &str =
     "https://id.registrystack.org/problems/registry-platform/function/";
+
+/// The platform-defined function problems, including answers produced by the
+/// TypeScript binding and host. Handlers may also return their own problems.
+pub const FUNCTION_PROBLEMS: &[(&str, &str, &[u16], &str)] = &[
+    (
+        "sign-in-expired",
+        "Sign-in expired",
+        &[401],
+        "The person's session ended. Sign in again.",
+    ),
+    (
+        FunctionProblem::UpstreamFailed.suffix(),
+        FunctionProblem::UpstreamFailed.title(),
+        &[502, 503, 504],
+        "The function host or a product call failed or timed out.",
+    ),
+    (
+        "busy",
+        "Function busy",
+        &[503],
+        "The session service or a product is temporarily unavailable.",
+    ),
+    (
+        "precondition-failed",
+        "Product precondition failed",
+        &[412],
+        "The product refused the call because a precondition failed.",
+    ),
+    (
+        "product-refused",
+        "Product refused",
+        &[403, 404, 409, 422],
+        "The product refused the call.",
+    ),
+    (
+        "timeout",
+        "Function timed out",
+        &[503, 504],
+        "The call's deadline passed.",
+    ),
+    (
+        "rate-limited",
+        "Function rate limited",
+        &[429, 503],
+        "The person's service-authority call limit was reached.",
+    ),
+    (
+        "body-too-large",
+        "Request body too large",
+        &[413],
+        "The request body exceeds the function's limit.",
+    ),
+    (
+        "answer-too-large",
+        "Function answer too large",
+        &[500],
+        "The function's answer exceeds its size limit.",
+    ),
+    (
+        FunctionProblem::NotStarted.suffix(),
+        FunctionProblem::NotStarted.title(),
+        &[503],
+        "The function host could not start the call.",
+    ),
+    (
+        "failed",
+        "Function failed",
+        &[500],
+        "The function could not complete the call.",
+    ),
+];
 
 /// The function problems the gateway answers itself, on a function route,
 /// when the function's host is down. The binding answers the others. They
