@@ -74,8 +74,8 @@ const functionModule = name => `
       return Response.json({ code: 'function.not-started', traceId: request.headers.get('registry-call-id') },
         { status: 503, headers: { 'retry-after': '1', 'content-type': 'application/problem+json' } })
     },
-    async releaseNotStarted(request) {
-      globalThis.referenceReleased?.(request.headers.get('registry-call-id'))
+    async releaseNotStarted(request, _host, status) {
+      globalThis.referenceReleased?.(request.headers.get('registry-call-id'), status)
     },
   }
 `
@@ -251,7 +251,7 @@ test('the host serves only the public path of a function and what lies below it'
 test('the host releases the pass for a known function whose HTTP method it refuses', async t => {
   const host = await start(t, await fixture(t))
   const released = []
-  globalThis.referenceReleased = id => released.push(id)
+  globalThis.referenceReleased = (id, status) => released.push([id, status])
   t.after(() => { delete globalThis.referenceReleased })
   const status = await new Promise((resolve, reject) => {
     const request = httpRequest(host.functionsOrigin + '/api/functions/register-business', {
@@ -265,7 +265,7 @@ test('the host releases the pass for a known function whose HTTP method it refus
     request.end()
   })
   assert.equal(status, 405)
-  assert.deepEqual(released, [callId])
+  assert.deepEqual(released, [[callId, status]])
   assert.deepEqual(globalThis.referenceHandled, [])
 })
 

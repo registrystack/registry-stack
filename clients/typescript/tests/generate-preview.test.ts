@@ -1017,6 +1017,28 @@ assert.deepEqual(writes, [])
 `, compile())
 })
 
+test('the host can report the refusal status when it releases a declined pass', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const statuses = []
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).pathname, '/registry-call-pass')
+  assert.equal(init.method, 'DELETE')
+  statuses.push(new Headers(init.headers).get('registry-function-status'))
+  return new Response(null, { status: 204 })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const handler = defineFunction('renew', () => assert.fail('a declined call must not run'))
+const request = new Request('https://app.example/api/functions/renew', { headers: platformHeaders() })
+await handler.releaseNotStarted(request, hostCall(), 405)
+await handler.releaseNotStarted(request, hostCall())
+assert.deepEqual(statuses, ['405', '503'])
+`, compile())
+})
+
 test('the host can release a declined pass without ending an admitted call', t => {
   const { generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)

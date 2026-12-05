@@ -770,10 +770,10 @@ function notStartedAnswer(module, request, callId) {
 }
 
 // A declined call need not wait on the functions door. The release has its own timeout.
-async function releaseDeclinedCall(module, request, call) {
+async function releaseDeclinedCall(module, request, call, status) {
   try {
     // A bundle compiled before this hook was added still relies on pass expiry.
-    await module.releaseNotStarted?.(request, call)
+    await module.releaseNotStarted?.(request, call, status)
   } catch {
     console.error('The reference host could not release a declined function call.')
   }
@@ -826,8 +826,8 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
   const callerInFlight = state.callers.get(key) ?? 0
   if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
     const declined = forwarded(null)
-    void releaseDeclinedCall(module, declined, call)
     const answered = notStartedAnswer(module, declined, callId)
+    void releaseDeclinedCall(module, declined, call, answered.status)
     host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
   }
@@ -844,8 +844,8 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
       if (/^[0-9]{1,7}$/u.test(timeout ?? '')) {
         const left = Math.ceil(arrivedAt + Number(timeout) - performance.now())
         if (left <= 0) {
-          void releaseDeclinedCall(module, live, call)
           answered = timeoutAnswer(caller, callId, false)
+          void releaseDeclinedCall(module, live, call, answered.status)
         } else {
           live.headers.set('registry-call-timeout', String(left))
         }
@@ -876,7 +876,7 @@ async function gatewayCall(request, host) {
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
     const status = name ? 405 : 404
-    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name).call)
+    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name).call, status)
     host.outcome(name, caller.via, status)
     return hostAnswer(status)
   }

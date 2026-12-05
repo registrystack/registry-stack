@@ -1273,11 +1273,11 @@ export function defineFunction<N extends FunctionName>(
     name,
     handle: (request: Request, host: HostCall) => serveCall(name, declared, serve, request, host),
     notStarted,
-    async releaseNotStarted(request: Request, host: HostCall) {
+    async releaseNotStarted(request: Request, host: HostCall, status = 503) {
       const callId = request.headers.get(functionCallHeaders.id)
       const pass = request.headers.get(functionCallHeaders.pass)
       if (callId !== null && callIdPattern.test(callId) && pass !== null && passPattern.test(pass)) {
-        await releasePass(name, callId, pass, host, 503)
+        await releasePass(name, callId, pass, host, status)
       }
     },
   })
