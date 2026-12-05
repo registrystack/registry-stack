@@ -44,6 +44,7 @@ env:
     discovery_contracts
     breg_contracts
     breg_integration
+    breg_wasm_sdk
     bregctl_wasm_in_rust
     casework_postgres
     scheduling_postgres
@@ -121,6 +122,7 @@ jobs:
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
       breg_integration: ${{ steps.filter.outputs.breg_integration }}
+      breg_wasm_sdk: ${{ steps.filter.outputs.breg_wasm_sdk }}
       bregctl_wasm_in_rust: ${{ steps.filter.outputs.bregctl_wasm_in_rust }}
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
@@ -2527,6 +2529,36 @@ jobs:
           BREG_TEST_DATABASE_URL: postgresql://breg:breg_test@localhost:${{ job.services.postgres.ports['5432'] }}/breg
         run: cargo test --locked -p registry-breg --features postgres-test,tooling,wasm --test postgres_wasm_action_handlers
 
+  breg-wasm-sdk:
+    name: Base Registry Engine WASM SDK admission
+    needs:
+      - changes
+      - rust-policy
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.breg_wasm_sdk == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Install pinned Rust toolchain
+        # test_ci_changes.py holds this version equal to rust-toolchain.toml.
+        run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
+
+      - name: Cache SDK Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: products/breg/wasm-handler-sdk -> target
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and prove the ordinary and pre-initialized modules
+        working-directory: products/breg/wasm-handler-sdk
+        run: scripts/build.sh --preinit
+
   identifiers:
     name: Public identifier catalog
     needs:
@@ -2682,6 +2714,7 @@ jobs:
       - breg-contracts
       - breg-postgres-18
       - breg-wasm
+      - breg-wasm-sdk
       - identifiers
       - casework-postgres
       - scheduling-postgres
@@ -2731,11 +2764,13 @@ jobs:
               for name, details in jobs.items()
               if details["result"] not in {"success", "skipped"}
           }
-          if (
-              jobs["changes"].get("outputs", {}).get("bregctl_wasm_in_rust") == "true"
-              and jobs["rust-tests"]["result"] != "success"
-          ):
-              failed["rust-tests"] = jobs["rust-tests"]["result"]
+          selected_by = {
+              "rust-tests": "bregctl_wasm_in_rust",
+              "breg-wasm-sdk": "breg_wasm_sdk",
+          }
+          for name, output in selected_by.items():
+              if routing.get(output) == "true" and jobs[name]["result"] != "success":
+                  failed[name] = jobs[name]["result"]
           if failed:
               print(f"Rust jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)
@@ -4739,6 +4774,7 @@ jobs:
       - breg-contracts
       - breg-postgres-18
       - breg-wasm
+      - breg-wasm-sdk
       - identifiers
       - casework-postgres
       - scheduling-postgres
@@ -4817,6 +4853,7 @@ jobs:
               "breg-contracts": "breg_contracts",
               "breg-postgres-18": "breg_contracts",
               "breg-wasm": "breg_integration",
+              "breg-wasm-sdk": "breg_wasm_sdk",
               "casework-postgres": "casework_postgres",
               "scheduling-postgres": "scheduling_postgres",
               "evidence-tutorials": "evidence_tutorial",
