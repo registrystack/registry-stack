@@ -126,27 +126,34 @@ test('Coordinator admission is declared only for the machine-door proof function
     coordinator: [{ clientId }], machine: [{ clientId: 'register-business-functions-caller' }],
   })
   assert.deepEqual(functions.entries['register-business'].callers, { page: { signIns: ['registrar'] } })
+  assert.deepEqual(functions.entries['machine-only-check'].callers, {
+    machine: [{ clientId: 'register-business-functions-caller' }],
+  })
   const { operations, workflow: steps } = read('coordinator/workflow/workflow.yaml')
   assert.deepEqual(Object.values(operations).filter(operation => operation.uses === 'service.invoke-function/v1')
     .map(({ connection, serviceFunction }) => [connection, serviceFunction]), [['function-host', 'coordinator-check']])
   assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(), Object.keys(output).sort())
 })
 
-test('the live machine-door probe distinguishes scope, membership and a write missing its key', async () => {
+test('the live machine-door probe distinguishes page-only lookup, scope, membership and a write missing its key', async () => {
   const calls = []
   const door = async (url, init) => {
     calls.push([new URL(url).pathname, init.method, init.headers])
-    if (calls.length <= 2) return Response.json({ code: 'session.refused' }, { status: 401 })
-    if (calls.length === 3) return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
+    if (calls.length === 1) return Response.json({ code: 'session.not-found' }, { status: 404 })
+    if (calls.length <= 3) return Response.json({ code: 'session.refused' }, { status: 401 })
+    if (calls.length === 4) return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
     return new Response(null, { status: 204 })
   }
   await checkMachineDoor('synthetic-coordinator', 'synthetic-unlisted', 'synthetic-default', door)
-  const [[page, method, pageHeaders], [unlisted, , unlistedHeaders],
+  const [[page, method, pageHeaders], [wrongScope, , wrongScopeHeaders], [unlisted, , unlistedHeaders],
     [machine, write, machineHeaders], [allowed, , allowedHeaders]] = calls
-  assert.deepEqual([page, method, machine, write], ['/api/machine/functions/register-business', 'POST', '/api/machine/functions/coordinator-check', 'POST'])
+  assert.deepEqual([page, method, wrongScope, unlisted, machine, write], [
+    '/api/machine/functions/register-business', 'POST', '/api/machine/functions/coordinator-check',
+    '/api/machine/functions/machine-only-check', '/api/machine/functions/machine-only-check', 'POST',
+  ])
   assert.equal(pageHeaders.authorization, 'Bearer synthetic-coordinator')
   assert.ok(pageHeaders['idempotency-key'])
-  assert.equal(unlisted, page)
+  assert.equal(wrongScopeHeaders.authorization, 'Bearer synthetic-unlisted')
   assert.equal(unlistedHeaders.authorization, 'Bearer synthetic-unlisted')
   for (const name of ['idempotency-key', 'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout']) {
     assert.ok(unlistedHeaders[name], name)
@@ -157,5 +164,5 @@ test('the live machine-door probe distinguishes scope, membership and a write mi
   assert.ok(allowedHeaders['idempotency-key'])
   assert.equal(allowedHeaders.authorization, machineHeaders.authorization)
   await assert.rejects(checkMachineDoor('synthetic-coordinator', 'synthetic-unlisted', 'synthetic-default',
-    async () => new Response()), /must refuse a Coordinator call/u)
+    async () => new Response()), /must treat a page-only function as not found/u)
 })

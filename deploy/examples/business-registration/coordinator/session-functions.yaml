@@ -29,3 +29,10 @@ functions:
         machine:
           - clientId: register-business-functions-caller
       asCaller: []
+    machine-only-check:
+      prefix: /api/functions/machine-only-check
+      timeoutSeconds: 10
+      callers:
+        machine:
+          - clientId: register-business-functions-caller
+      asCaller: []

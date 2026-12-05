@@ -756,12 +756,14 @@ The automated profile exports the bundle with that function, stages
 [Session's function entries](coordinator/session-functions.yaml), generates
 the issuer configuration and checks the staged functions against the identity
 receipt and exact exported declaration. It provisions Coordinator's own
-PostgreSQL database. It runs `machine-door-proof` to prove Session refuses Coordinator
-on the page-only function and refuses an ordinary machine write without
-an idempotency key. A second machine write with the key proves the binding
-receives the default caller's verified client ID. It then runs `coordinator-proof` to start and separately
-read back one finished workflow. The two refusals produce no invocation at
-the host. The run must produce exactly one host outcome with HTTP 200.
+PostgreSQL database. It runs `machine-door-proof` to check that Session returns
+404 for a page-only function at the machine door, refuses a Coordinator with
+the wrong scope, refuses a correctly scoped Coordinator outside the machine-only
+function's caller list, and refuses a machine write without an idempotency key.
+The default caller's keyed write proves the binding receives its verified client
+ID. It then runs `coordinator-proof` to start and separately read back one
+finished workflow. The refusals reach no function handler. The workflow must
+produce exactly one Coordinator host outcome with HTTP 200.
 
 For a source-checkout run, build the `registry-coordinator` package along
 with the other reference binaries, then pass `coordinator` in place of
