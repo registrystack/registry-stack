@@ -171,6 +171,16 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
       || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
       throw new Error('The preview needs the reserved function host port and owner-only host key file.')
     }
+    const ids = (artifact.routeProducts ?? []).filter(product => product.kind === 'coordinator').map(product => product.id)
+    if (ids.length > 1 || functionHost.coordinatorKeyFiles !== undefined) {
+      const keys = functionHost.coordinatorKeyFiles
+      const files = keys !== null && typeof keys === 'object' && !Array.isArray(keys) ? Object.entries(keys) : []
+      if (ids.length < 2 || files.length !== ids.length || files.some(([id, file]) =>
+        !ids.includes(id) || typeof file !== 'string' || !isAbsolute(file) || file === functionHost.keyFile)
+        || new Set(files.map(([, file]) => file)).size !== ids.length) {
+        throw new Error('The preview needs one distinct host key file per Coordinator project.')
+      }
+    }
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
   }
@@ -316,7 +326,12 @@ export async function configure({ artifact, deployment, runFile }) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
   }
-  if (config.preview.functionHost) await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+  if (config.preview.functionHost) {
+    await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+    for (const file of Object.values(config.preview.functionHost.coordinatorKeyFiles ?? {})) {
+      await checkCredentialPath(file, runFile)
+    }
+  }
   for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
   return config
 }

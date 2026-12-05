@@ -6,6 +6,7 @@ use registry_platform_config::{
     identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
     DatabaseTransport,
 };
+use registry_platform_yaml::LocalId;
 use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Node, Report, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,6 +62,13 @@ pub(super) fn unlock_package(root: &Path) -> Result<()> {
 /// directory and removed with it.
 pub(super) const FIELD_KEY: &str = "field-key";
 
+pub(super) fn field_key_name(entry: &plan::ProductPlan) -> String {
+    entry.id.as_ref().map_or_else(
+        || FIELD_KEY.to_owned(),
+        |id| format!("project-{id}-{FIELD_KEY}"),
+    )
+}
+
 /// The largest tool report the runner reads or retains.
 const MAX_TOOL_REPORT: u64 = 4 * 1024 * 1024;
 const TOOL_REPORT_WAIT: Duration = Duration::from_secs(30);
@@ -95,16 +103,18 @@ struct SchemaCredential {
     token_ref: String,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 enum RuntimeKind {
     Product(Product),
+    Project { id: String, name: String },
     Application,
 }
 
 impl RuntimeKind {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
             Self::Product(product) => product.name(),
+            Self::Project { name, .. } => name,
             Self::Application => "application",
         }
     }
@@ -132,14 +142,14 @@ pub(super) struct ApplicationLaunch {
 }
 
 /// The preview's private function host: a loopback port reserved before any
-/// product starts, so Coordinator can name it, and a per-run key that only
-/// the function host accepts. Coordinator presents the key as the bearer of
-/// its service function calls; no product accepts it.
+/// product starts, so Coordinator can name it. The gateway presents the run
+/// host key. Named Coordinator projects each have their own host credential.
 struct FunctionHost {
     listener: RefCell<Option<TcpListener>>,
     port: u16,
     key_ref: String,
     key_file: PathBuf,
+    coordinator_key_files: BTreeMap<LocalId, PathBuf>,
 }
 
 pub(super) struct PreparedApplication {
@@ -399,6 +409,7 @@ pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
     preview_project: Option<PathBuf>,
+    preview_projects: BTreeMap<String, PathBuf>,
     prepared_casework_project: Option<PathBuf>,
     terminate: &'a AtomicBool,
     deadline: Instant,
@@ -413,13 +424,14 @@ pub(super) struct ProductRunner<'a> {
     issuer_listener: Option<TcpListener>,
     /// The loopback key set server Evidence's target names, stopped with the run.
     jwks: Option<evidence::JwksServer>,
-    coordinator_issuer: Option<evidence::JwksServer>,
+    coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
     hook_sink: Option<GatewayServer>,
-    signed_hook_sinks: BTreeMap<Product, GatewayServer>,
+    signed_hook_sinks: BTreeMap<String, GatewayServer>,
+    project_breg_hooks: BTreeMap<String, GatewayServer>,
     /// Where each Messaging provider's sent messages can be read, by provider
     /// ID.
     sinks: BTreeMap<String, Value>,
@@ -427,7 +439,7 @@ pub(super) struct ProductRunner<'a> {
     /// run has started the sinks the providers send to.
     messaging_providers: Option<Value>,
     /// The runtime configuration the run wrote for each product.
-    runtime_configs: BTreeMap<Product, PathBuf>,
+    runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
 }
 
@@ -441,6 +453,7 @@ impl<'a> ProductRunner<'a> {
             input,
             root,
             preview_project: None,
+            preview_projects: BTreeMap::new(),
             prepared_casework_project: None,
             terminate,
             deadline: Instant::now() + Duration::from_secs(300),
@@ -457,11 +470,12 @@ impl<'a> ProductRunner<'a> {
             issuer: None,
             issuer_listener: None,
             jwks: None,
-            coordinator_issuer: None,
+            coordinator_issuers: BTreeMap::new(),
             function_host: None,
             gateway: None,
             hook_sink: None,
             signed_hook_sinks: BTreeMap::new(),
+            project_breg_hooks: BTreeMap::new(),
             sinks: BTreeMap::new(),
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
@@ -524,14 +538,36 @@ impl<'a> ProductRunner<'a> {
                 .context("Missing checked BReg source for preview.")?
                 .verify_preview_native(&captured)?;
             self.preview_project = Some(captured);
+            let digests = self
+                .input
+                .authored_digests
+                .as_ref()
+                .context("Missing checked BReg sources for preview.")?;
+            for register in &preview.plan.registers {
+                let state = self.root.join(format!("project-{}", register.id));
+                private_directory(&state)?;
+                let captured = super::preview::capture_native_project(&register.project, &state)?;
+                let expected = digests
+                    .preview_projects
+                    .get(&register.id)
+                    .context("missing checked preview project")?;
+                super::preview::verify_native_source(&captured, *expected)?;
+                self.preview_projects
+                    .insert(register.id.as_str().to_owned(), captured);
+            }
         }
         Ok(())
     }
 
     fn product_project(&self, entry: &plan::ProductPlan) -> PathBuf {
         if entry.product == Product::Breg {
-            if let Some(project) = &self.preview_project {
+            if let Some(project) = self.preview_projects.get(entry.key()) {
                 return project.clone();
+            }
+            if entry.id == self.input.plan.product(Product::Breg).id {
+                if let Some(project) = &self.preview_project {
+                    return project.clone();
+                }
             }
         }
         self.input.project.join(&entry.project)
@@ -705,28 +741,26 @@ impl<'a> ProductRunner<'a> {
         mut database: Option<&mut Database>,
         docker: &mut Option<Docker>,
         issuer: Arc<Issuer>,
-    ) -> Result<BTreeMap<Product, String>> {
+    ) -> Result<BTreeMap<String, String>> {
         self.issuer = Some(issuer.clone());
-        if self.input.plan.jwks_uri().is_none()
-            && self
+        if self.input.plan.jwks_uri().is_none() {
+            for entry in self
                 .input
                 .plan
                 .products
                 .iter()
-                .any(|entry| entry.product == Product::Coordinator)
-        {
-            let coordinator =
-                product_root(&self.input.project, &self.input.plan, Product::Coordinator)?
-                    .context("missing Coordinator project")?;
-            let runtime = authored_document(&coordinator.root.join("runtime.yaml"))?;
-            let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
-                .then(|| self.product_state("coordinator"))
-                .flatten();
-            let listener = coordinator_issuer_listener(state.as_deref())?;
-            self.coordinator_issuer = Some(evidence::JwksServer::start(
-                listener,
-                &issuer.public_jwks(),
-            )?);
+                .filter(|entry| entry.product == Product::Coordinator)
+            {
+                let runtime = authored_document(&self.product_project(entry).join("runtime.yaml"))?;
+                let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
+                    .then(|| self.product_state(&entry.resource_name()))
+                    .flatten();
+                let listener = coordinator_issuer_listener(state.as_deref())?;
+                self.coordinator_issuers.insert(
+                    entry.key().to_owned(),
+                    evidence::JwksServer::start(listener, &issuer.public_jwks())?,
+                );
+            }
         }
         self.reserve_function_host()?;
         // Keep the reservations for later products until each is ready to bind.
@@ -746,14 +780,17 @@ impl<'a> ProductRunner<'a> {
             .iter()
             .zip(&ports)
             .map(|(entry, listener)| {
-                Ok((entry.product, format!("http://{}", listener.local_addr()?)))
+                Ok((
+                    entry.key().to_owned(),
+                    format!("http://{}", listener.local_addr()?),
+                ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         self.bindings = Some(RuntimeBindings::prepare(
             self.root,
             self.input.clone(),
             issuer.clone(),
-            &urls,
+            &self.singleton_urls(&urls),
         )?);
         let mut breg_package = None;
         let input = self.input.clone();
@@ -761,17 +798,21 @@ impl<'a> ProductRunner<'a> {
             self.ensure_active()?;
             let product = entry.product;
             let project = self.product_project(entry);
-            let url = &urls[&product];
+            let url = &urls[entry.key()];
+            let name = entry.resource_name();
             let bind = url.strip_prefix("http://").expect("local URL");
             let config = match product {
                 Product::Breg => {
                     let (config, package) = self.activate_breg(
                         database.as_deref_mut().context(NEEDS_DATABASE)?,
                         &issuer,
+                        entry,
                         &project,
                         bind,
                     )?;
-                    breg_package = Some(package);
+                    if entry.id.is_none() {
+                        breg_package = Some(package);
+                    }
                     config
                 }
                 Product::Casework => self.activate_casework(
@@ -780,24 +821,19 @@ impl<'a> ProductRunner<'a> {
                     bind,
                     breg_package.as_deref(),
                 )?,
-                Product::Evidence => self.activate_evidence(&project, bind)?,
+                Product::Evidence => self.activate_evidence(entry, &project, bind)?,
                 Product::Messaging => self.activate_messaging(
                     database.as_deref_mut().context(NEEDS_DATABASE)?,
                     docker,
                     &project,
                     bind,
                 )?,
-                other => {
-                    self.activate_additional(other, database.as_deref_mut(), &project, bind)?
-                }
+                _ => self.activate_additional(entry, database.as_deref_mut(), &project, bind)?,
             };
             let binaries = &self.input.binaries[&product];
-            let mut command = guard::Command::new(
-                self.root,
-                &format!("runtime-{}", product.name()),
-                &binaries.runtime,
-            )
-            .map_err(operational)?;
+            let mut command =
+                guard::Command::new(self.root, &format!("runtime-{name}"), &binaries.runtime)
+                    .map_err(operational)?;
             if matches!(
                 product,
                 Product::Evidence | Product::Adapter | Product::Render
@@ -805,7 +841,7 @@ impl<'a> ProductRunner<'a> {
                 command.arg("serve");
             }
             command.arg("--runtime-config").arg(&config);
-            self.runtime_configs.insert(product, config);
+            self.runtime_configs.insert(entry.key().to_owned(), config);
             if product == Product::Adapter {
                 command.arg("--project").arg(&project);
             }
@@ -815,7 +851,7 @@ impl<'a> ProductRunner<'a> {
             ) {
                 command.arg("serve");
             }
-            let log = open_log(self.root, &format!("{}-runtime", product.name()))?;
+            let log = open_log(self.root, &format!("{name}-runtime"))?;
             command.stdout(log.try_clone()?).stderr(log);
             // Released runtimes own their listeners, so the reservation is
             // released before the spawn. A competing process can take the port
@@ -824,13 +860,33 @@ impl<'a> ProductRunner<'a> {
             drop(reservation);
             let child = command
                 .spawn()
-                .with_context(|| format!("cannot start {}", product.name()))
+                .with_context(|| format!("cannot start {name}"))
                 .map_err(operational)?;
-            self.children.push((RuntimeKind::Product(product), child));
+            let kind = entry
+                .id
+                .as_ref()
+                .map_or(RuntimeKind::Product(product), |id| RuntimeKind::Project {
+                    id: id.as_str().to_owned(),
+                    name,
+                });
+            self.children.push((kind.clone(), child));
             self.record_processes()?;
-            self.ready(RuntimeKind::Product(product), url, "/ready", READINESS_WAIT)?;
+            self.ready(kind, url, "/ready", READINESS_WAIT)?;
         }
         Ok(urls)
+    }
+
+    fn singleton_urls(&self, urls: &BTreeMap<String, String>) -> BTreeMap<Product, String> {
+        self.input
+            .plan
+            .products
+            .iter()
+            .filter(|entry| entry.id.is_none())
+            .filter_map(|entry| {
+                urls.get(entry.key())
+                    .map(|url| (entry.product, url.clone()))
+            })
+            .collect()
     }
 
     pub(super) fn start_application(&mut self, launch: ApplicationLaunch) -> Result<String> {
@@ -892,6 +948,9 @@ impl<'a> ProductRunner<'a> {
             .preview_project
             .as_ref()
             .context("missing captured BReg source")?);
+        if !self.preview_projects.is_empty() {
+            build["sourceProjects"] = json!(self.preview_projects);
+        }
         write_private(&source, &serde_json::to_vec(&build)?)?;
         self.application_tool(
             "application-preview-build",
@@ -905,7 +964,7 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn prepare_application(
         &self,
-        urls: &BTreeMap<Product, String>,
+        urls: &BTreeMap<String, String>,
         preview_artifact: Option<(&Path, &super::preview::PreviewAuthorization)>,
     ) -> Result<PreparedApplication> {
         self.ensure_active()?;
@@ -950,6 +1009,7 @@ impl<'a> ProductRunner<'a> {
                 bounded_version(node, Some(&prepare))? == super::preview::VERSION,
                 "The built preview helper version does not match this Stack version."
             );
+            let primary = self.input.plan.product(Product::Breg);
             let mut run_preview = json!({
                 "productId": build.product.id,
                 "profile": build.product.profile,
@@ -984,8 +1044,8 @@ impl<'a> ProductRunner<'a> {
                     "runId": self.input.run_id,
                     "insecureLocal": true,
                     "breg": {
-                        "baseUrl": urls[&Product::Breg],
-                        "audience": self.input.plan.product(Product::Breg).audience,
+                        "baseUrl": urls[primary.key()],
+                        "audience": primary.audience,
                     },
                     "preview": run_preview,
                 }),
@@ -995,7 +1055,7 @@ impl<'a> ProductRunner<'a> {
             let secret = random_secret()?;
             let client_secret_file = self.root.join("application-client-secret");
             write_private(&client_secret_file, secret.as_bytes())?;
-            let recovery_file = if urls.contains_key(&Product::Casework) {
+            let recovery_file = if urls.contains_key(Product::Casework.name()) {
                 let recovery_key = random_secret()?;
                 let recovery_file = self.root.join("application-recovery-key");
                 write_private(&recovery_file, recovery_key.as_bytes())?;
@@ -1006,7 +1066,7 @@ impl<'a> ProductRunner<'a> {
             (
                 application_run_input(
                     &self.input,
-                    urls,
+                    &self.singleton_urls(urls),
                     &origin,
                     address.port(),
                     &client_secret_file,
@@ -1130,27 +1190,29 @@ impl<'a> ProductRunner<'a> {
         &mut self,
         database: &mut Database,
         issuer: &Issuer,
+        entry: &plan::ProductPlan,
         project: &Path,
         bind: &str,
     ) -> Result<(PathBuf, PathBuf)> {
-        let requires_postgis = self
+        let authority = self
             .input
-            .breg_authority
-            .as_ref()
-            .expect("BReg authority")
-            .requires_postgis;
-        self.write_field_key()?;
-        self.prepare_breg_hooks(project)?;
+            .breg_authority_for(entry)
+            .context("missing BReg project authority")?;
+        let requires_postgis = authority.requires_postgis;
+        let name = entry.resource_name();
+        let rehearsal_name = format!("{name}-test");
+        self.write_project_field_key(entry)?;
+        self.prepare_breg_project_hooks(entry, project)?;
         let urls = database
-            .provision("breg", true, requires_postgis)
+            .provision(&entry.database_label(false), true, requires_postgis)
             .map_err(operational)?;
-        let build = self.root.join("breg-build");
+        let build = self.root.join(format!("{name}-build"));
         let candidate = build.join("package");
-        let baseline = if let Some(state) = self.product_state("breg") {
+        let baseline = if let Some(state) = self.product_state(&name) {
             // Status validates the runtime file before it reads the ledger.
-            let probe = self.root.join("breg-status-package");
+            let probe = self.root.join(format!("{name}-status-package"));
             private_directory(&probe)?;
-            let config = self.config(Product::Breg, "breg", bind, &probe, urls.clone())?;
+            let config = self.project_config(entry, &name, bind, &probe, urls.clone())?;
             self.breg_baseline(&config, &state)?
         } else {
             None
@@ -1171,7 +1233,7 @@ impl<'a> ProductRunner<'a> {
                 report_codes(serde_json::to_vec(&diff)?.as_slice())?
             );
             if diff["changes"].as_array().is_some_and(Vec::is_empty) {
-                let config = self.config(Product::Breg, "breg", bind, baseline, urls)?;
+                let config = self.project_config(entry, &name, bind, baseline, urls)?;
                 self.tool(
                     Product::Breg,
                     "verify",
@@ -1207,18 +1269,22 @@ impl<'a> ProductRunner<'a> {
         // A server that cannot provision, for example without PostGIS or the
         // privilege to create it, is an environment failure.
         let rehearsal = database
-            .provision("breg_test", true, requires_postgis)
+            .provision(&entry.database_label(true), true, requires_postgis)
             .map_err(operational)?;
-        let empty_package = self.root.join("breg-test-package");
+        let empty_package = self.root.join(format!("{rehearsal_name}-package"));
         fs::create_dir(&empty_package)?;
-        let config = self.config(
-            Product::Breg,
-            "breg-test",
+        let config = self.project_config(
+            entry,
+            &rehearsal_name,
             "127.0.0.1:0",
             &empty_package,
             rehearsal,
         )?;
-        let receipt = self.root.join("schema-test-receipt.json");
+        let receipt = self.root.join(if entry.id.is_none() {
+            "schema-test-receipt.json".to_owned()
+        } else {
+            format!("{name}-schema-test-receipt.json")
+        });
         let mut test_args = vec![
             project.as_os_str(),
             "--runtime-config".as_ref(),
@@ -1227,15 +1293,21 @@ impl<'a> ProductRunner<'a> {
             receipt.as_os_str(),
         ];
         let credentials;
-        if self.input.plan.jwks_uri().is_none()
-            && self.input.schema_people.iter().all(|actor| actor.named)
+        if entry.id.is_none()
+            && self.input.plan.jwks_uri().is_none()
+            && self
+                .input
+                .schema_people
+                .iter()
+                .filter(|actor| actor.project.is_none())
+                .all(|actor| actor.named)
         {
             test_args.extend([
                 std::ffi::OsStr::new("--dev-run"),
                 std::ffi::OsStr::new(&self.input.run_id),
             ]);
         } else {
-            credentials = self.schema_credentials(issuer)?;
+            credentials = self.project_schema_credentials(issuer, entry)?;
             test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
         }
         let mut package_args = breg_package_arguments(project, &receipt, &build).to_vec();
@@ -1250,7 +1322,7 @@ impl<'a> ProductRunner<'a> {
             .map_err(retained_refusal)?;
         self.tool(Product::Breg, "package", &package_args)
             .map_err(retained_refusal)?;
-        let package = if let Some(state) = self.product_state("breg") {
+        let package = if let Some(state) = self.product_state(&name) {
             let sums = plan::read(&candidate.join("SHA256SUMS"), 4 * 1024 * 1024)?;
             let digest = registry_platform_config::sha256_uri(&sums);
             let retained = state.join(format!("breg-package-{}", &digest["sha256:".len()..]));
@@ -1262,9 +1334,9 @@ impl<'a> ProductRunner<'a> {
         } else {
             candidate
         };
-        let config = self.config(
-            Product::Breg,
-            "breg",
+        let config = self.project_config(
+            entry,
+            &name,
             bind,
             baseline.as_deref().unwrap_or(&package),
             urls.clone(),
@@ -1280,7 +1352,7 @@ impl<'a> ProductRunner<'a> {
         }
         self.tool(Product::Breg, "apply", &apply)
             .map_err(retained_refusal)?;
-        let config = self.config(Product::Breg, "breg", bind, &package, urls)?;
+        let config = self.project_config(entry, &name, bind, &package, urls)?;
         self.tool(
             Product::Breg,
             "verify",
@@ -1327,8 +1399,17 @@ impl<'a> ProductRunner<'a> {
     /// field-encryption keygen` creates the file owner-only from the platform
     /// random source; the key is read only by the runtime through its
     /// `secret:file` reference.
+    #[cfg(test)]
     fn write_field_key(&self) -> Result<()> {
-        if !self.encrypts_fields() {
+        self.write_project_field_key(self.input.plan.product(Product::Breg))
+    }
+
+    fn write_project_field_key(&self, entry: &plan::ProductPlan) -> Result<()> {
+        if !self
+            .input
+            .breg_authority_for(entry)
+            .is_some_and(|authority| authority.encrypts_fields)
+        {
             return Ok(());
         }
         let generate = |path: &Path| {
@@ -1338,9 +1419,10 @@ impl<'a> ProductRunner<'a> {
                 &["keygen".as_ref(), "--output".as_ref(), path.as_os_str()],
             )
         };
-        let key = self.root.join(FIELD_KEY);
+        let filename = field_key_name(entry);
+        let key = self.root.join(&filename);
         if let Some(state) = self.input.project_state(self.root) {
-            let bytes = self.kept_key(&state, FIELD_KEY, generate)?;
+            let bytes = self.kept_key(&state, &filename, generate)?;
             write_private(&key, &bytes)?;
         } else if super::read_private(&key)?.is_none() {
             generate(&key)?;
@@ -1348,30 +1430,34 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    fn encrypts_fields(&self) -> bool {
-        self.input
-            .breg_authority
-            .as_ref()
-            .is_some_and(|authority| authority.encrypts_fields)
-    }
-
-    fn schema_credentials(&self, issuer: &Issuer) -> Result<PathBuf> {
+    fn project_schema_credentials(
+        &self,
+        issuer: &Issuer,
+        entry: &plan::ProductPlan,
+    ) -> Result<PathBuf> {
+        let name = entry.resource_name();
         let mut bindings = Vec::with_capacity(self.input.schema_people.len());
-        for (index, binding) in self.input.schema_people.iter().enumerate() {
+        for (index, binding) in self
+            .input
+            .schema_people
+            .iter()
+            .filter(|binding| binding.project == entry.id)
+            .enumerate()
+        {
             let token = if self.input.plan.jwks_uri().is_some() {
                 let path = self.input.plan.external_breg.as_ref()
                     .and_then(|external| external.schema_test_headers.get(&binding.person))
                     .context("external BReg rehearsals need an owner-only schema test header for each person")?;
                 crate::external_breg::ExternalBreg::bearer(&self.input.project, path)?
             } else {
-                issuer.token(
+                issuer.token_for_project(
                     &self.input,
                     &self.input.plan.people[&binding.person],
-                    Product::Breg,
+                    entry,
                     clock()? + 300,
                 )?
             };
-            let filename = format!("breg-schema-token-{index}");
+            let filename = format!("{name}-schema-token-{index}");
             write_private(&self.root.join(&filename), token.as_bytes())?;
             bindings.push(SchemaCredentialBinding {
                 journey_id: &binding.journey,
@@ -1382,7 +1468,11 @@ impl<'a> ProductRunner<'a> {
                 },
             });
         }
-        let path = self.root.join("schema-test-credentials.json");
+        let path = self.root.join(if entry.id.is_none() {
+            "schema-test-credentials.json".to_owned()
+        } else {
+            format!("{name}-schema-test-credentials.json")
+        });
         write_private(
             &path,
             &serde_json::to_vec(&SchemaCredentials {
@@ -1394,7 +1484,18 @@ impl<'a> ProductRunner<'a> {
         Ok(path)
     }
 
+    #[cfg(test)]
     fn prepare_breg_hooks(&mut self, project: &Path) -> Result<()> {
+        let input = self.input.clone();
+        self.prepare_breg_project_hooks(input.plan.product(Product::Breg), project)
+    }
+
+    fn prepare_breg_project_hooks(
+        &mut self,
+        entry: &plan::ProductPlan,
+        project: &Path,
+    ) -> Result<()> {
+        let name = entry.resource_name();
         let (status, report) = tool_report(
             &self.input.binaries[&Product::Breg].tool,
             "bregctl",
@@ -1461,7 +1562,7 @@ impl<'a> ProductRunner<'a> {
         };
         let mut hooks = serde_json::Map::new();
         for (id, (classification, timeout, maximum_attempts)) in destinations {
-            let file = format!("breg-hook-{id}");
+            let file = format!("{name}-hook-{id}");
             let (origin, path, key) = if let Some(hooks) = external_hooks {
                 let hook = &hooks[&id];
                 let key = crate::external_breg::ExternalBreg::hook_key(&self.input.project, hook)?;
@@ -1477,7 +1578,7 @@ impl<'a> ProductRunner<'a> {
                         .origin
                         .as_str(),
                     "/events",
-                    self.retained_secret("breg", &file, random_secret()?.as_bytes())?,
+                    self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
             let classification = ["public", "internal", "restricted"][usize::from(classification)];
@@ -1499,10 +1600,16 @@ impl<'a> ProductRunner<'a> {
             );
         }
         write_private(
-            &self.root.join("breg-hook-bindings.json"),
+            &self.root.join(format!("{name}-hook-bindings.json")),
             &serde_json::to_vec(&hooks)?,
         )?;
-        self.hook_sink = sink;
+        if let Some(id) = &entry.id {
+            if let Some(sink) = sink {
+                self.project_breg_hooks.insert(id.as_str().to_owned(), sink);
+            }
+        } else {
+            self.hook_sink = sink;
+        }
         Ok(())
     }
 
@@ -1518,9 +1625,10 @@ impl<'a> ProductRunner<'a> {
     pub(super) fn signed_hook_reports(&self) -> serde_json::Map<String, Value> {
         self.signed_hook_sinks
             .iter()
+            .chain(self.project_breg_hooks.iter())
             .map(|(product, sink)| {
                 (
-                    product.name().to_owned(),
+                    product.clone(),
                     json!({"receivedUrl": format!("{}/received", sink.origin)}),
                 )
             })
@@ -1529,13 +1637,13 @@ impl<'a> ProductRunner<'a> {
 
     fn bind_signed_hooks(
         &mut self,
-        product: Product,
+        entry: &plan::ProductPlan,
         project: &Path,
         runtime: &mut Value,
     ) -> Result<()> {
         use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
 
-        let destinations = signed_hook_destinations(product, project)?;
+        let destinations = signed_hook_destinations(entry.product, project)?;
         if destinations.is_empty() {
             return Ok(());
         }
@@ -1544,8 +1652,10 @@ impl<'a> ProductRunner<'a> {
         let mut references = BTreeMap::new();
         for id in destinations {
             let key = random_key_bytes()?;
-            let reference =
-                self.secret(&format!("{}-hook-{id}", product.name()), key.as_slice())?;
+            let reference = self.secret(
+                &format!("{}-hook-{id}", entry.resource_name()),
+                key.as_slice(),
+            )?;
             keys.insert(
                 id.clone(),
                 DeliveryKeys::new(DeliveryKey::new(key.as_slice())?, None)?,
@@ -1561,7 +1671,7 @@ impl<'a> ProductRunner<'a> {
             })
             .collect();
         runtime["destinations"]["hooks"] = json!(configs);
-        self.signed_hook_sinks.insert(product, sink);
+        self.signed_hook_sinks.insert(entry.key().to_owned(), sink);
         Ok(())
     }
 
@@ -1626,12 +1736,13 @@ impl<'a> ProductRunner<'a> {
 
     fn activate_additional(
         &mut self,
-        product: Product,
+        entry: &plan::ProductPlan,
         database: Option<&mut Database>,
         project: &Path,
         bind: &str,
     ) -> Result<PathBuf> {
-        let name = product.name();
+        let product = entry.product;
+        let name = entry.resource_name();
         let package = self.root.join(format!("{name}-package"));
         if product != Product::Adapter {
             let mut args = Vec::new();
@@ -1651,7 +1762,7 @@ impl<'a> ProductRunner<'a> {
         let database_urls = if product.needs_database() {
             let urls = database
                 .context(NEEDS_DATABASE)?
-                .provision(name, false, false)
+                .provision(&entry.database_label(false), false, false)
                 .map_err(operational)?;
             self.secret(&format!("{name}-runtime-url"), urls.runtime.as_bytes())?;
             self.secret(&format!("{name}-migration-url"), urls.migration.as_bytes())?;
@@ -1660,8 +1771,8 @@ impl<'a> ProductRunner<'a> {
             None
         };
         let mut configuration =
-            self.additional_config(product, project, bind, &package, database_urls.as_ref())?;
-        self.bind_signed_hooks(product, project, &mut configuration)?;
+            self.additional_project_config(entry, project, bind, &package, database_urls.as_ref())?;
+        self.bind_signed_hooks(entry, project, &mut configuration)?;
         let path = self.root.join(format!("{name}-runtime.yaml"));
         write_private(&path, &generated_yaml(&configuration)?)?;
 
@@ -1717,6 +1828,7 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn additional_config(
         &self,
         product: Product,
@@ -1725,11 +1837,29 @@ impl<'a> ProductRunner<'a> {
         package: &Path,
         urls: Option<&DatabaseUrls>,
     ) -> Result<Value> {
-        let name = product.name();
+        self.additional_project_config(
+            self.input.plan.product(product),
+            project,
+            bind,
+            package,
+            urls,
+        )
+    }
+
+    fn additional_project_config(
+        &self,
+        entry: &plan::ProductPlan,
+        project: &Path,
+        bind: &str,
+        package: &Path,
+        urls: Option<&DatabaseUrls>,
+    ) -> Result<Value> {
+        let product = entry.product;
+        let name = &entry.resource_name();
         let identity = self.database_identity(name);
-        let (mut config, mut oidc) = shared_config(
+        let (mut config, mut oidc) = shared_project_config(
             &self.input.plan,
-            product,
+            entry,
             name,
             self.root,
             package,
@@ -1780,12 +1910,16 @@ impl<'a> ProductRunner<'a> {
                 let checksum =
                     registry_platform_config::sha256_uri(&fs::read(package.join("SHA256SUMS"))?);
                 let profiles = if self.input.authored_digests.is_some() {
-                    super::dev_facts::coordinator_profiles_for_run(&runtime, &self.input.plan)?
+                    super::dev_facts::coordinator_project_profiles(
+                        &runtime,
+                        &self.input.plan,
+                        entry,
+                    )?
                 } else {
                     // Older captured runs retain their resolved policy.
                     let mut profiles = serde_json::Map::new();
                     for person in self.input.plan.people.values() {
-                        if let Some(grant) = person.grants.get(&product) {
+                        if let Some(grant) = person.grant_for(entry) {
                             let profile = profiles.entry(grant.profile.clone()).or_insert_with(|| json!({
                                 "requesterClients": [person.client], "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
                                 "actions": ["status", "start"]
@@ -1804,7 +1938,7 @@ impl<'a> ProductRunner<'a> {
                 authentication["accessProfiles"] = json!(profiles);
                 let key = |file| self.retained_secret(name, file, random_key_bytes()?.as_slice());
                 let mut connections = runtime["connections"].clone();
-                self.bind_service_functions(&mut connections)?;
+                self.bind_service_functions(entry, &mut connections)?;
                 if let Some(connections) = connections.as_object_mut() {
                     for (id, connection) in connections {
                         registry_platform_yaml::LocalId::new(id.as_str())
@@ -1819,8 +1953,8 @@ impl<'a> ProductRunner<'a> {
                                 continue;
                             }
                             let origin = self
-                                .coordinator_issuer
-                                .as_ref()
+                                .coordinator_issuers
+                                .get(entry.key())
                                 .context("missing Coordinator development issuer")?
                                 .origin();
                             let client_key = registry_platform_crypto::generate_private_jwk(
@@ -1828,7 +1962,7 @@ impl<'a> ProductRunner<'a> {
                             )?;
                             let reference = self.retained_secret(
                                 name,
-                                &format!("coordinator-{id}-{field}-key"),
+                                &format!("{name}-{id}-{field}-key"),
                                 &super::bindings::encode_private_jwk(&client_key)?,
                             )?;
                             // The starter reads workflow metadata. Its outbound
@@ -1961,6 +2095,18 @@ impl<'a> ProductRunner<'a> {
         package: &Path,
         urls: DatabaseUrls,
     ) -> Result<PathBuf> {
+        self.project_config(self.input.plan.product(product), name, bind, package, urls)
+    }
+
+    fn project_config(
+        &self,
+        entry: &plan::ProductPlan,
+        name: &str,
+        bind: &str,
+        package: &Path,
+        urls: DatabaseUrls,
+    ) -> Result<PathBuf> {
+        let product = entry.product;
         let plan = &self.input.plan;
         self.secret(&format!("{name}-runtime-url"), urls.runtime.as_bytes())?;
         self.secret(&format!("{name}-migration-url"), urls.migration.as_bytes())?;
@@ -1972,10 +2118,13 @@ impl<'a> ProductRunner<'a> {
         let identity = self.database_identity(name);
         let mut config = match product {
             Product::Breg => {
-                let authority = self.input.breg_authority.as_ref().expect("BReg authority");
-                let (mut config, mut oidc) = shared_config(
+                let authority = self
+                    .input
+                    .breg_authority_for(entry)
+                    .expect("BReg authority");
+                let (mut config, mut oidc) = shared_project_config(
                     plan,
-                    product,
+                    entry,
                     name,
                     self.root,
                     package,
@@ -2005,7 +2154,7 @@ impl<'a> ProductRunner<'a> {
                 });
                 config["audit"]["destination"] = json!("file");
                 config["listener"] = json!({"bind": bind});
-                if name == "breg" && authority.requires_postgis {
+                if name == entry.resource_name() && authority.requires_postgis {
                     config["listener"]["publicOrigin"] = json!(format!("http://{bind}"));
                 }
                 // The run initializes a disposable database under the development posture.
@@ -2015,7 +2164,7 @@ impl<'a> ProductRunner<'a> {
                 });
                 if authority.encrypts_fields {
                     config["fieldEncryption"] = json!({"provider": {
-                        "type": "local-file", "dekRef": format!("secret:file/{FIELD_KEY}")
+                        "type": "local-file", "dekRef": secret_ref(&field_key_name(entry))
                     }});
                 }
                 let mut authority_claims = json!({"principal": authority.principal});
@@ -2029,7 +2178,10 @@ impl<'a> ProductRunner<'a> {
                 config["cursor"] = json!({
                     "secretRef": self.retained_secret(name, &format!("{name}-cursor-key"), random_secret()?.as_bytes())?, "maximumAgeSeconds": 300
                 });
-                let bindings = match fs::read(self.root.join("breg-hook-bindings.json")) {
+                let bindings = match fs::read(
+                    self.root
+                        .join(format!("{}-hook-bindings.json", entry.resource_name())),
+                ) {
                     Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
                     Err(error) => return Err(error.into()),
@@ -2116,11 +2268,24 @@ impl<'a> ProductRunner<'a> {
         )?;
         let port = listener.local_addr()?.port();
         let key_ref = self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
+        let mut coordinator_key_files = BTreeMap::new();
+        for entry in &self.input.plan.products {
+            if let Some(id) = entry
+                .id
+                .as_ref()
+                .filter(|_| entry.product == Product::Coordinator)
+            {
+                let name = format!("{}-function-host-key", entry.resource_name());
+                self.secret(&name, random_secret()?.as_bytes())?;
+                coordinator_key_files.insert(id.clone(), self.root.join(name));
+            }
+        }
         self.function_host = Some(FunctionHost {
             listener: RefCell::new(Some(listener)),
             port,
             key_ref,
             key_file: self.root.join(FUNCTION_HOST_KEY),
+            coordinator_key_files,
         });
         Ok(())
     }
@@ -2129,7 +2294,11 @@ impl<'a> ProductRunner<'a> {
     /// and its per-run key. The function must be one the preview serves to
     /// Coordinator: `service.yaml` declares it with a Coordinator or machine
     /// caller.
-    fn bind_service_functions(&self, connections: &mut Value) -> Result<()> {
+    fn bind_service_functions(
+        &self,
+        entry: &plan::ProductPlan,
+        connections: &mut Value,
+    ) -> Result<()> {
         let Some(connections) = connections.as_object_mut() else {
             return Ok(());
         };
@@ -2160,7 +2329,16 @@ impl<'a> ProductRunner<'a> {
                 "baseUrl".into(),
                 json!(format!("http://127.0.0.1:{}/", host.port)),
             );
-            object.insert("hostKeyRef".into(), json!(host.key_ref));
+            let key_ref = if let Some(id) = &entry.id {
+                let file = host.coordinator_key_files[id]
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .context("missing Coordinator project host key file name")?;
+                secret_ref(file)
+            } else {
+                host.key_ref.clone()
+            };
+            object.insert("hostKeyRef".into(), json!(key_ref));
         }
         Ok(())
     }
@@ -2263,7 +2441,11 @@ impl<'a> ProductRunner<'a> {
             .function_host
             .as_ref()
             .context("missing preview function host reservation")?;
-        Ok(json!({"port": host.port, "keyFile": host.key_file}))
+        let mut input = json!({"port": host.port, "keyFile": host.key_file});
+        if !host.coordinator_key_files.is_empty() {
+            input["coordinatorKeyFiles"] = json!(host.coordinator_key_files);
+        }
+        Ok(input)
     }
 
     fn product_state(&self, name: &str) -> Option<PathBuf> {
@@ -2330,7 +2512,7 @@ impl<'a> ProductRunner<'a> {
         let entries: Vec<_> = self
             .children
             .iter()
-            .map(|(kind, child)| (*kind, child.id()))
+            .map(|(kind, child)| (kind.clone(), child.id()))
             .collect();
         write_processes(self.root, &entries)
     }
@@ -2340,23 +2522,23 @@ impl<'a> ProductRunner<'a> {
         let url = format!("{base}{path}");
         loop {
             self.ensure_active()?;
-            self.ensure_alive(kind)?;
+            self.ensure_alive(&kind)?;
             if self
                 .runtime
                 .block_on(async { self.http.get(&url).send().await })
                 .is_ok_and(|response| response.status().is_success())
             {
-                self.ensure_alive(kind)?;
+                self.ensure_alive(&kind)?;
                 return Ok(());
             }
             if Instant::now() >= end {
                 // A child that exited during the last probe exited before the
                 // deadline was observed: report the exit, not a missed deadline.
-                self.ensure_alive(kind)?;
+                self.ensure_alive(&kind)?;
                 return Err(operational(anyhow::anyhow!(
                     "{} did not become ready{}",
                     kind.name(),
-                    self.runtime_log_tail(kind)
+                    self.runtime_log_tail(&kind)
                 )));
             }
             thread::sleep(POLL);
@@ -2364,11 +2546,11 @@ impl<'a> ProductRunner<'a> {
     }
 
     /// Fail while waiting on `waiting`, naming whichever child exited.
-    fn ensure_alive(&self, waiting: RuntimeKind) -> Result<()> {
+    fn ensure_alive(&self, waiting: &RuntimeKind) -> Result<()> {
         for (kind, child) in &self.children {
             if child.exited()? {
-                let detail = self.runtime_log_tail(*kind);
-                if *kind == waiting {
+                let detail = self.runtime_log_tail(kind);
+                if kind == waiting {
                     bail!("{} exited before readiness{detail}", kind.name());
                 }
                 bail!(
@@ -2381,7 +2563,7 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    fn runtime_log_tail(&self, kind: RuntimeKind) -> String {
+    fn runtime_log_tail(&self, kind: &RuntimeKind) -> String {
         failure_detail(&log_path(self.root, &format!("{}-runtime", kind.name())))
     }
 
@@ -2411,7 +2593,7 @@ impl<'a> ProductRunner<'a> {
         let mut failures = Vec::new();
         self.children.retain_mut(|(kind, child)| {
             if child.stop().is_err() {
-                failures.push(kind.name());
+                failures.push(kind.name().to_owned());
                 true
             } else {
                 false
@@ -2429,20 +2611,27 @@ impl<'a> ProductRunner<'a> {
         );
         drop(self.bindings.take());
         drop(self.jwks.take());
-        drop(self.coordinator_issuer.take());
+        self.coordinator_issuers.clear();
         drop(self.gateway.take());
         drop(self.hook_sink.take());
         self.signed_hook_sinks.clear();
+        self.project_breg_hooks.clear();
         Ok(())
     }
 
     pub(super) fn journey(
         &self,
         issuer: &Issuer,
-        urls: &BTreeMap<Product, String>,
+        urls: &BTreeMap<String, String>,
         journey: &plan::Journey,
     ) -> Result<super::journey::JourneyReport> {
-        super::journey::run(&self.input, issuer, urls, journey, || self.ensure_active())
+        super::journey::run(
+            &self.input,
+            issuer,
+            &self.singleton_urls(urls),
+            journey,
+            || self.ensure_active(),
+        )
     }
 }
 
@@ -2778,6 +2967,7 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
             RuntimeKind::Product(product) => {
                 json!({"product": product.name(), "pid": pid, "pgid": pid})
             }
+            RuntimeKind::Project { id, .. } => json!({"product": id, "pid": pid, "pgid": pid}),
             RuntimeKind::Application => {
                 json!({"application": "application", "pid": pid, "pgid": pid})
             }
@@ -2819,10 +3009,31 @@ fn shared_config(
     extra_clients: &BTreeSet<String>,
     database_transport: DatabaseTransport,
 ) -> (Value, Value) {
+    shared_project_config(
+        plan,
+        plan.product(product),
+        name,
+        root,
+        package,
+        extra_clients,
+        database_transport,
+    )
+}
+
+fn shared_project_config(
+    plan: &Plan,
+    entry: &plan::ProductPlan,
+    name: &str,
+    root: &Path,
+    package: &Path,
+    extra_clients: &BTreeSet<String>,
+    database_transport: DatabaseTransport,
+) -> (Value, Value) {
+    let product = entry.product;
     let clients: BTreeSet<_> = plan
         .people
         .values()
-        .filter(|person| person.grants.contains_key(&product))
+        .filter(|person| person.grant_for(entry).is_some())
         .map(|person| person.client.as_str())
         .chain(
             plan.application
@@ -2839,7 +3050,7 @@ fn shared_config(
         .collect();
     let oidc = json!({
         "issuer": plan.issuer,
-        "audience": plan.product(product).audience,
+        "audience": entry.audience,
         "allowedClients": clients,
         "scopeClaim": "scope",
         "jwksSource": plan.jwks_uri().map_or_else(
@@ -2996,6 +3207,7 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
 }
 
 pub(super) struct ProductInspection {
+    pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
     pub(super) breg_authority: Option<BregAuthority>,
     pub(super) casework_principals: BTreeMap<String, String>,
 }
@@ -3121,14 +3333,36 @@ pub(super) fn inspect_with(
     terminate: &AtomicBool,
     tool: impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<ProductInspection> {
-    let breg_authority = breg_authority(root, plan, terminate, &tool)?;
+    let mut breg_authority = None;
+    let mut breg_projects = BTreeMap::new();
+    for (index, entry) in plan
+        .products
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.product == Product::Breg)
+    {
+        let project = select_product_root(root, index, entry)?;
+        let authority = breg_authority_for(plan, entry, &project, terminate, &tool)?;
+        if let Some(id) = &entry.id {
+            breg_projects.insert(id.clone(), authority);
+        } else {
+            breg_authority = Some(authority);
+        }
+    }
     let casework_principals =
         casework_principals(root, plan, breg_authority.as_ref(), terminate, &tool)?;
-    if let Some(coordinator) = product_root(root, plan, Product::Coordinator)? {
+    for (index, entry) in plan
+        .products
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.product == Product::Coordinator)
+    {
+        let coordinator = select_product_root(root, index, entry)?;
         checked_coordinator_breg_client(plan, &coordinator.root)?;
     }
     Ok(ProductInspection {
         breg_authority,
+        breg_projects,
         casework_principals,
     })
 }
@@ -3146,6 +3380,14 @@ fn product_root<Person>(
     else {
         return Ok(None);
     };
+    select_product_root(root, index, entry).map(Some)
+}
+
+fn select_product_root(
+    root: &Path,
+    index: usize,
+    entry: &plan::ProductPlan,
+) -> plan::SemanticResult<SelectedProduct> {
     let field = format!("/products/{index}/project");
     let project = root.join(&entry.project).canonicalize().map_err(|_| {
         plan::SemanticRefusal::new(
@@ -3160,7 +3402,7 @@ fn product_root<Person>(
         "The selected product project directory is outside the development project.",
         "Select a product project directory inside the development project.",
     )?;
-    let manifest_name = product.manifest();
+    let manifest_name = entry.product.manifest();
     let manifest = project.join(manifest_name).canonicalize().map_err(|_| {
         plan::SemanticRefusal::new(
             &field,
@@ -3174,21 +3416,19 @@ fn product_root<Person>(
         "The selected product manifest is outside the selected product project.",
         format!("Place {manifest_name} inside the selected product project."),
     )?;
-    Ok(Some(SelectedProduct {
+    Ok(SelectedProduct {
         field,
         root: project,
-    }))
+    })
 }
 
-fn breg_authority(
-    root: &Path,
+fn breg_authority_for(
     plan: &Plan,
+    entry: &plan::ProductPlan,
+    project: &SelectedProduct,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
-) -> Result<Option<BregAuthority>> {
-    let Some(project) = product_root(root, plan, Product::Breg)? else {
-        return Ok(None);
-    };
+) -> Result<BregAuthority> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
             &project.field,
@@ -3239,16 +3479,16 @@ fn breg_authority(
             )?;
         }
     }
-    check_breg_grants(&facts, &plan.people)?;
+    check_breg_grants_for(&facts, &plan.people, Some(entry))?;
     validate_automatic_review_status(plan, &facts)?;
-    let principal = breg_principal(plan, &facts.principal_claims)?;
-    Ok(Some(BregAuthority {
+    let principal = breg_principal_for(plan, &facts.principal_claims, Some(entry))?;
+    Ok(BregAuthority {
         principal,
         purpose: facts.purpose_required,
         named_clients: facts.named_clients,
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
-    }))
+    })
 }
 
 /// The refusal for a BReg project its owning tool rejected. It carries the
@@ -3271,9 +3511,15 @@ fn breg_validation_refusal(field: &str, invalid: &InvalidBregProject) -> plan::S
 /// The principal claim the project's access profiles select. Distinct claims
 /// across profiles are refused by `bregctl` when it loads the runtime
 /// configuration (`PrincipalClaimMismatch`, `crates/registry-breg/src/auth.rs`).
-fn breg_principal(
+#[cfg(test)]
+fn breg_principal(plan: &Plan, claims: &BTreeSet<String>) -> plan::SemanticResult<String> {
+    breg_principal_for(plan, claims, None)
+}
+
+fn breg_principal_for(
     plan: &Plan,
     principal_claims: &BTreeSet<String>,
+    entry: Option<&plan::ProductPlan>,
 ) -> plan::SemanticResult<String> {
     let principal = principal_claims
         .iter()
@@ -3281,7 +3527,10 @@ fn breg_principal(
         .cloned()
         .unwrap_or_else(|| "sub".to_owned());
     for (name, person) in &plan.people {
-        if let Some(grant) = person.grants.get(&Product::Breg) {
+        if let Some(grant) = entry.map_or_else(
+            || person.grants.get(&Product::Breg),
+            |entry| person.grant_for(entry),
+        ) {
             plan::require(
                 !grant.claims.contains_key(&principal),
                 &format!(
@@ -3320,12 +3569,24 @@ fn validate_breg_binding_ids(bindings: &Bindings, facts: &BregFacts) -> plan::Se
 /// including profiles that carry only proposal permissions and so belong to no
 /// entity. BReg applies each operation's required scopes at runtime. The
 /// automatic review pair checks its exact service-status grant separately.
+#[cfg(test)]
 fn check_breg_grants(
     facts: &BregFacts,
     people: &BTreeMap<String, plan::TestPerson>,
 ) -> plan::SemanticResult<()> {
+    check_breg_grants_for(facts, people, None)
+}
+
+fn check_breg_grants_for(
+    facts: &BregFacts,
+    people: &BTreeMap<String, plan::TestPerson>,
+    entry: Option<&plan::ProductPlan>,
+) -> plan::SemanticResult<()> {
     for (name, person) in people {
-        if let Some(grant) = person.grants.get(&Product::Breg) {
+        if let Some(grant) = entry.map_or_else(
+            || person.grants.get(&Product::Breg),
+            |entry| person.grant_for(entry),
+        ) {
             plan::require(
                 facts.access_profiles.contains(&grant.profile),
                 &format!(
@@ -4252,6 +4513,8 @@ fn report_codes(output: impl Read) -> Result<String> {
 
 #[derive(serde::Deserialize, Serialize)]
 pub(super) struct SchemaPerson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<LocalId>,
     journey: String,
     step: String,
     person: String,
@@ -4393,6 +4656,28 @@ pub(super) fn schema_people(
         }
         return Ok(Vec::new());
     };
+    if !plan.has_named_projects() {
+        return schema_people_for(root, plan, required, product_index, entry);
+    }
+    let mut bindings = Vec::new();
+    for (index, entry) in plan
+        .products
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.product == Product::Breg)
+    {
+        bindings.extend(schema_people_for(root, plan, required, index, entry)?);
+    }
+    Ok(bindings)
+}
+
+fn schema_people_for(
+    root: &Path,
+    plan: &Plan,
+    required: bool,
+    product_index: usize,
+    entry: &plan::ProductPlan,
+) -> plan::SemanticResult<Vec<SchemaPerson>> {
     let field = format!("/products/{product_index}/project");
     let product_root = match root.join(&entry.project).canonicalize() {
         Ok(path) if path.starts_with(root) && path.is_dir() => path,
@@ -4474,7 +4759,7 @@ pub(super) fn schema_people(
     let mut bindings = Vec::new();
     for step in steps {
         let eligible = |person: &plan::TestPerson| {
-            person.grants.get(&Product::Breg).is_some_and(|grant| {
+            person.grant_for(entry).is_some_and(|grant| {
                 grant.holds(&step.access_profile)
                     && (plan.jwks_uri().is_some()
                         || (step.scopes.as_ref().is_none_or(|scopes| {
@@ -4517,6 +4802,7 @@ pub(super) fn schema_people(
             );
         };
         bindings.push(SchemaPerson {
+            project: entry.id.clone(),
             journey: step.journey_id,
             step: step.step_id,
             named: step.actor.is_some(),
@@ -4915,7 +5201,7 @@ pub(super) fn preview_actor_inputs(
     plan: &Plan,
     build: &super::preview::BuildPlan,
     authorization: &super::preview::PreviewAuthorization,
-    urls: &BTreeMap<Product, String>,
+    urls: &BTreeMap<String, String>,
     first: (&str, u16),
 ) -> Result<PreviewActorInputs> {
     let mut actors = Vec::new();
@@ -4934,39 +5220,36 @@ pub(super) fn preview_actor_inputs(
         };
         let person = plan.people.get(name).context("missing preview actor")?;
         let mut products = serde_json::Map::new();
-        for (product, file) in files {
-            let id = if *product == Product::Breg {
-                build.product.id.as_str().to_owned()
+        for (key, file) in files {
+            let entry = plan.entry(key).context("missing preview project")?;
+            let id = if entry.product == Product::Breg && key == plan.product(Product::Breg).key() {
+                build.product.id.as_str()
             } else {
                 build
                     .route_products
                     .iter()
-                    .find(|route| route.kind == product.name())
+                    .find(|route| {
+                        route
+                            .entry_in(plan)
+                            .is_some_and(|product| product.key() == key)
+                    })
                     .context("missing preview route product")?
                     .id
                     .as_str()
-                    .to_owned()
             };
-            let profile = if !matches!(
-                product,
+            let grant = person
+                .grant_for(entry)
+                .context("missing preview actor grant")?;
+            let profile = matches!(
+                entry.product,
                 Product::Breg | Product::Casework | Product::Scheduling
-            ) {
-                None
-            } else {
-                Some(
-                    person
-                        .grants
-                        .get(product)
-                        .context("missing preview actor grant")?
-                        .profile
-                        .clone(),
-                )
-            };
+            )
+            .then_some(grant.profile.as_str());
             products.insert(
-                id,
+                id.to_owned(),
                 json!({
-                    "baseUrl": urls.get(product).context("missing preview product origin")?,
-                    "audience": plan.product(*product).audience,
+                    "baseUrl": urls.get(key).context("missing preview product origin")?,
+                    "audience": entry.audience,
                     "profile": profile,
                     "authorizationFile": file,
                 }),
@@ -8080,6 +8363,7 @@ exit 1
             scenario_digest: String::new(),
             ttl_seconds: 300,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(BregAuthority {
                 principal: "sub".to_owned(),
                 purpose: false,
@@ -8162,6 +8446,12 @@ INVENTORY
             (Product::Documents, "documents.yaml"),
             (Product::Scheduling, "scheduling.yaml"),
         ] {
+            let entry = plan::ProductPlan {
+                id: None,
+                product,
+                project: PathBuf::from("."),
+                audience: "urn:example:local".to_owned(),
+            };
             let policy = root.path().join(name);
             let (empty, declared) = match product {
                 Product::Documents => (
@@ -8177,14 +8467,14 @@ INVENTORY
             fs::write(&policy, empty).unwrap();
             let mut config = json!({});
             runner
-                .bind_signed_hooks(product, root.path(), &mut config)
+                .bind_signed_hooks(&entry, root.path(), &mut config)
                 .unwrap();
             assert_eq!(config, json!({}));
             assert!(!runner.signed_hook_reports().contains_key(product.name()));
 
             fs::write(&policy, declared).unwrap();
             runner
-                .bind_signed_hooks(product, root.path(), &mut config)
+                .bind_signed_hooks(&entry, root.path(), &mut config)
                 .unwrap();
             let hooks = config["destinations"]["hooks"].as_object().unwrap();
             assert_eq!(hooks.len(), 1);

@@ -497,6 +497,10 @@ pub(super) struct ApplicationPlan {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProductPlan {
+    /// Project reference projected from service.yaml for a repeated kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub id: Option<LocalId>,
     /// Which product to start.
     pub product: Product,
     /// Relative path from the plan's directory to the product project, or `.` for the plan's own directory. It must contain the product’s project manifest.
@@ -504,6 +508,41 @@ pub(super) struct ProductPlan {
     /// Token audience this product accepts: 1 to 256 characters without whitespace or control characters, distinct from the other products' audiences. BReg may instead equal `personAudience`.
     #[cfg_attr(feature = "schema", schemars(with = "ExternalId"))]
     pub audience: String,
+}
+
+impl ProductPlan {
+    pub(super) fn key(&self) -> &str {
+        self.id
+            .as_ref()
+            .map_or_else(|| self.product.name(), LocalId::as_str)
+    }
+
+    pub(super) fn resource_name(&self) -> String {
+        self.id.as_ref().map_or_else(
+            || self.product.name().to_owned(),
+            |id| format!("project-{id}"),
+        )
+    }
+
+    pub(super) fn database_label(&self, rehearsal: bool) -> String {
+        let Some(id) = &self.id else {
+            return if rehearsal {
+                "breg_test"
+            } else {
+                self.product.name()
+            }
+            .to_owned();
+        };
+        // Fit PostgreSQL's identifier limit without truncating the run ID.
+        // The plan refuses any collision between derived labels.
+        let digest = registry_platform_config::sha256_uri(id.as_str().as_bytes());
+        let prefix = match (self.product, rehearsal) {
+            (Product::Breg, true) => 't',
+            (Product::Coordinator, _) => 'c',
+            _ => 'p',
+        };
+        format!("{prefix}{}", &digest[7..19])
+    }
 }
 
 /// A named test identity that signs in to the started products.
@@ -529,6 +568,18 @@ pub(super) struct TestPerson {
     #[serde(deserialize_with = "deserialize_grants")]
     #[cfg_attr(feature = "schema", schemars(with = "GrantsDocument"))]
     pub grants: BTreeMap<Product, Grant>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub project_grants: BTreeMap<LocalId, Grant>,
+}
+
+impl TestPerson {
+    pub(super) fn grant_for(&self, entry: &ProductPlan) -> Option<&Grant> {
+        match &entry.id {
+            Some(id) => self.project_grants.get(id),
+            None => self.grants.get(&entry.product),
+        }
+    }
 }
 
 /// The authority a test person holds in one product.
@@ -1077,6 +1128,8 @@ pub(super) struct AuthoredDigests {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_native: Option<super::preview::NativeDigest>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preview_projects: BTreeMap<LocalId, super::preview::NativeDigest>,
 }
 
 impl AuthoredDigests {
@@ -1086,6 +1139,20 @@ impl AuthoredDigests {
             self.preview_native
                 .context("Missing checked BReg source for preview.")?,
         )
+    }
+    pub(super) fn verify_preview_projects(
+        &self,
+        preview: &super::preview::BuildPlan,
+    ) -> Result<()> {
+        self.verify_preview_native(&preview.product.project)?;
+        for register in &preview.registers {
+            let expected = self
+                .preview_projects
+                .get(&register.id)
+                .context("Missing checked BReg project source for preview.")?;
+            super::preview::verify_native_source(&register.project, *expected)?;
+        }
+        Ok(())
     }
 }
 
@@ -1122,6 +1189,22 @@ fn read_plan(
         .map(super::preview::native_source_digest)
         .transpose()
         .context("Cannot fingerprint the native BReg source for preview.")?;
+    let mut preview_projects = BTreeMap::new();
+    if authored.value.preview.is_some() {
+        for entry in authored
+            .value
+            .products
+            .iter()
+            .filter(|entry| entry.product == Product::Breg)
+        {
+            if let Some(id) = &entry.id {
+                let source = root.join(&entry.project);
+                let digest = super::preview::native_source_digest(&source)
+                    .context("Cannot fingerprint a named BReg source for preview.")?;
+                preview_projects.insert(id.clone(), digest);
+            }
+        }
+    }
     let AuthoredPlan {
         value,
         document,
@@ -1145,6 +1228,7 @@ fn read_plan(
             dev,
             service,
             preview_native,
+            preview_projects,
         },
     ))
 }
@@ -1199,6 +1283,22 @@ fn decode_authored_plan(
         }
         failure.into()
     })?;
+    if document.span_of("/products").is_some() {
+        if let Some((index, _)) = projection.native["products"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .find(|(_, entry)| entry.get("id").is_some())
+        {
+            let field = format!("/products/{index}/id");
+            return Err(document.report_with([document.diagnostic_at_key(
+                Severity::Error, "rstack.service.dev-product", &field,
+                "A named development project must come from service.yaml.",
+                "Declare the project under products in service.yaml and its audience under audiences in dev.yaml.",
+            )]).into());
+        }
+    }
     let bytes = serde_json::to_vec(&projection.native)?;
     let mut decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
@@ -1371,7 +1471,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
     }
     let inspection = super::products::inspect(root, &decoded.value, terminate);
     if let Some(preview) = &preview {
-        authored_digests.verify_preview_native(&preview.product.project)?;
+        authored_digests.verify_preview_projects(preview)?;
     }
     let inspection = match inspection {
         Ok(inspection) => inspection,
@@ -1496,6 +1596,14 @@ impl<Person> Plan<Person> {
     /// which pairs with the BReg package. The author may list them either way.
     pub(super) fn order_products_for_start(&mut self) {
         self.products.sort_by_key(|entry| entry.product);
+    }
+
+    pub(super) fn has_named_projects(&self) -> bool {
+        self.products.iter().any(|entry| entry.id.is_some())
+    }
+
+    pub(super) fn entry(&self, key: &str) -> Option<&ProductPlan> {
+        self.products.iter().find(|entry| entry.key() == key)
     }
 
     pub(super) fn product(&self, product: Product) -> &ProductPlan {
@@ -1691,16 +1799,56 @@ impl<Person> Plan<Person> {
                 "Set personAudience to an absolute URI such as `urn:example:people`, or remove it.",
             )?;
         }
+        if self.has_named_projects() {
+            let bindings = &self.bindings;
+            require(
+                self.application.is_none()
+                    && self.person_audience.is_none()
+                    && self.external_breg.is_none()
+                    && self.schema_test_people.is_empty()
+                    && bindings.breg_review_authority.is_none()
+                    && bindings.casework_context_provider.is_none()
+                    && bindings.coordinator_review_producer.is_none()
+                    && bindings.coordinator_breg_client.is_none(),
+                "/products",
+                "Named projects cannot use kind-based application, authority, fixture, or connection bindings.",
+                "Use independent project audiences and roles, or keep one project per kind for those bindings.",
+            )?;
+        }
         let mut products = BTreeSet::new();
         let mut audiences = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut database_labels = BTreeSet::new();
         for (index, entry) in self.products.iter().enumerate() {
             let field = format!("/products/{index}");
+            let first = products.insert(entry.product);
+            let repeatable = matches!(
+                entry.product,
+                Product::Breg | Product::Coordinator | Product::Evidence
+            );
             require(
-                products.insert(entry.product),
+                keys.insert(entry.key())
+                    && (first
+                        || (repeatable
+                            && self
+                                .products
+                                .iter()
+                                .filter(|candidate| candidate.product == entry.product)
+                                .all(|candidate| candidate.id.is_some()))),
                 &format!("{field}/product"),
-                "The product is repeated.",
-                "Remove the duplicate product entry.",
+                "The product is repeated without distinct project references.",
+                "Declare repeated BReg, Coordinator or Evidence projects by ID in service.yaml.",
             )?;
+            if entry.product.needs_database() {
+                require(
+                    database_labels.insert(entry.database_label(false))
+                        && (entry.product != Product::Breg
+                            || database_labels.insert(entry.database_label(true))),
+                    &format!("{field}/product"),
+                    "Two projects have the same development database label.",
+                    "Rename one project in service.yaml.",
+                )?;
+            }
             let member = self.person_audience.as_deref() == Some(entry.audience.as_str());
             if member {
                 let (refusal, remedy) = match entry.product {
@@ -1787,7 +1935,7 @@ impl<Person> Plan<Person> {
 
 impl Plan {
     fn validate(&self, root: &Path) -> SemanticResult<()> {
-        let products = self.validate_structure(root)?;
+        self.validate_structure(root)?;
         let mut coordinator_profiles = BTreeMap::new();
         let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
@@ -1822,14 +1970,27 @@ impl Plan {
             )?;
             let roles_field = format!("{field}/roles");
             require(
-                !person.grants.is_empty(),
+                !(person.grants.is_empty() && person.project_grants.is_empty()),
                 &roles_field,
                 "The test person must have a role with an access profile for a started product.",
                 "Assign a role with an access profile for a started product that verifies tokens.",
             )?;
-            for (product, grant) in &person.grants {
+            let grants = person
+                .grants
+                .iter()
+                .map(|(kind, grant)| (kind.name(), false, grant))
+                .chain(
+                    person
+                        .project_grants
+                        .iter()
+                        .map(|(id, grant)| (id.as_str(), true, grant)),
+                );
+            for (key, named, grant) in grants {
+                let entry = self.entry(key);
                 require(
-                    products.contains(product),
+                    entry.is_some_and(|entry| {
+                        entry.product.verifies_tokens() && entry.id.is_some() == named
+                    }),
                     &roles_field,
                     "The grant names a product that is not started.",
                     "Start the product or change the person's role assignment.",
@@ -1850,10 +2011,10 @@ impl Plan {
                     "The grant must contain at most 32 scopes, each an OAuth scope-token.",
                     "Check the assigned roles and their profiles for excess scopes or scope tokens longer than 256 bytes or containing invalid characters.",
                 )?;
-                if *product == Product::Coordinator {
+                if entry.is_some_and(|entry| entry.product == Product::Coordinator) {
                     let scopes = grant.scopes.iter().collect::<BTreeSet<_>>();
                     let (profile, expected_scopes) = coordinator_profiles
-                        .entry(&person.client)
+                        .entry((key, &person.client))
                         .or_insert_with(|| (&grant.profile, scopes.clone()));
                     require(
                         *profile == &grant.profile,
@@ -1862,7 +2023,7 @@ impl Plan {
                         "Use one Coordinator profile per OAuth client.",
                     )?;
                     let client = coordinator_clients
-                        .entry(&grant.profile)
+                        .entry((key, &grant.profile))
                         .or_insert(&person.client);
                     require(
                         *client == &person.client,
@@ -1877,7 +2038,7 @@ impl Plan {
                         "Assign roles with the same Coordinator scopes to every person using this client.",
                     )?;
                 }
-                let claims_field = format!("{field}/claims/{}", product.name());
+                let claims_field = format!("{field}/claims/{key}");
                 for claim in grant.claims.keys() {
                     if self.application.is_some() && browser_host_claim(claim) {
                         return refuse(
@@ -1912,23 +2073,21 @@ impl Plan {
                 )?;
             }
         }
-        for product in products
-            .into_iter()
-            .filter(|product| product.verifies_tokens())
+        for entry in self
+            .products
+            .iter()
+            .filter(|entry| entry.product.verifies_tokens())
         {
             require(
                 self.people
                     .values()
-                    .any(|person| person.grants.contains_key(&product)),
+                    .any(|person| person.grant_for(entry).is_some()),
                 "/people",
                 format!(
                     "The plan must define at least one grant for {}.",
-                    product.name()
+                    entry.key()
                 ),
-                format!(
-                    "Add a {} grant to at least one test person.",
-                    product.name()
-                ),
+                format!("Add a {} grant to at least one test person.", entry.key()),
             )?;
         }
         if let Some(binding) = &self.external_scheduling {
@@ -1962,6 +2121,17 @@ impl Journey {
                 "The step ID must be a local or dotted derived identifier.",
                 "Set id to a lowercase local identifier or dotted sequence of local identifiers.",
             )?;
+            if plan
+                .products
+                .iter()
+                .any(|entry| entry.product == step.product && entry.id.is_some())
+            {
+                return refuse(
+                    &format!("{field}/product"),
+                    "A Stack journey step selects only a single project of its product kind.",
+                    "Use a singleton product in this step or call the named projects from a preview function.",
+                );
+            }
             require(
                 if step.product.verifies_tokens() {
                     step.person
@@ -2243,6 +2413,9 @@ impl JourneyFile {
                 "An external issuer run cannot mint tokens for authored journeys.",
                 "Set journeys to an empty list and run the journey using externally acquired tokens.",
             );
+        }
+        if self.journeys.is_empty() && plan.has_named_projects() {
+            return Ok(());
         }
         require(
             (1..=16).contains(&self.journeys.len()),
@@ -2588,6 +2761,7 @@ mod tests {
                 dev: registry_platform_config::sha256_uri(dev.as_bytes()),
                 service: Some(registry_platform_config::sha256_uri(service.as_bytes())),
                 preview_native: None,
+                preview_projects: Default::default(),
             };
             let build = preview_plan(&root, &decoded, &digests).unwrap().unwrap();
             assert_eq!(
@@ -3635,6 +3809,7 @@ journeys: []
         for principal in ["name", "registry_scopes"] {
             let (_, plan) = application_plan();
             let inspection = super::super::products::ProductInspection {
+                breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: principal.to_owned(),
                     purpose: false,
@@ -3661,6 +3836,7 @@ journeys: []
             });
             let plan: Plan = serde_json::from_value(value).unwrap();
             let inspection = super::super::products::ProductInspection {
+                breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: "registry_principal".to_owned(),
                     purpose: false,

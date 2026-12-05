@@ -64,6 +64,8 @@ export function generatorArguments(plan, staged) {
     join(clientPackage, 'registry-generate.js'),
     '--register', member + '=' + project,
     '--route-prefix', member + '=/registry/' + id,
+    ...(plan.registers ?? []).flatMap(register => ['--register', register.member + '=' + (plan.sourceProjects?.[register.id] ?? register.project),
+      '--route-prefix', register.member + '=/registry/' + register.id]),
     ...(used.has('adapter') ? ['--register', 'adapter=' + plan.adapterProject, '--route-prefix', 'adapter=/registry/adapter'] : []),
     ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
     ...(products.length ? ['--products', products.join(',')] : []),
@@ -151,6 +153,13 @@ async function stagePreview(plan, directory) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
   if (plan.adapterProject !== undefined) await checkedSource(workspace, plan.adapterProject)
+  for (const register of plan.registers ?? []) {
+    await checkedSource(workspace, register.project)
+    if (plan.sourceProjects?.[register.id] !== undefined
+      && plan.sourceProjects[register.id] !== join(dirname(directory), 'project-' + register.id, 'breg-preview-source')) {
+      throw new Error('The preview needs its run-owned BReg sources.')
+    }
+  }
   functionProducts(plan)
   manifestFunctionLimits(plan.preview, plan.manifestFunctions ?? [])
   machineFunctions(plan)

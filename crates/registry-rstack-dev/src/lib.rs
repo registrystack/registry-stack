@@ -212,6 +212,8 @@ struct RunInput {
     ttl_seconds: u64,
     schema_people: Vec<SchemaPerson>,
     breg_authority: Option<BregAuthority>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breg_projects: BTreeMap<registry_platform_yaml::LocalId, BregAuthority>,
     casework_principals: BTreeMap<String, String>,
     binaries: BTreeMap<Product, Binaries>,
     /// No administrator URL was given, so the run starts its own PostgreSQL
@@ -231,6 +233,13 @@ struct RunInput {
 }
 
 impl RunInput {
+    fn breg_authority_for(&self, entry: &plan::ProductPlan) -> Option<&BregAuthority> {
+        entry.id.as_ref().map_or_else(
+            || self.breg_authority.as_ref(),
+            |id| self.breg_projects.get(id),
+        )
+    }
+
     fn project_state(&self, root: &Path) -> Option<PathBuf> {
         self.project_key
             .as_ref()
@@ -249,8 +258,9 @@ impl RunInput {
 
     fn requires_postgis(&self) -> bool {
         self.breg_authority
-            .as_ref()
-            .is_some_and(|authority| authority.requires_postgis)
+            .iter()
+            .chain(self.breg_projects.values())
+            .any(|authority| authority.requires_postgis)
     }
 }
 
@@ -433,17 +443,21 @@ fn recorded_processes(root: &Path) -> Value {
 
 /// The database label and spatial flag of each database the run's plan
 /// provisions.
-fn provisioned_labels(root: &Path) -> Result<Vec<(&'static str, bool)>> {
+fn provisioned_labels(root: &Path) -> Result<Vec<(String, bool)>> {
     let input = captured_input(root)?;
-    let spatial = input.requires_postgis();
     let mut labels = Vec::new();
     for entry in &input.plan.products {
         match entry.product {
             Product::Breg => {
-                labels.push(("breg_test", spatial));
-                labels.push(("breg", spatial));
+                let spatial = input
+                    .breg_authority_for(entry)
+                    .is_some_and(|authority| authority.requires_postgis);
+                labels.push((entry.database_label(true), spatial));
+                labels.push((entry.database_label(false), spatial));
             }
-            product if product.needs_database() => labels.push((product.name(), false)),
+            product if product.needs_database() => {
+                labels.push((entry.database_label(false), false))
+            }
             _ => {}
         }
     }
@@ -454,7 +468,7 @@ fn provisioned_objects(root: &Path, run_id: &str) -> Result<Vec<Value>> {
     provisioned_labels(root)?
         .into_iter()
         .map(|(label, spatial)| {
-            let mut names = database::run_object_names(run_id, label, spatial)?;
+            let mut names = database::run_object_names(run_id, &label, spatial)?;
             let database = names.pop().context("run has no database name")?;
             Ok(json!({"label": label, "database": database, "roles": names}))
         })
@@ -1199,7 +1213,7 @@ fn start(
     if let Some(preview) = &preview {
         loaded
             .authored_digests
-            .verify_preview_native(&preview.plan.product.project)?;
+            .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
@@ -1223,8 +1237,9 @@ fn start(
         // count against the startup deadline.
         let requires_postgis = inspection
             .breg_authority
-            .as_ref()
-            .is_some_and(|authority| authority.requires_postgis);
+            .iter()
+            .chain(inspection.breg_projects.values())
+            .any(|authority| authority.requires_postgis);
         Docker::connect()?.ensure_image(Image::for_plan(requires_postgis))?;
     }
     if products::needs_mailpit(&project, &plan)? {
@@ -1259,6 +1274,7 @@ fn start(
         ttl_seconds,
         schema_people,
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries,
         managed_database,
@@ -1300,7 +1316,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
     let inspection = products::inspect(&project, &plan, &signals);
     loaded
         .authored_digests
-        .verify_preview_native(&preview.plan.product.project)?;
+        .verify_preview_projects(&preview.plan)?;
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
     // An export runs only each product's tool; no runtime is started.
@@ -1342,6 +1358,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         ttl_seconds: 0,
         schema_people: Vec::new(),
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries,
         managed_database: false,
@@ -1438,6 +1455,7 @@ fn capture_issuer_input(
         ttl_seconds,
         schema_people: Vec::new(),
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries: BTreeMap::new(),
         managed_database: false,
@@ -2358,17 +2376,20 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         .get(person)
         .ok_or_else(|| unknown_person(person, &input.plan.people))?;
     let mut credentials = Vec::new();
-    for (product, grant) in &subject.grants {
-        let token = signer.token(&input, subject, *product, expires)?;
+    for entry in &input.plan.products {
+        let Some(grant) = subject.grant_for(entry) else {
+            continue;
+        };
+        let token = signer.token_for_project(&input, subject, entry, expires)?;
         let path = root.join(format!(
             "headers-{}-{person}-{}",
-            product.name(),
+            entry.resource_name(),
             Uuid::new_v4().simple()
         ));
         let headers = format!("Authorization: Bearer {}\n", &*token);
         write_private(&path, Zeroizing::new(headers).as_bytes())?;
         credentials
-            .push(json!({"product": product, "profile": grant.profile, "header_file": path}));
+            .push(json!({"product": entry.key(), "profile": grant.profile, "header_file": path}));
     }
     if input.plan.bindings.casework_context_provider.is_some() {
         if let (Some(breg_grant), Some(_)) = (
@@ -2636,8 +2657,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
             let (dropped, not_dropped) = if provisioned {
                 let names = provisioned_labels(&root)?
                     .into_iter()
-                    .filter(|(label, _)| *label == "breg_test")
-                    .map(|(label, spatial)| database::run_object_names(run_id, label, spatial))
+                    .filter(|(label, _)| database::is_rehearsal_label(label))
+                    .map(|(label, spatial)| database::run_object_names(run_id, &label, spatial))
                     .collect::<Result<Vec<_>>>()?;
                 match docker.drop_rehearsals(run_id, names)? {
                     docker::RehearsalCleanup::Dropped(names) => (names, Vec::new()),
@@ -2671,7 +2692,7 @@ fn recover_run(run_id: &str) -> Result<Value> {
         let mut dropped = Vec::new();
         if let Some(database) = database.as_mut() {
             for (label, spatial) in provisioned_labels(&root)? {
-                database.adopt(label, spatial)?;
+                database.adopt(&label, spatial)?;
             }
             dropped = database.pending_names();
             database.cleanup()?;
@@ -3005,6 +3026,7 @@ fn remove_run_dir(root: &Path) -> Result<()> {
         if entry.file_name().to_str().is_some_and(|name| {
             name.starts_with(preview::AUTHORIZATION_FILE)
                 || name.starts_with(preview::SECRET_FILE_PREFIX)
+                || (name.starts_with("project-") && name.ends_with("-field-key"))
         }) {
             match fs::remove_file(entry.path()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -4228,7 +4250,11 @@ mod tests {
         );
         assert_eq!(
             provisioned_labels(scratch.path()).unwrap(),
-            [("breg_test", true), ("breg", true), ("casework", false)]
+            [
+                ("breg_test".to_owned(), true),
+                ("breg".to_owned(), true),
+                ("casework".to_owned(), false)
+            ]
         );
     }
 
@@ -4682,6 +4708,7 @@ EOF
                 dev: String::new(),
                 service: None,
                 preview_native: None,
+                preview_projects: Default::default(),
             },
         };
         let input = capture_issuer_input(
@@ -4780,6 +4807,7 @@ EOF
             scenario_digest: String::new(),
             ttl_seconds: 1800,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(BregAuthority {
                 principal: "registry_principal".to_owned(),
                 purpose: false,

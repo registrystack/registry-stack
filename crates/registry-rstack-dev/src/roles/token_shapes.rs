@@ -127,6 +127,7 @@ fn capture(
         scenario_digest: String::new(),
         ttl_seconds: 120,
         schema_people: Vec::new(),
+        breg_projects: Default::default(),
         breg_authority: inspected.breg_authority,
         casework_principals: inspected.casework_principals,
         binaries: BTreeMap::new(),

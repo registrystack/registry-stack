@@ -92,6 +92,28 @@ impl Issuer {
             .block_on(self.sign(input, person, product, expires))
     }
 
+    pub(super) fn token_for_project(
+        &self,
+        input: &RunInput,
+        person: &TestPerson,
+        entry: &super::plan::ProductPlan,
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let grant = person
+            .grant_for(entry)
+            .context("the test person has no grant for this project")?;
+        self.runtime.block_on(self.sign_access(
+            input,
+            person,
+            entry,
+            &person.client,
+            &grant.scopes,
+            expires,
+            TOKEN_LIFETIME_SECONDS,
+            None,
+        ))
+    }
+
     pub(super) fn startup_token(
         &self,
         input: &RunInput,
@@ -103,7 +125,7 @@ impl Issuer {
         self.runtime.block_on(self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             &person.grants[&product].scopes,
             u64::MAX,
@@ -122,7 +144,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             &person.grants[&product].scopes,
             expires,
@@ -144,7 +166,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             requested_scopes,
             expires,
@@ -285,7 +307,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             client_id,
             scopes,
             run_expires,
@@ -300,7 +322,7 @@ impl Issuer {
         &self,
         input: &RunInput,
         person: &TestPerson,
-        product: Product,
+        entry: &super::plan::ProductPlan,
         client_id: &str,
         requested_scopes: &[String],
         run_expires: u64,
@@ -311,7 +333,10 @@ impl Issuer {
         let expires = run_expires.min(now.saturating_add(lifetime));
         ensure!(expires > now, "the development run has expired");
         let plan = &input.plan;
-        let grant = &person.grants[&product];
+        let product = entry.product;
+        let grant = person
+            .grant_for(entry)
+            .context("the test person has no grant for this project")?;
         let mut claims = grant.claims.clone();
         if browser_alias.is_some() {
             let principal = match product {
@@ -342,9 +367,9 @@ impl Issuer {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
-        let audience = json!(plan.product(product).audience);
+        let audience = json!(entry.audience);
         if product == Product::Breg {
-            let authority = input.breg_authority.as_ref().expect("BReg authority");
+            let authority = input.breg_authority_for(entry).expect("BReg authority");
             claims.insert(authority.principal.clone(), json!(person.subject));
         }
         if product == Product::Casework {
@@ -600,6 +625,7 @@ mod tests {
         for principal in ["name", "registry_scopes"] {
             let mut input = browser_input();
             input.plan.products.push(plan::ProductPlan {
+                id: None,
                 product: Product::Casework,
                 project: ".".into(),
                 audience: "casework-service".to_owned(),
@@ -731,6 +757,7 @@ mod tests {
         let mut input = browser_input();
         input.issuer_only = false;
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "casework-service".to_owned(),
@@ -759,6 +786,7 @@ mod tests {
         let mut input = browser_input();
         input.issuer_only = true;
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "casework-service".to_owned(),
@@ -805,6 +833,7 @@ mod tests {
         let issuer = Issuer::create(scratch.path()).unwrap();
         let mut input = browser_input();
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "urn:dev:casework".to_owned(),

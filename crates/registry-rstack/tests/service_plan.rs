@@ -2059,19 +2059,28 @@ products:
     assert_eq!(report["products"], json!(expected));
     assert!(report.get("clientArguments").is_none(), "{report}");
 
-    fs::write(
-        fixture.root.join("dev.settings.yaml"),
-        DEVELOPMENT.replace(
-            "medical-licences: urn:example:licences",
-            "apply: urn:example:coordinator",
-        ),
-    )
-    .unwrap();
-    assert_refusal(
-        fixture.run("service.yaml", &["--dev-config", "dev.settings.yaml"]),
-        "rstack.service.dev-product",
-        "/products/coordinator/projects/issue/path",
-    );
+    let settings = r#"apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  apply: urn:example:apply
+  issue: urn:example:issue
+  licence: urn:example:licence
+  training: urn:example:training
+  messaging: urn:example:messaging
+people: {}
+journeyFile: dev-journeys.yaml
+"#;
+    fs::write(fixture.root.join("dev.settings.yaml"), settings).unwrap();
+    let report = fixture.plan("service.yaml", &["--dev-config", "dev.settings.yaml"]);
+    let expected = projects.map(|(product, id, project, _)| {
+        let mut entry = json!({"product": product, "project": project, "audience": format!("urn:example:{id}")});
+        if product != "messaging" {
+            entry["id"] = json!(id);
+        }
+        entry
+    });
+    assert_eq!(report["devPlan"]["products"], json!(expected));
 
     fs::remove_file(fixture.root.join("flows/issue/workflow.yaml")).unwrap();
     assert_refusal(

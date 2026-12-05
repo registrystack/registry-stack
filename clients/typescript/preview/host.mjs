@@ -19,20 +19,30 @@ function same(value, expected) {
   return timingSafeEqual(keyDigest(value ?? ''), expected)
 }
 
-// The run's function host key admits two callers: the preview gateway, which
-// sends the call's pass and names the key in its own header, and Coordinator,
-// which presents the key itself as its bearer credential. The check answers
-// which caller it admitted, or false.
-export function functionHostAuthorizer(key) {
+// The gateway presents the host key with its private handoff. Each named
+// Coordinator presents its own bearer key and gets its own caller slots.
+export function functionHostAuthorizer(key, coordinatorKeys = undefined) {
   if (typeof key !== 'string' || !hostKeyPattern.test(key)) {
     throw new TypeError('The function host needs a run host key.')
   }
   const relayed = keyDigest(key)
-  const bearer = keyDigest('Bearer ' + key)
+  const coordinators = coordinatorKeys === undefined
+    ? [['coordinator', keyDigest('Bearer ' + key)]]
+    : Object.entries(coordinatorKeys).map(([id, value]) => {
+      if (typeof value !== 'string' || !hostKeyPattern.test(value)) {
+        throw new TypeError('The function host needs a key for each Coordinator project.')
+      }
+      return ['coordinator:' + id, keyDigest('Bearer ' + value)]
+    })
   return request => {
     const header = request.headers.get('x-registry-preview-function')
-    if (header === null) return same(request.headers.get('authorization'), bearer) && 'coordinator'
-    return same(header, relayed) && 'gateway'
+    if (header !== null) return same(header, relayed) && 'gateway'
+    const presented = keyDigest(request.headers.get('authorization') ?? '')
+    let admitted = false
+    for (const [caller, expected] of coordinators) {
+      if (timingSafeEqual(presented, expected)) admitted = caller
+    }
+    return admitted
   }
 }
 
@@ -125,7 +135,8 @@ export async function startFunctionHost(handlers, {
       const handler = handlers.get(name)
       if (!handler) return new Response('Not Found', { status: 404 })
       const caller = authorize(request)
-      if (caller !== 'coordinator' && caller !== 'gateway') {
+      const coordinator = typeof caller === 'string' && (caller === 'coordinator' || caller.startsWith('coordinator:'))
+      if (!coordinator && caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
       if (caller === 'gateway' ? coordinatorOnly.has(name) : !machineFunctions.has(name)) {
@@ -135,12 +146,12 @@ export async function startFunctionHost(handlers, {
       const origin = caller === 'gateway' ? publicOrigin(headers.get('x-registry-preview-origin')) : undefined
       headers.delete('x-registry-preview-function')
       headers.delete('x-registry-preview-origin')
-      const callerKey = caller === 'coordinator' ? 'coordinator' : headers.get(previewCallerHeader)
+      const callerKey = coordinator ? caller : headers.get(previewCallerHeader)
       headers.delete(previewCallerHeader)
       headers.delete('authorization')
       // Coordinator reaches the host directly with the run key, not through a
       // gateway, so it carries no pass. Its call headers are the host's own.
-      if (caller === 'coordinator') {
+      if (coordinator) {
         for (const header of [...headers.keys()]) if (isCallHeader(header)) headers.delete(header)
         const id = newCallId()
         headers.set(functionCallHeaders.caller, callerHeader(coordinatorCaller))

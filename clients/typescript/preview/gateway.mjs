@@ -106,7 +106,7 @@ export function actorGatewayOptions(artifact, actors) {
         kind,
         profile: product.profile,
         authorization: () => readAuthorization(product.authorizationFile),
-        allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
+        allows: kind !== undefined && (kind !== 'breg' || id === artifact.product.id) && Object.hasOwn(routes, kind) ? routes[kind] : none,
         ...(paired.has(id) && breg ? { sourcePair: {
           profile: breg.profile,
           authorization: () => readAuthorization(breg.authorizationFile),

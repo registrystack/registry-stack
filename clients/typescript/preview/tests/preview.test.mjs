@@ -722,6 +722,40 @@ test('preview policy bounds the combined function selection', () => {
   }), /64-function limit/u)
 })
 
+test('each named Coordinator has its own function host credential and caller slot', async t => {
+  const gateway = 'synthetic-gateway-key-0123456789abcdef'
+  const keys = { east: 'synthetic-coordinator-east-0123456789', west: 'synthetic-coordinator-west-0123456789' }
+  const pending = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const host = await startFunctionHost(new Map([['renew', {
+    async handle(request) {
+      if (request.headers.get('x-hold') === '1') {
+        entered.resolve()
+        await pending.promise
+      }
+      return new Response(null, { status: 204 })
+    },
+    notStarted: () => new Response(null, { status: 503 }),
+  }]]), {
+    authorize: functionHostAuthorizer(gateway, keys), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+    functionLimits: { renew: { timeoutSeconds: 10, bodyBytes: 4, concurrency: { perCaller: 1, total: 2 } } },
+  })
+  t.after(() => host.close())
+  const call = (key, hold = false) => fetch(host.origin + '/functions/renew', {
+    headers: { authorization: 'Bearer ' + key, ...(hold && { 'x-hold': '1' }) },
+  })
+  assert.equal((await call(gateway)).status, 401)
+  const held = call(keys.east, true)
+  try {
+    await entered.promise
+    assert.equal((await call(keys.east)).status, 503)
+    assert.equal((await call(keys.west)).status, 204)
+  } finally {
+    pending.resolve()
+    assert.equal((await held).status, 204)
+  }
+})
+
 test('the function host refuses an unrecognized caller kind', async t => {
   const host = await startFunctionHost(new Map([['renew', () => new Response(null, { status: 204 })]]), {
     authorize: () => 'unknown', coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),

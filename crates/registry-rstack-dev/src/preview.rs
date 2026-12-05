@@ -129,6 +129,15 @@ pub(super) struct RouteProduct {
     pub source_pair: bool,
 }
 
+impl RouteProduct {
+    pub(super) fn entry_in<'a>(&self, plan: &'a plan::Plan) -> Option<&'a plan::ProductPlan> {
+        let kind = Product::from_name(&self.kind)?;
+        plan.products.iter().find(|entry| {
+            entry.product == kind && entry.id.as_ref().is_none_or(|id| id == &self.id)
+        })
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BuildPlan {
@@ -149,6 +158,8 @@ pub(super) struct BuildPlan {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
     pub product: PreviewProduct,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registers: Vec<PreviewRegister>,
     pub declaration_digest: String,
     /// Service declaration warnings for the CLI.
     #[serde(skip)]
@@ -164,6 +175,13 @@ pub(super) struct BuildPlan {
     /// Each served function as the bundle manifest lists it, sorted by ID.
     #[serde(default)]
     manifest_functions: Vec<ManifestFunction>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct PreviewRegister {
+    pub id: LocalId,
+    pub member: String,
+    pub project: PathBuf,
 }
 
 /// One served function as the bundle manifest lists it: its module, the
@@ -268,6 +286,7 @@ fn serve_functions(
     service: &service::ServicePlan,
     root: &Path,
     multi: bool,
+    named_breg: bool,
     actors: &[&str],
     people_roles: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<ServedFunctions, Report> {
@@ -307,7 +326,7 @@ fn serve_functions(
         for (index, product) in function.as_caller.iter().enumerate() {
             let product_id = product.name.as_str();
             let (message, next) = match product.kind {
-                ProductKind::Breg if bregs == 1 => continue,
+                ProductKind::Breg if bregs == 1 || (multi && named_breg) => continue,
                 kind if multi && kind != ProductKind::Breg => continue,
                 ProductKind::Breg => (
                     format!("Function {name} reaches {product_id}, but the preview routes one BReg product and this service declares more."),
@@ -510,16 +529,26 @@ impl Preview {
         )?;
         // A function the preview cannot serve is named before the service
         // as a whole is refused.
-        let served = serve_functions(&service, &root, multi, &self.actor_names(), people_roles)?;
+        let named_breg = native
+            .products
+            .iter()
+            .any(|entry| entry.product == Product::Breg && entry.id.is_some());
+        let served = serve_functions(
+            &service,
+            &root,
+            multi,
+            named_breg,
+            &self.actor_names(),
+            people_roles,
+        )?;
         let service_id = service.service_id().cloned();
         if native.application.is_some()
             || native.issuer != "run"
             || native
                 .products
                 .iter()
-                .filter(|entry| entry.product == Product::Breg)
-                .count()
-                != 1
+                .all(|entry| entry.product != Product::Breg)
+            || (named_breg && !multi)
             || native
                 .products
                 .iter()
@@ -539,19 +568,27 @@ impl Preview {
             return refusal().map_err(Into::into);
         };
         let kind = |product: &service::Product| Product::from_name(product.product);
+        let native_entry = |product: &service::Product| {
+            native.products.iter().find(|entry| {
+                Some(entry.product) == kind(product)
+                    && entry.id.as_ref().is_none_or(|id| id == &product.id)
+            })
+        };
         if service.file != service_file
             || service
                 .products
                 .iter()
                 .filter(|product| product.product == "breg")
                 .count()
-                != 1
+                != native
+                    .products
+                    .iter()
+                    .filter(|entry| entry.product == Product::Breg)
+                    .count()
             || service.products.iter().any(|product| {
-                kind(product).is_none_or(|product| {
-                    product != Product::Breg
-                        && (!route_kinds(product)
-                            || !native.products.iter().any(|entry| entry.product == product))
-                })
+                kind(product)
+                    .is_none_or(|product| product != Product::Breg && !route_kinds(product))
+                    || native_entry(product).is_none()
             })
         {
             return refusal().map_err(Into::into);
@@ -586,7 +623,7 @@ impl Preview {
                     .keys()
                     .next()
                     .and_then(|actor| native.people.get(actor.as_str()))
-                    .and_then(|actor| actor.grants.get(&Product::Breg))
+                    .and_then(|actor| actor.grant_for(native.product(Product::Breg)))
                     .map(|grant| grant.profile.clone())
             }
             _ => None,
@@ -616,56 +653,57 @@ impl Preview {
             .iter()
             .find(|product| product.product == "adapter")
             .map(|product| product.project.clone());
-        let mut route_products: Vec<RouteProduct> = service
+        let primary = service
             .products
             .iter()
-            .filter_map(|product| {
-                let kind = kind(product).filter(|kind| *kind != Product::Breg)?;
-                let function_reference = matches!(kind, Product::Coordinator | Product::Evidence)
-                    .then(|| LocalId::new(kind.name()).expect("product kind is a local identifier"))
-                    .filter(|reference| reference != &product.id);
-                Some(RouteProduct {
-                    id: product.id.clone(),
-                    kind: kind.name().to_owned(),
-                    function_reference,
-                    audience: native.product(kind).audience.clone(),
-                    source_pair: kind == Product::Casework
-                        && native.bindings.casework_context_provider.is_some(),
-                })
-            })
-            .collect();
-        route_products.sort_by(|a, b| a.kind.cmp(&b.kind));
-        // The development plan starts one runtime and issues one credential
-        // per product kind.
-        if route_products
-            .windows(2)
-            .any(|pair| pair[0].kind == pair[1].kind)
-        {
-            return plan::refuse(
-                "/preview/actors",
-                "An actors preview reaches one project of each routed product.",
-                "Keep one native project for each product kind in service.yaml.",
-            )
-            .map_err(Into::into);
-        }
-        for product in &service.products {
-            ensure!(
-                product.project
-                    == root
-                        .join(
-                            &native
-                                .product(kind(product).expect("checked product kind"))
-                                .project
-                        )
-                        .canonicalize()?,
-                "A service product changed while reading the development plan. Start again."
-            );
-        }
-        let product = service
-            .products
-            .into_iter()
             .find(|product| product.product == "breg")
             .context("missing preview product")?;
+        let mut registers = Vec::new();
+        let mut route_products = Vec::new();
+        let mut single_kinds = BTreeSet::new();
+        for product in &service.products {
+            let entry = native_entry(product).context("missing native preview project")?;
+            if entry.id.is_none() && !single_kinds.insert(entry.product) {
+                return plan::refuse(
+                    "/preview/actors",
+                    "An actors preview reaches one project of each routed product.",
+                    "Keep one native project for each product kind in service.yaml.",
+                )
+                .map_err(Into::into);
+            }
+            ensure!(
+                product.project == root.join(&entry.project).canonicalize()?,
+                "A service product changed while reading the development plan. Start again."
+            );
+            if product.id == primary.id {
+                continue;
+            }
+            if entry.product == Product::Breg {
+                registers.push(PreviewRegister {
+                    id: product.id.clone(),
+                    member: product
+                        .member
+                        .clone()
+                        .context("missing BReg client member")?,
+                    project: product.project.clone(),
+                });
+            }
+            let function_reference = (entry.id.is_none()
+                && matches!(entry.product, Product::Coordinator | Product::Evidence))
+            .then(|| {
+                LocalId::new(entry.product.name()).expect("product kind is a local identifier")
+            })
+            .filter(|reference| reference != &product.id);
+            route_products.push(RouteProduct {
+                id: product.id.clone(),
+                kind: entry.product.name().to_owned(),
+                function_reference,
+                audience: entry.audience.clone(),
+                source_pair: entry.product == Product::Casework
+                    && native.bindings.casework_context_provider.is_some(),
+            });
+        }
+        route_products.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
         ensure!(
             declaration == read_declaration()?,
             "The service declaration changed while checking the preview. Start again."
@@ -693,14 +731,18 @@ impl Preview {
             machine_functions: served.machine,
             declared_secrets: served.secrets,
             product: PreviewProduct {
-                id: product.id,
-                member: product.member.context("missing preview client member")?,
-                project: product.project,
+                id: primary.id.clone(),
+                member: primary
+                    .member
+                    .clone()
+                    .context("missing preview client member")?,
+                project: primary.project.clone(),
                 audience: native.product(Product::Breg).audience.clone(),
                 profile,
             },
             declaration_digest: service::declaration_digest(&declaration),
             warnings: service.warnings,
+            registers,
             route_products,
             adapter_project,
             service_id,
@@ -749,7 +791,7 @@ fn check_actors(
                 "Name a person declared in people.",
             );
         };
-        if !person.grants.contains_key(&Product::Breg) {
+        if person.grant_for(native.product(Product::Breg)).is_none() {
             return plan::refuse(
                 &field,
                 "Each preview actor needs a BReg grant.",
@@ -758,7 +800,26 @@ fn check_actors(
         }
         for (product, routes) in routes.by_product() {
             let field = format!("{field}/{}", product.name());
-            if !routes.is_empty() && !person.grants.contains_key(&product) {
+            if product == Product::Coordinator
+                && !routes.is_empty()
+                && native
+                    .products
+                    .iter()
+                    .any(|entry| entry.product == product && entry.id.is_some())
+            {
+                return plan::refuse(
+                    &field,
+                    "Direct Coordinator routes require one project.",
+                    "Call named Coordinator projects through a function, or declare one Coordinator project.",
+                );
+            }
+            if !routes.is_empty()
+                && native
+                    .products
+                    .iter()
+                    .find(|entry| entry.product == product)
+                    .is_none_or(|entry| person.grant_for(entry).is_none())
+            {
                 return plan::refuse(
                     &field,
                     "The preview actor has no grant for this product.",
@@ -775,7 +836,7 @@ fn check_actors(
 /// BReg grant, or one per actor and product it reaches.
 pub(super) struct PreviewAuthorization {
     pub single: Option<PathBuf>,
-    pub actors: BTreeMap<String, BTreeMap<Product, PathBuf>>,
+    pub actors: BTreeMap<String, BTreeMap<String, PathBuf>>,
 }
 
 fn valid_page(path: &str) -> bool {
@@ -833,8 +894,8 @@ pub(super) fn authorization(
 ) -> Result<PreviewAuthorization> {
     let preview = input.plan.preview.as_ref().context("missing preview")?;
     let expires = issuer::token_expiry(run_expires, clock()?);
-    let write = |path: PathBuf, person, product| -> Result<PathBuf> {
-        let bearer = signer.token(input, person, product, expires)?;
+    let write = |path: PathBuf, person, entry: &plan::ProductPlan| -> Result<PathBuf> {
+        let bearer = signer.token_for_project(input, person, entry, expires)?;
         write_private(
             &path,
             Zeroizing::new(format!("Authorization: Bearer {}\n", &*bearer)).as_bytes(),
@@ -851,7 +912,11 @@ pub(super) fn authorization(
             .people
             .get(actor.as_str())
             .context("missing preview actor")?;
-        written.single = Some(write(root.join(AUTHORIZATION_FILE), person, Product::Breg)?);
+        written.single = Some(write(
+            root.join(AUTHORIZATION_FILE),
+            person,
+            input.plan.product(Product::Breg),
+        )?);
     }
     for (name, routes) in preview.actors.iter().flatten() {
         let person = input
@@ -859,12 +924,11 @@ pub(super) fn authorization(
             .people
             .get(name.as_str())
             .context("missing preview actor")?;
-        let mut used: BTreeSet<Product> = routes
+        let mut used: BTreeSet<&str> = routes
             .by_product()
             .into_iter()
-            .filter_map(|(product, routes)| {
-                (product == Product::Breg || !routes.is_empty()).then_some(product)
-            })
+            .filter(|(kind, routes)| *kind == Product::Breg || !routes.is_empty())
+            .map(|(kind, _)| input.plan.product(kind).key())
             .collect();
         if let Some(build) = &input.preview {
             for (function, references) in &build.plan.function_products {
@@ -874,20 +938,35 @@ pub(super) fn authorization(
                 {
                     continue;
                 }
-                used.extend(build.plan.route_products.iter().filter_map(|route| {
-                    let reference = route.function_reference.as_ref().unwrap_or(&route.id);
-                    references
-                        .contains(reference)
-                        .then(|| Product::from_name(&route.kind))
-                        .flatten()
-                }));
+                for reference in references {
+                    let entry = if reference == &build.plan.product.id {
+                        Some(input.plan.product(Product::Breg))
+                    } else {
+                        build
+                            .plan
+                            .route_products
+                            .iter()
+                            .find(|route| {
+                                route.function_reference.as_ref().unwrap_or(&route.id) == reference
+                            })
+                            .and_then(|route| route.entry_in(&input.plan))
+                    };
+                    if let Some(entry) = entry {
+                        used.insert(entry.key());
+                    }
+                }
             }
         }
         let mut files = BTreeMap::new();
-        for product in used {
-            if person.grants.contains_key(&product) {
-                let file = format!("{AUTHORIZATION_FILE}-{}-{}", name.as_str(), product.name());
-                files.insert(product, write(root.join(file), person, product)?);
+        for key in used {
+            let entry = input.plan.entry(key).context("missing preview project")?;
+            if person.grant_for(entry).is_some() {
+                let file = format!(
+                    "{AUTHORIZATION_FILE}-{}-{}",
+                    name.as_str(),
+                    entry.resource_name()
+                );
+                files.insert(key.to_owned(), write(root.join(file), person, entry)?);
             }
         }
         written.actors.insert(name.as_str().to_owned(), files);
@@ -1472,6 +1551,12 @@ functions:
                 .unwrap(),
             );
         }
+        let officer = plan.people.get_mut("officer").unwrap();
+        for (kind, _) in extra.into_iter().chain([(Product::Coordinator, "")]) {
+            officer
+                .grants
+                .insert(kind, serde_json::from_value(grant(kind.name())).unwrap());
+        }
         declare(
             root.path(),
             &projects,
@@ -1502,12 +1587,17 @@ functions:
 
         let mut input = run_input();
         input.plan.products = plan.products;
-        for actor in input.plan.people.values_mut() {
-            actor.grants.insert(
+        input.plan.people = plan.people;
+        input
+            .plan
+            .people
+            .get_mut("applicant")
+            .unwrap()
+            .grants
+            .insert(
                 Product::Render,
                 serde_json::from_value(grant("render-reader")).unwrap(),
             );
-        }
         input.preview = Some(Build {
             helper: root.path().join("preview.mjs"),
             plan: build,
@@ -1515,10 +1605,32 @@ functions:
         let signer = Issuer::create(root.path()).unwrap();
         let files = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
         assert_eq!(
-            claims(&files.actors["officer"][&Product::Render])["aud"],
+            claims(&files.actors["officer"][Product::Render.name()])["aud"],
             "urn:render"
         );
-        assert!(!files.actors["applicant"].contains_key(&Product::Render));
+        assert!(!files.actors["applicant"].contains_key(Product::Render.name()));
+    }
+
+    #[test]
+    fn named_coordinators_refuse_kind_based_page_routes() {
+        let mut plan = native(actors());
+        let east = LocalId::new("flow-east").unwrap();
+        let west = LocalId::new("flow-west").unwrap();
+        plan.products.last_mut().unwrap().id = Some(east.clone());
+        plan.products.push(plan::ProductPlan {
+            id: Some(west),
+            product: Product::Coordinator,
+            project: PathBuf::from("coordinator-west"),
+            audience: "urn:flow:west".to_owned(),
+        });
+        let applicant = plan.people.get_mut("applicant").unwrap();
+        let coordinator = applicant.grants.remove(&Product::Coordinator).unwrap();
+        applicant.project_grants.insert(east, coordinator);
+        let routes = plan.preview.as_ref().unwrap().actors.as_ref().unwrap();
+        let error = check_actors(&plan, routes).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Direct Coordinator routes require one project."));
     }
 
     #[test]
@@ -1966,7 +2078,11 @@ functions:
         let listed: Vec<(&str, Product)> = written
             .actors
             .iter()
-            .flat_map(|(name, files)| files.keys().map(move |product| (name.as_str(), *product)))
+            .flat_map(|(name, files)| {
+                files
+                    .keys()
+                    .map(move |product| (name.as_str(), Product::from_name(product).unwrap()))
+            })
             .collect();
         assert_eq!(
             listed,
@@ -1976,7 +2092,7 @@ functions:
                 .collect::<Vec<_>>()
         );
         for (name, product, audience, subject) in expected {
-            let file = &written.actors[name][&product];
+            let file = &written.actors[name][product.name()];
             assert_eq!(
                 file,
                 &root
@@ -2004,23 +2120,32 @@ functions:
                 (
                     "applicant".to_owned(),
                     BTreeMap::from([
-                        (Product::Breg, file("a-breg")),
-                        (Product::Coordinator, file("a-flow")),
+                        (Product::Breg.name().to_owned(), file("a-breg")),
+                        (Product::Coordinator.name().to_owned(), file("a-flow")),
                     ]),
                 ),
                 (
                     "officer".to_owned(),
                     BTreeMap::from([
-                        (Product::Breg, file("o-breg")),
-                        (Product::Casework, file("o-casework")),
+                        (Product::Breg.name().to_owned(), file("o-breg")),
+                        (Product::Casework.name().to_owned(), file("o-casework")),
                     ]),
                 ),
             ]),
         };
         let urls = BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:34567".to_owned()),
-            (Product::Casework, "http://127.0.0.1:34568".to_owned()),
-            (Product::Coordinator, "http://127.0.0.1:34569".to_owned()),
+            (
+                Product::Breg.name().to_owned(),
+                "http://127.0.0.1:34567".to_owned(),
+            ),
+            (
+                Product::Casework.name().to_owned(),
+                "http://127.0.0.1:34568".to_owned(),
+            ),
+            (
+                Product::Coordinator.name().to_owned(),
+                "http://127.0.0.1:34569".to_owned(),
+            ),
         ]);
         let super::super::products::PreviewActorInputs {
             actors,

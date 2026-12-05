@@ -1764,17 +1764,36 @@ fn project_dev(
         ));
     }
     let mut audiences = doc.decode_at::<BTreeMap<LocalId, ExternalId>>("/audiences")?;
-    let mut kinds = BTreeSet::new();
+    let mut kinds = BTreeMap::new();
+    for product in products {
+        *kinds.entry(product.product).or_insert(0) += 1;
+    }
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
+    let mut keys = BTreeSet::new();
     for product in products {
-        if !kinds.insert(product.product) {
+        let repeated = kinds[product.product] > 1;
+        if repeated && !matches!(product.product, "breg" | "coordinator" | "evidence") {
             return Err(problem(
                 inventory,
                 "rstack.service.dev-product",
                 &product.source,
-                "The development runner accepts one project per product kind.",
-                "Use one project of each product kind in this development plan.",
+                "The development runner accepts only one project of this kind.",
+                "Use multiple projects only for BReg, Coordinator or Evidence.",
+            ));
+        }
+        let key = if repeated {
+            product.id.as_str()
+        } else {
+            product.product
+        };
+        if !keys.insert(key) {
+            return Err(problem(
+                inventory,
+                "rstack.service.dev-product",
+                &product.source,
+                "Two projects have the same development reference.",
+                "Rename the project whose ID matches another product's development reference.",
             ));
         }
         let relative = product.project.strip_prefix(root).map_err(|_| {
@@ -1800,8 +1819,12 @@ fn project_dev(
                 "Set audiences for all declared product IDs.",
             ));
         };
-        native_products
-            .push(json!({"product": product.product, "project": project, "audience": audience}));
+        let mut native =
+            json!({"product": product.product, "project": project, "audience": audience});
+        if repeated {
+            native["id"] = json!(product.id);
+        }
+        native_products.push(native);
         sources.push(ProductSource {
             project: product.source.clone(),
             audience: format!("/audiences/{}", product.id.as_str()),

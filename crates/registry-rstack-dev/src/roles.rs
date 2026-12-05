@@ -258,8 +258,14 @@ pub(super) fn resolve(
     let mut resolved = BTreeMap::new();
     for (name, person) in people {
         let field = format!("/people/{}/roles", escape_pointer_segment(&name));
-        let person = resolve_person(person, roles, &facts, external_jwks_uri.is_none())
-            .map_err(|message| refusal(document, &field, &message))?;
+        let person = resolve_person(
+            person,
+            roles,
+            &facts,
+            &products,
+            external_jwks_uri.is_none(),
+        )
+        .map_err(|message| refusal(document, &field, &message))?;
         resolved.insert(name, person);
     }
     let plan = Plan {
@@ -285,6 +291,7 @@ fn resolve_person(
     mut person: AuthoredPerson,
     roles: &ServiceRoles,
     facts: &BTreeMap<String, super::dev_facts::DevFacts>,
+    products: &[super::plan::ProductPlan],
     synthetic: bool,
 ) -> Result<TestPerson, String> {
     let assignment = assign_roles(roles, &person.roles).map_err(|error| error.to_string())?;
@@ -292,12 +299,19 @@ fn resolve_person(
         return Err("Token fixtures require the synthetic development issuer.".to_owned());
     }
     let mut grants = BTreeMap::new();
+    let mut project_grants = BTreeMap::new();
+    let mut assigned_kinds = BTreeSet::new();
     for (name, profiles) in assignment.profiles {
-        let product = Product::from_name(name).ok_or("A role names an unsupported product.")?;
+        let entry = products
+            .iter()
+            .find(|entry| entry.key() == name)
+            .ok_or("A role names no exact development project.")?;
+        let product = entry.product;
+        assigned_kinds.insert(product);
         let source = facts
             .get(name)
             .ok_or("A role's product has no identity facts.")?;
-        let mut claims = person.claims.remove(&product).unwrap_or_default();
+        let mut claims = person.claims.get(&product).cloned().unwrap_or_default();
         let mut product_roles: ServiceRoles = person
             .roles
             .iter()
@@ -356,13 +370,23 @@ fn resolve_person(
             }
         }
         let role_ids: Vec<_> = product_roles.keys().cloned().collect();
-        let purpose = person.purposes.remove(&product);
+        let purpose = person.purposes.get(&product).cloned();
+        // The owner reports the product kind in its facts. Project aliases
+        // have already been resolved to exactly one owner's facts above.
+        let mut named_facts;
+        let facts = if entry.id.is_some() {
+            named_facts = source.facts.clone();
+            named_facts.product = name.to_owned();
+            &named_facts
+        } else {
+            &source.facts
+        };
         let authority = derive_roles_with_purposes(
             &product_roles,
             &role_ids,
             &person.client,
             &claims,
-            |_| Some(&source.facts),
+            |_| Some(facts),
             |_| purpose.as_deref(),
         )
         .map_err(|error| error.to_string())?;
@@ -393,6 +417,9 @@ fn resolve_person(
             None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
         };
         if let Some(fixture) = person.token_fixtures.remove(&product) {
+            if entry.id.is_some() {
+                return Err("A kind-based token fixture cannot select a named project.".to_owned());
+            }
             if fixture.omit_claims.iter().any(|claim| {
                 principal_claims.iter().any(|principal| *principal == claim)
                     || (product == Product::Evidence
@@ -422,17 +449,24 @@ fn resolve_person(
                 .claims
                 .insert("registry_purpose".to_owned(), json!(purpose));
         }
-        grants.insert(
-            product,
-            Grant {
-                profile: primary,
-                additional_profiles: authority.profiles.into_iter().skip(1).collect(),
-                scopes: authority.scopes,
-                claims: authority.claims.into_iter().collect(),
-            },
-        );
+        let grant = Grant {
+            profile: primary,
+            additional_profiles: authority.profiles.into_iter().skip(1).collect(),
+            scopes: authority.scopes,
+            claims: authority.claims.into_iter().collect(),
+        };
+        if let Some(id) = &entry.id {
+            project_grants.insert(id.clone(), grant);
+        } else {
+            grants.insert(product, grant);
+        }
     }
-    if !person.claims.is_empty() || !person.purposes.is_empty() || !person.token_fixtures.is_empty()
+    if person
+        .claims
+        .keys()
+        .chain(person.purposes.keys())
+        .any(|kind| !assigned_kinds.contains(kind))
+        || !person.token_fixtures.is_empty()
     {
         return Err("Holder claim values, purposes and token fixtures require an assigned profile for the product.".to_owned());
     }
@@ -441,6 +475,7 @@ fn resolve_person(
         display_name: person.display_name,
         client: person.client,
         grants,
+        project_grants,
     })
 }
 

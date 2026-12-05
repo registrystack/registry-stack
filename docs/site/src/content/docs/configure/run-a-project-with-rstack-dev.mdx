@@ -46,7 +46,7 @@ The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
 and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
-`issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
+`issuer: run`. The preview builds one UI with optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through `defineFunction` from the generated server binding.
@@ -81,8 +81,9 @@ name order. One origin per actor is a development substitution for one origin wi
 sign-in: the terminal prints it on a `Substitution` line, and the JSON report lists it under
 `substitutions`.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
-under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
-Casework project and one Coordinator project at most.
+under `/registry/`, and the Coordinator path takes no query. Direct page routes reach one
+Casework project and one Coordinator project at most. Functions can reach several named Coordinator
+projects through their declared references.
 An actor may call a function with a page caller when the actor's person holds one of its page
 `roles`. Every actor may call one that names no roles. Each call reaches the function's declared
 products with that actor's own credentials.
@@ -792,9 +793,11 @@ To adapt a plan to your own project, change these parts and leave the structure 
 - `products` maps each product kind to its project directory, the same shape as `service.yaml`.
   BReg, Coordinator and Evidence name their projects under `projects`
   (`products.breg.projects.breg.path`); `casework`, `messaging`, `scheduling`, `documents`,
-  `adapter`, `render` and `discovery` take one `path`. Use one project of each kind. The run
-  starts BReg before Casework. An application needs BReg. A directory has one inventory: when
-  a sibling `service.yaml` declares `products`, leave them out of `dev.yaml`.
+  `adapter`, `render` and `discovery` take one `path`. With a sibling `service.yaml`, a run can
+  start multiple BReg, Coordinator or Evidence projects. Each has its own runtime, audience,
+  storage and issued credentials. Use one project for each other kind. The run starts BReg
+  before Casework. An application needs BReg. When a sibling `service.yaml` declares `products`,
+  leave them out of `dev.yaml`.
 - `audiences` gives each project its token audience, keyed by its project ID (the member name
   under `projects`, or the product kind for a single `path`).
 - `personAudience` is optional. It names one audience, an absolute URI, that products a person
@@ -802,6 +805,13 @@ To adapt a plan to your own project, change these parts and leave the structure 
   to the same value. It may be a member whether or not it checks task grants, because it is the one member
   allowed to. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot
   join yet, so `check` and `start` refuse each of them as a member. Declaring `personAudience` alone
+  For repeated kinds, use each project ID under the roles' `accessProfiles` and give each
+  project a distinct audience. A function names each project in `asCaller` and uses its
+  generated member, for example `ctx.asCaller.civilRegister`. To preview these functions,
+  use `preview.actors`. The page's generated BReg client uses the first BReg project in ID
+  order. Kind-based Stack journey steps and product bindings require a single project of the
+  kind they address. Supply an empty `journeys: []` list for a run that exercises the repeated
+  projects through functions alone.
   changes nothing at run time. Every other audience must stay distinct.
 - `people` declares synthetic test people with subjects and role IDs. Define the roles in
   the sibling `service.yaml`. Set `actor` on each step in BReg's `tests/journeys.yaml`

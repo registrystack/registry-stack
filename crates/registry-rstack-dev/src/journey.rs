@@ -855,6 +855,7 @@ mod tests {
             scenario_digest: String::new(),
             ttl_seconds: 300,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(super::super::BregAuthority {
                 principal: "sub".to_owned(),
                 purpose: false,
@@ -1416,6 +1417,7 @@ mod tests {
         let issuer = Issuer::create(root.path()).unwrap();
         let mut input = polling_input(1000, 50);
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: "casework".into(),
             audience: "urn:dev:casework".to_owned(),

@@ -79,9 +79,12 @@ async function run() {
         handlers.set(name, { handle: request => module.handle(request, hostCall), notStarted: module.notStarted })
       }
       const functionKey = await readHostKey(host.keyFile)
+      const coordinatorKeys = host.coordinatorKeyFiles === undefined ? undefined : Object.fromEntries(await Promise.all(
+        Object.entries(host.coordinatorKeyFiles).map(async ([id, file]) => [id, await readHostKey(file)]),
+      ))
       const timeouts = Object.fromEntries(Object.entries(functionLimits).map(([name, limits]) => [name, limits.timeoutSeconds * 1000]))
       const privateHost = await startFunctionHost(handlers, {
-        authorize: functionHostAuthorizer(functionKey),
+        authorize: functionHostAuthorizer(functionKey, coordinatorKeys),
         coordinatorOnly: coordinatorFunctions,
         machineFunctions: new Set(machineFunctions(artifact)),
         port: host.port,

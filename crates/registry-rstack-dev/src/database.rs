@@ -550,7 +550,10 @@ impl Database {
         if requires_postgis && !breg {
             bail!("PostGIS prerequisites may be provisioned only for a BReg database");
         }
-        let project_key = self.project_key.as_deref().filter(|_| label != "breg_test");
+        let project_key = self
+            .project_key
+            .as_deref()
+            .filter(|_| !is_rehearsal_label(label));
         let names = Names::new(project_key.unwrap_or(&self.run_id), label);
         let retained = project_key.is_some();
         if self.acquisitions.iter().any(|acquisition| {
@@ -1116,7 +1119,7 @@ fn product_database(
         product: "rstack-dev",
         layout: if breg {
             SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec())
-        } else if label == "coordinator" {
+        } else if label == "coordinator" || project_database_label(label, b'c') {
             SchemaLayout::CreatedByApply
         } else {
             SchemaLayout::PublicForMigration
@@ -1276,6 +1279,18 @@ fn validate_run_id(run_id: &str) -> Result<()> {
     }
 }
 
+fn project_database_label(label: &str, kind: u8) -> bool {
+    label.len() == 13
+        && label.as_bytes()[0] == kind
+        && label.as_bytes()[1..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+pub(super) fn is_rehearsal_label(label: &str) -> bool {
+    label == "breg_test" || project_database_label(label, b't')
+}
+
 fn validate_label(label: &str) -> Result<()> {
     if matches!(
         label,
@@ -1287,7 +1302,10 @@ fn validate_label(label: &str) -> Result<()> {
             | "documents"
             | "coordinator"
             | "adapter"
-    ) {
+    ) || [b'p', b't', b'c']
+        .into_iter()
+        .any(|kind| project_database_label(label, kind))
+    {
         Ok(())
     } else {
         bail!("the database label must identify a development PostgreSQL workload")

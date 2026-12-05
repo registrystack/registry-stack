@@ -1774,11 +1774,13 @@ mod tests {
             external_scheduling: None,
             products: vec![
                 ProductPlan {
+                    id: None,
                     product: Product::Breg,
                     project: PathBuf::from("registry"),
                     audience: "urn:dev:breg".to_owned(),
                 },
                 ProductPlan {
+                    id: None,
                     product: Product::Casework,
                     project: PathBuf::from("casework"),
                     audience: "urn:dev:casework".to_owned(),
@@ -1789,6 +1791,7 @@ mod tests {
                 (
                     "producer".to_owned(),
                     TestPerson {
+                        project_grants: Default::default(),
                         subject: "review-producer".to_owned(),
                         display_name: None,
                         client: "review-producer-client".to_owned(),
@@ -1801,6 +1804,7 @@ mod tests {
                 (
                     "context-reader".to_owned(),
                     TestPerson {
+                        project_grants: Default::default(),
                         subject: "context-reader".to_owned(),
                         display_name: None,
                         client: "context-reader-client".to_owned(),
@@ -1849,6 +1853,7 @@ mod tests {
             scenario_digest: String::new(),
             ttl_seconds: 300,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(BregAuthority {
                 principal: "sub".to_owned(),
                 purpose: false,
@@ -2407,6 +2412,7 @@ mod tests {
         dev_plan.people.insert(
             "citizen".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "citizen-subject-42".to_owned(),
                 display_name: None,
                 client: "citizen-portal".to_owned(),
@@ -2742,6 +2748,7 @@ mod tests {
         dev_plan.people.insert(
             "duplicate-producer".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "other-producer".to_owned(),
                 display_name: None,
                 client: "review-producer-client".to_owned(),
@@ -2783,6 +2790,7 @@ mod tests {
         dev_plan.people.insert(
             "staff".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "staff-subject".to_owned(),
                 display_name: None,
                 client: "staff-portal".to_owned(),
@@ -2803,6 +2811,7 @@ mod tests {
         dev_plan.people.insert(
             "minimal-staff".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "minimal-staff-subject".to_owned(),
                 display_name: None,
                 client: "minimal-staff-portal".to_owned(),
@@ -3314,11 +3323,13 @@ mod tests {
         let mut value = plan();
         value.products = vec![
             ProductPlan {
+                id: None,
                 product: Product::Casework,
                 project: PathBuf::from("casework"),
                 audience: "urn:dev:casework".to_owned(),
             },
             ProductPlan {
+                id: None,
                 product: Product::Coordinator,
                 project: PathBuf::from("coordinator"),
                 audience: "urn:dev:coordinator".to_owned(),
@@ -3327,6 +3338,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-producer".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "coordinator-producer".to_owned(),
                 display_name: None,
                 client: "coordinator-review-client".to_owned(),
@@ -3542,6 +3554,7 @@ mod tests {
     fn one_casework_producer_is_bound_by_at_most_one_binding() {
         let mut value = coordinator_plan();
         value.products.push(ProductPlan {
+            id: None,
             product: Product::Breg,
             project: PathBuf::from("registry"),
             audience: "urn:dev:breg".to_owned(),
@@ -3633,11 +3646,13 @@ mod tests {
         let mut value = plan();
         value.products = vec![
             ProductPlan {
+                id: None,
                 product: Product::Breg,
                 project: PathBuf::from("registry"),
                 audience: "urn:dev:breg".to_owned(),
             },
             ProductPlan {
+                id: None,
                 product: Product::Coordinator,
                 project: PathBuf::from("coordinator"),
                 audience: "urn:dev:coordinator".to_owned(),
@@ -3646,6 +3661,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-service".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "coordinator-service".to_owned(),
                 display_name: None,
                 client: "coordinator-breg-client".to_owned(),
@@ -3834,6 +3850,7 @@ mod tests {
         // Shared with the Casework context provider.
         let mut shared = coordinator_breg_plan();
         shared.products.push(ProductPlan {
+            id: None,
             product: Product::Casework,
             project: PathBuf::from("casework"),
             audience: "urn:dev:casework".to_owned(),
