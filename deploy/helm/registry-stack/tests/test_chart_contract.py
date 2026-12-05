@@ -1112,6 +1112,7 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertIn("169.254.0.0/16", exclusions["0.0.0.0/0"])
         self.assertIn("168.63.129.16/32", exclusions["0.0.0.0/0"])
         self.assertIn("fd00:ec2::/32", exclusions["::/0"])
+        self.assertIn("::fffe:0:0/95", exclusions["::/0"])
         self.assertEqual(spec["egress"][1]["ports"], [{"protocol": "TCP", "port": 3270}])
         relay = container(named(docs, "Deployment", name), "relay")
         config = relay_config(relay)
@@ -1143,6 +1144,7 @@ class FunctionsConnectionsTest(ChartTest):
                 self.assertEqual(address["host"], relay_name)
                 self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
                 self.assertEqual(service["spec"]["selector"], pod_labels(relay))
+                self.assertEqual(service["spec"]["clusterIP"], "None")
                 self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(relay))
                 self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {
                     ("0.0.0.0", address["port"]): (mapping["host"], mapping["port"]),

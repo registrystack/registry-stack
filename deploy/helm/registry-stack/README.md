@@ -607,7 +607,7 @@ release namespace. Its `credentials.json` key holds a JSON object with
 `user` and `password`. The chart mounts the file only in the application
 container. Restart the application after rotating a connection credential.
 
-The chart creates a separate relay Pod and ClusterIP Service per mapping.
+The chart creates a separate relay Pod and headless Service per mapping.
 The application can reach the relays on their listen port. A numeric
 destination gives its relay an egress rule for that address and port.
 For a DNS destination, the relay resolves one configured name and the policy

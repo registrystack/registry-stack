@@ -31,7 +31,8 @@
 {{- end }}
 {{- end }}
 {{- $blockedIPv4 := list "0.0.0.0/8" "127.0.0.0/8" "100.100.100.200/32" "168.63.129.16/32" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
-{{- $blockedIPv6 := list "::/128" "::1/128" "::ffff:0:0/96" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
+{{- /* A covering prefix excludes mapped addresses without a CIDR that Kubernetes refuses. */}}
+{{- $blockedIPv6 := list "::/128" "::1/128" "::fffe:0:0/95" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
 {{- $config := dict }}
 {{- range $name, $mapping := $mappings }}
 {{- if not (hasKey $declared $name) }}
@@ -122,6 +123,7 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 spec:
   type: ClusterIP
+  clusterIP: None
   selector:
     {{- include "registry-stack.connectionSelector" $ctx | nindent 4 }}
   ports:
