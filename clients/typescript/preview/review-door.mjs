@@ -103,6 +103,8 @@ export async function liveReviewSource(load) {
 // during an in-flight Casework request.
 export function reviewAuthorization(load, now = Date.now) {
   const entries = new Map()
+  // Lookup compares SHA-256 digests of run-issued bearers, so its timing
+  // reveals no usable bearer. The listener is private to this development run.
   const digest = bearer => createHash('sha256').update(bearer).digest('hex')
   const read = async () => {
     const { authorization, expires } = await issuedCredential(load)
