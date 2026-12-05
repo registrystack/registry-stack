@@ -41,9 +41,23 @@ const CREDENTIAL_HEADERS: [&str; 4] = [
     COOKIE_HEADER,
     "set-cookie",
 ];
-/// The package of Envoy's CEL formatter, which reads request and answer
-/// attributes, headers included, by an expression.
-const CEL_FORMATTER: &str = "envoy.extensions.formatter.cel.";
+/// The command operators that read what they format from an argument this
+/// check cannot match against a header name: an expression (`CEL`,
+/// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`).
+const UNREAD_COMMANDS: [&str; 3] = ["cel(", "typed_cel(", "coalesce("];
+
+/// The prefix of Envoy's formatter extension types.
+const FORMATTER_PACKAGE: &str = "envoy.extensions.formatter.";
+
+/// The formatter extensions that name what they read, so the command check
+/// holds for them: metadata, and the request header without its query.
+/// Every other one is read as copying a credential: CEL reads by an
+/// expression, a dynamic module runs code, and the secret and file content
+/// formatters write out what no header names.
+const NAMED_FORMATTERS: [&str; 2] = [
+    "envoy.extensions.formatter.metadata.",
+    "envoy.extensions.formatter.req_without_query.",
+];
 
 /// Members whose contents are free text to Envoy, so their keys may take any
 /// case: metadata, a JSON body format and runtime values.
@@ -1740,16 +1754,20 @@ fn log_can_read_credentials(value: &Value) -> bool {
 /// Whether a format string reads a credential header through a command
 /// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
 /// case. A name the text only mentions, outside a command's arguments, is
-/// not read. A `%CEL(...)%` command, and the CEL formatter's type that
-/// enables it, count as reading one: an expression can read any header
+/// not read. A command in `UNREAD_COMMANDS`, and a formatter extension type
+/// outside `NAMED_FORMATTERS`, count as reading one: they can read any header
 /// without naming it where this check looks.
 fn formats_credential(format: &str) -> bool {
     let format = format.to_ascii_lowercase();
-    if format.contains(CEL_FORMATTER) {
+    if format.contains(FORMATTER_PACKAGE)
+        && !NAMED_FORMATTERS.iter().any(|named| format.contains(named))
+    {
         return true;
     }
     format.split('%').skip(1).any(|command| {
-        command.starts_with("cel(")
+        UNREAD_COMMANDS
+            .iter()
+            .any(|unread| command.starts_with(unread))
             || command.split_once('(').is_some_and(|(_, args)| {
                 args.split(['?', ')', ','])
                     .any(|name| CREDENTIAL_HEADERS.contains(&name.trim()))
@@ -5597,6 +5615,18 @@ mod tests {
             json!({"text_format_source": {"inline_string": "%cel(request.headers)%\n"}}),
             json!({"json_format": {"seen": "%Cel(request.headers['authorization'])%"}}),
             json!({"text_format": "%REQ(x-fixture)%", "formatters": cel.clone()}),
+            json!({"json_format": {"seen": "%TYPED_CEL(request.headers['authorization'])%"}}),
+            json!({"text_format": "%typed_cel(request.headers)%"}),
+            // COALESCE names its headers in JSON, which may escape them.
+            json!({"text_format": "%COALESCE({\"operators\": [{\"command\": \"REQ\", \"param\": \"\\u0061uthorization\"}]})%"}),
+            // A formatter extension other than metadata or the query-less
+            // request header: code, a secret, a file's content.
+            json!({"text_format": "%REQ(x-fixture)%", "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.formatter.dynamic_modules.v3.DynamicModuleFormatter"}}]}),
+            json!({"text_format": "%SECRET(side)%", "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.formatter.generic_secret.v3.GenericSecret"}}]}),
+            json!({"text_format": "%FILE_CONTENT(/etc/side)%", "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.formatter.file_content.v3.FileContent"}}]}),
         ] {
             let mut document = assembled();
             manager(&mut document)["access_log"] = file_log(format.clone());
@@ -5627,6 +5657,19 @@ mod tests {
             "expression": "request.headers['cookie'] != ''"}}});
         manager(&mut document)["access_log"] = log;
         verified_against(FIXTURE, &document).expect("a CEL access log filter passes");
+        // The metadata and query-less request header formatters name what
+        // they read.
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(json!({
+            "text_format": "%METADATA(ROUTE:side)% %REQ_WITHOUT_QUERY(x-fixture)%",
+            "formatters": [
+                {"name": "envoy.formatter.metadata", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.formatter.metadata.v3.Metadata"}},
+                {"name": "envoy.formatter.req_without_query", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery"}},
+            ],
+        }));
+        verified_against(FIXTURE, &document).expect("named formatters pass");
     }
 
     #[test]

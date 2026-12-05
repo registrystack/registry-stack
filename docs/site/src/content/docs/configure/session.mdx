@@ -402,7 +402,7 @@ The generated filters as generated are exempt, and so is a per-route entry that 
 No HTTP tap filter or tap transport socket may appear either, wrapped or not, because a tap writes whole requests and answers out.
 `ext_authz` and `ext_proc` host filters stay allowed under the cluster checks.
 A CEL access-log filter stays allowed, because it only decides whether a line is written.
-The CEL formatter does not, as the list below says.
+CEL formats do not, as the list below says.
 Move a refused virtual host member to a separate virtual host.
 Sibling virtual hosts share the route configuration, so a refused route configuration member needs a separate connection manager, on its own listener.
 So does a refused connection manager or router member, a host local reply mapper or a `body_format`.
@@ -423,7 +423,7 @@ Or ask for the member to be added to the list.
     the_router_of_the_sender_routes_takes_only_listed_keys,
     around_the_sender_routes_the_route_configuration_takes_only_listed_keys,
     the_virtual_host_of_the_sender_routes_takes_only_listed_keys,
-    CODE_PACKAGES, TAP_PACKAGES, CEL_FORMATTER, runs_code, refused_extensions,
+    CODE_PACKAGES, TAP_PACKAGES, UNREAD_COMMANDS, NAMED_FORMATTERS, runs_code, refused_extensions,
     a_cel_format_is_read_as_one_that_copies_a_credential,
     with_a_source_pair_no_extension_anywhere_in_the_file_runs_code,
     around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers. */}
@@ -447,8 +447,9 @@ The specific checks below still apply. The verifier also refuses each of these:
 - `upstream_http_filters` on any router
 - with a source pair, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
 - with a source pair, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
-- a CEL format in a log format, a reply format, a header value or a host filter's configuration: a `%CEL(...)%` command or a CEL `formatters` entry.
-  A CEL expression can read any header without naming it.
+- a `%CEL(...)%`, `%TYPED_CEL(...)%` or `%COALESCE(...)%` command, in any letter case, in a log format, a reply format, a header value or a host filter's configuration.
+  These read a header without naming it where the check can see.
+- a `formatters` entry in those places other than the metadata or query-less request header formatter, which name what they read
 - with a source pair, a local reply mapper after the generated ones, or a local reply `body_format`
 - a `listener.bind`, `checkListener` or `senderListener` still written as an environment expression.
   The check compares cluster endpoints with those addresses.
@@ -792,8 +793,11 @@ The [security model](../../security/session/#casework-staff-calls) lists the ope
 
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
 Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
-Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources and CEL formats (`%CEL(...)%` or the CEL formatter).
+Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%` and `%COALESCE(...)%`.
+It refuses any formatter extension except the metadata and query-less request header formatters.
 A CEL access-log filter is allowed.
+`%DYNAMIC_METADATA%`, `%FILTER_STATE%`, `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print what a filter stored.
+The generated filters store nothing there, so a credential appears there only if a host filter copies it.
 
 ```yaml
 - name: envoy.access_loggers.file
