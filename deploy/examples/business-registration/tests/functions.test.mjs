@@ -157,7 +157,7 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
 })
 
 // The binding cuts an answer body that has not ended by the call's deadline, so the host's read
-// of it fails there, and the call answers 500 function.failed in about its timeout.
+// of it fails there, and the call answers 504 function.timeout in about its timeout.
 test('a handler whose answer body never ends is cut at its deadline', { skip }, async t => {
   const logged = t.mock.method(console, 'log', () => {})
   const started = performance.now()
@@ -170,7 +170,7 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
   const elapsed = performance.now() - started
   const id = response.headers.get('registry-call-id')
   const problem = await response.json()
-  assert.deepEqual([response.status, problem.code, problem.traceId], [500, 'function.failed', id])
+  assert.deepEqual([response.status, problem.code, problem.traceId], [504, 'function.timeout', id])
   assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
   assert.equal((await page('assess-permit')).status, 200)
   const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
