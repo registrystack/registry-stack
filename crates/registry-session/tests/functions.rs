@@ -116,10 +116,16 @@ async fn a_host_gives_its_pass_back_on_the_pass_listener() {
         .door("DELETE", "/pass/registry-call-pass", Some(&pass))
         .await;
     assert_eq!(released.status, StatusCode::NO_CONTENT);
+    // Giving back a pass that already ended is answered alike: release is
+    // best effort, and the pass no longer works.
     let again = harness
         .door("DELETE", "/pass/registry-call-pass", Some(&pass))
         .await;
-    assert_eq!(again.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+    let swap = harness
+        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .await;
+    assert_eq!(swap.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

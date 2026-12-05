@@ -136,7 +136,7 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
   It answers only a call from the service's own page, on every method.
   That call carries the page header exactly, and any `Origin` and `Sec-Fetch-Site` equal the public origin and `same-origin`.
   It needs a live session of a kind the function names.
-- A pass is 256 random bits behind the prefix `rcp_`.
+- A pass is 256 random bits behind the prefix `rsp1_` and an id the service draws at each start, so a pass from before a restart is told apart from one that ended.
   The service holds only its SHA-256 digest, bound to the session, the sign-in kind and the function.
   The digest also binds the call id, a deadline of at most 60 seconds, and the declared modules that admit that kind.
   The number of live passes is bounded per session and in total, and a call over either bound is refused at once.

@@ -31,7 +31,7 @@ use crate::config::{
 };
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
-use crate::pass::{MintError, Pass, PassGrant, PassHolder, PassTable};
+use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassTable};
 use crate::store::{
     random_token, well_formed_token, Access, CheckedAccess, Live, SessionKey, Store,
 };
@@ -66,6 +66,11 @@ pub enum Decision {
     Call(CallHeaders),
     /// 503 `session.busy`: no pass may be minted now.
     Busy,
+    /// 403 `session.call-ended`: the pass is unknown, given back or past its
+    /// deadline.
+    CallEnded,
+    /// 503 `session.restarted`: the pass is from before a restart.
+    Restarted,
     /// Any other answer to a function call, with the id the call was given,
     /// so a page can report it.
     CallRefused {
@@ -137,6 +142,10 @@ impl Decision {
                 return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
             }
             Self::Busy => return problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE),
+            Self::CallEnded => return problem(ProblemKind::CallEnded, StatusCode::FORBIDDEN),
+            Self::Restarted => {
+                return problem(ProblemKind::Restarted, StatusCode::SERVICE_UNAVAILABLE);
+            }
             Self::CallRefused { call_id, answer } => {
                 let mut response = answer.into_response();
                 response.headers_mut().insert(
@@ -192,6 +201,8 @@ impl Decision {
             Self::Unavailable => "unavailable",
             Self::Call(_) => "call",
             Self::Busy => "busy",
+            Self::CallEnded => "call-ended",
+            Self::Restarted => "restarted",
             Self::CallRefused { answer, .. } => answer.outcome(),
         }
     }
@@ -232,7 +243,10 @@ impl<G: Grants> Clone for Checker<G> {
 impl<G: Grants> Checker<G> {
     #[must_use]
     pub fn new(config: Arc<RuntimeConfig>, store: Arc<Store>, grants: G) -> Self {
-        let passes = Arc::new(PassTable::new(config.call_passes, store.clock()));
+        // A service whose random source fails at start cannot mint a pass;
+        // it stops here, before it serves.
+        let boot = BootId::random().expect("the operating system random source failed at start");
+        let passes = Arc::new(PassTable::new(config.call_passes, store.clock(), boot));
         store.attach_passes(passes.clone());
         Self {
             inner: Arc::new(Inner {
@@ -931,6 +945,14 @@ pub(crate) mod tests {
 
         fn json(&self) -> Value {
             serde_json::from_slice(&self.body).expect("json body")
+        }
+
+        /// The problem code of a refusal.
+        pub(crate) fn code(&self) -> String {
+            self.json()["code"]
+                .as_str()
+                .expect("a problem code")
+                .to_owned()
         }
 
         pub(crate) fn authorization(&self) -> Option<HeaderValue> {
@@ -2824,7 +2846,7 @@ pub(crate) mod tests {
         assert!(text.contains("session check"));
         for secret in [
             pass.as_str(),
-            &pass[4..],
+            &pass[pass.len() - 43..],
             person.as_str(),
             &cookie,
             "subject-",

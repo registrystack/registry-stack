@@ -100,13 +100,15 @@ code.
 
 | Code | Status | When |
 | --- | --- | --- |
-| `session.expired` | 401 | A module, sender or function call without a live session, or a pass-door call without a live pass or with a pass whose session ended. |
+| `session.expired` | 401 | A module, sender or function call without a live session, or a pass-door call with a pass whose session ended. |
 | `session.refused` | 403 | A refused route, origin, kind or browser header. The sender also answers 400 for a malformed request (a repeated header, a query name the call does not define, a body on a call that takes none), 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`. |
 | `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a function call or a pass swap cannot be audited, or the gateway cannot reach the service on a `/session/` route or a sender route. |
 | `session.busy` | 503 | The store is full at sign-in, the sender has no free slot, or a function call finds its session or the pass table at `callPasses` bounds. Carries `Retry-After: 1`. |
 | `session.request-timeout` | 408 | The browser's body did not reach the sender within `deadlineSeconds`, or the deadline passed before the sender could dispatch the call. Nothing is sent to Casework. |
 | `session.upstream-unavailable` | 502 | The sender could not reach Casework, or Casework answered something the sender does not pass on (see below). |
 | `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
+| `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
+| `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
 | `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |
 | `session.not-found` | 404 | No such public session route. |
@@ -332,8 +334,10 @@ A page calls the function with `Registry-Client: page`, and with `Origin`
 and `Sec-Fetch-Site`, when the browser sends them, equal to the public
 origin and `same-origin`. That rule holds on every method, reads included.
 The check needs a live session of a kind the function names. It then mints
-a call pass: `rcp_` and 43 base64url characters, 256 random bits, which the
-service holds only as a SHA-256 digest beside the session, the sign-in
+a call pass, `rsp1_<bootId>_<secret>`: `bootId` is 8 lower-case base32
+characters the service draws at start, and `secret` 43 base64url
+characters, 256 random bits. The service holds the pass only as a SHA-256
+digest beside the session, the sign-in
 kind, the function, the modules the pass may reach, the call id and the
 deadline. It records the admission in the audit journal before it answers,
 and a call the journal cannot record gets no pass. The allow removes the
@@ -354,13 +358,18 @@ module some function reaches, matched as the public route matches it, and
 asks the pass door, on `passListener` under `/pass/`, before each call. The
 door reads only that one bearer. It refuses a request with a cookie or
 `Registry-Source-Profile`, a path that is not a module the pass may reach,
-and a sender call. It answers 401 for a pass that is unknown, past its
-deadline, or whose session ended. Otherwise it reads the person's token
+a sender call, and any bearer that is not one pass, with 403
+`session.refused`. A pass of this start that is unknown, given back or past
+its deadline is 403 `session.call-ended`, one whose session ended is 401
+`session.expired`, and one from before a restart is 503
+`session.restarted`. Otherwise it reads the person's token
 for that module, renews it when due as the check does, records the swap in
 the audit journal, and answers with the token, which the gateway puts in
 place of the pass. A swap the journal cannot record is
 `session.unavailable`. `DELETE /registry-call-pass` with the pass as bearer
-gives the pass back early: 204, or 401 when no pass is live. The internal
+gives the pass back early. It answers 204 for any bearer of the pass's
+shape, live, ended or unknown, since release is best effort and the
+deadline is the guarantee, and 403 `session.refused` otherwise. The internal
 listener answers 404 to every other path.
 
 With a function declared, the gateway removes every `registry-call-*`

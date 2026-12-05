@@ -23,21 +23,95 @@ use crate::config::CallPassesConfig;
 use crate::store::{random_token, SessionKey, TOKEN_LENGTH};
 
 /// The prefix every pass starts with, so a pass is recognisable in a leaked
-/// log line or a secret scanner's rule.
-pub const PASS_PREFIX: &str = "rcp_";
+/// log line or a secret scanner's rule. The version leaves room for another
+/// shape.
+pub const PASS_PREFIX: &str = "rsp1_";
 
-/// The length of a pass: the prefix and a base64url encoding of 32 random
-/// bytes.
-pub const PASS_LENGTH: usize = PASS_PREFIX.len() + TOKEN_LENGTH;
+/// The length of a boot id: 8 characters of lower-case base32.
+const BOOT_ID_LENGTH: usize = 8;
 
-/// Whether `value` has the shape of a pass this service issues.
+/// The length of a pass: `rsp1_<bootId>_<secret>`, with a base64url encoding
+/// of 32 random bytes as the secret.
+pub const PASS_LENGTH: usize = PASS_PREFIX.len() + BOOT_ID_LENGTH + 1 + TOKEN_LENGTH;
+
+/// The lower-case base32 alphabet of RFC 4648.
+const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// The id the service draws at start and writes into every pass it mints,
+/// so a pass from before a restart is told apart from one that ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BootId([u8; BOOT_ID_LENGTH]);
+
+impl BootId {
+    /// A boot id of 40 random bits.
+    pub fn random() -> Result<Self, registry_platform_crypto::RandomTokenError> {
+        let drawn = random_token()?;
+        let mut id = [0u8; BOOT_ID_LENGTH];
+        // Each base64url character carries 6 random bits; 5 of them pick a
+        // base32 character.
+        for (slot, byte) in id.iter_mut().zip(drawn.bytes()) {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'-' => 62,
+                _ => 63,
+            };
+            *slot = BASE32[usize::from(value & 31)];
+        }
+        Ok(Self(id))
+    }
+
+    /// The boot id `value` spells, if it is one.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let bytes: [u8; BOOT_ID_LENGTH] = value.as_bytes().try_into().ok()?;
+        bytes
+            .iter()
+            .all(|byte| BASE32.contains(byte))
+            .then_some(Self(bytes))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("base32 is ASCII")
+    }
+}
+
+/// Whether `value` has the shape of a pass this service issues, under any
+/// boot id.
 #[must_use]
 pub fn well_formed_pass(value: &str) -> bool {
-    value.len() == PASS_LENGTH
-        && value.starts_with(PASS_PREFIX)
-        && value[PASS_PREFIX.len()..]
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    boot_of(value).is_some()
+}
+
+/// The boot id of a pass of the right shape.
+fn boot_of(value: &str) -> Option<BootId> {
+    let rest = value.strip_prefix(PASS_PREFIX)?;
+    if value.len() != PASS_LENGTH || rest.as_bytes()[BOOT_ID_LENGTH] != b'_' {
+        return None;
+    }
+    let secret = &rest[BOOT_ID_LENGTH + 1..];
+    secret
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        .then_some(())?;
+    BootId::parse(&rest[..BOOT_ID_LENGTH])
+}
+
+/// What a presented pass is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Lookup {
+    /// A live pass, with its grant.
+    Live(PassGrant),
+    /// A pass of this boot that is unknown, given back or past its deadline.
+    Ended,
+    /// A pass of this boot whose session ended before its deadline.
+    SessionEnded,
+    /// A pass of the right shape minted before a restart.
+    OtherBoot,
+    /// Not a pass.
+    NotAPass,
 }
 
 fn digest(pass: &str) -> [u8; 32] {
@@ -117,36 +191,49 @@ impl fmt::Debug for Pass {
 /// The live passes, each held by its digest.
 pub struct PassTable {
     clock: Arc<dyn Clock>,
+    boot: BootId,
     maximum_per_session: usize,
     maximum_live: usize,
     inner: Mutex<Inner>,
 }
 
+/// A pass the table holds: its grant, and whether its session has ended.
+/// A pass of an ended session stays until its deadline, so the door can say
+/// why it no longer works.
+#[derive(Debug)]
+struct Held {
+    grant: PassGrant,
+    session_ended: bool,
+}
+
 #[derive(Default)]
 struct Inner {
-    grants: HashMap<[u8; 32], PassGrant>,
+    grants: HashMap<[u8; 32], Held>,
     /// The digests of each session's live passes.
     per_session: HashMap<SessionKey, Vec<[u8; 32]>>,
 }
 
 impl Inner {
-    fn remove(&mut self, key: &[u8; 32]) -> Option<PassGrant> {
-        let grant = self.grants.remove(key)?;
-        let session = grant.session();
+    fn remove(&mut self, key: &[u8; 32]) -> Option<Held> {
+        let held = self.grants.remove(key)?;
+        let session = held.grant.session();
         if let Some(keys) = self.per_session.get_mut(&session) {
             keys.retain(|held| held != key);
             if keys.is_empty() {
                 self.per_session.remove(&session);
             }
         }
-        Some(grant)
+        Some(held)
     }
 
-    /// Remove every pass of `session`; how many there were.
-    fn remove_session(&mut self, session: &SessionKey) -> usize {
+    /// End every pass of `session`; how many there were. They hold no slot
+    /// of the session and stay until their deadline.
+    fn end_session(&mut self, session: &SessionKey) -> usize {
         let keys = self.per_session.remove(session).unwrap_or_default();
         for key in &keys {
-            self.grants.remove(key);
+            if let Some(held) = self.grants.get_mut(key) {
+                held.session_ended = true;
+            }
         }
         keys.len()
     }
@@ -155,7 +242,7 @@ impl Inner {
         let over: Vec<[u8; 32]> = self
             .grants
             .iter()
-            .filter(|(_, grant)| grant.deadline <= now)
+            .filter(|(_, held)| held.grant.deadline <= now)
             .map(|(key, _)| *key)
             .collect();
         for key in over {
@@ -180,9 +267,10 @@ impl fmt::Debug for PassTable {
 
 impl PassTable {
     #[must_use]
-    pub fn new(limits: CallPassesConfig, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(limits: CallPassesConfig, clock: Arc<dyn Clock>, boot: BootId) -> Self {
         Self {
             clock,
+            boot,
             maximum_per_session: limits.maximum_per_session.get() as usize,
             maximum_live: limits.maximum_live.get() as usize,
             inner: Mutex::new(Inner::default()),
@@ -206,10 +294,10 @@ impl PassTable {
     /// Mint a pass for `grant`. A session, or the table, at its bound is
     /// refused busy once the passes past their deadline are gone.
     pub fn mint(&self, grant: PassGrant) -> Result<Pass, MintError> {
-        self.mint_drawn(grant, || Ok(format!("{PASS_PREFIX}{}", random_token()?)))
+        self.mint_drawn(grant, random_token)
     }
 
-    /// [`PassTable::mint`] with the pass drawn by `draw`.
+    /// [`PassTable::mint`] with the pass's secret drawn by `draw`.
     fn mint_drawn(
         &self,
         grant: PassGrant,
@@ -223,21 +311,32 @@ impl PassTable {
                 return Err(MintError::Busy);
             }
         }
-        let pass = Zeroizing::new(draw()?);
+        let secret = Zeroizing::new(draw()?);
+        let pass = Zeroizing::new(format!(
+            "{PASS_PREFIX}{}_{}",
+            self.boot.as_str(),
+            secret.as_str()
+        ));
         let key = digest(&pass);
         if inner.grants.contains_key(&key) {
             // Two equal draws of 256 random bits: the source is broken. The
             // live pass keeps its grant.
             return Err(MintError::Busy);
         }
-        inner.grants.insert(key, grant);
+        inner.grants.insert(
+            key,
+            Held {
+                grant,
+                session_ended: false,
+            },
+        );
         inner.per_session.entry(session).or_default().push(key);
         Ok(Pass(pass))
     }
 
-    /// Remove every pass of a session that has ended; how many there were.
+    /// End every pass of a session that has ended; how many there were.
     pub fn revoke_session(&self, session: &SessionKey) -> usize {
-        self.inner().remove_session(session)
+        self.inner().end_session(session)
     }
 
     /// Keep only the passes of the sessions `live` admits.
@@ -250,26 +349,42 @@ impl PassTable {
             .copied()
             .collect();
         for session in &gone {
-            inner.remove_session(session);
+            inner.end_session(session);
         }
     }
 
-    /// The grant of a live pass. A pass of the wrong shape, unknown, or past
-    /// its deadline finds nothing; one past its deadline is removed.
+    /// What `pass` is. One past its deadline is removed.
     #[must_use]
-    pub fn find(&self, pass: &str) -> Option<PassGrant> {
-        if !well_formed_pass(pass) {
-            return None;
+    pub fn lookup(&self, pass: &str) -> Lookup {
+        let Some(boot) = boot_of(pass) else {
+            return Lookup::NotAPass;
+        };
+        if boot != self.boot {
+            return Lookup::OtherBoot;
         }
         let key = digest(pass);
         let now = self.clock.now();
         let mut inner = self.inner();
-        let grant = inner.grants.get(&key)?;
-        if grant.deadline <= now {
+        let Some(held) = inner.grants.get(&key) else {
+            return Lookup::Ended;
+        };
+        if held.grant.deadline <= now {
             inner.remove(&key);
-            return None;
+            return Lookup::Ended;
         }
-        Some(grant.clone())
+        if held.session_ended {
+            return Lookup::SessionEnded;
+        }
+        Lookup::Live(held.grant.clone())
+    }
+
+    /// The grant of a live pass, if `pass` is one.
+    #[must_use]
+    pub fn find(&self, pass: &str) -> Option<PassGrant> {
+        match self.lookup(pass) {
+            Lookup::Live(grant) => Some(grant),
+            _ => None,
+        }
     }
 
     /// Give back a pass before its deadline. Whether a live pass was
@@ -282,7 +397,7 @@ impl PassTable {
         let mut inner = self.inner();
         inner
             .remove(&digest(pass))
-            .is_some_and(|grant| grant.deadline > now)
+            .is_some_and(|held| held.grant.deadline > now && !held.session_ended)
     }
 
     /// How many passes the table holds, including any past their deadline
@@ -302,13 +417,16 @@ mod tests {
     use super::*;
     use crate::clock::ManualClock;
 
+    const BOOT: &str = "abcdefg2";
+
     fn table(per_session: u32, live: u32) -> (Arc<ManualClock>, PassTable) {
         let clock = Arc::new(ManualClock::new());
         let limits = CallPassesConfig {
             maximum_per_session: BoundedU32::new(per_session).expect("bound"),
             maximum_live: BoundedU32::new(live).expect("bound"),
         };
-        (clock.clone(), PassTable::new(limits, clock))
+        let boot = BootId::parse(BOOT).expect("a boot id");
+        (clock.clone(), PassTable::new(limits, clock, boot))
     }
 
     fn grant(clock: &ManualClock, session: &str, seconds: u64) -> PassGrant {
@@ -325,12 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_is_the_prefix_and_43_base64url_characters_and_prints_nothing() {
+    fn a_pass_is_the_prefix_the_boot_id_and_43_base64url_characters_and_prints_nothing() {
         let (clock, table) = table(16, 4096);
         let pass = table.mint(grant(&clock, "a", 10)).expect("minted");
         let value = pass.expose();
-        assert_eq!(value.len(), 47);
-        assert!(value.starts_with("rcp_"));
+        assert_eq!(value.len(), 57);
+        assert!(value.starts_with("rsp1_abcdefg2_"), "{value}");
         assert!(well_formed_pass(value));
         assert_eq!(format!("{pass:?}"), "Pass(..)");
         assert!(!format!("{table:?}").contains(&value[4..]));
@@ -359,7 +477,7 @@ mod tests {
     #[test]
     fn a_repeated_draw_leaves_the_live_pass_alone() {
         let (clock, table) = table(2, 4096);
-        let value = || Ok(format!("{PASS_PREFIX}{}", "A".repeat(TOKEN_LENGTH)));
+        let value = || Ok("A".repeat(TOKEN_LENGTH));
         let first = grant(&clock, "a", 10);
         let pass = table.mint_drawn(first.clone(), value).expect("minted");
         let mut other = grant(&clock, "b", 10);
@@ -395,9 +513,12 @@ mod tests {
         let c = table.mint(grant(&clock, "c", 10)).expect("minted");
         let kept = SessionKey::of_cookie("c");
         table.retain_sessions(|session| *session == kept);
-        assert_eq!(table.find(b.expose()), None);
+        assert_eq!(table.lookup(b.expose()), Lookup::SessionEnded);
         assert!(table.find(c.expose()).is_some());
-        assert_eq!(table.live(), 1);
+        // The passes of ended sessions hold no slot of their session.
+        for _ in 0..16 {
+            table.mint(grant(&clock, "a", 10)).expect("a free slot");
+        }
     }
 
     #[test]
@@ -484,6 +605,77 @@ mod tests {
         clock.advance(Duration::from_secs(10));
         assert!(table.mint(grant(&clock, "e", 10)).is_ok());
         assert_eq!(table.live(), 1);
+    }
+
+    #[test]
+    fn a_pass_has_one_shape() {
+        let secret = "A".repeat(43);
+        assert!(well_formed_pass(&format!("rsp1_abcdefg2_{secret}")));
+        assert!(well_formed_pass(&format!("rsp1_zzzzzzzz_{secret}")));
+        for value in [
+            format!("rcp_{secret}"),
+            format!("rsp2_abcdefg2_{secret}"),
+            format!("rsp1_abcdefg1_{secret}"),
+            format!("rsp1_ABCDEFG2_{secret}"),
+            format!("rsp1_abcdefg_{secret}"),
+            format!("rsp1_abcdefg2_{}", "A".repeat(42)),
+            format!("rsp1_abcdefg2_{}=", "A".repeat(42)),
+            format!("rsp1_abcdefg2-{secret}"),
+            format!(" rsp1_abcdefg2_{secret}"),
+        ] {
+            assert!(!well_formed_pass(&value), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_boot_id_is_eight_lower_case_base32_characters_drawn_at_random() {
+        let first = BootId::random().expect("random");
+        let second = BootId::random().expect("random");
+        for boot in [&first, &second] {
+            assert_eq!(boot.as_str().len(), 8);
+            assert!(boot
+                .as_str()
+                .bytes()
+                .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7')));
+            assert_eq!(BootId::parse(boot.as_str()), Some(*boot));
+        }
+        assert_ne!(first, second);
+        for refused in ["abcdefg", "abcdefg23", "abcdefg1", "ABCDEFG2"] {
+            assert_eq!(BootId::parse(refused), None, "{refused}");
+        }
+    }
+
+    /// A pass of this boot that is unknown, given back, past its deadline,
+    /// or of a session that ended reads as such; one of another boot as
+    /// from before a restart.
+    #[test]
+    fn a_looked_up_pass_says_why_it_does_not_work() {
+        let (clock, table) = table(16, 4096);
+        let live = table.mint(grant(&clock, "a", 10)).expect("minted");
+        let released = table.mint(grant(&clock, "a", 10)).expect("minted");
+        let late = table.mint(grant(&clock, "a", 5)).expect("minted");
+        let ended = table.mint(grant(&clock, "b", 10)).expect("minted");
+        assert!(table.release(released.expose()));
+        table.revoke_session(&SessionKey::of_cookie("b"));
+        clock.advance(Duration::from_secs(5));
+        let secret = "A".repeat(43);
+        assert!(matches!(table.lookup(live.expose()), Lookup::Live(_)));
+        assert_eq!(table.lookup(released.expose()), Lookup::Ended);
+        assert_eq!(table.lookup(late.expose()), Lookup::Ended);
+        assert_eq!(table.lookup(ended.expose()), Lookup::SessionEnded);
+        assert_eq!(table.find(ended.expose()), None);
+        assert_eq!(
+            table.lookup(&format!("rsp1_{BOOT}_{secret}")),
+            Lookup::Ended
+        );
+        assert_eq!(
+            table.lookup(&format!("rsp1_zzzzzzzz_{secret}")),
+            Lookup::OtherBoot
+        );
+        assert_eq!(table.lookup(&format!("rcp_{secret}")), Lookup::NotAPass);
+        // A pass of an ended session leaves when its deadline passes.
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(table.lookup(ended.expose()), Lookup::Ended);
     }
 
     #[test]

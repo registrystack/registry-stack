@@ -94,11 +94,13 @@ pub enum ProblemKind {
     UpstreamUnavailable,
     UpstreamTimeout,
     RequestTimeout,
+    CallEnded,
+    Restarted,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -111,15 +113,17 @@ impl ProblemKind {
         Self::UpstreamUnavailable,
         Self::UpstreamTimeout,
         Self::RequestTimeout,
+        Self::CallEnded,
+        Self::Restarted,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::Refused => 403,
+            Self::Refused | Self::CallEnded => 403,
             Self::Expired => 401,
-            Self::Unavailable | Self::Busy => 503,
+            Self::Unavailable | Self::Busy | Self::Restarted => 503,
             Self::ReturnRefused => 400,
             Self::RateLimited => 429,
             Self::NotFound => 404,
@@ -140,7 +144,8 @@ impl ProblemKind {
         match self {
             Self::Refused => &[403, 400, 413, 415],
             Self::Expired => &[401],
-            Self::Unavailable | Self::Busy => &[503],
+            Self::CallEnded => &[403],
+            Self::Unavailable | Self::Busy | Self::Restarted => &[503],
             Self::ReturnRefused => &[400],
             Self::RateLimited => &[429],
             Self::NotFound => &[404],
@@ -175,6 +180,14 @@ impl ProblemKind {
                 "The product the session service sends the call to did not answer in time."
             }
             Self::RequestTimeout => "The request body did not arrive in time.",
+            Self::CallEnded => {
+                "The call pass is unknown, was given back, or is past its deadline. The call is \
+                 over."
+            }
+            Self::Restarted => {
+                "The call pass is from before the session service restarted. Retry the call after \
+                 the seconds Retry-After gives."
+            }
         }
     }
 
@@ -194,6 +207,8 @@ impl ProblemKind {
             Self::UpstreamUnavailable => "upstream-unavailable",
             Self::UpstreamTimeout => "upstream-timeout",
             Self::RequestTimeout => "request-timeout",
+            Self::CallEnded => "call-ended",
+            Self::Restarted => "restarted",
         }
     }
 
@@ -225,12 +240,15 @@ impl ProblemKind {
             Self::UpstreamUnavailable => "Upstream unavailable",
             Self::UpstreamTimeout => "Upstream timeout",
             Self::RequestTimeout => "Request timeout",
+            Self::CallEnded => "Call ended",
+            Self::Restarted => "Session service restarted",
         }
     }
 }
 
 /// A no-store problem answer for `kind` with the answer marker. Nothing from
-/// the request is echoed. A busy answer says to retry after one second.
+/// the request is echoed. A busy answer, and one to a pass from before a
+/// restart, say to retry after one second.
 #[must_use]
 pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::response::Response {
     use axum::http::{header, HeaderName, HeaderValue};
@@ -244,7 +262,7 @@ pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::respo
         HeaderName::from_static(ANSWER_MARKER_HEADER),
         HeaderValue::from_static(ANSWER_MARKER_VALUE),
     );
-    if kind == ProblemKind::Busy {
+    if matches!(kind, ProblemKind::Busy | ProblemKind::Restarted) {
         headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     }
     response
@@ -295,6 +313,8 @@ mod tests {
             ),
             (ProblemKind::UpstreamTimeout, "upstream-timeout", 504),
             (ProblemKind::RequestTimeout, "request-timeout", 408),
+            (ProblemKind::CallEnded, "call-ended", 403),
+            (ProblemKind::Restarted, "restarted", 503),
         ] {
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
@@ -325,19 +345,20 @@ mod tests {
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 14);
     }
 
-    /// A busy answer says when to try again; no other answer does.
+    /// A busy answer, and a pass from before a restart, say when to try
+    /// again; no other answer does.
     #[test]
-    fn only_a_busy_answer_carries_retry_after() {
+    fn only_busy_and_restarted_answers_carry_retry_after() {
         for kind in ProblemKind::ALL {
             let response = problem(kind, StatusCode::SERVICE_UNAVAILABLE);
             let retry = response
                 .headers()
                 .get(axum::http::header::RETRY_AFTER)
                 .map(|value| value.to_str().expect("ascii"));
-            if kind == ProblemKind::Busy {
+            if matches!(kind, ProblemKind::Busy | ProblemKind::Restarted) {
                 assert_eq!(retry, Some("1"));
             } else {
                 assert_eq!(retry, None, "{kind:?}");

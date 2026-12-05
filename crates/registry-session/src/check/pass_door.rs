@@ -27,8 +27,9 @@ use super::{clean_path, healthy, single_header, Checker, Decision};
 use crate::config::{Route, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts};
-use crate::pass::{PassGrant, PassHolder};
+use crate::pass::{Lookup, PassGrant, PassHolder};
 use crate::wire::SOURCE_PROFILE_HEADER;
+use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE};
 
 /// The path prefix the internal listener adds to the original path.
 pub const PASS_CHECK_PREFIX: &str = "/pass";
@@ -49,9 +50,14 @@ impl Answer {
             Self::Released => {
                 let mut response = Response::new(Body::empty());
                 *response.status_mut() = StatusCode::NO_CONTENT;
-                response.headers_mut().insert(
+                let headers = response.headers_mut();
+                headers.insert(
                     header::CACHE_CONTROL,
                     axum::http::HeaderValue::from_static("no-store"),
+                );
+                headers.insert(
+                    axum::http::HeaderName::from_static(ANSWER_MARKER_HEADER),
+                    axum::http::HeaderValue::from_static(ANSWER_MARKER_VALUE),
                 );
                 response
             }
@@ -67,7 +73,7 @@ impl Answer {
 }
 
 /// The one call pass a request presents as its bearer, when it presents
-/// exactly one `Authorization` value of the form `Bearer rcp_...`.
+/// exactly one `Authorization` value of the form `Bearer rsp1_...`.
 fn presented_pass(headers: &HeaderMap) -> Option<&str> {
     let value = single_header(headers, header::AUTHORIZATION.as_str()).ok()??;
     let pass = value.strip_prefix("Bearer ")?;
@@ -95,18 +101,19 @@ impl<G: Grants> Checker<G> {
         {
             return refused;
         }
+        // Anything but one bearer of the pass's shape is no pass at all.
         let Some(pass) = presented_pass(headers) else {
-            return Answer::Decided(Decision::Expired);
+            return refused;
         };
         if path == RELEASE_PATH {
             if method != Method::DELETE {
                 return refused;
             }
-            return if self.inner.passes.release(pass) {
-                Answer::Released
-            } else {
-                Answer::Decided(Decision::Expired)
-            };
+            // Release is best effort, and a pass that ended at its
+            // deadline is the ordinary case: every pass of the right shape
+            // is answered alike.
+            self.inner.passes.release(pass);
+            return Answer::Released;
         }
         let config = &self.inner.config;
         let Some(Route::Module(module)) = config.route(path) else {
@@ -115,8 +122,12 @@ impl<G: Grants> Checker<G> {
         if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
             return refused;
         }
-        let Some(grant) = self.inner.passes.find(pass) else {
-            return Answer::Decided(Decision::Expired);
+        let grant = match self.inner.passes.lookup(pass) {
+            Lookup::Live(grant) => grant,
+            Lookup::Ended => return Answer::Decided(Decision::CallEnded),
+            Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
+            Lookup::OtherBoot => return Answer::Decided(Decision::Restarted),
+            Lookup::NotAPass => return refused,
         };
         let PassHolder::Person { session, kind } = &grant.holder;
         if !grant.reaches(module.id.as_str()) || !module.admits(kind) {
@@ -144,9 +155,10 @@ impl<G: Grants> Checker<G> {
         }
         // A renewal can take a while: the pass may have been released, or
         // its session ended, meanwhile.
-        if self.inner.passes.find(pass).is_none() || self.inner.store.still_live(session).is_none()
-        {
-            return Answer::Decided(Decision::Expired);
+        match self.inner.passes.lookup(pass) {
+            Lookup::Live(_) if self.inner.store.still_live(session).is_some() => {}
+            Lookup::Live(_) | Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
+            _ => return Answer::Decided(Decision::CallEnded),
         }
         Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await)
     }
@@ -322,19 +334,43 @@ mod tests {
         let bearer = format!("Bearer {pass}");
         let session = harness.cookie_header(&cookie);
         let target = "/pass/api/registry/records";
-        let expired: [&[(&str, &str)]; 6] = [
+        // Anything but one bearer of the pass's shape is no pass at all.
+        let longer = format!("Bearer {pass}x");
+        let not_a_pass: [&[(&str, &str)]; 7] = [
             &[],
             &[("authorization", &pass)],
             &[("authorization", &bearer), ("authorization", &bearer)],
             &[("authorization", "Bearer rcp_short")],
             &[("authorization", "Bearer access-token-canary")],
+            &[("authorization", &longer)],
             &[("registry-call-pass", &pass)],
         ];
-        for headers in expired {
+        for headers in not_a_pass {
             let reply = harness.door("GET", target, headers).await;
-            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{headers:?}");
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(reply.code(), "session.refused", "{headers:?}");
             assert_eq!(reply.authorization(), None);
         }
+        // A pass of this boot the table does not hold has ended; one of
+        // another boot is from before a restart.
+        let boot = &pass["rsp1_".len().."rsp1_".len() + 8];
+        let secret = "A".repeat(43);
+        let reply = harness.swap(&format!("rsp1_{boot}_{secret}"), target).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.code(), "session.call-ended");
+        let other = if boot == "zzzzzzzz" {
+            "yyyyyyyy"
+        } else {
+            "zzzzzzzz"
+        };
+        let reply = harness
+            .swap(&format!("rsp1_{other}_{secret}"), target)
+            .await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.code(), "session.restarted");
+        assert_eq!(reply.header("retry-after"), Some("1"));
+        assert_eq!(reply.header("registry-session-answer"), Some("1"));
+        assert_eq!(reply.authorization(), None);
         // A session cookie alone, or beside the pass, is never a way in.
         for headers in [
             &[("cookie", session.as_str())][..],
@@ -357,7 +393,8 @@ mod tests {
         assert_eq!(reply.status, StatusCode::OK);
         harness.clock.advance(Duration::from_millis(1));
         let reply = harness.swap(&pass, "/pass/api/registry/records").await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.code(), "session.call-ended");
         assert_eq!(reply.authorization(), None);
     }
 
@@ -393,6 +430,7 @@ mod tests {
             .expect("signed out");
         let reply = harness.swap(&pass, "/pass/api/registry/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.code(), "session.expired");
         assert_eq!(reply.authorization(), None);
     }
 
@@ -450,9 +488,11 @@ mod tests {
             .store
             .remove(&SessionKey::of_cookie(&cookie))
             .expect("signed out");
-        assert_eq!(harness.checker.passes().find(&pass), None);
+        assert_eq!(
+            harness.checker.passes().lookup(&pass),
+            crate::pass::Lookup::SessionEnded
+        );
         assert!(harness.checker.passes().find(&kept).is_some());
-        assert_eq!(harness.checker.passes().live(), 1);
     }
 
     /// A pass minted for a session that ended while the pass was being
@@ -513,13 +553,18 @@ mod tests {
                     }
                     harness.issuer.open_gate();
                 });
-            assert_eq!(
-                reply.status,
-                StatusCode::UNAUTHORIZED,
+            let (status, code) = if sign_out {
+                (StatusCode::UNAUTHORIZED, "session.expired")
+            } else {
+                (StatusCode::FORBIDDEN, "session.call-ended")
+            };
+            assert_eq!(reply.status, status, "sign out: {sign_out}");
+            assert_eq!(reply.code(), code, "sign out: {sign_out}");
+            assert_eq!(reply.authorization(), None, "sign out: {sign_out}");
+            assert!(
+                !lines.text().contains("function-swap"),
                 "sign out: {sign_out}"
             );
-            assert_eq!(reply.authorization(), None, "sign out: {sign_out}");
-            assert!(!lines.text().contains("function-swap"), "sign out: {sign_out}");
         }
     }
 
@@ -572,7 +617,7 @@ mod tests {
         let printed = format!("{headers:?}");
         assert!(printed.contains("call-id-shown"), "{printed}");
         assert!(!printed.contains("person-canary"), "{printed}");
-        assert!(!printed.contains(&value[4..]), "{printed}");
+        assert!(!printed.contains(&value[value.len() - 43..]), "{printed}");
     }
 
     /// A page call the gateway gives up on while its admission is being
@@ -600,23 +645,42 @@ mod tests {
         let (pass, _) = harness.pass_for("citizen").await;
         let bearer = format!("Bearer {pass}");
         let release = "/pass/registry-call-pass";
-        for method in ["GET", "POST"] {
+        for method in ["GET", "POST", "PUT"] {
             let reply = harness
                 .door(method, release, &[("authorization", &bearer)])
                 .await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method}");
+            assert_eq!(reply.code(), "session.refused", "{method}");
         }
-        let reply = harness
-            .door("DELETE", release, &[("authorization", &bearer)])
-            .await;
-        assert_eq!(reply.status, StatusCode::NO_CONTENT);
-        let reply = harness
-            .door("DELETE", release, &[("authorization", &bearer)])
-            .await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        // Any pass of the right shape is answered 204: live, given back,
+        // unknown, or of another boot.
+        let secret = "A".repeat(43);
+        for presented in [
+            pass.clone(),
+            pass.clone(),
+            format!("rsp1_zzzzzzzz_{secret}"),
+            format!("rsp1_yyyyyyyy_{secret}"),
+        ] {
+            let bearer = format!("Bearer {presented}");
+            let reply = harness
+                .door("DELETE", release, &[("authorization", &bearer)])
+                .await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT);
+            assert_eq!(reply.header("registry-session-answer"), Some("1"));
+        }
         let reply = harness.swap(&pass, "/pass/api/registry/records").await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.code(), "session.call-ended");
         assert_eq!(harness.checker.passes().live(), 0);
+        for headers in [
+            &[][..],
+            &[("authorization", "Bearer access-token-canary")],
+            &[("authorization", &bearer), ("authorization", &bearer)],
+        ] {
+            let reply = harness.door("DELETE", release, headers).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(reply.code(), "session.refused", "{headers:?}");
+        }
     }
 
     #[tokio::test]
@@ -662,7 +726,7 @@ mod tests {
         assert!(text.contains("pass check"));
         for secret in [
             pass.as_str(),
-            &pass[4..],
+            &pass[pass.len() - 43..],
             &cookie,
             "canary",
             access.to_str().expect("ascii"),
