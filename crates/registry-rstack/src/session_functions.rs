@@ -231,20 +231,9 @@ pub(crate) fn session_functions_block(
         ));
     }
     machine_wiring(session_doc, has_machine)?;
-    if machine_audience.as_deref().is_some_and(|audience| {
-        session.person_audience.as_deref() == Some(audience)
-            || session
-                .modules
-                .iter()
-                .any(|module| session.module_audience(module) == Some(audience))
-    }) {
-        return Err(problem(
-            session_doc,
-            "function-machine-audience-shared",
-            "/functions/machineAudience",
-            "the functions audience is also a person or product audience",
-            "Keep the functions resource separate from all person and product resources.",
-        ));
+    check_route_prefixes(session, session_doc, has_machine)?;
+    if let Some(audience) = &machine_audience {
+        check_machine_audience(session, session_doc, audience)?;
     }
     let sign_ins = validated_sign_ins(session, session_doc, identity, machine_audience.as_deref())?;
     let mut generation = Generation {
@@ -406,10 +395,6 @@ impl Generation<'_> {
             ));
         }
         let prefix = format!("{FUNCTIONS_PREFIX}{}", function.id);
-        self.check_prefix(&prefix)?;
-        if function.callers.machine.is_some() || function.callers.coordinator {
-            self.check_prefix(&format!("{MACHINE_FUNCTIONS_PREFIX}{}", function.id))?;
-        }
         let page = function
             .callers
             .page
@@ -767,40 +752,71 @@ impl Generation<'_> {
             module: module.id.clone(),
         })
     }
+}
 
-    fn check_prefix(&self, prefix: &str) -> Result<(), Report> {
-        for (list, prefixes) in [
-            (
-                "modules",
-                self.session
-                    .modules
-                    .iter()
-                    .map(|m| m.prefix.as_str())
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                "pages",
-                self.session
-                    .pages
-                    .iter()
-                    .map(|p| p.prefix.as_str())
-                    .collect(),
-            ),
-        ] {
-            for (index, route) in prefixes.into_iter().enumerate() {
-                if covers(route, prefix) || covers(prefix, route) {
-                    return Err(problem(
-                        self.session_doc,
-                        "function-prefix-overlap",
-                        &format!("/{list}/{index}/prefix"),
-                        "the route overlaps a generated function prefix",
-                        "Move the route outside the generated function paths.",
-                    ));
-                }
+fn check_route_prefixes(
+    session: &SessionView,
+    document: &Document,
+    machine_enabled: bool,
+) -> Result<(), Report> {
+    let routes = session
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| (format!("/modules/{index}/prefix"), &module.prefix))
+        .chain(
+            session
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(index, page)| (format!("/pages/{index}/prefix"), &page.prefix)),
+        );
+    for (pointer, route) in routes {
+        let overlaps = |namespace| covers(route, namespace) || covers(namespace, route);
+        if overlaps(FUNCTIONS_PREFIX) || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX)) {
+            return Err(problem(
+                document,
+                "function-prefix-overlap",
+                &pointer,
+                "the route overlaps a reserved function path",
+                "Move the route outside the function paths.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_machine_audience(
+    session: &SessionView,
+    document: &Document,
+    audience: &str,
+) -> Result<(), Report> {
+    let refusal = |pointer: &str| {
+        problem(
+            document,
+            "function-machine-audience-shared",
+            pointer,
+            "the functions audience is also a person or product audience",
+            "Keep the functions resource separate from all person and product resources.",
+        )
+    };
+    if session.person_audience.as_deref() == Some(audience) {
+        return Err(refusal("/personAudience"));
+    }
+    for (index, module) in session.modules.iter().enumerate() {
+        if session.module_audience(module) == Some(audience) {
+            return Err(refusal(&format!("/modules/{index}/audience")));
+        }
+        for member in ["sourcePair/sourceAudience", "sourceReads/sourceAudience"] {
+            let pointer = format!("/modules/{index}/{member}");
+            if document.root().pointer(&pointer).is_some()
+                && document.decode_at::<String>(&pointer)? == audience
+            {
+                return Err(refusal(&pointer));
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn covers(parent: &str, path: &str) -> bool {

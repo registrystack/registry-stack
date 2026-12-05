@@ -195,6 +195,22 @@ fn refuses_unresolved_or_overlapping_bindings() {
     let cases: &[Refusal] = &[
         (
             |session, _| {
+                session["modules"][0]["prefix"] = json!("/api/machine/functions/unknown");
+            },
+            "function-prefix-overlap",
+            "/modules/0/prefix",
+        ),
+        (
+            |session, _| {
+                session["modules"][0]["sourcePair"] = json!({
+                    "sourceAudience": "urn:registry:service:permits:functions"
+                });
+            },
+            "function-machine-audience-shared",
+            "/modules/0/sourcePair/sourceAudience",
+        ),
+        (
+            |session, _| {
                 session["machineCheckListener"] = json!("127.0.0.1:8121");
             },
             "function-machine-check-listener",
