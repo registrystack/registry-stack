@@ -56,6 +56,26 @@ fn digest(cookie: &str) -> [u8; 32] {
     Sha256::digest(cookie.as_bytes()).into()
 }
 
+/// The key a session is held under: the digest of its cookie, so the store
+/// never holds a value a browser presents, and work done for a session (a
+/// renewal, a call pass) can name it without a copy of the cookie.
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SessionKey([u8; 32]);
+
+impl SessionKey {
+    /// The key of the session `cookie` names.
+    #[must_use]
+    pub fn of_cookie(cookie: &str) -> Self {
+        Self(digest(cookie))
+    }
+}
+
+impl fmt::Debug for SessionKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SessionKey(..)")
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic while holding the lock leaves plain data behind, never a
     // half-applied invariant, so the entries stay usable.
@@ -349,7 +369,7 @@ impl Replaced {
     }
 }
 
-type Key = [u8; 32];
+type Key = SessionKey;
 
 /// The sessions, and for each person the keys of their sessions, so a
 /// sign-in finds a person's share without walking the store.
@@ -592,7 +612,7 @@ impl Store {
         over.iter().filter_map(|key| sessions.take(key)).collect()
     }
 
-    /// Admit `session` under `cookie`. The person's own share is made first:
+    /// Admit `session` under `key`. The person's own share is made first:
     /// their sessions that are over go, and at [`MAXIMUM_SESSIONS_PER_PERSON`]
     /// their oldest one ends. Only then is the store's own bound checked, and
     /// a full store first drops every session that is over, so a person signing
@@ -600,7 +620,7 @@ impl Store {
     /// that were over anyway; an admitted one returns the live sessions it
     /// ended. Insert is the last fallible step of a sign-in, because nothing
     /// brings an ended session back.
-    pub fn insert(&self, cookie: &str, session: Session) -> Result<Replaced, Exhausted> {
+    pub fn insert(&self, key: &SessionKey, session: Session) -> Result<Replaced, Exhausted> {
         let mut session = session;
         let now = self.now();
         session.last_seen = now;
@@ -634,7 +654,7 @@ impl Store {
                 .filter_map(|(_, key)| sessions.take(&key))
                 .collect();
             session.admitted = self.admitted.fetch_add(1, Ordering::Relaxed);
-            sessions.add(digest(cookie), session);
+            sessions.add(*key, session);
             Ok(Replaced(replaced))
         };
         drop(sessions);
@@ -644,12 +664,12 @@ impl Store {
         outcome
     }
 
-    /// The live session behind `cookie`, which this request now counts as
+    /// The live session behind `key`, which this request now counts as
     /// using. A session past its absolute deadline or unused for the idle
     /// lifetime is removed, its refresh tokens queued for revocation, and not
     /// returned.
-    pub fn live(&self, cookie: &str) -> Option<Live> {
-        let key = digest(cookie);
+    pub fn live(&self, key: &SessionKey) -> Option<Live> {
+        let key = *key;
         let now = self.now();
         let mut sessions = lock(&self.sessions);
         if self.over(sessions.entries.get(&key)?, now) {
@@ -669,9 +689,9 @@ impl Store {
     }
 
     /// The access token the session holds for `audience`.
-    pub fn access(&self, cookie: &str, audience: &str) -> Option<Access> {
+    pub fn access(&self, key: &SessionKey, audience: &str) -> Option<Access> {
         let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(&digest(cookie))?;
+        let session = sessions.entries.get(key)?;
         Self::session_access(session, audience)
     }
 
@@ -695,10 +715,10 @@ impl Store {
     /// Observe liveness and every required grant at one point in time.
     pub(crate) fn checked_access<const N: usize>(
         &self,
-        cookie: &str,
+        key: &SessionKey,
         audiences: [&str; N],
     ) -> CheckedAccess<N> {
-        let key = digest(cookie);
+        let key = *key;
         let mut sessions = lock(&self.sessions);
         let now = self.now();
         let Some(session) = sessions.entries.get(&key) else {
@@ -733,11 +753,11 @@ impl Store {
     }
 
     /// The refresh token the session holds for `audience`, if it has one.
-    pub fn refresh_token(&self, cookie: &str, audience: &str) -> Option<RefreshToken> {
+    pub fn refresh_token(&self, key: &SessionKey, audience: &str) -> Option<RefreshToken> {
         let sessions = lock(&self.sessions);
         sessions
             .entries
-            .get(&digest(cookie))?
+            .get(key)?
             .audiences
             .iter()
             .find(|grant| grant.audience == audience)?
@@ -751,11 +771,11 @@ impl Store {
     /// revoke the rotated refresh token it carries.
     pub fn apply_renewed(
         &self,
-        cookie: &str,
+        key: &SessionKey,
         audience: &str,
         renewed: Renewed,
     ) -> Result<(), Renewed> {
-        let key = digest(cookie);
+        let key = *key;
         let mut sessions = lock(&self.sessions);
         let now = self.now();
         let Some(session) = sessions.entries.get_mut(&key) else {
@@ -788,10 +808,10 @@ impl Store {
 
     /// Record that the issuer could not be reached for the session's renewal:
     /// no renewal is asked for until the backoff passes.
-    pub fn note_unavailable(&self, cookie: &str) {
+    pub fn note_unavailable(&self, key: &SessionKey) {
         let now = self.now();
         let mut sessions = lock(&self.sessions);
-        if let Some(session) = sessions.entries.get_mut(&digest(cookie)) {
+        if let Some(session) = sessions.entries.get_mut(key) {
             let failures = session.backoff.map_or(1, |backoff| backoff.failures + 1);
             let doublings = failures.saturating_sub(1).min(4);
             let delay = (FIRST_BACKOFF * 2u32.pow(doublings)).min(MAXIMUM_BACKOFF);
@@ -803,22 +823,22 @@ impl Store {
     }
 
     /// The issuer and subject of the live session's person.
-    pub fn person(&self, cookie: &str) -> Option<(String, String)> {
+    pub fn person(&self, key: &SessionKey) -> Option<(String, String)> {
         let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(&digest(cookie))?;
+        let session = sessions.entries.get(key)?;
         (session.deadline > self.now()).then(|| (session.issuer.clone(), session.subject.clone()))
     }
 
     /// The allow-listed who-am-I claims of the live session.
-    pub fn claims(&self, cookie: &str) -> Option<Map<String, Value>> {
+    pub fn claims(&self, key: &SessionKey) -> Option<Map<String, Value>> {
         let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(&digest(cookie))?;
+        let session = sessions.entries.get(key)?;
         (session.deadline > self.now()).then(|| session.claims.clone())
     }
 
     /// End the session and return it, so the caller can revoke its tokens.
-    pub fn remove(&self, cookie: &str) -> Option<Session> {
-        lock(&self.sessions).take(&digest(cookie))
+    pub fn remove(&self, key: &SessionKey) -> Option<Session> {
+        lock(&self.sessions).take(key)
     }
 
     /// How many sessions the store holds, expired or not.
@@ -978,15 +998,18 @@ mod tests {
     fn a_session_is_live_until_its_absolute_deadline() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
-        let live = store.live("a").expect("live");
+        let live = store.live(&SessionKey::of_cookie("a")).expect("live");
         assert_eq!(live.kind, "citizen");
-        assert!(store.live("unknown").is_none());
+        assert!(store.live(&SessionKey::of_cookie("unknown")).is_none());
         clock.advance(Duration::from_secs(3599));
-        assert!(store.live("a").is_some());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
         clock.advance(Duration::from_secs(1));
-        assert!(store.live("a").is_none());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
         assert_eq!(store.session_count(), 0, "an expired session is removed");
     }
 
@@ -994,16 +1017,34 @@ mod tests {
     fn the_renewal_lock_is_one_per_session() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
         let _ = store
-            .insert("b", session_for(&clock, "https://id.example", "p2"))
+            .insert(
+                &SessionKey::of_cookie("b"),
+                session_for(&clock, "https://id.example", "p2"),
+            )
             .expect("room");
-        let first = store.live("a").expect("live").renewal;
-        assert!(Arc::ptr_eq(&first, &store.live("a").expect("live").renewal));
+        let first = store
+            .live(&SessionKey::of_cookie("a"))
+            .expect("live")
+            .renewal;
+        assert!(Arc::ptr_eq(
+            &first,
+            &store
+                .live(&SessionKey::of_cookie("a"))
+                .expect("live")
+                .renewal
+        ));
         assert!(!Arc::ptr_eq(
             &first,
-            &store.live("b").expect("live").renewal
+            &store
+                .live(&SessionKey::of_cookie("b"))
+                .expect("live")
+                .renewal
         ));
     }
 
@@ -1011,31 +1052,45 @@ mod tests {
     fn a_session_holds_tokens_per_audience() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
-        let access = store.access("a", "urn:person").expect("person token");
+        let access = store
+            .access(&SessionKey::of_cookie("a"), "urn:person")
+            .expect("person token");
         assert_eq!(
             access.token.authorization_header_value(),
             "Bearer access-person"
         );
         assert_eq!(access.expires_at, clock.now() + Duration::from_secs(300));
-        assert!(store.access("a", "urn:missing").is_none());
-        assert!(store.access("unknown", "urn:person").is_none());
+        assert!(store
+            .access(&SessionKey::of_cookie("a"), "urn:missing")
+            .is_none());
+        assert!(store
+            .access(&SessionKey::of_cookie("unknown"), "urn:person")
+            .is_none());
         assert_eq!(
             store
-                .refresh_token("a", "urn:person")
+                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
                 .expect("refresh")
                 .expose(),
             "refresh-person"
         );
-        assert!(store.refresh_token("a", "urn:other").is_none());
+        assert!(store
+            .refresh_token(&SessionKey::of_cookie("a"), "urn:other")
+            .is_none());
     }
 
     #[test]
     fn a_renewal_replaces_the_token_and_the_rotated_refresh_token() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
         let later = clock.now() + Duration::from_secs(900);
         let renewed = |refresh: Option<&str>| Renewed {
@@ -1044,9 +1099,15 @@ mod tests {
             refresh_token: refresh.map(|token| RefreshToken::new(token).expect("token")),
         };
         assert!(store
-            .apply_renewed("a", "urn:person", renewed(Some("refresh-new")))
+            .apply_renewed(
+                &SessionKey::of_cookie("a"),
+                "urn:person",
+                renewed(Some("refresh-new"))
+            )
             .is_ok());
-        let access = store.access("a", "urn:person").expect("token");
+        let access = store
+            .access(&SessionKey::of_cookie("a"), "urn:person")
+            .expect("token");
         assert_eq!(
             access.token.authorization_header_value(),
             "Bearer access-new"
@@ -1054,29 +1115,33 @@ mod tests {
         assert_eq!(access.expires_at, later);
         assert_eq!(
             store
-                .refresh_token("a", "urn:person")
+                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
                 .expect("refresh")
                 .expose(),
             "refresh-new"
         );
         // An issuer that does not rotate leaves the held refresh token alone.
         assert!(store
-            .apply_renewed("a", "urn:person", renewed(None))
+            .apply_renewed(&SessionKey::of_cookie("a"), "urn:person", renewed(None))
             .is_ok());
         assert_eq!(
             store
-                .refresh_token("a", "urn:person")
+                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
                 .expect("refresh")
                 .expose(),
             "refresh-new"
         );
         assert!(store
-            .apply_renewed("a", "urn:missing", renewed(None))
+            .apply_renewed(&SessionKey::of_cookie("a"), "urn:missing", renewed(None))
             .is_err());
         // A renewal for a session that is gone comes back with its rotated
         // refresh token.
         let handed_back = store
-            .apply_renewed("unknown", "urn:person", renewed(Some("refresh-rotated")))
+            .apply_renewed(
+                &SessionKey::of_cookie("unknown"),
+                "urn:person",
+                renewed(Some("refresh-rotated")),
+            )
             .expect_err("the session is gone");
         assert_eq!(
             handed_back.refresh_token.expect("rotated").expose(),
@@ -1088,26 +1153,32 @@ mod tests {
     fn claims_are_the_allow_listed_values_the_session_was_made_with() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
-        let claims = store.claims("a").expect("claims");
+        let claims = store.claims(&SessionKey::of_cookie("a")).expect("claims");
         assert_eq!(claims.len(), 1);
         assert_eq!(claims["sub"], "p1");
-        assert!(store.claims("unknown").is_none());
+        assert!(store.claims(&SessionKey::of_cookie("unknown")).is_none());
     }
 
     #[test]
     fn removing_a_session_returns_it_with_its_refresh_tokens() {
         let (clock, store) = store(4, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
-        let removed = store.remove("a").expect("session");
+        let removed = store.remove(&SessionKey::of_cookie("a")).expect("session");
         let tokens = removed.refresh_tokens();
         assert_eq!(tokens.len(), 1);
         assert_eq!(tokens[0].expose(), "refresh-person");
-        assert!(store.live("a").is_none());
-        assert!(store.remove("a").is_none());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
+        assert!(store.remove(&SessionKey::of_cookie("a")).is_none());
     }
 
     #[test]
@@ -1118,29 +1189,45 @@ mod tests {
             .collect();
         for cookie in &cookies {
             let replaced = store
-                .insert(cookie, session_for(&clock, "https://id.example", "a"))
+                .insert(
+                    &SessionKey::of_cookie(cookie),
+                    session_for(&clock, "https://id.example", "a"),
+                )
                 .expect("the person's own share");
             assert!(replaced.len() <= 1);
         }
         let (replaced, held) = cookies.split_at(cookies.len() - MAXIMUM_SESSIONS_PER_PERSON);
-        assert!(replaced.iter().all(|cookie| store.live(cookie).is_none()));
-        assert!(held.iter().all(|cookie| store.live(cookie).is_some()));
+        assert!(replaced
+            .iter()
+            .all(|cookie| store.live(&SessionKey::of_cookie(cookie)).is_none()));
+        assert!(held
+            .iter()
+            .all(|cookie| store.live(&SessionKey::of_cookie(cookie)).is_some()));
         let replaced = store
-            .insert("b", session_for(&clock, "https://id.example", "b"))
+            .insert(
+                &SessionKey::of_cookie("b"),
+                session_for(&clock, "https://id.example", "b"),
+            )
             .expect("room for another person");
         assert!(replaced.is_empty());
         assert_eq!(
             store
-                .insert("c", session_for(&clock, "https://id.example", "c"))
+                .insert(
+                    &SessionKey::of_cookie("c"),
+                    session_for(&clock, "https://id.example", "c")
+                )
                 .unwrap_err(),
             Exhausted
         );
         let replaced = store
-            .insert("a-again", session_for(&clock, "https://id.example", "a"))
+            .insert(
+                &SessionKey::of_cookie("a-again"),
+                session_for(&clock, "https://id.example", "a"),
+            )
             .expect("a full store still replaces");
         assert_eq!(replaced.len(), 1);
-        assert!(store.live(&held[0]).is_none());
-        assert!(store.live("b").is_some());
+        assert!(store.live(&SessionKey::of_cookie(&held[0])).is_none());
+        assert!(store.live(&SessionKey::of_cookie("b")).is_some());
     }
 
     #[test]
@@ -1149,16 +1236,19 @@ mod tests {
         for index in 0..MAXIMUM_SESSIONS_PER_PERSON {
             let _ = store
                 .insert(
-                    &format!("x{index}"),
+                    &SessionKey::of_cookie(&format!("x{index}")),
                     session_for(&clock, "https://one.example", "a"),
                 )
                 .expect("room");
         }
         let replaced = store
-            .insert("y", session_for(&clock, "https://two.example", "a"))
+            .insert(
+                &SessionKey::of_cookie("y"),
+                session_for(&clock, "https://two.example", "a"),
+            )
             .expect("room");
         assert!(replaced.is_empty());
-        assert!(store.live("x0").is_some());
+        assert!(store.live(&SessionKey::of_cookie("x0")).is_some());
     }
 
     #[test]
@@ -1167,48 +1257,65 @@ mod tests {
         for index in 0..MAXIMUM_SESSIONS_PER_PERSON {
             let _ = store
                 .insert(
-                    &format!("a{index}"),
+                    &SessionKey::of_cookie(&format!("a{index}")),
                     session_for(&clock, "https://id.example", "a"),
                 )
                 .expect("room");
         }
         let replaced = store
-            .insert("new", session_for(&clock, "https://id.example", "a"))
+            .insert(
+                &SessionKey::of_cookie("new"),
+                session_for(&clock, "https://id.example", "a"),
+            )
             .expect("replaces the oldest");
-        assert!(store.live("a0").is_none());
+        assert!(store.live(&SessionKey::of_cookie("a0")).is_none());
         assert_eq!(replaced.sessions().count(), 1);
         assert!(replaced
             .sessions()
             .all(|session| !session.refresh_tokens().is_empty()));
-        store.remove("new").expect("the new session");
-        assert!(store.live("a0").is_none());
+        store
+            .remove(&SessionKey::of_cookie("new"))
+            .expect("the new session");
+        assert!(store.live(&SessionKey::of_cookie("a0")).is_none());
     }
 
     #[test]
     fn an_expired_session_makes_room_and_is_not_counted_against_the_share() {
         let (clock, store) = store(1, 1);
         let _ = store
-            .insert("old", session_for(&clock, "https://id.example", "a"))
+            .insert(
+                &SessionKey::of_cookie("old"),
+                session_for(&clock, "https://id.example", "a"),
+            )
             .expect("room");
         clock.advance(Duration::from_secs(3601));
         let _ = store
-            .insert("new", session_for(&clock, "https://id.example", "b"))
+            .insert(
+                &SessionKey::of_cookie("new"),
+                session_for(&clock, "https://id.example", "b"),
+            )
             .expect("the expired session made room");
-        assert!(store.live("new").is_some());
-        assert!(store.live("old").is_none());
+        assert!(store.live(&SessionKey::of_cookie("new")).is_some());
+        assert!(store.live(&SessionKey::of_cookie("old")).is_none());
     }
 
     #[test]
     fn a_refused_insert_changes_nothing() {
         let (clock, store) = store(1, 1);
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "a"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "a"),
+            )
             .expect("room");
         assert!(store
-            .insert("b", session_for(&clock, "https://id.example", "b"))
+            .insert(
+                &SessionKey::of_cookie("b"),
+                session_for(&clock, "https://id.example", "b")
+            )
             .is_err());
         assert_eq!(store.session_count(), 1);
-        assert!(store.live("a").is_some());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
     }
 
     #[test]
@@ -1236,21 +1343,34 @@ mod tests {
     }
 
     #[test]
+    fn a_session_key_is_the_cookie_digest_and_prints_nothing_of_it() {
+        let cookie = random_token().expect("random");
+        let key = SessionKey::of_cookie(&cookie);
+        assert_eq!(key, SessionKey::of_cookie(&cookie));
+        assert_ne!(key, SessionKey::of_cookie(&random_token().expect("random")));
+        assert_eq!(key.0, <[u8; 32]>::from(Sha256::digest(cookie.as_bytes())));
+        assert_eq!(format!("{key:?}"), "SessionKey(..)");
+    }
+
+    #[test]
     fn a_session_unused_for_the_idle_lifetime_ends_and_use_extends_it() {
         let clock = Arc::new(ManualClock::new());
         let store = Store::new(clock.clone(), 4, 1).with_idle_lifetime(Duration::from_secs(600));
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
         clock.advance(Duration::from_secs(599));
-        assert!(store.live("a").is_some());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
         clock.advance(Duration::from_secs(599));
         assert!(
-            store.live("a").is_some(),
+            store.live(&SessionKey::of_cookie("a")).is_some(),
             "the check at 599 s counted as use"
         );
         clock.advance(Duration::from_secs(600));
-        assert!(store.live("a").is_none());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
         assert_eq!(store.session_count(), 0);
     }
 
@@ -1259,30 +1379,45 @@ mod tests {
         let clock = Arc::new(ManualClock::new());
         let store = Store::new(clock.clone(), 2, 1).with_idle_lifetime(Duration::from_secs(600));
         let _ = store
-            .insert("a", session_for(&clock, "https://id.example", "p1"))
+            .insert(
+                &SessionKey::of_cookie("a"),
+                session_for(&clock, "https://id.example", "p1"),
+            )
             .expect("room");
         let _ = store
-            .insert("b", session_for(&clock, "https://id.example", "p2"))
+            .insert(
+                &SessionKey::of_cookie("b"),
+                session_for(&clock, "https://id.example", "p2"),
+            )
             .expect("room");
         assert_eq!(
             store
-                .insert("c", session_for(&clock, "https://id.example", "p3"))
+                .insert(
+                    &SessionKey::of_cookie("c"),
+                    session_for(&clock, "https://id.example", "p3")
+                )
                 .unwrap_err(),
             Exhausted
         );
         clock.advance(Duration::from_secs(300));
-        assert!(store.live("a").is_some());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
         clock.advance(Duration::from_secs(400));
         // "b" was last used 700 s ago, "a" 400 s ago.
         let _ = store
-            .insert("c", session_for(&clock, "https://id.example", "p3"))
+            .insert(
+                &SessionKey::of_cookie("c"),
+                session_for(&clock, "https://id.example", "p3"),
+            )
             .expect("the idle session made room");
-        assert!(store.live("b").is_none());
-        assert!(store.live("a").is_some());
-        assert!(store.live("c").is_some());
+        assert!(store.live(&SessionKey::of_cookie("b")).is_none());
+        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
+        assert!(store.live(&SessionKey::of_cookie("c")).is_some());
         assert_eq!(
             store
-                .insert("d", session_for(&clock, "https://id.example", "p4"))
+                .insert(
+                    &SessionKey::of_cookie("d"),
+                    session_for(&clock, "https://id.example", "p4")
+                )
                 .unwrap_err(),
             Exhausted,
             "nothing else is idle"
@@ -1296,16 +1431,22 @@ mod tests {
         let indexed = |store: &Store| lock(&store.sessions).by_person.len();
         for (cookie, person) in [("a", "p1"), ("b", "p1"), ("c", "p2")] {
             let _ = store
-                .insert(cookie, session_for(&clock, "https://id.example", person))
+                .insert(
+                    &SessionKey::of_cookie(cookie),
+                    session_for(&clock, "https://id.example", person),
+                )
                 .expect("room");
         }
         assert_eq!(indexed(&store), 2);
-        assert!(store.remove("c").is_some());
+        assert!(store.remove(&SessionKey::of_cookie("c")).is_some());
         assert_eq!(indexed(&store), 1);
         // The person's sessions replaced by their share leave the index too.
         for cookie in ["d", "e"] {
             let _ = store
-                .insert(cookie, session_for(&clock, "https://id.example", "p1"))
+                .insert(
+                    &SessionKey::of_cookie(cookie),
+                    session_for(&clock, "https://id.example", "p1"),
+                )
                 .expect("room");
         }
         assert_eq!(
@@ -1318,10 +1459,10 @@ mod tests {
         );
         assert_eq!(store.session_count(), 3);
         clock.advance(Duration::from_secs(600));
-        assert!(store.live("d").is_none());
-        let _ = store.live("e");
-        let _ = store.live("a");
-        let _ = store.live("b");
+        assert!(store.live(&SessionKey::of_cookie("d")).is_none());
+        let _ = store.live(&SessionKey::of_cookie("e"));
+        let _ = store.live(&SessionKey::of_cookie("a"));
+        let _ = store.live(&SessionKey::of_cookie("b"));
         assert_eq!(store.session_count(), 0);
         assert_eq!(indexed(&store), 0);
     }
@@ -1344,10 +1485,15 @@ mod tests {
             issued_at: clock.now(),
             refresh_token: Some(refresh.clone()),
         }];
-        let _ = store.insert("a", first).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("a"), first)
+            .expect("room");
         clock.advance(Duration::from_secs(600));
         let _ = store
-            .insert("b", session_for(&clock, "https://id.example", "p2"))
+            .insert(
+                &SessionKey::of_cookie("b"),
+                session_for(&clock, "https://id.example", "p2"),
+            )
             .expect("the idle session made room");
         tokio::time::timeout(Duration::from_secs(5), async {
             while !issuer.family_revoked(&refresh) {
@@ -1445,7 +1591,9 @@ mod tests {
             issued_at: clock.now(),
             refresh_token: Some(session_refresh.clone()),
         }];
-        let _ = store.insert("s", session).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("s"), session)
+            .expect("room");
         assert_eq!(store.reap(), (0, 0));
         clock.advance(Duration::from_secs(61));
         assert_eq!(store.reap(), (1, 0), "the session is not over");

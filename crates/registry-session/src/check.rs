@@ -23,12 +23,11 @@ use axum::Router;
 use registry_platform_httputil::BearerToken;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
-use zeroize::Zeroizing;
 
 use crate::config::{ModuleConfig, ModuleProduct, Route, RuntimeConfig, SESSION_COOKIE};
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, Journal, Outcome};
-use crate::store::{well_formed_token, Access, CheckedAccess, Live, Store};
+use crate::store::{well_formed_token, Access, CheckedAccess, Live, SessionKey, Store};
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CLIENT_HEADER,
     FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
@@ -263,10 +262,9 @@ impl<G: Grants> Checker<G> {
         if !allowed {
             return Decision::Refused;
         }
-        let cookie = session_cookie(headers, SESSION_COOKIE);
-        let live =
-            cookie.and_then(|cookie| self.inner.store.live(cookie).map(|live| (cookie, live)));
-        let Some((cookie, live)) = live else {
+        let key = session_cookie(headers, SESSION_COOKIE).map(SessionKey::of_cookie);
+        let live = key.and_then(|key| self.inner.store.live(&key).map(|live| (key, live)));
+        let Some((key, live)) = live else {
             return match route {
                 Route::Module(_) => Decision::Expired,
                 Route::Page(_) => sign_in(original),
@@ -275,14 +273,14 @@ impl<G: Grants> Checker<G> {
         match route {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
-            Route::Module(module) => self.module_call(module, cookie, &live, deadline).await,
+            Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
         }
     }
 
     async fn module_call(
         &self,
         module: &ModuleConfig,
-        cookie: &str,
+        key: &SessionKey,
         live: &Live,
         deadline: Instant,
     ) -> Decision {
@@ -293,7 +291,7 @@ impl<G: Grants> Checker<G> {
         let Some(audience) = inner.config.module_audience(module) else {
             return Decision::Refused;
         };
-        let (now, access) = match inner.store.checked_access(cookie, [audience]) {
+        let (now, access) = match inner.store.checked_access(key, [audience]) {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -302,12 +300,12 @@ impl<G: Grants> Checker<G> {
             CheckedAccess::Missing => return Decision::Refused,
         };
         match self
-            .freshen(cookie, live, audience, &access, now, deadline)
+            .freshen(key, live, audience, &access, now, deadline)
             .await
         {
             Freshness::Current => Decision::allow(Some(access.token)),
             Freshness::Failed => Decision::Unavailable,
-            Freshness::Reread => single_decision(&inner.store, cookie, audience),
+            Freshness::Reread => single_decision(&inner.store, key, audience),
         }
     }
 
@@ -318,7 +316,7 @@ impl<G: Grants> Checker<G> {
     /// waiting no later than `deadline`.
     pub(crate) async fn freshen(
         &self,
-        cookie: &str,
+        key: &SessionKey,
         live: &Live,
         audience: &str,
         access: &Access,
@@ -347,7 +345,7 @@ impl<G: Grants> Checker<G> {
         // stored.
         let task = tokio::spawn(renew(
             inner.clone(),
-            Zeroizing::new(cookie.to_owned()),
+            *key,
             audience.to_owned(),
             live.kind.clone(),
             live.renewal.clone(),
@@ -376,8 +374,8 @@ pub(crate) enum Freshness {
     Failed,
 }
 
-fn single_decision(store: &Store, cookie: &str, audience: &str) -> Decision {
-    match store.checked_access(cookie, [audience]) {
+fn single_decision(store: &Store, key: &SessionKey, audience: &str) -> Decision {
+    match store.checked_access(key, [audience]) {
         CheckedAccess::Gone => Decision::Expired,
         CheckedAccess::Missing => Decision::Refused,
         CheckedAccess::Present {
@@ -396,7 +394,7 @@ fn renew_before(config: &RuntimeConfig) -> Duration {
 /// the token another caller already renewed, or renew it.
 async fn renew<G: Grants>(
     inner: Arc<Inner<G>>,
-    cookie: Zeroizing<String>,
+    key: SessionKey,
     audience: String,
     kind: String,
     renewal: Arc<tokio::sync::Mutex<()>>,
@@ -417,16 +415,16 @@ async fn renew<G: Grants>(
         }
     };
     if Instant::now() < deadline {
-        renew_locked(&inner, &cookie, &audience, &kind).await;
+        renew_locked(&inner, &key, &audience, &kind).await;
     }
 }
 
-async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str, kind: &str) {
+async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &str, kind: &str) {
     let store = &inner.store;
     let CheckedAccess::Present {
         now,
         grants: [access],
-    } = store.checked_access(cookie, [audience])
+    } = store.checked_access(key, [audience])
     else {
         return;
     };
@@ -436,7 +434,7 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
     if access.retry_after.is_some_and(|after| after > now) {
         return;
     }
-    let Some(refresh_token) = store.refresh_token(cookie, audience) else {
+    let Some(refresh_token) = store.refresh_token(key, audience) else {
         return;
     };
     let Ok(permit) = inner.refresh_permits.try_acquire() else {
@@ -446,7 +444,7 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
     drop(permit);
     match result {
         Ok(renewed) => {
-            match store.apply_renewed(cookie, audience, renewed) {
+            match store.apply_renewed(key, audience, renewed) {
                 Ok(()) => {}
                 Err(gone) => {
                     // The session ended during the renewal. The rotated
@@ -460,13 +458,13 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
             }
         }
         Err(GrantError::Refused) => {
-            if let Some(session) = store.remove(cookie) {
+            if let Some(session) = store.remove(key) {
                 store.release(&session);
                 record_ended(inner, &session).await;
             }
         }
         Err(GrantError::Unavailable) => {
-            store.note_unavailable(cookie);
+            store.note_unavailable(key);
         }
     }
 }
@@ -780,7 +778,10 @@ pub(crate) mod tests {
                 audiences,
                 self.clock.now() + Duration::from_secs(lifetime),
             );
-            let _ = self.store.insert(&cookie, session).expect("room");
+            let _ = self
+                .store
+                .insert(&SessionKey::of_cookie(&cookie), session)
+                .expect("room");
             cookie
         }
 
@@ -791,7 +792,7 @@ pub(crate) mod tests {
         /// The `Authorization` value the session holds for `audience`.
         fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
             self.store
-                .access(cookie, audience)
+                .access(&SessionKey::of_cookie(cookie), audience)
                 .expect("a token")
                 .token
                 .authorization_header_value()
@@ -1553,7 +1554,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(lifetime));
         let module = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&module, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -1807,15 +1811,20 @@ pub(crate) mod tests {
             }],
             harness_clock.now() + Duration::from_secs(3600),
         );
-        let _ = store.insert("c", session).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("c"), session)
+            .expect("room");
         assert!(store
-            .access("c", PERSON)
+            .access(&SessionKey::of_cookie("c"), PERSON)
             .expect("access")
             .retry_after
             .is_none());
         for seconds in [5, 10, 20, 40, 60, 60, 60] {
-            store.note_unavailable("c");
-            let retry_after = store.access("c", PERSON).expect("access").retry_after;
+            store.note_unavailable(&SessionKey::of_cookie("c"));
+            let retry_after = store
+                .access(&SessionKey::of_cookie("c"), PERSON)
+                .expect("access")
+                .retry_after;
             assert_eq!(
                 retry_after,
                 Some(harness_clock.now() + Duration::from_secs(seconds))
@@ -1826,9 +1835,11 @@ pub(crate) mod tests {
             expires_at: harness_clock.now() + Duration::from_secs(300),
             refresh_token: None,
         };
-        store.apply_renewed("c", PERSON, renewed).expect("stored");
+        store
+            .apply_renewed(&SessionKey::of_cookie("c"), PERSON, renewed)
+            .expect("stored");
         assert!(store
-            .access("c", PERSON)
+            .access(&SessionKey::of_cookie("c"), PERSON)
             .expect("access")
             .retry_after
             .is_none());
@@ -1937,22 +1948,35 @@ pub(crate) mod tests {
         let idle = harness.sign_in("citizen");
         let absolute_token = harness
             .store
-            .refresh_token(&absolute, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&absolute), PERSON)
             .expect("refresh");
-        let idle_token = harness.store.refresh_token(&idle, PERSON).expect("refresh");
+        let idle_token = harness
+            .store
+            .refresh_token(&SessionKey::of_cookie(&idle), PERSON)
+            .expect("refresh");
         // One session is used once and then left idle. The other keeps being
         // used until its absolute deadline.
         let idle_lifetime = harness.config.session.idle_lifetime_seconds();
         harness.clock.advance(Duration::from_secs(1000));
-        assert!(harness.store.live(&absolute).is_some());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&absolute))
+            .is_some());
         harness
             .clock
             .advance(Duration::from_secs(idle_lifetime - 1000));
-        assert!(harness.store.live(&idle).is_none(), "idle for its lifetime");
+        assert!(
+            harness.store.live(&SessionKey::of_cookie(&idle)).is_none(),
+            "idle for its lifetime"
+        );
         until_revoked(&harness, 1).await;
         assert!(harness.issuer.family_revoked(&idle_token));
         assert!(!harness.issuer.family_revoked(&absolute_token));
-        while harness.store.live(&absolute).is_some() {
+        while harness
+            .store
+            .live(&SessionKey::of_cookie(&absolute))
+            .is_some()
+        {
             harness.clock.advance(Duration::from_secs(1000));
         }
         until_revoked(&harness, 2).await;
@@ -1965,11 +1989,11 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("staff");
         let person = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         let casework = harness
             .store
-            .refresh_token(&cookie, CASEWORK)
+            .refresh_token(&SessionKey::of_cookie(&cookie), CASEWORK)
             .expect("refresh");
         harness
             .issuer
@@ -2087,7 +2111,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("staff");
         let person = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         let access = harness.bearer(&cookie, PERSON);
         let session = harness.cookie_header(&cookie);
@@ -2133,7 +2157,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let original = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
@@ -2145,7 +2169,10 @@ pub(crate) mod tests {
         let router = harness.router.clone();
         let call = tokio::spawn(async move { router.oneshot(request).await.expect("response") });
         harness.issuer.refresh_started().await;
-        assert!(harness.store.remove(&cookie).is_some());
+        assert!(harness
+            .store
+            .remove(&SessionKey::of_cookie(&cookie))
+            .is_some());
         harness.issuer.open_gate();
         let reply = reply(call.await.expect("task")).await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
@@ -2164,13 +2191,16 @@ pub(crate) mod tests {
             harness.store.clone(),
             harness.issuer.clone(),
         );
-        let live = harness.store.live(&cookie).expect("live");
-        harness.store.remove(&cookie);
+        let live = harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
+        harness.store.remove(&SessionKey::of_cookie(&cookie));
         let module = &harness.config.modules[0];
         let decision = checker
             .module_call(
                 module,
-                &cookie,
+                &SessionKey::of_cookie(&cookie),
                 &live,
                 Instant::now() + Duration::from_secs(3),
             )
@@ -2194,7 +2224,7 @@ pub(crate) mod tests {
         }
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         assert!(!harness.issuer.family_revoked(&refresh));
     }
@@ -2206,7 +2236,7 @@ pub(crate) mod tests {
         let old = harness.bearer(&cookie, PERSON);
         let first_refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
@@ -2231,7 +2261,7 @@ pub(crate) mod tests {
         .expect("the renewal finished and was stored");
         let rotated = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         assert_ne!(rotated.expose(), first_refresh.expose());
         // The next renewal presents the rotated token, not the used one.
@@ -2248,7 +2278,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness
             .issuer
@@ -2258,7 +2288,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -2269,7 +2302,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         // Someone else spends the token first.
         harness
@@ -2280,7 +2313,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
     }
 
     #[tokio::test]
@@ -2301,7 +2337,13 @@ pub(crate) mod tests {
             StatusCode::SERVICE_UNAVAILABLE,
             "session.unavailable",
         );
-        assert!(harness.store.live(&cookie).is_some(), "the session is kept");
+        assert!(
+            harness
+                .store
+                .live(&SessionKey::of_cookie(&cookie))
+                .is_some(),
+            "the session is kept"
+        );
         // The refresh token was never spent, so the issuer coming back recovers
         // once the backoff has passed.
         harness.issuer.set_unavailable(false);
@@ -2323,7 +2365,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(60));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         assert_eq!(harness.issuer.refresh_calls(), 0);
     }
 
@@ -2375,8 +2420,14 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
         let old = harness.bearer(&cookie, PERSON);
-        let live = harness.store.live(&cookie).expect("live");
-        let read = |harness: &Harness| match harness.store.checked_access(&cookie, [PERSON]) {
+        let live = harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
+        let read = |harness: &Harness| match harness
+            .store
+            .checked_access(&SessionKey::of_cookie(&cookie), [PERSON])
+        {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -2387,7 +2438,14 @@ pub(crate) mod tests {
         let (now, access) = read(&harness);
         let fresh = harness
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Current));
         assert_eq!(harness.issuer.refresh_calls(), 0);
@@ -2396,7 +2454,14 @@ pub(crate) mod tests {
         let (now, access) = read(&harness);
         let fresh = harness
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Reread));
         assert_eq!(harness.issuer.refresh_calls(), 1);
@@ -2406,9 +2471,15 @@ pub(crate) mod tests {
         // the session again and finds the token it had.
         let limited = Harness::with_refresh_limit(0);
         let cookie = limited.sign_in("citizen");
-        let live = limited.store.live(&cookie).expect("live");
+        let live = limited
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
         limited.clock.advance(Duration::from_secs(250));
-        let (now, access) = match limited.store.checked_access(&cookie, [PERSON]) {
+        let (now, access) = match limited
+            .store
+            .checked_access(&SessionKey::of_cookie(&cookie), [PERSON])
+        {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -2417,7 +2488,14 @@ pub(crate) mod tests {
         };
         let fresh = limited
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Reread));
         assert_eq!(limited.issuer.refresh_calls(), 0);

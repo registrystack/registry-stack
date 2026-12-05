@@ -53,7 +53,7 @@ use self::shapes::Shape;
 use crate::check::{clean_path, session_cookie, Checker, Freshness};
 use crate::config::{ModuleConfig, Route, RuntimeConfig, SourcePairConfig, SESSION_COOKIE};
 use crate::grants::Grants;
-use crate::store::{Access, CheckedAccess, Live};
+use crate::store::{Access, CheckedAccess, Live, SessionKey};
 use crate::wire::{problem, ProblemKind};
 
 /// The policy every sender answer carries: nothing in it runs or loads.
@@ -502,8 +502,10 @@ impl<G: Grants> Sender<G> {
     ) -> Result<Granted, Failure> {
         let inner = &self.inner;
         let store = inner.checker.store();
-        let cookie = session_cookie(headers, SESSION_COOKIE).ok_or(Failure::Expired)?;
-        let live = store.live(cookie).ok_or(Failure::Expired)?;
+        let key = session_cookie(headers, SESSION_COOKIE)
+            .map(SessionKey::of_cookie)
+            .ok_or(Failure::Expired)?;
+        let live = store.live(&key).ok_or(Failure::Expired)?;
         if !call.module.admits(&live.kind) {
             return Err(Failure::Refused("kind"));
         }
@@ -517,11 +519,11 @@ impl<G: Grants> Sender<G> {
                 .audience_of(&call.pair.source_audience)
                 .ok_or(Failure::Refused("audience"))?,
         ];
-        let (now, grants) = both(store.checked_access(cookie, audiences))?;
+        let (now, grants) = both(store.checked_access(&key, audiences))?;
         let mut reread = false;
         for (audience, access) in audiences.iter().zip(&grants) {
             match self
-                .freshen(cookie, &live, audience, access, now, deadline)
+                .freshen(&key, &live, audience, access, now, deadline)
                 .await
             {
                 Freshness::Current => {}
@@ -530,7 +532,7 @@ impl<G: Grants> Sender<G> {
             }
         }
         let (now, [casework, source]) = if reread {
-            both(store.checked_access(cookie, audiences))?
+            both(store.checked_access(&key, audiences))?
         } else {
             (now, grants)
         };
@@ -545,7 +547,7 @@ impl<G: Grants> Sender<G> {
 
     async fn freshen(
         &self,
-        cookie: &str,
+        key: &SessionKey,
         live: &Live,
         audience: &str,
         access: &Access,
@@ -554,7 +556,7 @@ impl<G: Grants> Sender<G> {
     ) -> Freshness {
         self.inner
             .checker
-            .freshen(cookie, live, audience, access, now, deadline)
+            .freshen(key, live, audience, access, now, deadline)
             .await
     }
 
@@ -567,7 +569,7 @@ impl<G: Grants> Sender<G> {
             .inner
             .checker
             .store()
-            .live(cookie)
+            .live(&SessionKey::of_cookie(cookie))
             .ok_or(Failure::Expired)?;
         if !call.module.admits(&live.kind) {
             return Err(Failure::Refused("kind"));

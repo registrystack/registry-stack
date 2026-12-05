@@ -480,14 +480,17 @@ impl Harness {
             self.clock.now()
                 + Duration::from_secs(self.config.session.absolute_lifetime_seconds.get()),
         );
-        let _ = self.store.insert(&cookie, session).expect("room");
+        let _ = self
+            .store
+            .insert(&SessionKey::of_cookie(&cookie), session)
+            .expect("room");
         cookie
     }
 
     /// The `Authorization` value the session holds for `audience`.
     fn bearer(&self, cookie: &str, audience: &str) -> String {
         self.store
-            .access(cookie, audience)
+            .access(&SessionKey::of_cookie(cookie), audience)
             .expect("a token")
             .token
             .authorization_header_value()
@@ -1095,7 +1098,10 @@ async fn a_session_ended_while_its_body_arrives_sends_nothing() {
     let decide = format!("/v1/review-tasks/{TASK}/decisions");
     let pending = harness.spawn(harness.call(Some(&cookie), "POST", &decide).body(gate));
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(harness.store.remove(&cookie).is_some());
+    assert!(harness
+        .store
+        .remove(&SessionKey::of_cookie(&cookie))
+        .is_some());
     body.send(Bytes::from_static(br#"{"note":"x"}"#))
         .expect("the sender reads the body");
     let reply = pending.await.expect("task");
@@ -1257,7 +1263,7 @@ async fn a_send_dropped_during_a_renewal_still_stores_the_rotated_token() {
     let old = harness.bearer(&cookie, CASEWORK);
     let first = harness
         .store
-        .refresh_token(&cookie, CASEWORK)
+        .refresh_token(&SessionKey::of_cookie(&cookie), CASEWORK)
         .expect("refresh");
     harness.clock.advance(Duration::from_secs(250));
     harness.issuer.close_gate();
@@ -1275,7 +1281,7 @@ async fn a_send_dropped_during_a_renewal_still_stores_the_rotated_token() {
     .expect("the renewal finished and was stored");
     let rotated = harness
         .store
-        .refresh_token(&cookie, CASEWORK)
+        .refresh_token(&SessionKey::of_cookie(&cookie), CASEWORK)
         .expect("refresh");
     assert_ne!(rotated.expose(), first.expose());
     assert!(!harness.issuer.family_revoked(&rotated));
@@ -1432,7 +1438,7 @@ async fn a_refused_renewal_ends_the_session() {
     let cookie = harness.sign_in("staff");
     let refresh = harness
         .store
-        .refresh_token(&cookie, PERSON)
+        .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
         .expect("refresh");
     crate::grants::Grants::revoke(&harness.issuer, "staff", &refresh)
         .await
@@ -1440,7 +1446,10 @@ async fn a_refused_renewal_ends_the_session() {
     harness.clock.advance(Duration::from_secs(301));
     let reply = harness.run(harness.get(&cookie, "/v1/review-tasks")).await;
     assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-    assert!(harness.store.live(&cookie).is_none());
+    assert!(harness
+        .store
+        .live(&SessionKey::of_cookie(&cookie))
+        .is_none());
     assert_eq!(harness.casework.arrived(), 0);
 }
 

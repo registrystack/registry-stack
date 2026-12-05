@@ -24,7 +24,7 @@ use crate::journal::{Action, Journal, Outcome};
 use crate::pages::{self, Failure};
 use crate::public::{clear_cookie, cookie, html, rate_limited, App};
 use crate::store::{
-    random_token, tokens_match, AudienceGrant, PendingSignIn, Person, Session, Store,
+    random_token, tokens_match, AudienceGrant, PendingSignIn, Person, Session, SessionKey, Store,
 };
 use crate::wire::{problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE};
 
@@ -233,7 +233,7 @@ impl Drop for OpenSession {
             return;
         }
         tracing::warn!("a sign-in finished after its request was given up on");
-        if let Some(session) = self.store.remove(&self.cookie) {
+        if let Some(session) = self.store.remove(&SessionKey::of_cookie(&self.cookie)) {
             self.store.release(&session);
             let journal = self.journal.clone();
             tokio::spawn(async move { audit_ended(&journal, &session).await });
@@ -594,7 +594,7 @@ async fn open_session<G: Grants + Redeemer>(
             return_to: Some(return_to),
         };
     }
-    let Ok(replaced) = app.store.insert(&cookie, session) else {
+    let Ok(replaced) = app.store.insert(&SessionKey::of_cookie(&cookie), session) else {
         app.store.revoke_later(&kind, tokens);
         audit_refusal(app, &kind, Some(&person.subject)).await;
         return Step::Failed {
@@ -607,7 +607,7 @@ async fn open_session<G: Grants + Redeemer>(
     for ended in replaced.sessions() {
         end_audited(app, ended).await;
     }
-    if let Some(held) = previous.and_then(|held| app.store.remove(held)) {
+    if let Some(held) = previous.and_then(|held| app.store.remove(&SessionKey::of_cookie(held))) {
         end_audited(app, &held).await;
     }
     Step::Done {
@@ -926,7 +926,9 @@ mod tests {
             }],
             Instant::now() + Duration::from_secs(3600),
         );
-        let _ = store.insert("cookie", session).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("cookie"), session)
+            .expect("room");
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let step = Step::Done {
             session: OpenSession::new(store.clone(), journal, "cookie".to_owned()),
@@ -957,7 +959,9 @@ mod tests {
             Vec::new(),
             Instant::now() + Duration::from_secs(3600),
         );
-        let _ = store.insert("cookie", session).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("cookie"), session)
+            .expect("room");
         let guard = OpenSession::new(store.clone(), journal, "cookie".to_owned());
         assert_eq!(guard.disarm(), "cookie");
         assert_eq!(store.session_count(), 1);
