@@ -412,6 +412,7 @@ deployment. Use the `bregctl` and `rstack` of that same commit or release with
 them: v0.52.0's BReg tools refuse this `v1` BReg runtime file.
 
 ```bash
+umask 077
 python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
   --source deploy/examples/business-registration/session.yaml \
   --breg-runtime deploy/examples/business-registration/breg-runtime.yaml \

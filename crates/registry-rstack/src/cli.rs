@@ -13,12 +13,16 @@ use registry_platform_config::{
 use registry_platform_yaml::{Diagnostic, Report};
 use registry_rstack_service as service_plan;
 use serde_json::{json, Value};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 const PRODUCTS: [&str; 10] = [
     "breg",
@@ -1177,19 +1181,50 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     session_routes,
                     session_route,
                 },
-        }) => match service_plan::plan(
-            file,
-            service_plan::Options {
-                workspace_root: workspace_root.as_deref(),
-                dev_config: dev_config.as_deref(),
-                checked_routes: session_routes.as_deref(),
-                route_selections: session_route,
-                for_client: false,
-            },
-        ) {
-            Ok(plan) => match format {
+        }) => {
+            let terminate = Arc::new(AtomicBool::new(false));
+            for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+                signal_hook::flag::register(signal, Arc::clone(&terminate)).map_err(|error| {
+                    CliFailure::operational(format!(
+                        "cannot install service plan signal handler: {error}"
+                    ))
+                })?;
+            }
+            let plan = match service_plan::plan(
+                file,
+                service_plan::Options {
+                    workspace_root: workspace_root.as_deref(),
+                    dev_config: dev_config.as_deref(),
+                    checked_routes: session_routes.as_deref(),
+                    route_selections: session_route,
+                    for_client: false,
+                    inspect_review: Some(&|document, products| {
+                        service_plan::inspect_review(document, products, |product, args| {
+                            service_review_tool(&cli, product, args, &terminate)
+                        })
+                    }),
+                },
+            ) {
+                Ok(plan) => plan,
+                Err(report) => return refuse_service(report, format),
+            };
+            if terminate.load(Ordering::Relaxed) {
+                return Err(CliFailure::operational(
+                    "service planning interrupted".into(),
+                ));
+            }
+            match format {
                 ReportFormat::Human => {
                     reportln!("Resolved service declaration {}", file.display());
+                    if let Some(review) = &plan.review_wiring {
+                        reportln!(
+                            "BReg Action {} in {} uses Casework policy {} and context provider {}.",
+                            review.action.as_str(),
+                            review.breg_project.as_str(),
+                            review.policy.as_str(),
+                            review.context_provider.as_str(),
+                        );
+                    }
                     reportln!("Use --format json to read the development and client inputs.");
                 }
                 ReportFormat::Json => reportln!(
@@ -1197,9 +1232,8 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     serde_json::to_string(&plan)
                         .map_err(|error| CliFailure::operational(error.to_string()))?
                 ),
-            },
-            Err(report) => return refuse_service(report, format),
-        },
+            }
+        }
         Some(Command::Client {
             command: ClientCommand::Generate(arguments),
         }) => generate_client(&cli, arguments, format)?,
@@ -1276,6 +1310,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
 }
 
 fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {
+    let exit = if service_plan::review_tool_failure(&report).is_some() {
+        3
+    } else {
+        1
+    };
     match format {
         ReportFormat::Human => {
             write!(io::stderr().lock(), "{}", report.render_human()).map_err(|error| {
@@ -1287,7 +1326,7 @@ fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure
             json!({"ok": false, "diagnostics": report.to_json_value()})
         ),
     }
-    Err(CliFailure::reported(1))
+    Err(CliFailure::reported(exit))
 }
 
 fn generate_client(
@@ -1458,6 +1497,26 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, F
         path: tool,
         _lease: Some(lease),
     }))
+}
+
+fn service_review_tool(
+    cli: &Cli,
+    product: &str,
+    args: &[&OsStr],
+    terminate: &AtomicBool,
+) -> Result<service_plan::ReviewToolOutput, service_plan::ReviewToolFailure> {
+    use service_plan::ReviewToolFailure;
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
+    let spec = identity::PRODUCTS
+        .iter()
+        .find(|spec| spec.name == product)
+        .ok_or(ReviewToolFailure::Unavailable)?;
+    let tool = driven_tool(cli, spec)
+        .map_err(|_| ReviewToolFailure::Failed)?
+        .ok_or(ReviewToolFailure::Unavailable)?;
+    service_plan::run_review_tool(&tool.path, args, terminate)
 }
 
 fn product_help_request(
@@ -2706,6 +2765,16 @@ fn set_selected_generation_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_service_plan_skips_review_tool_resolution() {
+        let cli = Cli::try_parse_from(["rstack"]).unwrap();
+        let terminate = AtomicBool::new(true);
+        assert!(matches!(
+            service_review_tool(&cli, "unknown", &[], &terminate),
+            Err(service_plan::ReviewToolFailure::Interrupted)
+        ));
+    }
 
     #[test]
     fn dev_check_owner_report_requires_an_explicit_exclusive_format() {

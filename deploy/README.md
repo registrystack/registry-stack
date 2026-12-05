@@ -321,6 +321,7 @@ The `[[ ... ]]` line fails unless the host computes the bundle digest the export
 Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`, together with the chart's copies of the Compose BReg runtime file and identity deployment. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin. If you already ran this for [Prepare and start BReg](#prepare-and-start-breg), reuse that `one-host/`: the command refuses an existing output directory.
 
 ```bash
+umask 077
 python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-session \
   --source "$RELEASE/deploy/examples/business-registration/session.yaml" \
   --breg-runtime "$RELEASE/deploy/examples/business-registration/breg-runtime.yaml" \

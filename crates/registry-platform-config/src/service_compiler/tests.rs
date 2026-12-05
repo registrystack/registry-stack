@@ -19,6 +19,13 @@ audiences:
   casework: urn:example:casework
 ";
 
+const SERVICE_REVIEW_INVENTORY: &str = "products:
+  breg:
+    projects:
+      breg: {path: registry}
+  casework: {path: casework}
+";
+
 struct Directory {
     _directory: tempfile::TempDir,
     root: PathBuf,
@@ -186,11 +193,8 @@ fn an_explicit_dev_config_uses_its_own_inventory_beside_a_roles_only_service() {
     let plan = plan(
         &directory.root.join("service.yaml"),
         Options {
-            workspace_root: None,
             dev_config: Some(&dev),
-            checked_routes: None,
-            route_selections: &[],
-            for_client: false,
+            ..Default::default()
         },
     )
     .expect("the roles-only service plans with the dev inventory");
@@ -198,6 +202,106 @@ fn an_explicit_dev_config_uses_its_own_inventory_beside_a_roles_only_service() {
         plan.dev_plan.expect("a dev projection")["products"][1],
         json!({"product": "casework", "project": "casework", "audience": "urn:example:casework"})
     );
+}
+
+#[test]
+fn explicit_review_bindings_do_not_inspect_the_service_review_pair() {
+    let directory = Directory::new(
+        "audiences: {breg: urn:example:registry, casework: urn:example:casework}
+bindings:
+  bregReviewAuthority: {id: review, producer: requester, identity: producer}
+  caseworkContextProvider: {id: source, action: approve, identity: reader}
+",
+    )
+    .service(SERVICE_REVIEW_INVENTORY);
+    let service = directory.root.join("service.yaml");
+    let dev = directory.root.join("dev.yaml");
+    let inspect = |document: &Document, _: &[Product]| {
+        Err(problem(
+            document,
+            "rstack.service.review-inspection",
+            "/products",
+            "The projects could not be inspected.",
+            "Check the owning tools.",
+        ))
+    };
+
+    let explicit = plan(
+        &service,
+        Options {
+            dev_config: Some(&dev),
+            inspect_review: Some(&inspect),
+            ..Default::default()
+        },
+    )
+    .expect("an explicit plan does not need automatic review inspection");
+    assert!(explicit.review_wiring.is_none());
+    assert_eq!(
+        explicit.dev_plan.unwrap()["bindings"],
+        directory.settings().to_json_value()["bindings"]
+    );
+    let projection =
+        development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
+            .expect("the runner does not inspect explicit review bindings");
+    assert!(!projection.automatic_review);
+
+    let standalone = plan(
+        &service,
+        Options {
+            inspect_review: Some(&inspect),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("standalone service planning still inspects the review pair");
+    assert_eq!(refusal(standalone).code, "rstack.service.review-inspection");
+}
+
+#[test]
+fn shorthand_review_bindings_mark_the_projection_without_adding_a_plan_field() {
+    let directory = Directory::new(
+        "audiences: {breg: urn:example:registry, casework: urn:example:casework}
+bindings:
+  bregReviewAuthority: {producer: requester, identity: producer}
+  caseworkContextProvider: {identity: reader}
+",
+    )
+    .service(SERVICE_REVIEW_INVENTORY);
+    let inspect = |_: &Document, _: &[Product]| {
+        let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+        Ok(Some(ReviewWiring {
+            breg_project: LocalId::new("breg").unwrap(),
+            casework_project: LocalId::new("casework").unwrap(),
+            authority: LocalId::new("review").unwrap(),
+            action: LocalId::new("approve").unwrap(),
+            policy: LocalId::new("approval").unwrap(),
+            context_provider: LocalId::new("source").unwrap(),
+            source_namespace: ExternalId::new("urn:example:source").unwrap(),
+            context_contract: ReviewContextContract {
+                id: ExternalId::new("urn:example:contract").unwrap(),
+                revision: digest.clone(),
+                schema_digest: digest,
+            },
+            deployment_ref: ExternalId::new("source").unwrap(),
+            admitted_producer_issuers: BTreeMap::from([(
+                LocalId::new("requester").unwrap(),
+                Url::new("https://issuer.example.test").unwrap(),
+            )]),
+            strict_policy_producers: BTreeSet::new(),
+        }))
+    };
+    let projected =
+        development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
+            .expect("the service review pair supplies the missing fields");
+    assert!(projected.automatic_review);
+    assert_eq!(
+        projected.native["bindings"],
+        json!({
+            "bregReviewAuthority": {"id": "review", "producer": "requester", "identity": "producer"},
+            "caseworkContextProvider": {"id": "source", "action": "approve", "identity": "reader"},
+        })
+    );
+    assert!(projected.native.get("automaticReview").is_none());
 }
 
 #[test]

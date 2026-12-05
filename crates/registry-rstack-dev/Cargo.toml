@@ -41,7 +41,7 @@ rcgen.workspace = true
 registry-cli-report.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-canonical-json.workspace = true
-registry-platform-config.workspace = true
+registry-platform-config = { workspace = true, features = ["service-authoring"] }
 registry-platform-crypto.workspace = true
 registry-platform-hooks = { workspace = true, features = ["receiver"] }
 registry-platform-httputil.workspace = true

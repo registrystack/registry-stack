@@ -24,6 +24,9 @@ mod posture_load_tests;
 #[cfg(feature = "schema")]
 pub mod schema;
 mod secrets;
+// Keep the child-process tests in the platform's default unit-test run.
+#[cfg(any(feature = "service-authoring", test))]
+pub mod service_authoring;
 pub mod service_compiler;
 pub mod service_roles;
 

@@ -1276,18 +1276,40 @@ def verify_native_handoff(root, bin_dir, env):
     shutil.copyfile(
         NATIVE_REVIEW / "dev-journeys.yaml", checkout / "dev-journeys.yaml"
     )
-    before = files(checkout)
-    report = dev(bin_dir, env, checkout, "start", ".")
-    try:
-        [scenario] = report["scenarios"]
-        assert scenario["id"] == "native-review-ask-answer-handoff"
-        assert scenario["result"] == "passed"
-        assert files(checkout) == before
-        print(
-            "Native review handoff, Ask and Answer exchange, and separately authorized BReg apply passed"
-        )
-    finally:
-        dev(bin_dir, env, checkout, "stop", report["run_id"])
+    for form in ("explicit", "abbreviated"):
+        if form == "abbreviated":
+            service_path = checkout / "service.yaml"
+            dev_path = checkout / "dev.yaml"
+            casework_path = checkout / "casework" / "casework.yaml"
+            service = yaml.safe_load(service_path.read_text())
+            plan = yaml.safe_load(dev_path.read_text())
+            casework = yaml.safe_load(casework_path.read_text())
+            service["products"] = plan.pop("products")
+            plan["bindings"]["bregReviewAuthority"].pop("id")
+            selected = plan["bindings"]["caseworkContextProvider"]
+            provider_id = selected.pop("id")
+            selected.pop("action")
+            casework["contextProviders"][provider_id]["deploymentRef"] = "review-runtime"
+            for path, contents in (
+                (service_path, service), (dev_path, plan), (casework_path, casework),
+            ):
+                path.write_text(yaml.safe_dump(contents, sort_keys=False))
+
+        before = files(checkout)
+        report = dev(bin_dir, env, checkout, "start", ".")
+        try:
+            [scenario] = report["scenarios"]
+            assert scenario["id"] == "native-review-ask-answer-handoff"
+            assert scenario["result"] == "passed"
+            if form == "abbreviated":
+                run_root = Path(env["RSTACK_DEV_STATE_DIR"]) / report["run_id"]
+                runtime = run_root / "casework-runtime.yaml"
+                providers = yaml.safe_load(runtime.read_text())["contextProviders"]
+                assert set(providers) == {"review-runtime"}
+            assert files(checkout) == before
+            print(f"Native review handoff passed with {form} bindings")
+        finally:
+            assert dev(bin_dir, env, checkout, "stop", report["run_id"])["status"] == "stopped"
 
 
 def spatial_project(root, name):

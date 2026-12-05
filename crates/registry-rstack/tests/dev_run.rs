@@ -2378,6 +2378,381 @@ journeyFile: dev-journeys.yaml\n",
 }
 
 #[test]
+fn dev_check_uses_service_review_wiring_for_abbreviated_bindings() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let tool = host("caseworkctl");
+    let check = || check_with_casework_tool(&project, &state, &tool);
+
+    let legacy = check();
+    assert!(legacy.status.success(), "{legacy:?}");
+
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let dev_file = project.join("dev.yaml");
+    let service_file = project.join("service.yaml");
+    let mut dev = read(&dev_file);
+    let mut service = read(&service_file);
+    service["products"] = dev.as_object_mut().unwrap().remove("products").unwrap();
+    fs::write(service_file, serde_norway::to_string(&service).unwrap()).unwrap();
+    for (binding, field) in [
+        ("bregReviewAuthority", "id"),
+        ("caseworkContextProvider", "id"),
+        ("caseworkContextProvider", "action"),
+    ] {
+        assert!(dev["bindings"][binding]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .is_some());
+    }
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+
+    let migrated = check();
+    assert!(migrated.status.success(), "{migrated:?}");
+    assert!(migrated.stderr.is_empty(), "{migrated:?}");
+    assert!(!state.exists());
+
+    dev["bindings"]["bregReviewAuthority"]["producer"] = "untrusted-producer".into();
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+    let refused = check();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "rstack.service.review-binding"
+    );
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/bindings/bregReviewAuthority/producer"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn dev_refuses_the_task_authority_casework_requires_before_provisioning() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let tool = scratch.path().join("caseworkctl");
+    symlink(
+        host("caseworkctl"),
+        scratch.path().join("caseworkctl-native"),
+    )
+    .unwrap();
+    fs::write(
+        &tool,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -eq 6 && $3 == check && $5 == --runtime-config ]]; then
+	"${0%/*}/caseworkctl-native" "$@" | tee "${0%/*}/casework-check.json"
+else
+	exec "${0%/*}/caseworkctl-native" "$@"
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let accepted = check_with_casework_tool(&project, &state, &tool);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(accepted.stderr.is_empty(), "{accepted:?}");
+    assert!(!state.exists());
+
+    let policy = project.join("casework/casework.yaml");
+    let authored = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        format!(
+            "{authored}{}",
+            r#"
+teams:
+  review-team:
+    label: Review team
+    serves: [reviews]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+taskTemplates:
+  synthetic-booking:
+    version: "1"
+    label: Book an appointment
+    eligibleTeams: [review-team]
+    eligibleProfiles: [staff]
+    source: registry
+    reviewPolicies: [status-review]
+    agent: {issuer: https://issuer.example.test, subject: synthetic-agent-marker}
+    client: producer
+    resource: urn:synthetic:booking-marker
+    scopes: [scheduling:read]
+    purpose: review
+    bounds:
+      type: scheduling
+      permissions:
+        - {service: status-review, location: review-desk, actions: [appointment.create]}
+    subjects: {}
+    lifetimeSeconds: 900
+"#
+        ),
+    )
+    .unwrap();
+    // The role facts reader can use an authored authority. The dev runtime
+    // renderer supplies neither its configuration nor its signing key.
+    fs::write(
+        project.join("casework/runtime.yaml"),
+        r#"taskAuthority:
+  issuer: https://synthetic-authority-marker.example.test
+  exchangeAudience: urn:synthetic:task-exchange
+  signingKeyRef: secret:file/synthetic-signing-key-marker
+  statusClients: {}
+"#,
+    )
+    .unwrap();
+
+    let checked = check_with_casework_tool(&project, &state, &tool);
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(scratch.path().join("casework-check.json")).unwrap())
+            .unwrap();
+    assert_eq!(owner["status"], "domain-refusal", "{owner}");
+    assert!(
+        owner["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["severity"] == "error"
+                    && finding["artifact"] == "CaseworkRuntimeConfig"
+                    && finding["code"] == "casework.runtime.invalid-task-authority"
+                    && finding["path"] == "/taskAuthority"
+            }),
+        "{owner}"
+    );
+
+    let message = "Casework requires taskAuthority for this project, and the development runner cannot supply it.";
+    let remedy = "Select a Casework project without taskTemplates for this run, or deploy Casework with its own configured task authority.";
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    assert!(checked.stderr.is_empty(), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["status"], "domain-refusal", "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
+    assert_eq!(diagnostic["path"], "/products/casework/path", "{report}");
+    assert_eq!(diagnostic["message"], message, "{report}");
+    assert_eq!(diagnostic["suggestedAction"], remedy, "{report}");
+
+    let started = start_with_casework_tool(&project, &state, &tool);
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    assert!(started.stderr.is_empty(), "{started:?}");
+    let start_report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_error_envelope(&start_report, "domain");
+    let failure = start_report["error"]["message"].as_str().unwrap();
+    assert!(failure.contains(message), "{start_report}");
+    assert!(failure.contains(remedy), "{start_report}");
+    for canary in [
+        "synthetic-agent-marker",
+        "booking-marker",
+        "synthetic-authority-marker",
+        "synthetic-signing-key-marker",
+    ] {
+        assert!(!report.to_string().contains(canary), "{report}");
+        assert!(!start_report.to_string().contains(canary), "{start_report}");
+    }
+    assert!(!state.exists());
+}
+
+#[test]
+fn native_dev_review_wiring_pins_the_policy_and_respects_the_authored_producer() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let breg = project.join("registry");
+    let casework = project.join("casework");
+    let bregctl = host("bregctl");
+    let caseworkctl = host("caseworkctl");
+    let check = || check_with_casework_tool(&project, &state, &caseworkctl);
+    let assert_checked = |output: std::process::Output| {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "complete", "{report}");
+        assert!(!state.exists());
+    };
+    assert_checked(check());
+
+    let explain_policy = || {
+        let output = Command::new(&caseworkctl)
+            .args(["--format", "json", "explain"])
+            .arg(&casework)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "complete", "{report}");
+        assert_eq!(
+            report["reviewPolicies"][0]["binding"]["id"],
+            "status-review"
+        );
+        report
+    };
+    let export_context = |destination| {
+        let output_dir = scratch.path().join(destination);
+        let output = Command::new(&bregctl)
+            .args(["--format", "json", "generate", "schemas"])
+            .arg(&breg)
+            .arg("--output")
+            .arg(&output_dir)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let exports = output_dir.join("generated/review-context-schemas");
+        (
+            fs::read(exports.join("index.json")).unwrap(),
+            fs::read(exports.join("correct-status.schema.json")).unwrap(),
+        )
+    };
+    let original_policy = explain_policy();
+    let original_context = export_context("original-schemas");
+    assert_eq!(
+        original_context.1,
+        fs::read(casework.join("schemas/status.schema.json")).unwrap()
+    );
+
+    let casework_file = casework.join("casework.yaml");
+    let authored_casework = fs::read_to_string(&casework_file).unwrap();
+    assert!(authored_casework.contains("deploymentRef: registry\n"));
+    let distinct_ref = authored_casework.replacen(
+        "deploymentRef: registry\n",
+        "deploymentRef: registry-runtime-slot\n",
+        1,
+    );
+    fs::write(&casework_file, &distinct_ref).unwrap();
+    let explained = explain_policy();
+    assert_eq!(explained["contextProviders"][0]["id"], "registry");
+    assert_eq!(
+        explained["contextProviders"][0]["deploymentRef"],
+        "registry-runtime-slot"
+    );
+    assert_ne!(
+        explained["reviewPolicies"][0]["binding"]["digest"],
+        original_policy["reviewPolicies"][0]["binding"]["digest"]
+    );
+    assert_eq!(
+        explained["reviewPolicies"][0]["context"],
+        original_policy["reviewPolicies"][0]["context"]
+    );
+
+    let registry_file = breg.join("registry.yaml");
+    let authored_registry = fs::read_to_string(&registry_file).unwrap();
+    let pin_policy = |explanation: &serde_json::Value| {
+        let binding = &explanation["reviewPolicies"][0]["binding"];
+        let version = binding["version"].as_str().unwrap();
+        let digest = binding["digest"].as_str().unwrap();
+        let selection = "          policy:\n            id: status-review\n";
+        assert!(authored_registry.contains(selection));
+        fs::write(
+            &registry_file,
+            authored_registry.replacen(
+                selection,
+                &format!(
+                    "{selection}            version: {version:?}\n            digest: {digest:?}\n"
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+    };
+    pin_policy(&explained);
+    assert_eq!(export_context("pinned-schemas"), original_context);
+
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let dev_file = project.join("dev.yaml");
+    let service_file = project.join("service.yaml");
+    let mut dev = read(&dev_file);
+    let mut service = read(&service_file);
+    service["products"] = dev.as_object_mut().unwrap().remove("products").unwrap();
+    fs::write(service_file, serde_norway::to_string(&service).unwrap()).unwrap();
+    dev["bindings"] = serde_json::json!({
+        "bregReviewAuthority": {"producer": "registry", "identity": "producer"},
+        "caseworkContextProvider": {"identity": "context-status"},
+    });
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+    assert_checked(check());
+
+    // Keep the strict selection exact while changing the real producer's issuer.
+    let other_issuer = "https://different-producer.example.test";
+    let producer_issuer = "    issuer: https://issuer.example.test\n";
+    assert!(distinct_ref.contains(producer_issuer));
+    fs::write(
+        &casework_file,
+        distinct_ref.replacen(producer_issuer, &format!("    issuer: {other_issuer}\n"), 1),
+    )
+    .unwrap();
+    let refused_policy = explain_policy();
+    assert_eq!(
+        refused_policy["trustedProducers"][0]["issuer"],
+        other_issuer
+    );
+    pin_policy(&refused_policy);
+
+    let refused = check();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let code = "rstack.service.review-binding";
+    let message =
+        "The fixed development issuer must match the selected Casework producer's issuer.";
+    assert_eq!(report["status"], "domain-refusal", "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+    assert_eq!(report["diagnostics"][0]["path"], "/issuer", "{report}");
+    assert_eq!(report["diagnostics"][0]["message"], message, "{report}");
+    assert!(report["diagnostics"][0]["source"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("/dev.yaml"));
+    assert!(!report.to_string().contains(other_issuer));
+    assert!(!state.exists());
+
+    let refused = start_with_casework_tool(&project, &state, &caseworkctl);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_error_envelope(&report, "domain");
+    let error = report["error"]["message"].as_str().unwrap();
+    for expected in ["dev.yaml", code, "/issuer", message] {
+        assert!(error.contains(expected), "{report}");
+    }
+    assert!(!report.to_string().contains(other_issuer));
+    assert!(!state.exists());
+}
+
+#[test]
 fn check_and_start_resolve_casework_profiles_and_bindings_with_the_owning_report() {
     for (profile, bindings, path, message, action, supplied) in [
         (
@@ -4442,12 +4817,212 @@ fn casework_run_issuer_binding_needs_no_run_source_command() {
         !calls.contains("run-source"),
         "the runner must not call generate run-source: {calls}\n{report}"
     );
+    let state = run.state.canonicalize().unwrap_or(run.state);
     assert!(
         calls
             .lines()
-            .any(|line| line.starts_with("check ") && line.contains("casework-bound")),
+            .any(|line| line.starts_with("--format json check ")
+                && line.contains(utf8(&state))
+                && line.ends_with("/casework-bound")),
         "the runner checks the bound copy with the public check: {calls}\n{report}"
     );
+}
+
+#[test]
+fn refused_supervisor_startup_preserves_managed_project_state() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::DirBuilderExt;
+
+    for (stop_at, clean, has_volume) in [
+        ("casework", true, true),
+        ("docker", true, true),
+        ("docker", false, false),
+        ("refusal", true, true),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = scratch.path().canonicalize().unwrap();
+        let state = fixture.join("state");
+        let root = state.join(RUN_ID);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&root)
+            .unwrap();
+        let project = fixture.join("project");
+        fs::create_dir_all(project.join("casework")).unwrap();
+        fs::write(
+            project.join("casework/casework.yaml"),
+            r#"
+accessProfiles:
+  requester: {requiredScopes: [review.write]}
+trustedProducers:
+  registry: {issuer: https://issuer.example.invalid, profile: requester, subject: producer}
+"#,
+        )
+        .unwrap();
+
+        let mut hash = Sha256::new();
+        hash.update(project.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(state.as_os_str().as_encoded_bytes());
+        let key = hex::encode(&hash.finalize()[..16]);
+        let retained = state.join(format!("development-project-{key}"));
+        fs::DirBuilder::new().mode(0o700).create(&retained).unwrap();
+        let marker = retained.join("generation");
+        fs::write(&marker, "fixture-generation").unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        let fake_docker = fixture.join("docker-state");
+        fs::create_dir_all(fake_docker.join("volumes")).unwrap();
+        let volume = fake_docker.join(format!("volumes/rstack-development-project-{key}"));
+        let labels = format!("org.registrystack.rstack.development-project={key}\norg.registrystack.rstack.generation=fixture-generation\n");
+        if has_volume {
+            fs::write(&volume, &labels).unwrap();
+        }
+
+        let casework = fixture.join("caseworkctl");
+        fs::write(
+            &casework,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# == 4 && "$1 $2 $3" == '--format json check' && "$4" == "$RUN_ROOT/casework-bound" ]]; then
+	: >"$FIXTURE/casework-started"
+	if [[ "$STOP_AT" == casework ]]; then
+		: >"$RUN_ROOT/stop"
+		sleep 5
+		: >"$FIXTURE/casework-finished"
+	fi
+	if [[ "$STOP_AT" == refusal ]]; then
+		printf 'stderr-canary\n' >&2
+		printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"domain-refusal","ok":false,"diagnostics":[{"severity":"error","code":"casework.review-producer.duplicate-principal","path":"/trustedProducers/other-producer","message":"diagnostic-canary","suggestedAction":"Correct it."}]}'
+		exit 1
+	fi
+elif [[ $# != 4 || "$1 $3 $4" != 'check --format json' || "$2" != "$FIXTURE/project/casework" ]]; then
+	printf 'unexpected Casework check invocation\n' >&2
+	exit 2
+fi
+printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"complete","ok":true}'
+"#,
+        )
+        .unwrap();
+        let docker = fixture.join("docker");
+        fs::write(
+            &docker,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == run ]]; then
+	printf 'unexpected managed database start\n' >&2
+	exit 1
+fi
+"$DOCKER_FIXTURE" "$@"
+if [[ "$STOP_AT" == docker && "$1 ${2:-}" == 'volume ls' ]]; then
+	: >"$RUN_ROOT/stop"
+fi
+"#,
+        )
+        .unwrap();
+        for tool in [&casework, &docker] {
+            fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let input = serde_json::json!({
+            "run_id": RUN_ID, "project": project, "ttl_seconds": 60,
+            "plan": {
+                "issuer": "run", "journeyFile": "dev-journeys.yaml",
+                "products": [
+                    {"product": "breg", "project": ".", "audience": "registry"},
+                    {"product": "casework", "project": "casework", "audience": "review"}
+                ],
+                "people": {"producer": {"subject": "producer", "client": "producer-client",
+                    "grants": {"casework": {"profile": "requester", "scopes": ["review.write"]}}}},
+                "bindings": {"bregReviewAuthority": {"id": "casework", "producer": "registry",
+                    "identity": "producer", "runIssuerBinding": {"producer": {
+                        "expectedIssuer": "https://issuer.example.invalid",
+                        "expectedProfile": "requester", "expectedSubject": "producer"
+                    }}}}
+            },
+            "automatic_review": true, "managed_database": true, "project_key": key, "clean": clean,
+            "schema_people": [], "breg_authority": null, "casework_principals": {},
+            "binaries": {
+                "breg": {"tool": system_binary("true"), "runtime": system_binary("false")},
+                "casework": {"tool": casework, "runtime": system_binary("false")}
+            }
+        });
+        fs::write(root.join("input.json"), input.to_string()).unwrap();
+
+        let fake_path = fake_docker_path();
+        let docker_fixture = std::env::split_paths(&fake_path)
+            .next()
+            .unwrap()
+            .join("docker");
+        let path = std::env::join_paths(
+            std::iter::once(fixture.clone()).chain(std::env::split_paths(&fake_path)),
+        )
+        .unwrap();
+        let output = Command::new(host("bregctl"))
+            .args(["rstack-dev", "supervisor"])
+            .arg(&root)
+            .env("RSTACK_DEV_STATE_DIR", &state)
+            .env("REGISTRY_STACK_POSTURE", "development")
+            .env("FAKE_DOCKER_STATE", &fake_docker)
+            .env("DOCKER_FIXTURE", docker_fixture)
+            .env("PATH", path)
+            .env("RUN_ROOT", &root)
+            .env("FIXTURE", &fixture)
+            .env("STOP_AT", stop_at)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "failed", "{report}");
+        assert_eq!(report["operational"], false, "{report}");
+        if stop_at == "refusal" {
+            let error = report["error"].as_str().unwrap();
+            assert!(
+                error.contains("/bindings/bregReviewAuthority/runIssuerBinding"),
+                "{error}"
+            );
+            assert!(
+                error.contains("same profile, issuer and subject"),
+                "{error}"
+            );
+            assert!(!error.contains("diagnostic-canary"), "{error}");
+            assert!(
+                !state.join("failed").exists(),
+                "the projected stderr should be discarded"
+            );
+        } else {
+            assert_eq!(report["error"], "development run was stopped", "{report}");
+        }
+        assert!(fixture.join("casework-started").exists());
+        assert!(!fixture.join("casework-finished").exists());
+        assert!(!root.exists(), "the stopped supervisor did not clean up");
+        assert_eq!(fs::read_to_string(marker).unwrap(), "fixture-generation");
+        if has_volume {
+            assert_eq!(fs::read_to_string(volume).unwrap(), labels);
+        } else {
+            assert!(!volume.exists());
+        }
+        let calls = fake_docker.join("argv.log");
+        if stop_at != "docker" {
+            assert!(
+                !calls.exists(),
+                "Docker was called after the refused preflight"
+            );
+        } else {
+            let calls = fs::read_to_string(calls).unwrap();
+            assert!(
+                calls.lines().any(|line| line.starts_with("volume ls ")),
+                "{calls}"
+            );
+            assert!(
+                !calls.lines().any(|line| line.starts_with("volume rm ")),
+                "{calls}"
+            );
+        }
+    }
 }
 
 #[test]

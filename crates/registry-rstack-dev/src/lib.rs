@@ -195,6 +195,9 @@ struct RunInput {
     application_node: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview: Option<preview::Build>,
+    /// Captured from the service projection for the supervisor's preflight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic_review: bool,
     #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
@@ -999,7 +1002,10 @@ fn check(
                 project.display()
             )
         })
-        .and_then(|project| plan::check(&project));
+        .and_then(|project| {
+            let terminate = signals()?;
+            plan::check(&project, &terminate)
+        });
     let (report, exit) = match outcome {
         Ok(report) => {
             let refused = report.has_errors()
@@ -1146,7 +1152,8 @@ fn start(
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let signals = signals()?;
+    let loaded = plan::load_with_signals(&project, &signals)?;
     let mut plan = loaded.plan;
     products::require_canonical_review_pair(&project, &plan)?;
     ensure!(
@@ -1179,7 +1186,6 @@ fn start(
         _ => None,
     };
     let schema_people = products::schema_people(&project, &plan, true)?;
-    let signals = signals()?;
     let inspection = products::inspect(&project, &plan, &signals);
     if let Some(preview) = &preview {
         loaded
@@ -1237,6 +1243,7 @@ fn start(
         application_root,
         application_node,
         preview,
+        automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
         scenario_digest: loaded.scenario_digest,
@@ -1269,7 +1276,8 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let signals = signals()?;
+    let loaded = plan::load_with_signals(&project, &signals)?;
     let plan = loaded.plan;
     let build = loaded
         .preview
@@ -1280,7 +1288,6 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         plan: build,
     };
     let application_node = Some(products::preflight_preview()?);
-    let signals = signals()?;
     let inspection = products::inspect(&project, &plan, &signals);
     loaded
         .authored_digests
@@ -1319,6 +1326,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         application_root: None,
         application_node,
         preview: Some(preview),
+        automatic_review: false,
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -1388,7 +1396,7 @@ fn prepare_issuer_input(
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let loaded = plan::load_with_signals(&project, signals)?;
     capture_issuer_input(project, ttl_seconds, signals, resolve_tool, loaded)
 }
 
@@ -1414,6 +1422,7 @@ fn capture_issuer_input(
         application_root: None,
         application_node: None,
         preview: None,
+        automatic_review: false,
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -1739,9 +1748,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     let prepared = catch_startup(|| {
         products.capture_preview_project()?;
         products.check()?;
+        products.prepare_casework_run_issuer()?;
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
         }
+        products.ensure_active()?;
         let issuer = Arc::new(Issuer::create(root)?);
         let connected = if input.needs_database() {
             let (admin, ca) = if input.managed_database {
@@ -1769,6 +1780,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 }
                 engine.require_free_volume(key)?;
                 let volume_exists = engine.has_project_volume(key)?;
+                products.ensure_active()?;
                 retained_volume = !input.clean && volume_exists;
                 if input.clean {
                     engine.remove_project_volume(key)?;
@@ -4751,6 +4763,7 @@ EOF
             application_root: None,
             application_node: None,
             preview: None,
+            automatic_review: false,
             issuer_only: false,
             plan,
             scenarios: Vec::new(),

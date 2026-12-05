@@ -165,6 +165,7 @@ pub(super) fn resolve(
     authored: Plan<AuthoredPerson>,
     offline_check: bool,
 ) -> Result<(Plan, Option<String>)> {
+    super::products::check_automatic_review_completions(root, &authored)?;
     let Plan {
         issuer,
         external_jwks_uri,
@@ -175,6 +176,7 @@ pub(super) fn resolve(
         people,
         journey_file,
         bindings,
+        automatic_review,
         schema_test_people,
         application,
         preview,
@@ -270,6 +272,7 @@ pub(super) fn resolve(
         people: resolved,
         journey_file,
         bindings,
+        automatic_review,
         schema_test_people,
         application,
         preview,

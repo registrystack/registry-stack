@@ -37,6 +37,13 @@ refuses a file holding a PEM private key block
 (`SecretError::PrivateKeyInPublicDocument`). `inspect_public_document` checks
 one without reading it.
 
+## Service authoring
+
+`service_compiler` projects authored service inventory into development plans.
+The opt-in `service-authoring` feature exposes `service_authoring`, which
+inspects the owning products' offline compiler reports to resolve review
+wiring. The CLI selects the local authoring executables.
+
 ## Loader
 
 `RuntimeConfigLoader` reads one runtime configuration file named by an
