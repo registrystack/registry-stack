@@ -2744,37 +2744,29 @@ end
 
     /// [`FIXTURE`] with a `renew` function the citizen and staff may call,
     /// reaching BReg and Casework, its pass listener and internal listener.
+    /// The complete runtime file with a `renew` function the citizen and
+    /// staff may call, reaching BReg and Casework, its pass listener and
+    /// internal listener: the reference for a host recipe's function block.
+    pub(super) const FUNCTIONS_FIXTURE: &str =
+        include_str!("../tests/gateway/runtime-functions.yaml");
+
     pub(super) fn functions_fixture_text() -> String {
-        let mut text = FIXTURE.to_owned();
-        for (from, to) in [
-            (
-                "checkListener: 10.0.0.5:8121\n",
-                "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
-            ),
-            (
-                "    checkPort: 8121\n",
-                "    checkPort: 8121\n    passPort: 8123\n",
-            ),
-            (
-                "    - envoy.filters.http.rbac\nmodules:\n",
-                "    - envoy.filters.http.rbac\n  internalListener: 127.0.0.1:8130\nmodules:\n",
-            ),
-            (
-                "pages:\n",
-                "functions:\n  renew:\n    modules: [registry, casework]\n    callers:\n      \
-                 page:\n        signIns: [citizen, staff]\n    timeoutSeconds: 20\n    \
-                 upstream:\n      cluster: function-host\n      prefixRewrite: /run/renew\n\
-                 pages:\n",
-            ),
-        ] {
-            assert_eq!(text.matches(from).count(), 1, "{from}");
-            text = text.replacen(from, to, 1);
-        }
-        text
+        FUNCTIONS_FIXTURE.to_owned()
     }
 
     pub(super) fn functions_fixture() -> RuntimeConfig {
         crate::config::tests::load(&functions_fixture_text()).expect("the functions fixture loads")
+    }
+
+    #[test]
+    fn the_functions_fixture_is_a_complete_runtime_file_without_a_finding() {
+        assert_eq!(
+            crate::config::tests::findings_of(FUNCTIONS_FIXTURE),
+            Vec::<(String, String)>::new()
+        );
+        let config = functions_fixture();
+        assert_eq!(config.functions.len(), 1);
+        assert_eq!(config.call_passes.maximum_per_session.get(), 16);
     }
 
     #[test]
