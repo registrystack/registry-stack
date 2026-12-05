@@ -1002,7 +1002,10 @@ fn check(
                 project.display()
             )
         })
-        .and_then(|project| plan::check(&project));
+        .and_then(|project| {
+            let terminate = signals()?;
+            plan::check(&project, &terminate)
+        });
     let (report, exit) = match outcome {
         Ok(report) => {
             let refused = report.has_errors()
@@ -1149,7 +1152,8 @@ fn start(
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let signals = signals()?;
+    let loaded = plan::load_with_signals(&project, &signals)?;
     let mut plan = loaded.plan;
     products::require_canonical_review_pair(&project, &plan)?;
     ensure!(
@@ -1182,7 +1186,6 @@ fn start(
         _ => None,
     };
     let schema_people = products::schema_people(&project, &plan, true)?;
-    let signals = signals()?;
     let inspection = products::inspect(&project, &plan, &signals);
     if let Some(preview) = &preview {
         loaded
@@ -1273,7 +1276,8 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let signals = signals()?;
+    let loaded = plan::load_with_signals(&project, &signals)?;
     let plan = loaded.plan;
     let build = loaded
         .preview
@@ -1284,7 +1288,6 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         plan: build,
     };
     let application_node = Some(products::preflight_preview()?);
-    let signals = signals()?;
     let inspection = products::inspect(&project, &plan, &signals);
     loaded
         .authored_digests
@@ -1393,7 +1396,7 @@ fn prepare_issuer_input(
             project.display()
         )
     })?;
-    let loaded = plan::load(&project)?;
+    let loaded = plan::load_with_signals(&project, signals)?;
     capture_issuer_input(project, ttl_seconds, signals, resolve_tool, loaded)
 }
 

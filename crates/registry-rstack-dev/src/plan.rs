@@ -25,6 +25,7 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Refuses every `${...}` substitution expression in a development file: the
@@ -1086,8 +1087,12 @@ struct AuthoredPlan<Person = TestPerson> {
     sources: Option<DevelopmentSources>,
 }
 
-fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, AuthoredDigests)> {
-    let (authored, dev) = decode_authored_plan(root)?;
+fn read_plan(
+    root: &Path,
+    offline_check: bool,
+    terminate: &AtomicBool,
+) -> Result<(AuthoredPlan, AuthoredDigests)> {
+    let (authored, dev) = decode_authored_plan(root, terminate)?;
     authored
         .value
         .validate_structure(root)
@@ -1138,6 +1143,7 @@ fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, Authored
 
 fn decode_authored_plan(
     root: &Path,
+    terminate: &AtomicBool,
 ) -> Result<(AuthoredPlan<super::roles::AuthoredPerson>, String)> {
     let file = root.join("dev.yaml");
     let bytes = read(
@@ -1157,6 +1163,9 @@ fn decode_authored_plan(
         &document,
         Some(&|service, products| {
             inspect_review(service, products, |product, args| {
+                if terminate.load(Ordering::Relaxed) {
+                    return Err(ReviewToolFailure::Interrupted);
+                }
                 let product = match product {
                     "breg" => Product::Breg,
                     "casework" => Product::Casework,
@@ -1164,7 +1173,7 @@ fn decode_authored_plan(
                 };
                 let tool =
                     super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
-                run_review_tool(&tool, args)
+                run_review_tool(&tool, args, terminate)
             })
         }),
     )
@@ -1344,16 +1353,15 @@ pub(super) struct LoadedPlan {
     pub preview: Option<super::preview::BuildPlan>,
 }
 
-pub(crate) fn check(root: &Path) -> Result<Report> {
-    let (decoded, authored_digests) = read_plan(root, true)?;
+pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
+    let (decoded, authored_digests) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
-    let terminate = super::signals()?;
-    let inspection = super::products::inspect(root, &decoded.value, &terminate);
+    let inspection = super::products::inspect(root, &decoded.value, terminate);
     if let Some(preview) = preview {
         authored_digests.verify_preview_native(&preview.product.project)?;
     }
@@ -1372,8 +1380,8 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
     Ok(decoded.document.report_with(Vec::new()))
 }
 
-pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
-    let (decoded, authored_digests) = read_plan(root, false)?;
+pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
+    let (decoded, authored_digests) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
@@ -1384,6 +1392,11 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
         scenario_digest,
         authored_digests,
     })
+}
+
+#[cfg(test)]
+pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
+    load_with_signals(root, &AtomicBool::new(false))
 }
 
 fn preview_plan(
@@ -2379,6 +2392,36 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_dev_decode_skips_review_tool_resolution() {
+        use registry_platform_config::service_compiler::{SERVICE_API_VERSION, SERVICE_FORMAT};
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("registry.yaml"), "reviewAuthorities: {}\n").unwrap();
+        fs::write(root.path().join("casework.yaml"), "{}\n").unwrap();
+        fs::write(
+            root.path().join("service.yaml"),
+            format!(
+                "apiVersion: {SERVICE_API_VERSION}\nkind: {}\n\
+                 products: {{breg: {{projects: {{breg: {{path: .}}}}}}, casework: {{path: .}}}}\n",
+                SERVICE_FORMAT.kind
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}\nkind: {KIND}\nbindings: {{bregReviewAuthority: {{}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(true))
+            .err()
+            .expect("review inspection was interrupted");
+        assert!(format!("{error:#}").contains("interrupt"), "{error:#}");
+    }
+
+    #[test]
     fn authored_grants_name_roles_and_service_yaml_before_other_inputs_are_read() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
@@ -2388,7 +2431,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let error = decode_authored_plan(root.path()).err().unwrap();
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+            .err()
+            .unwrap();
         let report = error.downcast_ref::<Report>().unwrap();
         let diagnostic = report
             .diagnostics()
@@ -2423,7 +2468,9 @@ mod tests {
                 ),
             )
             .unwrap();
-            let error = decode_authored_plan(root.path()).err().unwrap();
+            let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+                .err()
+                .unwrap();
             let report = error.downcast_ref::<Report>().unwrap();
             let [diagnostic] = report.diagnostics() else {
                 panic!("expected exactly one diagnostic: {report}");
