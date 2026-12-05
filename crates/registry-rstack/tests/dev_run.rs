@@ -4705,8 +4705,6 @@ struct AcceptanceRun {
 }
 
 impl AcceptanceRun {
-    const ISSUER_BINDING: &'static str = "bindings:\n  bregReviewAuthority: {id: casework, producer: registry, identity: producer, runIssuerBinding: {producer: {expectedIssuer: \"https://issuer.example.test\", expectedProfile: requester, expectedSubject: SUBJECT}, initiator: {expectedIssuer: \"https://issuer.example.test\", trust: run-test-people}}}\n";
-
     fn new(root: &std::path::Path, expected_subject: &str) -> Self {
         fn copy(source: &std::path::Path, target: &std::path::Path) {
             fs::create_dir_all(target).unwrap();
@@ -4726,19 +4724,30 @@ impl AcceptanceRun {
                 .join("../../products/breg/acceptance/reviewed-evidence-journey"),
             &project,
         );
-        let dev = fs::read_to_string(project.join("dev.yaml")).unwrap();
-        let (_, rest) = dev
-            .split_once(
-                "  bregReviewAuthority: {id: casework, producer: registry, identity: producer}\n",
-            )
+        let plan_path = project.join("dev.yaml");
+        let mut plan: serde_json::Value =
+            serde_norway::from_str(&fs::read_to_string(&plan_path).unwrap()).unwrap();
+        let expected_issuer = plan["issuer"].as_str().unwrap().to_owned();
+        plan["issuer"] = serde_json::json!("run");
+        let authority = plan
+            .pointer_mut("/bindings/bregReviewAuthority")
+            .and_then(serde_json::Value::as_object_mut)
             .expect("the acceptance dev.yaml binds the review authority");
-        let head = dev
-            .split("bindings:\n")
-            .next()
-            .unwrap()
-            .replace("issuer: https://issuer.example.test", "issuer: run");
-        let binding = Self::ISSUER_BINDING.replace("SUBJECT", expected_subject);
-        fs::write(project.join("dev.yaml"), format!("{head}{binding}{rest}")).unwrap();
+        authority.insert(
+            "runIssuerBinding".to_owned(),
+            serde_json::json!({
+                "producer": {
+                    "expectedIssuer": expected_issuer,
+                    "expectedProfile": "requester",
+                    "expectedSubject": expected_subject,
+                },
+                "initiator": {
+                    "expectedIssuer": expected_issuer,
+                    "trust": "run-test-people",
+                },
+            }),
+        );
+        fs::write(plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
         let bin = std::path::Path::new(env!("CARGO_BIN_EXE_rstack"))
             .parent()
             .unwrap()
