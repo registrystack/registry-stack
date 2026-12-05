@@ -866,7 +866,8 @@ test('a Coordinator-only function refuses the page gateway, and Coordinator reac
   const post = (url, headers) => fetch(url, { method: 'POST', headers })
   const refused = await post(gateway.origin + '/api/functions/publish', page)
   assert.equal(refused.status, 404)
-  assert.deepEqual(await refused.json(), { message: 'Unknown preview route' })
+  assert.equal(refused.headers.get('registry-session-answer'), '1')
+  assert.equal((await refused.json()).code, 'session.not-found')
   assert.equal((await post(gateway.origin + '/api/functions/draft', page)).status, 204)
   assert.equal((await post(host.origin + '/functions/publish', {
     authorization: 'Bearer synthetic-page', 'x-registry-preview-function': key,

@@ -49,3 +49,14 @@ export const deployments = {
     },
   },
 }
+
+// Session's function check admits clean subpaths and identifies unknown functions with this problem.
+export const sessionFunctionPaths = {
+  allowed: ['/', '/items/a%20b?q=one%20two', '/urn:123', '/_internal/-slug', '/.hidden'],
+  refused: ['/first//second', '/path;parameter', '/item%00name', '/item%2Fname'],
+}
+
+export const sessionFunctionNotFound = {
+  type: 'https://id.registrystack.org/problems/registry-platform/session/not-found',
+  title: 'Not found', status: 404, code: 'session.not-found',
+}

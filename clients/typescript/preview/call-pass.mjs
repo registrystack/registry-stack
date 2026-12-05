@@ -182,7 +182,7 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
 // and needs to normalise nothing.
 const segmentCharacters = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?!2[EeFf5]|5[Cc])[0-9A-Fa-f]{2})+$/u
 
-function plainSegment(part) {
+export function plainSegment(part) {
   if (!segmentCharacters.test(part) || part === '.' || part === '..') return false
   let decoded
   try {

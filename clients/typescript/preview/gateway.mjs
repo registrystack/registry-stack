@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
+  plainSegment,
 } from './call-pass.mjs'
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
@@ -23,6 +24,15 @@ const functionTransportMarginMs = 5_000
 // select an access profile in the query.
 const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
+const pageFunctionPrefix = '/api/functions'
+const machineFunctionPrefix = '/api/machine/functions'
+
+// Session permits a final slash and URL path segments, without path parameters or encoded NUL.
+function cleanFunctionPath(path) {
+  return path.slice(1).split('/').every((part, index, parts) => part === ''
+    ? index === parts.length - 1
+    : plainSegment(part) && !part.includes(';') && !part.includes('%00'))
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
 const maximumRevision = '9223372036854775807'
@@ -636,13 +646,21 @@ export async function startPreviewGateway({
         .end(JSON.stringify({ actor }))
       return
     }
+    const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
+      .find(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
-      (rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
+      (!functionPrefix && rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
       throw new RequestError(404, 'Unknown preview route')
     }
+    const machineRoute = functionPrefix === machineFunctionPrefix
+    if (functionPrefix && !cleanFunctionPath(rawPath)) {
+      sendSessionProblem(response, machineRoute ? 401 : 403, ['refused', 'Forbidden'],
+        machineRoute ? { 'www-authenticate': 'Bearer' } : {})
+      return
+    }
+    const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
-    if (rawPath === '/api/machine/functions' || rawPath.startsWith('/api/machine/functions/')) {
-      const [, , , , name, ...below] = rawPath.split('/')
+    if (machineRoute) {
       if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))
         || !machine || !Object.hasOwn(machine.functions, name) || Object.keys(machine.functions[name]).length === 0) {
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
@@ -676,6 +694,10 @@ export async function startPreviewGateway({
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)
       return
     }
+    if (functionPrefix && (!applicationOrigin || !policy.functions.has(name))) {
+      sendSessionProblem(response, 404, ['not-found', 'Not found'])
+      return
+    }
 
     const isApi = ['/api', '/registry', '/_rstack'].some(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!isApi && method === 'GET') {
@@ -704,8 +726,7 @@ export async function startPreviewGateway({
       throw new RequestError(403, 'A page cannot send a source credential')
     }
     // A function takes any method, on its own path or below it, with a query.
-    const [, api, functions, name, ...below] = rawPath.split('/')
-    if (applicationOrigin && api === 'api' && functions === 'functions' && policy.functions.has(name)) {
+    if (functionPrefix) {
       // Every answer to the call names it, its refusals and failures included,
       // as the session service names each function call it decides on, so a
       // page can report the call.

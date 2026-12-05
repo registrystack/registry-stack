@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
-import { deployments } from './route-parity-fixtures.mjs'
+import { deployments, sessionFunctionNotFound, sessionFunctionPaths } from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const examples = join(root, 'products/platform/examples/service-previews')
@@ -556,8 +556,10 @@ test('function doors return the Session statuses, codes and headers', async t =>
   }
   const seen = []
   const logs = []
+  const forwardedPaths = []
   const peer = createServer((request, response) => {
     seen.push(request.headers)
+    forwardedPaths.push(request.url)
     response.writeHead(204).end()
   })
   peer.listen(0, '127.0.0.1')
@@ -596,7 +598,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
     jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
     jwt({ nbf: now + 100 }), jwt({ client_id: coordinatorCaller.clientId }), 'bad.signature.parts',
   ]) await problem('draft', invalid, unauthorized)
-  const notFound = [404, 'session.not-found', '1', 'no-store', null, null]
+  const notFound = [sessionFunctionNotFound.status, sessionFunctionNotFound.code, '1', 'no-store', null, null]
   await problem('missing', jwt(), notFound)
   await problem('page-only', undefined, notFound)
   await problem('page-only', jwt({ scope: 'function:page-only' }), notFound)
@@ -674,8 +676,9 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.equal(clock.status, 204)
   assert.deepEqual(JSON.parse(Buffer.from(seen[2][functionCallHeaders.caller], 'base64url').toString()),
     { ...person.decoded, person: { ...person.decoded.person, claims: {} } })
-  const defaultAnswer = await call('default-only', jwt({ client_id: defaultCaller.clientId, scope: 'function:default-only' }))
+  const defaultAnswer = await call('default-only/urn:123?q=a%20b', jwt({ client_id: defaultCaller.clientId, scope: 'function:default-only' }))
   assert.equal(defaultAnswer.status, 204)
+  assert.equal(forwardedPaths[4], '/functions/default-only/urn:123?q=a%20b')
   assert.deepEqual(JSON.parse(Buffer.from(seen[4][functionCallHeaders.caller], 'base64url').toString()), defaultCaller)
 
 })
@@ -712,6 +715,31 @@ test('the preview admits a page HEAD without Origin just as Session does', async
   assert.equal((await call({ 'registry-client': 'page', origin: 'https://other.example' })).status, 403)
   assert.equal((await call({})).status, 403)
   assert.deepEqual(seen.map(call => call.method), ['HEAD'])
+})
+
+test('preview page function paths admit Session subpaths and mark an unknown function not found', async t => {
+  const { gateway, seen } = await pageFunctionParity(t)
+  const send = (path, headers = { 'registry-client': 'page' }) => fetch(gateway.origin + path, { headers })
+  const { allowed: suffixes, refused } = sessionFunctionPaths
+  for (const suffix of suffixes) {
+    const answer = await send('/api/functions/draft' + suffix)
+    assert.equal(answer.status, 204, suffix)
+    assert.match(answer.headers.get(functionCallHeaders.id) ?? '', /^[0-9a-f]{32}$/u)
+  }
+  for (const headers of [{ 'registry-client': 'page' }, {}]) {
+    const unknown = await send('/api/functions/missing/subpath', headers)
+    assert.deepEqual([unknown.status, unknown.headers.get('registry-session-answer'),
+      unknown.headers.get('content-type'), unknown.headers.get(functionCallHeaders.id)],
+    [sessionFunctionNotFound.status, '1', 'application/problem+json', null])
+    assert.deepEqual(await unknown.json(), sessionFunctionNotFound)
+  }
+  for (const suffix of refused) {
+    const invalid = await send('/api/functions/draft' + suffix)
+    assert.equal(invalid.status, 403, suffix)
+    assert.equal(invalid.headers.get('registry-session-answer'), '1')
+    assert.equal((await invalid.json()).code, 'session.refused')
+  }
+  assert.deepEqual(seen.map(call => call.url), suffixes.map(suffix => '/functions/draft' + suffix))
 })
 
 test('the preview pass door uses the function body limit and preserves the 413 problem', async t => {
