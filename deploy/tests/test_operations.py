@@ -819,31 +819,38 @@ class FrontStopStartTest(StopTest):
         ])
 
     FRONT_SELECTOR = "app.kubernetes.io/instance=directory,app.kubernetes.io/component in (session,application)"
+    OWNED = {"meta.helm.sh/release-name": "directory", "meta.helm.sh/release-namespace": "pilot"}
+    FOREIGN = {"meta.helm.sh/release-name": "other", "meta.helm.sh/release-namespace": "pilot"}
 
-    # Front Deployments this release still has in Kubernetes, and those whose
-    # deletion the API refuses.
+    # Front Deployments as (name, annotations, deleting) and ReplicaSets as
+    # (name, owning Deployment) that Kubernetes still has.
     front_deployments = ()
-    undeletable = ()
+    front_replicasets = ()
 
     def kubectl(self, command, *args, **kwargs):
-        if (command, *args[:1]) == ("get", "deployments"):
-            self.assertEqual(args, ("deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
-            items = [{"metadata": {"name": name}} for name in self.front_deployments]
-            return json.dumps({"items": items})
-        if command == "delete":
-            self.assertEqual(args[0], "deployment")
-            if args[1] in self.undeletable:
-                raise OperationError("kubectl delete failed with exit 1.")
-            self.front_deployments = tuple(name for name in self.front_deployments if name != args[1])
-            return ""
-        if args[2] == self.FRONT_SELECTOR:
-            return self.front_pods()
-        return super().kubectl(command, *args, **kwargs)
+        self.assertNotEqual(command, "delete", "The operator deletes no front workload.")
+        if args[2] != self.FRONT_SELECTOR:
+            return super().kubectl(command, *args, **kwargs)
+        self.assertEqual((command, args[1], *args[3:5]), ("get", "-l", "-o", "json"))
+        self.assertRegex(args[5], r"^--request-timeout=")
+        return json.dumps({"items": {
+            "deployments": self.deployment_items, "replicasets": self.replicaset_items, "pods": self.front_pods,
+        }[args[0]]()})
+
+    def deployment_items(self):
+        return [
+            {"metadata": {"name": name, "annotations": annotations, **({"deletionTimestamp": "now"} if deleting else {})}}
+            for name, annotations, deleting in self.front_deployments
+        ]
+
+    def replicaset_items(self):
+        return [
+            {"metadata": {"name": name, "ownerReferences": [{"kind": "Deployment", "name": owner}]}}
+            for name, owner in self.front_replicasets
+        ]
 
     def front_pods(self):
-        # A surviving front Deployment keeps its Pod running.
-        running = bool(self.front_deployments)
-        return json.dumps({"items": [{"status": {"phase": "Running"}}] if running else []})
+        return []
 
     def hold_front_pod(self, polls):
         """Keep one front Pod Running, as during its termination, for the first polls."""
@@ -852,29 +859,80 @@ class FrontStopStartTest(StopTest):
         def front_pods():
             self.front_polls.append(copy.deepcopy(self.applied))
             running = len(self.front_polls) <= polls
-            return json.dumps({"items": [{"status": {"phase": "Running"}}] if running else []})
+            return [{"status": {"phase": "Running"}}] if running else []
 
         self.front_pods = front_pods
 
-    def test_a_retried_stop_removes_a_front_deployment_that_survived(self):
-        # The first apply recorded front-off values, but an API error left
-        # the Session Deployment, which keeps its Pod running.
+    def front_off_recorded(self):
+        # The first stop recorded front-off values before it was interrupted.
         self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
-        self.front_deployments = ("directory-registry-stack-session",)
-        with patch("stack_operator.time", fake_clock()):
-            self.installation().stop()
-        self.assertEqual(self.front_deployments, ())
-        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
-    def test_a_front_deployment_that_cannot_be_removed_is_named(self):
-        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
-        self.front_deployments = self.undeletable = ("directory-registry-stack-session",)
+    def test_a_retried_stop_refuses_an_owned_front_deployment_that_survived(self):
+        # An API error during the first apply left the Session Deployment,
+        # which the front-off values no longer render.
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED, False),)
         with (
             patch("stack_operator.time", fake_clock()),
-            self.assertRaisesRegex(OperationError, "directory-registry-stack-session.*The products still serve"),
+            self.assertRaisesRegex(
+                OperationError,
+                r"Deployment directory-registry-stack-session .*The products still serve\..*"
+                r"`kubectl delete deployment directory-registry-stack-session -n pilot`",
+            ),
         ):
             self.installation().stop()
         self.assertEqual(self.applied, [])
+
+    def test_a_front_deployment_of_another_owner_is_left_alone(self):
+        # The same grouping labels on workloads this release does not own.
+        self.front_off_recorded()
+        self.front_deployments = (("other-app", self.FOREIGN, False), ("hand-made", {}, False))
+        self.front_replicasets = (("other-app-5d9", "other-app"), ("hand-made-7f1", "hand-made"))
+        self.front_pods = lambda: [
+            {"metadata": {"ownerReferences": [{"kind": "ReplicaSet", "name": name}]}, "status": {"phase": "Running"}}
+            for name in ("other-app-5d9", "hand-made-7f1")
+        ]
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_the_front_wait_holds_while_a_release_replicaset_remains(self):
+        # Helm's background deletion removed the Deployment, but its
+        # ReplicaSet can still start a Pod while the Pod list is empty.
+        self.front_off_recorded()
+        polls = []
+
+        def replicasets():
+            polls.append(copy.deepcopy(self.applied))
+            return [] if len(polls) > 2 else [{"metadata": {"name": "directory-registry-stack-session-7c4", "ownerReferences": [
+                {"kind": "Deployment", "name": "directory-registry-stack-session"}]}}]
+
+        self.replicaset_items = replicasets
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(polls, [[], [], []])
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_a_release_replicaset_that_stays_holds_the_products_serving(self):
+        self.front_off_recorded()
+        self.front_replicasets = (("directory-registry-stack-session-7c4", "directory-registry-stack-session"),)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, "Session and application host workloads did not terminate"),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [])
+
+    def test_the_front_wait_holds_while_helm_deletes_an_owned_deployment(self):
+        # Helm's own deletion in progress is no survivor: wait, do not refuse.
+        deleting = [True, True]
+        self.deployment_items = lambda: [
+            {"metadata": {"name": "directory-registry-stack-session", "annotations": self.OWNED, "deletionTimestamp": "now"}}
+        ] if deleting and deleting.pop() else []
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(deleting, [])
+        self.assertEqual(self.applied[-1], {"breg": False, "appKit": False, "session": False, "application": False})
 
     def test_stop_waits_for_the_front_pods_before_stopping_the_products(self):
         self.args.timeout = 30
@@ -899,7 +957,7 @@ class FrontStopStartTest(StopTest):
         self.hold_front_pod(polls=10**6)
         with (
             patch("stack_operator.time", fake_clock()),
-            self.assertRaisesRegex(OperationError, "Session and application host Pods did not terminate"),
+            self.assertRaisesRegex(OperationError, "Session and application host workloads did not terminate"),
         ):
             self.installation().stop()
         self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])

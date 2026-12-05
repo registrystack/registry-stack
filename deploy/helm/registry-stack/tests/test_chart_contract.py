@@ -1717,7 +1717,7 @@ class OperatorCommandTest(OperatorValues):
                 return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
             case ["logs", job, "--container", "bregctl"]:
                 return json.dumps(self.report(self.jobs[job.removeprefix("job/")]))
-            case ["get", "pods" | "deployments", "-l", *_]:
+            case ["get", "pods" | "deployments" | "replicasets", "-l", *_]:
                 return json.dumps({"items": []})
             case ["get", "configmap", *_]:
                 return ""
