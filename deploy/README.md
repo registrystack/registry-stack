@@ -96,7 +96,7 @@ T="$T" yq '.identity.databaseId = "directory-schema-test"
   runtime.yaml > "$T/runtime.yaml"
 ```
 
-Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The values below are examples. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
+Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, `sub` the principal the project's test fixtures act as (otherwise `test` refuses the fixture authority reference), and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The values below are examples. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
 
 ```bash
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
