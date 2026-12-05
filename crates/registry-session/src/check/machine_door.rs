@@ -318,7 +318,13 @@ impl<G: Grants> Checker<G> {
             traceparent: format!("00-{call_id}-{span}-01"),
             call_id,
             caller: URL_SAFE_NO_PAD.encode(
-                json!({"kind": "service", "via": caller.via, "role": caller.role}).to_string(),
+                json!({
+                    "kind": "service",
+                    "via": caller.via,
+                    "role": caller.role,
+                    "clientId": caller.client
+                })
+                .to_string(),
             ),
             timeout_milliseconds: remaining,
             machine: Some(machine),

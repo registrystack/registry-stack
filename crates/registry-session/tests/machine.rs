@@ -111,9 +111,13 @@ async fn the_default_machine_client_is_admitted_only_without_named_roles() {
     let token = harness
         .issuer
         .machine_jwt("at+jwt", claims(&harness, default_client, "preview"));
+    let answer = call(&harness, "preview", &token, &[]).await;
+    assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
-        call(&harness, "preview", &token, &[]).await.status,
-        StatusCode::OK
+        caller(&answer),
+        json!({
+            "kind": "service", "via": "machine", "role": null, "clientId": default_client
+        })
     );
     let named = harness
         .issuer
@@ -263,19 +267,19 @@ async fn machine_admission_uses_the_declared_role_and_audits_the_caller() {
         &harness,
         "renew",
         &token,
-        &[("registry-role", "another-role")],
+        &[
+            ("registry-role", "another-role"),
+            ("registry-client-id", "another-client"),
+        ],
     )
     .await;
     assert_eq!(answer.status, StatusCode::OK);
     assert!(answer.header("authorization").is_none());
     assert!(answer.header("registry-call-pass").is_some());
-    let caller = URL_SAFE_NO_PAD
-        .decode(answer.header("registry-call-caller").expect("caller"))
-        .expect("encoded caller");
     assert_eq!(
-        serde_json::from_slice::<Value>(&caller).unwrap(),
+        caller(&answer),
         json!({
-            "kind": "service", "via": "machine", "role": "scheduler"
+            "kind": "service", "via": "machine", "role": "scheduler", "clientId": "scheduler-client"
         })
     );
     let audit = sink.text();
@@ -289,6 +293,13 @@ async fn machine_admission_uses_the_declared_role_and_audits_the_caller() {
         assert!(audit.contains(value));
     }
     assert!(!audit.contains("scheduler-client"));
+}
+
+fn caller(answer: &Page) -> Value {
+    let caller = URL_SAFE_NO_PAD
+        .decode(answer.header("registry-call-caller").expect("caller"))
+        .expect("encoded caller");
+    serde_json::from_slice(&caller).expect("caller JSON")
 }
 
 #[tokio::test]
@@ -305,6 +316,12 @@ async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
     ];
     let answer = call(&harness, "renew", &token, &headers).await;
     assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        caller(&answer),
+        json!({
+            "kind": "service", "via": "coordinator", "role": null, "clientId": "coordinator-client"
+        })
+    );
     assert_eq!(answer.header("registry-call-run-id"), Some(headers[0].1));
     assert_eq!(answer.header("registry-call-run-step"), Some("review"));
     assert_eq!(answer.header("registry-call-run-attempt"), Some("2"));
