@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -290,6 +291,39 @@ class FunctionHostNetwork(unittest.TestCase):
         ):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self.assert_mounts(change(edit), COMPOSITIONS["breg"])
+
+    def test_the_checks_refuse_overlays_compose_renders(self):
+        # Each overlay is merged after the breg composition and rendered by
+        # Compose, so the check sees what Compose would run.
+        overlays = (
+            ("the relay's mode is reset onto Compose's default network", self.assert_namespace, """
+services:
+  function-relay:
+    network_mode: !reset null
+"""),
+            ("the relay joins a network of its own", self.assert_namespace, """
+services:
+  function-relay:
+    network_mode: !reset null
+    networks: [solo]
+networks:
+  solo: {}
+"""),
+            ("the host mounts the relay sockets' parent", self.assert_mounts, """
+services:
+  application:
+    volumes:
+      - ${REFERENCE_CONFIG}:/mnt:ro
+"""),
+        )
+        composition = COMPOSITIONS["breg"]
+        with tempfile.TemporaryDirectory() as scratch:
+            for index, (label, check, text) in enumerate(overlays):
+                overlay = Path(scratch) / f"overlay-{index}.yaml"
+                overlay.write_text(text)
+                services = self.render((*composition.files, overlay))
+                with self.subTest(label), self.assertRaises(AssertionError):
+                    check(services, composition)
 
     def test_the_order_check_refuses_a_runner_that_merges_differently(self):
         script = (RECIPE / "tests" / "run-reference.sh").read_text()
