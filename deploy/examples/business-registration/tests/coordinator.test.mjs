@@ -137,15 +137,19 @@ test('the live machine-door probe checks a page-only path and a write missing it
   const door = async (url, init) => {
     calls.push([new URL(url).pathname, init.method, init.headers])
     if (calls.length === 1) return Response.json({ code: 'session.refused' }, { status: 401 })
-    return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
+    if (calls.length === 2) return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
+    return new Response(null, { status: 204 })
   }
   await checkMachineDoor('synthetic-coordinator', 'synthetic-default', door)
-  const [[page, method, pageHeaders], [machine, write, machineHeaders]] = calls
+  const [[page, method, pageHeaders], [machine, write, machineHeaders], [allowed, , allowedHeaders]] = calls
   assert.deepEqual([page, method, machine, write], ['/api/machine/functions/register-business', 'POST', '/api/machine/functions/coordinator-check', 'POST'])
   assert.equal(pageHeaders.authorization, 'Bearer synthetic-coordinator')
   assert.ok(pageHeaders['idempotency-key'])
   assert.equal(machineHeaders.authorization, 'Bearer synthetic-default')
   assert.equal(machineHeaders['idempotency-key'], undefined)
+  assert.equal(allowed, machine)
+  assert.ok(allowedHeaders['idempotency-key'])
+  assert.equal(allowedHeaders.authorization, machineHeaders.authorization)
   await assert.rejects(checkMachineDoor('synthetic-coordinator', 'synthetic-default',
     async () => new Response()), /must refuse a Coordinator call/u)
 })

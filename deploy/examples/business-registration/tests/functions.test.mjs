@@ -11,7 +11,7 @@ import { bundleDigest, startHost } from '../host.mjs'
 import { clientPackage, permitReviewBundle, startSession, stubBreg } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
-const coordinatorCaller = { kind: 'service', via: 'coordinator', role: null }
+const coordinatorCaller = { kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator' }
 // The bearer a page's own request may carry. Session's door never hands it on.
 const person = 'Bearer synthetic.person.token'
 // The actor's own BReg credential, which Session's door swaps a live pass for.

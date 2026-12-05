@@ -36,13 +36,18 @@ export async function checkMachineDoor(coordinatorToken, defaultCallerToken, req
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000), body: '{}',
     headers: { ...headers, authorization: 'Bearer ' + accessToken, 'content-type': 'application/json' },
   })
-  const page = await call('register-business', coordinatorToken, { 'idempotency-key': randomUUID() })
+  const page = await call('register-business', coordinatorToken, {
+    'idempotency-key': randomUUID(), 'registry-run-id': randomUUID(),
+    'registry-run-step': 'call', 'registry-run-attempt': '1', 'registry-run-timeout': '1500',
+  })
   assert.equal(page.status, 401, 'Session must refuse a Coordinator call to a page-only function')
   assert.equal((await page.json()).code, 'session.refused', 'Session must name the caller refusal')
   const write = await call('coordinator-check', defaultCallerToken)
   assert.equal(write.status, 400, 'Session must refuse a machine write without an idempotency key')
   const problem = await write.json()
   assert.ok(problem.code === 'session.refused' && /idempotency-key/iu.test(problem.detail), 'Session must name the missing idempotency key')
+  const allowed = await call('coordinator-check', defaultCallerToken, { 'idempotency-key': randomUUID() })
+  assert.equal(allowed.status, 204, 'The binding must see the verified default machine client ID')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
