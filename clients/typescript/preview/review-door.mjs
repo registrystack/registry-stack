@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 
 const sourcePrefix = '/source'
@@ -102,6 +103,7 @@ export async function liveReviewSource(load) {
 // during an in-flight Casework request.
 export function reviewAuthorization(load, now = Date.now) {
   const entries = new Map()
+  const digest = bearer => createHash('sha256').update(bearer).digest('hex')
   const read = async () => {
     const { authorization, expires } = await issuedCredential(load)
     const current = now()
@@ -109,14 +111,14 @@ export function reviewAuthorization(load, now = Date.now) {
       if (expiry <= current) entries.delete(bearer)
     }
     if (expires <= current) return undefined
-    entries.set(authorization, expires)
+    entries.set(digest(authorization), expires)
     return authorization
   }
   return {
     read,
     async has(authorization) {
       await read()
-      return entries.has(authorization)
+      return entries.has(digest(authorization))
     },
   }
 }
