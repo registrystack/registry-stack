@@ -44,13 +44,14 @@ the preview selects, a relative `staticOutput` with no empty, `.` or `..`
 segment, the preview's HTML page in it, only directories and regular files,
 and every named module present and covered by the bundle digest. It loads each
 module under its own file URL in the bundle, as `rstack dev` does, from the
-bytes it hashed. The URL carries a query unique to each host start, so a module
-the process imported before from the same file never stands in for those
-bytes. A function's build bundles everything but Node's builtins into it, so
+bytes it hashed. The URL carries a query unique to each function at each host
+start, so a module the process imported before from the same file never stands
+in for those bytes, and no function derives another's entry URL from its own. A function's build bundles everything but Node's builtins into it, so
 the host refuses any other import from a function, a `data:` module or a native
 addon included, before Node resolves it. Whatever module asks, the host refuses
-a request that names a bundle file or resolves to one, compared after links and
-letter case, and it imports a function's entry only for itself. The digest
+a request that names a bundle file or resolves to one, in any spelling Node reads
+as the same file URL, compared after links and letter case, and it imports a
+function's entry only for itself. The digest
 therefore covers the source bytes the host imports. That is all the load hook
 guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
 code can still read a file, or build source, and run it by its own means. The
@@ -60,7 +61,9 @@ function's whole answer to a page too, decoded from the content codings that
 gateway's HTTP client decodes (`gzip`, `deflate`, `br` and `zstd`). It answers
 502 to one over 4 MiB once decoded, to one it cannot read within 15 seconds, or
 to a redirect (301, 302, 303, 307 or 308), as that gateway does, and it does not
-wait for the function's answer stream to stop first.
+wait for the function's answer stream to stop first. It lets other calls run as
+it reads, so an answer of endless empty or one-byte chunks meets the same
+15-second limit.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
