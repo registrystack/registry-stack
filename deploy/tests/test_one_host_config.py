@@ -405,6 +405,18 @@ class GeneratorTest(unittest.TestCase):
                     self.refused("--identity-deployment", text,
                                  f"line {dash}, write a URI after the dash of this sessionApps.{member} item.")
 
+    def test_a_mapping_item_in_a_redirect_list_is_refused_by_line(self):
+        identity = COMPOSE_IDENTITY.read_text()
+        for member, line in (
+            ("redirectUris", "    redirectUris: [https://127.0.0.1:8443/session/callback]\n"),
+            ("postLogoutRedirectUris", "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n"),
+        ):
+            with self.subTest(member=member):
+                text = identity.replace(line, f"    {member}:\n      - uri: https://127.0.0.1:8443/session/callback\n")
+                item = 1 + text.split("\n").index("      - uri: https://127.0.0.1:8443/session/callback")
+                self.refused("--identity-deployment", text,
+                             f"line {item}, write sessionApps.{member} as a flat list of at least one URI.")
+
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"

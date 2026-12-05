@@ -227,6 +227,9 @@ def rewrite_members(text, rules, name):
                                       f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
         for index, path, raw, item in events:
+            if is_list and len(path) > len(pattern) and matches(path[:len(pattern)], pattern):
+                raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(pattern)} as a flat list of at least "
+                                  "one URI.")
             if item and raw == "" and matches(path, pattern):
                 raise ConfigError(f"{name}: line {index + 1}, write a URI after the dash of this "
                                   f"{'.'.join(path)} item.")
