@@ -121,6 +121,7 @@ fn capture(
         application_root: None,
         application_node: None,
         preview: None,
+        automatic_review: false,
         plan,
         scenarios: Vec::new(),
         scenario_digest: String::new(),

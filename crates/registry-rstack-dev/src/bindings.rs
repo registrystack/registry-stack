@@ -919,7 +919,7 @@ pub(super) fn casework_binding_field(
     }
 }
 
-fn roles_field(alias: &str) -> String {
+pub(super) fn roles_field(alias: &str) -> String {
     format!(
         "/people/{}/roles",
         registry_platform_yaml::escape_pointer_segment(alias)
@@ -1843,6 +1843,7 @@ mod tests {
             application_root: None,
             application_node: None,
             preview: None,
+            automatic_review: false,
             plan,
             scenarios: Vec::new(),
             scenario_digest: String::new(),

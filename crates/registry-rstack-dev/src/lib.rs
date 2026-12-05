@@ -195,6 +195,9 @@ struct RunInput {
     application_node: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview: Option<preview::Build>,
+    /// Captured from the service projection for the supervisor's preflight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic_review: bool,
     #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
@@ -1237,6 +1240,7 @@ fn start(
         application_root,
         application_node,
         preview,
+        automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
         scenario_digest: loaded.scenario_digest,
@@ -1319,6 +1323,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         application_root: None,
         application_node,
         preview: Some(preview),
+        automatic_review: false,
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -1414,6 +1419,7 @@ fn capture_issuer_input(
         application_root: None,
         application_node: None,
         preview: None,
+        automatic_review: false,
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -1739,6 +1745,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     let prepared = catch_startup(|| {
         products.capture_preview_project()?;
         products.check()?;
+        products.prepare_casework_run_issuer()?;
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
         }
@@ -4751,6 +4758,7 @@ EOF
             application_root: None,
             application_node: None,
             preview: None,
+            automatic_review: false,
             issuer_only: false,
             plan,
             scenarios: Vec::new(),

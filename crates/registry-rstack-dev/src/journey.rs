@@ -849,6 +849,7 @@ mod tests {
             application_root: None,
             application_node: None,
             preview: None,
+            automatic_review: false,
             plan,
             scenarios: vec![journey],
             scenario_digest: String::new(),
