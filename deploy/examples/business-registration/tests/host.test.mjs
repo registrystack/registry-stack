@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { bundleDigest, startHost } from '../host.mjs'
@@ -620,6 +621,44 @@ test('a link swapped into the bundle after start never loads', async t => {
     assert.equal(globalThis.referenceOutside, undefined, link)
     assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 500 }], link)
   }
+})
+
+// A function's build bundles everything but Node's builtins into it, so a function imports
+// nothing else. Node opens a native addon without a load step, and a case-insensitive file
+// system opens a bundle file named in other letter case.
+test('a function imports only Node builtins, however it names a bundle file', async t => {
+  const root = await realpath(await fixture(t))
+  const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
+  t.after(() => rm(outside, { recursive: true }))
+  // The bundle directory named in upper case: the same directory on a case-insensitive file system.
+  const variant = join(dirname(root), basename(root).toUpperCase())
+  const module = `
+    import { createRequire } from 'node:module'
+    const attempt = async load => {
+      try { await load(); return 'loaded' } catch (error) { return error.message }
+    }
+    const loads = {
+      addon: () => createRequire(import.meta.url)('./addon.node'),
+      variant: () => import(${JSON.stringify(pathToFileURL(join(variant, 'functions/helper.mjs')).href)}),
+      outside: () => createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.js')).href)})(${JSON.stringify(join(variant, 'functions/addon.node'))}),
+      builtin: async () => { await import('node:path'); createRequire(import.meta.url)('node:os') },
+    }
+    export default () => async request => Response.json(await attempt(loads[await request.text()]))
+  `
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
+  await writeFile(join(root, 'functions/addon.node'), 'not a native addon')
+  await writeFile(join(root, 'functions/helper.mjs'), 'globalThis.referenceOutside = true\n')
+  const { host } = await start(t, root)
+  const refused = 'A function imports a bundle file the host did not check.'
+  const call = async body => (await post(host.functionsOrigin, { body })).json()
+  delete globalThis.referenceOutside
+  assert.equal(await call('addon'), refused)
+  assert.equal(await call('variant'), refused)
+  assert.equal(globalThis.referenceOutside, undefined)
+  // A parent outside the bundle: the file it resolves to is compared after links and letter case.
+  const caseInsensitive = existsSync(join(variant, 'functions/addon.node'))
+  assert.match(await call('outside'), caseInsensitive ? /^A function imports a bundle file the host did not check\.$/u : /Cannot find module/u)
+  assert.equal(await call('builtin'), 'loaded')
 })
 
 test('refuses a bundle without a file the host serves', async t => {
