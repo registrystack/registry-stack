@@ -879,6 +879,8 @@ class FrontStopStartTest(StopTest):
     # Kubernetes still has.
     front_deployments = ()
     front_replicasets = ()
+    # Names of front Deployments Kubernetes is already deleting.
+    deleting = ()
 
     def kubectl(self, command, *args, **kwargs):
         self.assertNotEqual(command, "delete", "The operator deletes no front workload.")
@@ -887,6 +889,9 @@ class FrontStopStartTest(StopTest):
         if args[0] == "deployments":
             self.assertEqual((command, *args), ("get", "deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
             items = [{"metadata": {"name": name, "annotations": annotations}} for name, annotations in self.front_deployments]
+            for item in items:
+                if item["metadata"]["name"] in self.deleting:
+                    item["metadata"]["deletionTimestamp"] = "2026-12-05T00:00:00Z"
             return json.dumps({"items": items})
         self.assertEqual((command, args[1], *args[3:5]), ("get", "-l", "-o", "json"))
         self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
@@ -942,6 +947,17 @@ class FrontStopStartTest(StopTest):
             self.assertRaisesRegex(OperationError, r"`kubectl --context 'staging east' --namespace pilot delete"),
         ):
             self.installation().stop()
+
+    def test_an_owned_front_deployment_being_deleted_is_waited_on(self):
+        # Helm's deletion is under way, so its Pod's exit is what the stop waits for.
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED),)
+        self.deleting = ("directory-registry-stack-session",)
+        self.hold_front_pod(2)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(len(self.front_polls), 3)
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
     def test_a_front_deployment_of_another_owner_is_left_alone(self):
         # The same grouping labels on Deployments this release does not own.

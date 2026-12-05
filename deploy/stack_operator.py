@@ -524,7 +524,9 @@ class Installation:
         for deployment in deployments["items"]:
             annotations = deployment["metadata"].get("annotations") or {}
             owner = (annotations.get("meta.helm.sh/release-name"), annotations.get("meta.helm.sh/release-namespace"))
-            if owner == (self.args.release, self.args.namespace):
+            # One Kubernetes is deleting is left to the ReplicaSet and Pod wait.
+            if owner == (self.args.release, self.args.namespace) and \
+                    not deployment["metadata"].get("deletionTimestamp"):
                 name = deployment["metadata"]["name"]
                 command = shlex.join(["kubectl", "--context", self.args.kube_context, "--namespace",
                                       self.args.namespace, "delete", "deployment", name])
