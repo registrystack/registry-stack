@@ -1,23 +1,33 @@
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
 
-const functionName = 'register-business'
-// The Session gateway relays the browser's /api/functions/<name> to this path on the host.
-const relayedPath = '/functions/' + functionName
-const bindingPath = '/api/functions/' + functionName
-const bregOrigin = 'http://127.0.0.1:8100'
-const preparationTimeoutMs = 2_000
-// register-business takes exactly these two fields, within the Record type's limits.
-const registrationLimits = { legalName: 160, registrationNumber: 32 }
+// The Session gateway relays the browser's /api/functions/<name> to /functions/<name> on the
+// page listener. The Coordinator calls the same path on its own listener.
+const functionPath = /^\/functions\/([a-z][a-z0-9_-]{0,63})$/u
+const localId = /^[a-z][a-z0-9_-]{0,63}$/u
+const maximumFunctions = 64
+// The rstack dev function host's request body limit.
+const maxRequestBodySize = 32_768
+const bearer = /^Bearer [A-Za-z0-9._-]+$/u
+const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
+// The host's own answers carry the rstack dev function host's bodies, never error text.
+const answers = new Map([
+  [401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed'],
+  [413, 'Payload Too Large'], [500, 'Function unavailable'],
+])
 const pages = new Map([
   ['/index.html', 'text/html; charset=utf-8'],
   ['/app.js', 'text/javascript; charset=utf-8'],
   ['/service.css', 'text/css; charset=utf-8'],
 ])
+
+// A refusal whose message names no file content, request value or credential, so the command
+// line prints it as it is.
+class HostError extends Error {}
 
 // Every bundle path below the root, files and links alike, sorted by bytes.
 async function bundlePaths(root, directory = '') {
@@ -29,23 +39,45 @@ async function bundlePaths(root, directory = '') {
   return paths.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
 }
 
+function distinctIds(value) {
+  return Array.isArray(value) && value.every(name => typeof name === 'string' && localId.test(name))
+    && new Set(value).size === value.length
+}
+
+// The functions the manifest names, split as rstack dev splits them: page functions, and
+// Coordinator-only functions a page never reaches. Together they are exactly the compiled
+// functions the bundle holds.
+function functionSelection(manifest) {
+  const preview = manifest.preview
+  const page = preview?.functions
+  const coordinatorOnly = preview?.coordinatorFunctions ?? []
+  const all = manifest.functions
+  if (!distinctIds(page) || !distinctIds(coordinatorOnly) || !distinctIds(all)
+    || coordinatorOnly.some(name => page.includes(name)) || all.length > maximumFunctions
+    || all.length !== page.length + coordinatorOnly.length
+    || !all.every(name => page.includes(name) || coordinatorOnly.includes(name))) {
+    return undefined
+  }
+  return { all, page: new Set(page), coordinatorOnly: new Set(coordinatorOnly) }
+}
+
 async function readBundle(directory) {
-  if (!isAbsolute(directory ?? '')) throw new Error('Use an absolute preview bundle directory.')
+  if (!isAbsolute(directory ?? '')) throw new HostError('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
   const paths = await bundlePaths(root)
   const manifestPath = 'manifest.json'
   const manifestBytes = await withBundleFile(root, manifestPath, file => file.readFile())
   const manifest = JSON.parse(manifestBytes)
-  if (manifest.product?.id !== 'businesses' || manifest.product.profile !== 'business-registrar'
-    || !Array.isArray(manifest.functions) || manifest.functions.length !== 1 || manifest.functions[0] !== functionName
+  const selection = functionSelection(manifest)
+  if (typeof manifest.product?.id !== 'string' || !localId.test(manifest.product.id) || !selection
     || typeof manifest.staticOutput !== 'string' || !manifest.staticOutput || isAbsolute(manifest.staticOutput)) {
-    throw new Error('Use the business-registration preview bundle.')
+    throw new HostError('Use a preview bundle from rstack dev export-preview.')
   }
-  const modulePath = 'functions/' + functionName + '.mjs'
+  const modulePaths = selection.all.map(name => [name, 'functions/' + name + '.mjs'])
   const assetPaths = Array.from(pages.keys(), name => [name, join(manifest.staticOutput, name)])
   const retained = new Map()
-  const required = new Set([modulePath, ...assetPaths.map(([, path]) => path)])
-  // Use only the bytes hashed here for the manifest, module and served assets.
+  const required = new Set([...modulePaths, ...assetPaths].map(([, path]) => path))
+  // Use only the bytes hashed here for the manifest, modules and served assets.
   const hashes = []
   for (const path of paths) {
     const hash = createHash('sha256')
@@ -69,7 +101,10 @@ async function readBundle(directory) {
   const digest = createHash('sha256').update(JSON.stringify(hashes)).digest('hex')
   return {
     digest,
-    module: retained.get(modulePath),
+    productId: manifest.product.id,
+    page: selection.page,
+    coordinatorOnly: selection.coordinatorOnly,
+    modules: new Map(modulePaths.map(([name, path]) => [name, retained.get(path)])),
     assets: new Map(assetPaths.map(([name, path]) => [name, retained.get(path)])),
   }
 }
@@ -78,11 +113,11 @@ async function withBundleFile(root, path, read) {
   const resolved = await realpath(join(root, path))
   const location = relative(root, resolved)
   if (location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
-    throw new Error('A runtime file leaves the bundle.')
+    throw new HostError('A runtime file leaves the bundle.')
   }
   const file = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    if (!(await file.stat()).isFile()) throw new Error('A preview bundle holds only regular files.')
+    if (!(await file.stat()).isFile()) throw new HostError('A preview bundle holds only regular files.')
     return await read(file)
   } finally {
     await file.close()
@@ -93,61 +128,66 @@ export async function bundleDigest(directory) {
   return (await readBundle(directory)).digest
 }
 
-// Exactly the two register-business fields as nonblank strings within their limits, or
-// undefined. A value naming anything else, such as an owner or an applicant, is refused: the
-// Action declares only these two inputs. Each field is read once, so the value checked is the
-// value returned.
-function registration(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const names = Object.keys(value)
-  if (names.length !== 2 || !names.every(name => Object.hasOwn(registrationLimits, name))) return undefined
-  const checked = {}
-  for (const [name, limit] of Object.entries(registrationLimits)) {
-    const field = value[name]
-    if (typeof field !== 'string' || !field.trim() || field.length > limit) return undefined
-    checked[name] = field
-  }
-  return checked
-}
-
-// The host owns the binding: what the page may submit, what the function may return, and the
-// one Action call, made with the caller's credential through the generated client.
-function registrationBinding(createRegistryServerClient) {
-  return {
-    kind: 'create',
-    path: bindingPath,
-    preparationTimeoutMs,
-    parseSubmission: value => {
-      const preparation = registration(value)
-      return preparation && { preparation }
-    },
-    parsePreparation: registration,
-    async invoke(credential, { idempotencyKey, input, signal }) {
-      const { businesses } = createRegistryServerClient({ baseUrl: bregOrigin, token: () => credential })
-      const result = await businesses.invoke(functionName, input, {
-        accessProfile: 'business-registrar',
-        idempotencyKey,
-        signal,
-      })
-      const business = result?.data?.results?.business
-      return { recordId: business?.recordId, revision: business?.revision }
-    },
+// The key the Coordinator presents as its bearer. It stays in this closure: never in the
+// environment, a log line or an answer.
+async function readHostKey(path) {
+  if (!isAbsolute(path)) throw new HostError('Use an absolute function host key file path.')
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const { size } = await file.stat()
+    const key = size <= 257 ? hostKeyLine.exec(await file.readFile('utf8'))?.[1] : undefined
+    if (!key) throw new HostError('Expected one function host key of 32 to 256 URL-safe characters.')
+    return key
+  } finally {
+    await file.close()
   }
 }
 
-// One line per answer for the operator: the failure class, the attempt key and the status.
-// The binding gives it no submitted or prepared value and no credential.
-function logOutcome(outcome) {
-  console.log(JSON.stringify({ event: 'holder-outcome', ...outcome }))
+// Constant-time, as the rstack dev function host compares its key.
+function coordinatorAuthorizer(key) {
+  const expected = Buffer.from('Bearer ' + key)
+  return header => {
+    const given = Buffer.from(header ?? '')
+    return given.length === expected.length && timingSafeEqual(given, expected)
+  }
 }
 
-// The host's own answers report like the binding's: a hook that throws or rejects is logged and
-// leaves the answer unchanged.
-function hostReporter(report) {
-  const failed = () => { console.error('The holder outcome hook failed.') }
-  return (status, outcomeClass = 'request-refused') => {
+// Each function's default export is its generated defineFunction binding. It gets the same
+// prepared run rstack dev gives it: the product's connection, and no credential.
+async function functionHandlers(bundle, bregOrigin) {
+  const run = Object.freeze({
+    products: Object.freeze({ [bundle.productId]: Object.freeze({ baseUrl: bregOrigin }) }),
+  })
+  const handlers = new Map()
+  for (const [name, bytes] of bundle.modules) {
+    let handler
     try {
-      const returned = report({ class: outcomeClass, attemptKey: undefined, status })
+      // Import the bytes that were checked, never the file again.
+      const { default: createHandler } = await import('data:text/javascript;base64,' + bytes.toString('base64'))
+      handler = await createHandler(run)
+    } catch (cause) {
+      throw new HostError('Cannot initialize function ' + name + '. Export the generated defineFunction binding.', { cause })
+    }
+    if (typeof handler !== 'function') {
+      throw new HostError('Cannot initialize function ' + name + '. Export the generated defineFunction binding.')
+    }
+    handlers.set(name, handler)
+  }
+  return handlers
+}
+
+// One line per call: the function the bundle names (or null), the caller kind and the status.
+// It carries no request value, header or credential.
+function logOutcome(outcome) {
+  console.log(JSON.stringify(outcome))
+}
+
+// A hook that throws or rejects is logged and leaves the answer unchanged.
+function outcomeReporter(report) {
+  const failed = () => { console.error('The function outcome hook failed.') }
+  return (name, caller, status) => {
+    try {
+      const returned = report({ function: name, caller, status })
       if (typeof returned?.then === 'function') Promise.resolve(returned).catch(failed)
     } catch {
       failed()
@@ -155,27 +195,58 @@ function hostReporter(report) {
   }
 }
 
-function requestFunction(request, handle, reportHost) {
+function hostAnswer(status, headers = {}) {
+  return new Response(answers.get(status), { status, headers: { 'cache-control': 'no-store', ...headers } })
+}
+
+// The function a path names, when it is a declared one, without a query.
+function requestedFunction(request, handlers) {
   const url = new URL(request.url)
-  if (url.pathname !== relayedPath || url.search) {
-    reportHost(404)
-    return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } })
+  const name = url.search ? undefined : functionPath.exec(url.pathname)?.[1]
+  return handlers.has(name) ? name : null
+}
+
+async function invoke(handler, name, request, caller, outcome) {
+  let response
+  try {
+    response = await handler(request, caller)
+    if (!(response instanceof Response)) throw new TypeError('A function answers with a Response.')
+  } catch (error) {
+    // The status alone reports the failure: an error's text may hold a request value.
+    response = hostAnswer(error?.code === 'ERR_BODY_TOO_LARGE' ? 413 : 500)
   }
+  outcome(name, caller, response.status)
+  return response
+}
+
+// This listener is private loopback inside the function host's namespace. Only Session's Envoy
+// reaches it, through the owner-only relay socket, and the gateway supplies the person's bearer,
+// which the defineFunction binding hands to the function's product client.
+function pageCall(request, handlers, pageFunctions, outcome) {
+  const name = requestedFunction(request, handlers)
+  const refuse = (status, headers) => {
+    outcome(name, 'page', status)
+    return hostAnswer(status, headers)
+  }
+  if (!pageFunctions.has(name)) return refuse(404)
   // Before a Request is built: the Fetch constructor refuses methods such as TRACE.
-  if (request.method !== 'POST') {
-    reportHost(405)
-    return new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } })
+  if (request.method !== 'POST') return refuse(405, { allow: 'POST' })
+  if (!bearer.test(request.headers.get('authorization') ?? '')) return refuse(401)
+  return invoke(handlers.get(name), name, request, 'page', outcome)
+}
+
+// This listener is private loopback too, and admits only the Coordinator's host key. The
+// function runs as a Coordinator call: its product client carries no registry authority.
+function coordinatorCall(request, handlers, admits, outcome) {
+  const name = requestedFunction(request, handlers)
+  const refuse = status => {
+    outcome(name, 'coordinator', status)
+    return hostAnswer(status)
   }
-  // This listener is private loopback inside the function host's namespace. Only Session's
-  // Envoy reaches it, through the owner-only relay socket, and the gateway supplies the caller's
-  // bearer. The binding checks the browser-facing path, so hand it that path.
-  return handle(new Request(new URL(bindingPath, url), {
-    method: request.method,
-    headers: request.headers,
-    body: request.body,
-    duplex: 'half',
-    signal: request.signal,
-  }))
+  if (request.method !== 'POST' || !name) return refuse(404)
+  if (!admits(request.headers.get('authorization'))) return refuse(401)
+  request.headers.delete('authorization')
+  return invoke(handlers.get(name), name, request, 'coordinator', outcome)
 }
 
 function requestPage(request, assets) {
@@ -197,47 +268,47 @@ function requestPage(request, assets) {
 }
 
 export async function startHost(directory, expectedDigest, {
-  functionsPort = 8300, pagesPort = 8200, client, report = logOutcome,
+  functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile,
+  bregOrigin = 'http://127.0.0.1:8100', report = logOutcome,
 } = {}) {
   const bundle = await readBundle(directory)
-  if (bundle.digest !== expectedDigest) throw new Error('The preview bundle digest differs from the deployment pin.')
-  // Import the bytes that were checked, and use only the function's prepare export. The host
-  // keeps the caller's credential and the product client; the function never receives either.
-  const { prepare } = await import('data:text/javascript;base64,' + bundle.module.toString('base64'))
-  if (typeof prepare !== 'function') throw new TypeError('The compiled registration module must export prepare.')
-  // The client generated from the sealed project at the recipe step, never from the bundle.
-  const { createRegistryServerClient, createHolderActionHandler } = client ?? await import('./host-client.mjs')
-  const handle = createHolderActionHandler(registrationBinding(createRegistryServerClient), prepare, { onOutcome: report })
-  const reportHost = hostReporter(report)
+  if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
+  const hostKey = hostKeyFile === undefined ? undefined : await readHostKey(hostKeyFile)
+  if (hostKey === undefined && bundle.coordinatorOnly.size) {
+    throw new HostError('The bundle has Coordinator-only functions. Give the host its function host key file.')
+  }
+  const handlers = await functionHandlers(bundle, bregOrigin)
+  const outcome = outcomeReporter(report)
 
-  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
-  const functions = serve({
-    ...options,
-    port: functionsPort,
-    // An outer bound only: the binding answers 413 itself past 32 KiB.
-    maxRequestBodySize: 65_536,
-    fetch: request => requestFunction(request, handle, reportHost),
-    error(error) {
-      if (error?.code === 'ERR_BODY_TOO_LARGE') {
-        reportHost(413)
-        return new Response(null, { status: 413 })
-      }
-      console.error('The registration function could not complete its request.')
-      reportHost(500, 'unresolved')
-      return new Response(null, { status: 500 })
-    },
-  })
-  const staticPages = serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets) })
+  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false, maxRequestBodySize }
+  // Each call reports its own failure. This answers only a fault in the host itself.
+  const error = () => {
+    console.error('The reference host could not answer a request.')
+    return hostAnswer(500)
+  }
+  const listeners = [
+    serve({ ...options, port: functionsPort, error, fetch: request => pageCall(request, handlers, bundle.page, outcome) }),
+    serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets) }),
+  ]
+  if (hostKey !== undefined) {
+    const admits = coordinatorAuthorizer(hostKey)
+    listeners.push(serve({
+      ...options, port: coordinatorPort, error, fetch: request => coordinatorCall(request, handlers, admits, outcome),
+    }))
+  }
+  const close = () => Promise.all(listeners.map(listener => listener.close(true)))
   try {
-    await Promise.all([functions.ready(), staticPages.ready()])
+    await Promise.all(listeners.map(listener => listener.ready()))
   } catch (error) {
-    await Promise.allSettled([functions.close(true), staticPages.close(true)])
+    await Promise.allSettled(listeners.map(listener => listener.close(true)))
     throw error
   }
+  const [functions, staticPages, coordinator] = listeners
   return {
     functionsOrigin: new URL(functions.url).origin,
     pagesOrigin: new URL(staticPages.url).origin,
-    close: () => Promise.all([functions.close(true), staticPages.close(true)]),
+    coordinatorOrigin: coordinator && new URL(coordinator.url).origin,
+    close,
   }
 }
 
@@ -246,7 +317,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(await bundleDigest(process.argv[3]))
   } else {
     try {
-      const host = await startHost(process.env.BUSINESS_BUNDLE, process.env.BUSINESS_BUNDLE_SHA256)
+      // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
+      const host = await startHost(process.env.BUSINESS_BUNDLE, process.env.BUSINESS_BUNDLE_SHA256, {
+        hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
+      })
       const stop = () => host.close().catch(() => {
         console.error('The reference host could not close its listeners.')
         process.exitCode = 1
@@ -254,7 +328,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.once('SIGINT', stop)
       process.once('SIGTERM', stop)
     } catch (error) {
-      const message = error.message === 'The preview bundle digest differs from the deployment pin.'
+      const message = error instanceof HostError
         ? error.message
         : 'The reference host could not load its checked bundle or start its private listeners.'
       // The error code (for example ENOENT or EADDRINUSE) names the cause without file contents.
