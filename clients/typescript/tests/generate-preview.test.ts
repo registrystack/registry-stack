@@ -797,6 +797,27 @@ assert.equal((await call(busy)).status, 429)
 })
 
 
+test('loading the function binding leaves fetch options outside a handler alone', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let reads = 0
+const answer = await fetch('data:text/plain,ok', {
+  get method() {
+    assert.equal(++reads, 1)
+    return 'GET'
+  },
+})
+assert.equal(await answer.text(), 'ok')
+assert.equal(reads, 1)
+`, compiled)
+})
+
 test('unserializable author problems return a typed failure and release the call', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')

@@ -620,9 +620,11 @@ function installFetchTracking(): DispatchContext | undefined {
   const fetch = globalThis.fetch
   globalThis.fetch = (input, init) => {
     const current = context.getStore()
-    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-    if (current !== undefined && method !== "GET" && !signal?.aborted) current.writes++
+    if (current !== undefined) {
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+      if (method !== "GET" && !signal?.aborted) current.writes++
+    }
     return fetch(input, init)
   }
   return context
