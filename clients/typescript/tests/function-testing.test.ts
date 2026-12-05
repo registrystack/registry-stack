@@ -59,3 +59,26 @@ test('retry safety keeps methods from a supplied context prototype', async () =>
   }, request(), context)
   assert.equal(new Set(ids).size, 2)
 })
+
+test('retry safety preserves own fields in object rest', async () => {
+  const context = fakeContext('renew', { callKey: 'test-call-key' })
+  const { callId: _callId, ...expected } = context
+  await expectRetrySafe((_incoming, ctx) => {
+    const { callId: _attemptId, ...actual } = ctx
+    assert.deepEqual(Object.keys(actual), Object.keys(expected))
+    assert.equal(actual.caller, expected.caller)
+    assert.equal(actual.asCaller, expected.asCaller)
+    assert.equal(actual.deadline, expected.deadline)
+    return new Response(null, { status: 204 })
+  }, request(), context)
+})
+
+test('retry safety preserves the receiver of methods that use a private field', async () => {
+  const { idempotencyKey, ...state } = fakeContext('renew', { callKey: 'test-call-key' })
+  class SuppliedContext {
+    #label = 'captured'
+    idempotencyKey(label: string) { return idempotencyKey(this.#label, label) }
+  }
+  const context = Object.assign(new SuppliedContext(), state)
+  await expectRetrySafe((_incoming, ctx) => Response.json({ key: ctx.idempotencyKey('first') }), request(), context)
+})

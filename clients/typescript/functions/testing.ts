@@ -62,11 +62,26 @@ export async function expectRetrySafe<N extends FunctionName>(handler: (request:
   const context = ctx ?? fakeContext(name, { callKey: key } as Overrides<N>)
   const a = await handler(first, context)
   const body = new Uint8Array(await a.arrayBuffer())
-  const retry = Object.create(context, {
+  const descriptors = Object.getOwnPropertyDescriptors(context)
+  for (const key of Reflect.ownKeys(descriptors)) {
+    const descriptor: PropertyDescriptor = Reflect.get(descriptors, key)
+    if (typeof descriptor.value === 'function') descriptor.value = descriptor.value.bind(context)
+    if (descriptor.get !== undefined) descriptor.get = descriptor.get.bind(context)
+    if (descriptor.set !== undefined) descriptor.set = descriptor.set.bind(context)
+  }
+  const retry = Object.create(Object.getPrototypeOf(context), {
+    ...descriptors,
     callId: { value: context.callId === testCallId ? '1'.repeat(32) : testCallId, enumerable: true },
   }) as FunctionContext<N>
   Object.freeze(retry)
-  const b = await handler(second, retry)
+  const b = await handler(second, new Proxy(retry, {
+    get(target, key) {
+      if (Object.hasOwn(target, key)) return Reflect.get(target, key)
+      // An inherited getter or method can use private state on the original.
+      const member = Reflect.get(context, key, context)
+      return typeof member === 'function' ? member.bind(context) : member
+    },
+  }))
   if (a.status !== b.status || JSON.stringify([...a.headers]) !== JSON.stringify([...b.headers])
     || !sameBytes(body, new Uint8Array(await b.arrayBuffer()))) {
     throw new Error('Retrying the same function call produced different answers.')
