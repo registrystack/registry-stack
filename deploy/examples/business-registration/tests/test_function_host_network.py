@@ -1197,5 +1197,168 @@ console.log(JSON.stringify(results))
                 self.assertNotEqual(result, allowed[label])
 
 
+# Session's check listeners: the cookie, machine, pass and review doors' checks.
+CHECK_LISTENERS = ("checkListener", "machineCheckListener", "passCheckListener", "reviewCheckListener")
+# The directory of the gateway's internal doors, and the door the function host calls.
+DOORS = "/run/registry/doors"
+FUNCTIONS_DOOR = f"{DOORS}/functions.sock"
+SESSION_TARGET = "/run/reference/session.yaml"
+EDGE_TARGET = "/run/reference/edge.yaml"
+
+
+def socket_addresses(value):
+    """Every socket address anywhere in a relay config value, as host:port."""
+    if isinstance(value, dict):
+        if isinstance(value.get("socket_address"), dict):
+            address = value["socket_address"]
+            yield f"{address.get('address')}:{address.get('port_value')}"
+        for item in value.values():
+            yield from socket_addresses(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from socket_addresses(item)
+
+
+class FunctionHostDoors(unittest.TestCase):
+    """The function host on the call pass, in each composition that serves functions.
+
+    Session's check listeners bind loopback in the edge's namespace, where only the
+    gateway reaches them. The function host has one way to products: the gateway's
+    internal door for functions, a socket only the edge's side and the function host's
+    relay mount. It mounts no product socket and no route of it leads anywhere else.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        missing = None
+        if not DOCKER or subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+            missing = "Docker Compose is needed to render the reference"
+        elif not NODE:
+            missing = "Node.js is needed to read the relay configs"
+        elif not YAML_MODULE.is_file():
+            missing = "The yaml package is needed to read the relay configs: set REFERENCE_YAML_MODULE"
+        if missing and REQUIRED:
+            raise AssertionError(missing + ", and REFERENCE_COMPOSE_REQUIRED is set")
+        if missing:
+            raise unittest.SkipTest(missing)
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.scratch = Path(scratch.name)
+        generated = {}
+        cls.compositions = {}
+        for name, composition in COMPOSITIONS.items():
+            if "application" not in composition.members:
+                continue
+            services = FunctionHostNetwork.render(composition.files)
+            runner = composition.runner[:2]
+
+            def source(path, runner=runner):
+                if not path.startswith("/reference/config/"):
+                    return Path(path)
+                if runner not in generated:
+                    generated[runner] = FunctionRelayConfig.generate.__func__(cls, *runner)
+                return generated[runner] / path.removeprefix("/reference/config/")
+
+            def mounted(service, target):
+                [found] = [mount[0] for mount in mounts(services[service]) if mount[1] == target]
+                return source(found)
+
+            paths = [mounted("session", SESSION_TARGET), mounted("edge", EDGE_TARGET),
+                     source(composition.relay_config), source(composition.upstreams_config)]
+            if composition.machine_clients:
+                paths.append(source(GENERATED_BACKEND))
+            session, edge, relay, *products = parse_yaml(paths)
+            cls.compositions[name] = {"services": services, "session": session, "edge": edge, "relay": relay,
+                                      "products": products}
+
+    def test_session_keeps_its_check_listeners_on_loopback_beside_the_gateway(self):
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                self.assertEqual(c["services"]["session"].get("network_mode"), "service:edge")
+                session = c["session"]
+                # The pass door's check is required once Session serves functions.
+                self.assertIn("functions", session)
+                listeners = {key: session[key] for key in CHECK_LISTENERS if key in session}
+                self.assertIn("passCheckListener", listeners)
+                for key, address in listeners.items():
+                    self.assertRegex(address, r"^127\.0\.0\.1:[0-9]+$", key)
+                self.assertEqual(len(set(listeners.values())), len(listeners))
+
+    def assert_edge_reaches_no_check(self, session, edge):
+        checks = {session[key] for key in CHECK_LISTENERS if key in session}
+        self.assertTrue(checks)
+        reached = set(socket_addresses(edge["static_resources"].get("clusters", [])))
+        self.assertEqual(reached & checks, set())
+
+    def test_no_relay_beside_the_gateway_reaches_a_check_listener(self):
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                self.assert_edge_reaches_no_check(c["session"], c["edge"])
+
+    def test_the_check_listener_check_refuses_an_edge_cluster_to_one(self):
+        c = next(iter(self.compositions.values()))
+        for key in ("checkListener", "passCheckListener"):
+            session = {**c["session"], "passCheckListener": "127.0.0.1:8124"}
+            edge = copy.deepcopy(c["edge"])
+            host, _, port = session[key].rpartition(":")
+            edge["static_resources"]["clusters"].append(cluster("to_check", {"socket_address": {
+                "address": host, "port_value": int(port)}}))
+            with self.subTest(key), self.assertRaises(AssertionError):
+                self.assert_edge_reaches_no_check(session, edge)
+
+    def test_the_function_host_reaches_only_the_functions_door(self):
+        results = FunctionHostRouteHelper.routes({name: c["relay"]["static_resources"]
+                                                  for name, c in self.compositions.items()})
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                self.assertIn("routes", results[name], results[name])
+                [[_, target]] = results[name]["routes"]
+                self.assertEqual(target, f"pipe:{FUNCTIONS_DOOR}")
+                door = c["session"]["gateway"]["internalDoors"]["functions"]
+                if door != f"unix:{FUNCTIONS_DOOR}":
+                    # The edge relays the socket to the gateway's own listener for the door.
+                    edge = relay_routes({"door": [c["edge"]["static_resources"], FUNCTIONS_DOOR]})["door"]
+                    self.assertEqual(edge, {"routes": [[f"pipe:{FUNCTIONS_DOOR}", door]]})
+
+    def test_only_the_edge_side_and_the_function_relay_mount_the_doors(self):
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                services = c["services"]
+                doors = [mount for mount in mounts(services[RELAY]) if mount[1] == DOORS]
+                self.assertEqual(len(doors), 1, f"the function relay mounts {DOORS}")
+                [door] = doors
+                self.assertTrue(door[2], "the function relay mounts the doors read-only")
+                holders = {service for service, spec in services.items()
+                           if any(mount[0] == door[0] for mount in mounts(spec))}
+                edge_side = {"edge"} | {service for service, spec in services.items()
+                                        if spec.get("network_mode") == "service:edge"}
+                self.assertEqual(holders - edge_side, {RELAY})
+
+    def test_the_function_relay_mounts_no_products_socket(self):
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                services = c["services"]
+                relay_sources = {mount[0] for mount in mounts(services[RELAY])}
+                for service, config in zip(("upstreams", BACKEND_RELAY), c["products"]):
+                    for listener in config["static_resources"]["listeners"]:
+                        socket = listener["address"].get("pipe", {}).get("path")
+                        if socket is None:
+                            continue
+                        sources = {mount[0] for mount in mounts(services[service])
+                                   if socket.startswith(mount[1].rstrip("/") + "/")}
+                        self.assertTrue(sources, socket)
+                        self.assertEqual(sources & relay_sources, set(), f"{service} {socket}")
+
+    def test_session_sends_functions_to_the_function_host_and_routes_no_module_there(self):
+        for name, c in self.compositions.items():
+            with self.subTest(composition=name):
+                session = c["session"]
+                self.assertIn("functionHost", session["gateway"])
+                prefixes = [entry["prefix"] for entry in session["functions"]["entries"]]
+                self.assertIn("/api/functions/register-business", prefixes)
+                for module in session["modules"]:
+                    self.assertFalse(module["prefix"].startswith("/api/functions/"), module["id"])
+
+
 if __name__ == "__main__":
     unittest.main()
