@@ -37,11 +37,13 @@ ALLOWLIST = {
         "registry-caseworkctl": "Authors Casework identity configuration.",
         "registry-cli-docs": "Reads CLI command trees from identity authoring hosts.",
         "registry-coordinator": "Authors Coordinator identity configuration in coordinatorctl.",
+        "registry-discoveryctl": "Hosts development function signing through the development runner.",
         "registry-documentsctl": "Authors Document Store identity configuration.",
         "registry-evidencectl": "Authors Evidence identity configuration.",
         "registry-messagingctl": "Authors Messaging identity configuration and local sessions.",
         "registry-render": "Authors Render identity configuration in the CLI.",
         "registry-rstack": "Provides shared identity authoring commands.",
+        "registry-rstack-dev": "Signs function calls for adopter development hosts.",
         "registry-schedulingctl": "Authors Scheduling identity configuration.",
     },
 }
