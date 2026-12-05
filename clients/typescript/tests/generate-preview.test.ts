@@ -816,6 +816,49 @@ try {
 `, compile(), join(root, 'preview'))
 })
 
+test('a response body that can still write cannot make a 429 retryable', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-machine-function', 'renew', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const writes = []
+globalThis.fetch = async (url, init) => {
+  if (init.method === 'DELETE') return new Response(null, { status: 204 })
+  writes.push(init.method)
+  return Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
+    links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const allowBody = Promise.withResolvers()
+let cancelled = false
+const handler = defineFunction('renew', (_request, ctx) => new Response(new ReadableStream({
+  async pull(stream) {
+    await allowBody.promise
+    if (cancelled) return
+    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+      senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+    } })
+    stream.enqueue(new TextEncoder().encode('Try later'))
+    stream.close()
+  },
+  cancel() { cancelled = true },
+}), { status: 429, headers: { 'retry-after': '7' } }))
+const answer = await handler.handle(new Request('http://app.example/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'idempotency-key': 'fixture' }),
+}), hostCall())
+allowBody.resolve()
+const payload = await answer.text()
+assert.equal(answer.status, 503, JSON.stringify([payload, writes]))
+assert.equal(answer.headers.get('retry-after'), '7')
+assert.equal(JSON.parse(payload).outcomeUnknown, true)
+assert.equal(cancelled, true)
+assert.deepEqual(writes, [])
+`, compile())
+})
+
 test('a door-refused generated write does not count against another live handler', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',

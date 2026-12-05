@@ -1087,10 +1087,12 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes) {
         void result.body?.cancel().catch(() => undefined)
         answer = failureAnswer(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.")
-      } else if (result.status === 429 && outcomeUnknown()) {
+      } else if (result.status === 429 && (result.body !== null || outcomeUnknown())) {
+        // A Response body can still run author code after the handler returns.
         void result.body?.cancel().catch(() => undefined)
         log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
-        answer = failureAnswer(503, "busy", "Function busy", "The function may have made a change.", result.headers.get("retry-after") ?? "1")
+        answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
+          { "retry-after": result.headers.get("retry-after") ?? "1" })
       } else {
         answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
           { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
