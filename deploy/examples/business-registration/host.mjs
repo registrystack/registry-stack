@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
@@ -8,40 +8,41 @@ import { promisify } from 'node:util'
 import { brotliDecompress, constants as zlibConstants, gunzip, inflate, inflateRaw, zstdDecompress } from 'node:zlib'
 import { serve } from 'srvx/node'
 
-// The Session gateway relays the browser's /api/functions/<name> to /functions/<name> on the
-// page listener. The Coordinator calls the same path on its own listener.
-const functionPath = /^\/functions\/([a-z][a-z0-9_-]{0,63})$/u
+// Session's gateway sends a function call to the page listener with its public path,
+// /api/functions/<id> and anything below it. The Coordinator calls the same path on its own
+// listener.
+const functionPath = /^\/api\/functions\/([a-z][a-z0-9_-]{0,63})(?:\/|$)/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
+const secretName = /^[a-z][a-z0-9-]{0,62}$/u
+const digestHex = /^[0-9a-f]{64}$/u
+const callIdHex = /^[0-9a-f]{32}$/u
 const maximumFunctions = 64
 // The manifest size rstack dev export-preview accepts.
 const maximumManifestBytes = 1024 * 1024
-// The rstack dev function host's request body limit.
+// The host's request body limit, until each function's own bodyBytes reaches the host.
 const maxRequestBodySize = 32_768
-// The rstack dev gateway's limit on a function's answer to a page, once decoded, and how long it
-// waits for one.
-const maxPageAnswerSize = 4 * 1024 * 1024
-const pageAnswerTimeoutMs = 15_000
-const bearer = /^Bearer [A-Za-z0-9._-]+$/u
+// The limit on a function's answer, once decoded, that the dev gateway and this host collect.
+const maxAnswerSize = 4 * 1024 * 1024
 const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
-// The host's own answers carry the rstack dev function host's bodies, never error text.
-const answers = new Map([
-  [401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed'],
-  [413, 'Payload Too Large'], [500, 'Function unavailable'],
-])
-// The rstack dev gateway's function route: the request headers it copies to a function beside
-// the bearer, the answer headers it keeps, and the trace context it lets through.
-const relayedRequestHeaders = ['accept', 'content-type', 'if-match', 'idempotency-key']
-const relayedAnswerHeaders = ['content-type', 'etag', 'retry-after']
-// The statuses fetch treats as redirects. The rstack dev gateway's fetch may not follow one, so
-// it answers 502 instead.
-const redirectStatuses = new Set([301, 302, 303, 307, 308])
+const defaultSecretsDir = '/run/secrets/functions'
+// The host's own answers outside a function call carry a short body, never error text.
+const answers = new Map([[401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed']])
+// The methods a Fetch Request cannot carry.
+const forbiddenMethods = new Set(['CONNECT', 'TRACE', 'TRACK'])
 // The statuses whose answer has no body.
 const emptyStatuses = new Set([204, 205, 304])
-// The content codings the rstack dev gateway's HTTP client, Node's fetch, decodes, as leniently
-// and to the same limits: an answer may name five at most, and one naming any other coding
-// passes as it is.
+// The headers that frame the bytes a function answered with. The host sends the decoded bytes,
+// so it drops them and lets its server frame the answer.
+const answerFraming = ['connection', 'content-encoding', 'content-length', 'keep-alive', 'transfer-encoding']
+// The headers Session's check sets on a call. On the Coordinator listener the host sets them
+// itself, so none the Coordinator sent reaches a function.
+const platformHeader = /^(?:registry-call-|traceparent$|tracestate$)/u
+const credentialHeaders = ['authorization', 'cookie', 'proxy-authorization']
+const problemType = 'https://id.registrystack.org/problems/registry-platform/function/'
+// The content codings Node's fetch decodes, as leniently and to the same limits: an answer may
+// name five at most, and one naming any other coding passes as it is.
 const maxContentCodings = 5
-const decodeLimit = { maxOutputLength: maxPageAnswerSize }
+const decodeLimit = { maxOutputLength: maxAnswerSize }
 const zlibLenient = { ...decodeLimit, finishFlush: zlibConstants.Z_SYNC_FLUSH }
 const decodeGzip = bytes => promisify(gunzip)(bytes, zlibLenient)
 const answerDecoders = new Map([
@@ -52,8 +53,6 @@ const answerDecoders = new Map([
   ['br', bytes => promisify(brotliDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH })],
   ['zstd', bytes => promisify(zstdDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.ZSTD_e_end })],
 ])
-const traceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
-const pageAnswerSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 // The static files the rstack dev preview gateway serves: every file of these types below the
 // static output whose path segments are all plain names.
 const contentTypes = new Map([
@@ -85,26 +84,25 @@ async function bundlePaths(root, directory = '') {
   return paths.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
 }
 
-function distinctIds(value) {
-  return Array.isArray(value) && value.every(name => typeof name === 'string' && localId.test(name))
-    && new Set(value).size === value.length
-}
+const counted = (value, maximum) => Number.isInteger(value) && value >= 1 && value <= maximum
 
-// The functions the manifest names, split as rstack dev splits them: page functions, and
-// Coordinator-only functions a page never reaches. Together they are exactly the compiled
-// functions the bundle holds.
-function functionSelection(manifest) {
-  const preview = manifest.preview
-  const page = preview?.functions
-  const coordinatorOnly = preview?.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
-  const all = manifest.functions
-  if (!distinctIds(page) || !distinctIds(coordinatorOnly) || !distinctIds(all)
-    || coordinatorOnly.some(name => page.includes(name)) || all.length > maximumFunctions
-    || all.length !== page.length + coordinatorOnly.length
-    || !all.every(name => page.includes(name) || coordinatorOnly.includes(name))) {
-    return undefined
-  }
-  return { all, page: new Set(page), coordinatorOnly: new Set(coordinatorOnly) }
+// The functions the manifest declares, as export-preview writes them: one item per function,
+// with its module at functions/<id>.mjs, the secrets it declared and its limits. Which caller
+// may call a function is Session's to check, not the host's.
+function functionItems(functions) {
+  if (!Array.isArray(functions) || functions.length > maximumFunctions) return undefined
+  const items = functions.map(item => {
+    const { id, entry, secrets, timeoutSeconds, bodyBytes, concurrency } = item ?? {}
+    const valid = typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
+      && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
+      && new Set(secrets).size === secrets.length
+      && counted(timeoutSeconds, 900) && counted(bodyBytes, 8 * 1024 * 1024)
+      && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
+      && concurrency.perCaller <= concurrency.total
+    return valid ? { id, secrets, timeoutSeconds, bodyBytes } : undefined
+  })
+  if (items.some(item => !item) || new Set(items.map(item => item.id)).size !== items.length) return undefined
+  return items
 }
 
 // The page a browser gets at /, as rstack dev selects it.
@@ -155,15 +153,16 @@ async function readBundle(directory) {
     return buffer.subarray(0, length)
   })
   const manifest = parsedManifest(manifestBytes)
-  const selection = functionSelection(manifest)
+  const functions = functionItems(manifest.functions)
   const page = previewPage(manifest.preview)
   // A relative static output with no empty, current or parent segment.
-  if (typeof manifest.product?.id !== 'string' || !localId.test(manifest.product.id) || !selection || !page
+  if (!functions || !page || typeof manifest.declarationDigest !== 'string' || !digestHex.test(manifest.declarationDigest)
+    || typeof manifest.serviceId !== 'string' || !localId.test(manifest.serviceId)
     || typeof manifest.staticOutput !== 'string'
     || !manifest.staticOutput.split('/').every(part => part && part !== '.' && part !== '..')) {
     throw new HostError('Use a preview bundle from rstack dev export-preview.')
   }
-  const modulePaths = selection.all.map(name => [name, 'functions/' + name + '.mjs'])
+  const modulePaths = functions.map(({ id }) => [id, 'functions/' + id + '.mjs'])
   const assetPaths = staticRoutes(paths, manifest.staticOutput)
   const retained = new Map()
   const required = new Set([...modulePaths, ...assetPaths].map(([, path]) => path))
@@ -199,9 +198,9 @@ async function readBundle(directory) {
   return {
     digest,
     root,
-    productId: manifest.product.id,
-    page: selection.page,
-    coordinatorOnly: selection.coordinatorOnly,
+    functions,
+    declarationDigest: manifest.declarationDigest,
+    serviceId: manifest.serviceId,
     pagePath: page,
     modules: new Map(modulePaths.map(([name, path]) => [name, retained.get(path)])),
     assets: new Map(assetPaths.map(([route, path]) => [route, retained.get(path)])),
@@ -390,28 +389,95 @@ function checkedModules(root, modules) {
   return { urls, deregister }
 }
 
-// Each function's default export is its generated defineFunction binding. It gets the same
-// prepared run rstack dev gives it: the product's connection, and no credential.
-async function functionHandlers(bundle, urls, bregOrigin) {
-  const run = Object.freeze({
-    products: Object.freeze({ [bundle.productId]: Object.freeze({ baseUrl: bregOrigin }) }),
-  })
-  const handlers = new Map()
-  for (const name of bundle.modules.keys()) {
-    let handler
+// Each function's default export is the FunctionModule defineFunction returns: its name, the
+// handler the host calls with each request, and the answer to a call the host will not start.
+async function functionModules(bundle, urls) {
+  const modules = new Map()
+  for (const { id } of bundle.functions) {
+    const refused = cause =>
+      new HostError('Cannot initialize function ' + id + '. Export the FunctionModule that defineFunction returns.', { cause })
+    let module
     try {
-      const { default: createHandler } = await import(urls.get(name))
-      handler = await createHandler(run)
+      ({ default: module } = await import(urls.get(id)))
     } catch (cause) {
       if (cause instanceof HostError) throw cause
-      throw new HostError('Cannot initialize function ' + name + '. Export the generated defineFunction binding.', { cause })
+      throw refused(cause)
     }
-    if (typeof handler !== 'function') {
-      throw new HostError('Cannot initialize function ' + name + '. Export the generated defineFunction binding.')
+    if (module === null || typeof module !== 'object' || module.name !== id
+      || typeof module.handle !== 'function' || typeof module.notStarted !== 'function') {
+      throw refused()
     }
-    handlers.set(name, handler)
+    modules.set(id, module)
   }
-  return handlers
+  return modules
+}
+
+// One secret a function declared: the file of that name in the secrets directory, read once at
+// start. A mounted secret may be a link, as Kubernetes mounts one, so the file it names is read.
+async function readSecret(directory, functionId, name) {
+  let file
+  try {
+    file = await open(join(directory, name), constants.O_RDONLY | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    throw new HostError(`Function ${functionId} declares the secret ${name}, and the secrets directory holds no file for it.`)
+  }
+  try {
+    if (!(await file.stat()).isFile()) {
+      throw new HostError(`Function ${functionId} declares the secret ${name}, and its file is not a regular file.`)
+    }
+    return (await file.readFile('utf8')).replace(/\n$/u, '')
+  } finally {
+    await file.close()
+  }
+}
+
+// Each function's secrets: only the names it declared.
+async function functionSecrets(functions, directory) {
+  if (functions.some(({ secrets }) => secrets.length) && !isAbsolute(directory ?? '')) {
+    throw new HostError('Use an absolute function secrets directory.')
+  }
+  const values = new Map()
+  for (const { id, secrets } of functions) {
+    const own = {}
+    for (const name of secrets) own[name] = await readSecret(directory, id, name)
+    values.set(id, Object.freeze(own))
+  }
+  return values
+}
+
+// A function's log: one JSON line per entry, attributed to the function. A line that holds a
+// call pass is a bug in the function or its binding, so the host drops it and says so.
+function functionLog(name) {
+  return line => {
+    let text
+    try {
+      text = JSON.stringify({ ...line, function: name })
+    } catch {
+      console.error(JSON.stringify({ function: name, message: 'A function log entry is not JSON.' }))
+      return
+    }
+    if (text.includes('rsp1_')) {
+      console.error(JSON.stringify({ function: name, message: 'A function log line held a call pass and was dropped.' }))
+      return
+    }
+    console.log(text)
+  }
+}
+
+// What the host hands each function's handler with every call: where the functions door is,
+// the function's own secrets, the digests and the function's limits. No credential: the call's
+// pass comes with the request, and the binding keeps it.
+function hostCalls(bundle, secrets, productsUrl) {
+  return new Map(bundle.functions.map(({ id, timeoutSeconds, bodyBytes }) => [id, Object.freeze({
+    productsUrl,
+    secrets: secrets.get(id),
+    bundleDigest: bundle.digest,
+    declarationDigest: bundle.declarationDigest,
+    serviceId: bundle.serviceId,
+    limits: Object.freeze({ timeoutSeconds, bodyBytes }),
+    log: functionLog(id),
+  })]))
 }
 
 // One line per call: the function the bundle names (or null), the caller kind and the status.
@@ -433,17 +499,26 @@ function outcomeReporter(report) {
   }
 }
 
-// The host's own answer, with the headers the rstack dev part that gives it sends: none on the
-// Coordinator listener, as from the function host, and the gateway's own on the page listener.
+// The host's own answer outside a function call.
 function hostAnswer(status, headers = {}) {
   return new Response(answers.get(status), { status, headers })
 }
 
-// The function a path names, when it is a declared one, without a query.
-function requestedFunction(request, handlers) {
-  const url = new URL(request.url)
-  const name = url.search ? undefined : functionPath.exec(url.pathname)?.[1]
-  return handlers.has(name) ? name : null
+// The host's own answer to a call, in the shape the binding gives its problems, with the call
+// id the request carries. It holds no error text.
+function problem(status, suffix, title, detail, callId, { outcomeUnknown = true, headers = {} } = {}) {
+  const traceId = callIdHex.test(callId ?? '') ? callId : undefined
+  const body = { type: problemType + suffix, title, status, code: 'function.' + suffix, detail, traceId, outcomeUnknown }
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/problem+json', ...traceId && { 'registry-call-id': traceId }, ...headers },
+  })
+}
+
+// The function a path names, when the bundle holds it.
+function requestedFunction(request, modules) {
+  const name = functionPath.exec(new URL(request.url).pathname)?.[1]
+  return modules.has(name) ? name : null
 }
 
 // The whole body, read before any function runs, or null past the limit. srvx refuses a
@@ -464,25 +539,23 @@ async function readBody(request) {
   return Buffer.concat(chunks, length)
 }
 
-// A Coordinator function receives a fresh request with the body read above and the headers
-// the Coordinator sent, less any credential: nothing on it leads back to the host key.
-const credentialHeaders = ['authorization', 'cookie', 'proxy-authorization']
-function coordinatorRequest(request, body) {
-  const headers = new Headers(request.headers)
-  for (const name of credentialHeaders) headers.delete(name)
-  return new Request(request.url, { method: 'POST', headers, body })
-}
+const bodyless = method => method === 'GET' || method === 'HEAD'
 
-// A page function sees what the rstack dev gateway relays to it: the person's bearer, which the
-// defineFunction binding hands to its product client, and four application headers.
-function pageRequest(request, body) {
-  // The gateway's fetch sends Accept: */* when the page sends none.
-  const headers = new Headers({ authorization: request.headers.get('authorization'), accept: '*/*' })
-  for (const name of relayedRequestHeaders) {
-    const value = request.headers.get(name)
-    if (value !== null) headers.set(name, value)
+// Until Coordinator calls through Session's machine door, this listener does that door's check:
+// it sets the call's platform headers itself, from nothing the Coordinator sent, and drops the
+// host key and any other credential.
+function coordinatorHeaders(request, timeoutSeconds) {
+  const headers = new Headers()
+  for (const [name, value] of request.headers) {
+    if (!credentialHeaders.includes(name) && !platformHeader.test(name)) headers.append(name, value)
   }
-  return new Request(request.url, { method: 'POST', headers, body })
+  const callId = randomBytes(16).toString('hex')
+  const caller = { kind: 'service', via: 'coordinator', role: null }
+  headers.set('registry-call-id', callId)
+  headers.set('registry-call-timeout', String(timeoutSeconds * 1000))
+  headers.set('registry-call-caller', Buffer.from(JSON.stringify(caller)).toString('base64url'))
+  headers.set('traceparent', `00-${callId}-${randomBytes(8).toString('hex')}-01`)
+  return headers
 }
 
 // Stops a function's answer stream without waiting for it, since its cancel callback may never
@@ -491,48 +564,43 @@ function stopAnswer(stream) {
   stream.cancel().catch(() => { console.error('The reference host could not stop a function answer.') })
 }
 
+class AnswerTooLarge extends Error {}
+
 // A stream that hands out chunks at once, such as empty or one-byte chunks, resolves each read
 // as a microtask and would hold the event loop until it ends. The reader yields to the event
-// loop every answerYieldReads reads, so timers, the deadline among them, and the other
-// listeners run meanwhile. Function code is reviewed and can hold the loop by other means:
-// this keeps a slow answer from stalling the host, and is no boundary.
+// loop every answerYieldReads reads, so timers and the other listeners run meanwhile. Function
+// code is reviewed and can hold the loop by other means: this keeps a slow answer from
+// stalling the host, and is no boundary.
 const answerYieldReads = 64
 
-// A function's whole answer stream, read as the rstack dev gateway reads it: at most 4 MiB,
-// before its deadline. Any other end stops the stream and refuses the answer.
-async function answerBytes(stream, timeout) {
+// A function's whole answer stream, at most 4 MiB, on either listener. The binding owns the
+// call's deadline, so the host sets no timer of its own. Past the limit, the stream is stopped.
+async function answerBytes(stream) {
   if (stream === null) return Buffer.alloc(0)
   const reader = stream.getReader()
   const chunks = []
   let length = 0
   let reads = 0
   let failed = false
-  let timer
-  const expired = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new RangeError('The function answer passed its deadline.')), timeout)
-  })
   try {
     for (;;) {
       reads += 1
       if (reads % answerYieldReads === 0) await new Promise(resolve => setImmediate(resolve))
-      const read = reader.read().catch(error => {
+      const { done, value } = await reader.read().catch(error => {
         failed = true
         throw error
       })
-      const { done, value } = await Promise.race([read, expired])
       if (done) return Buffer.concat(chunks, length)
       if (!(value instanceof Uint8Array)) throw new TypeError('A function answer streams bytes.')
       if (value.byteLength === 0) continue
       length += value.byteLength
-      if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
+      if (length > maxAnswerSize) throw new AnswerTooLarge('The function answer exceeds 4 MiB.')
       chunks.push(value)
     }
   } catch (error) {
     // A stream that failed has stopped already.
     if (!failed) stopAnswer(reader)
     throw error
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -542,95 +610,125 @@ async function decodedAnswer(bytes, contentEncoding) {
   if (codings.length > maxContentCodings) throw new RangeError('The function answer names too many content codings.')
   if (!codings.every(coding => answerDecoders.has(coding))) return bytes
   let decoded = bytes
-  for (const coding of codings.toReversed()) decoded = await answerDecoders.get(coding)(decoded)
+  try {
+    for (const coding of codings.toReversed()) decoded = await answerDecoders.get(coding)(decoded)
+  } catch (error) {
+    if (error?.code === 'ERR_BUFFER_TOO_LARGE') throw new AnswerTooLarge('The decoded function answer exceeds 4 MiB.')
+    throw error
+  }
   return decoded
 }
 
-// The browser gets what the rstack dev gateway returns from a function: its status and body,
-// decoded, the headers it keeps, and its own. A function cannot set a cookie or any other
-// header. A redirect, an answer past the gateway's limit once decoded or its deadline, or one
-// that fails while it is read or decoded answers 502 as there.
-async function pageAnswer(response, timeout) {
-  const unavailable = () =>
-    Response.json({ message: 'Preview service unavailable' }, { status: 502, headers: pageAnswerSecurity })
-  if (redirectStatuses.has(response.status)) {
-    if (response.body !== null) stopAnswer(response.body)
-    return unavailable()
+// The caller gets the function's answer as the function gave it: its status, its headers, its
+// cookies and redirects included, and its body, decoded. Past 4 MiB once decoded, the answer
+// is 500 function.answer-too-large.
+async function functionAnswer(response, method, callId) {
+  if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
+    throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
   let body = null
-  if (!emptyStatuses.has(response.status)) {
+  if (emptyStatuses.has(response.status) || method === 'HEAD') {
+    if (response.body !== null) stopAnswer(response.body)
+  } else {
     try {
-      body = await decodedAnswer(await answerBytes(response.body, timeout), response.headers.get('content-encoding'))
-    } catch {
-      return unavailable()
+      body = await decodedAnswer(await answerBytes(response.body), response.headers.get('content-encoding'))
+    } catch (error) {
+      if (!(error instanceof AnswerTooLarge)) throw error
+      return problem(500, 'answer-too-large', 'Function answer too large',
+        'The function answered with more than 4 MiB.', callId)
     }
   }
-  const headers = new Headers(pageAnswerSecurity)
-  for (const name of relayedAnswerHeaders) {
-    const value = response.headers.get(name)
-    if (value !== null) headers.set(name, value)
-  }
-  const trace = response.headers.get('traceparent')
-  if (trace !== null && traceContext.test(trace)) headers.set('traceparent', trace)
-  return new Response(body, { status: response.status, headers })
+  const headers = new Headers(response.headers)
+  for (const name of answerFraming) headers.delete(name)
+  return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }
 
-// The function's answer, shaped for its caller inside the same error boundary. A function that
-// throws, or answers with anything but a Response of status 200 to 599, gets the host's 500:
-// Response.error() has status 0, which no HTTP answer carries.
-async function invoke(handler, request, caller, answer) {
+// The answer to a call the host will not start, from the function's own module, so a caller
+// gets one body shape. If the module cannot give it, the host answers in the same shape.
+function notStartedAnswer(module, request, callId) {
   try {
-    const response = await handler(request, caller)
-    if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
-      throw new TypeError('A function answers with a Response of status 200 to 599.')
-    }
-    return await answer(response)
+    const answer = module.notStarted(request)
+    if (answer instanceof Response) return answer
+    console.error('A function module answered a call it did not start with no Response.')
   } catch {
-    // The status alone reports the failure: an error's text may hold a request value.
-    return answer(hostAnswer(500))
+    console.error('A function module could not answer a call it did not start.')
+  }
+  return problem(503, 'not-started', 'Function not started', 'The function host did not start this call.', callId,
+    { outcomeUnknown: false, headers: { 'retry-after': '1' } })
+}
+
+// While the host drains, each answer closes its connection once it is sent, so the listeners
+// close as soon as the last answer is out.
+function lastOnConnection(response) {
+  const answer = new Response(response.body, response)
+  answer.headers.set('connection', 'close')
+  return answer
+}
+
+// One call: the request as it came, at its public URL, with the headers the listener hands on.
+// A draining host does not start it. The body is read within the host's limit before the
+// function runs.
+async function runFunction(host, name, request, headers, caller) {
+  const callId = headers.get('registry-call-id')
+  const url = new URL(request.url)
+  const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, { method: request.method, headers, body })
+  const module = host.modules.get(name)
+  if (host.draining) {
+    const answered = notStartedAnswer(module, forwarded(null), callId)
+    host.outcome(name, caller, answered.status)
+    return lastOnConnection(answered)
+  }
+  host.inFlight += 1
+  try {
+    let body = null
+    if (!bodyless(request.method)) {
+      body = await readBody(request)
+      if (body === null) {
+        host.outcome(name, caller, 413)
+        return problem(413, 'body-too-large', 'Request body too large',
+          'The request body is larger than this function accepts.', callId, { outcomeUnknown: false })
+      }
+    }
+    let answered
+    try {
+      answered = await functionAnswer(await module.handle(forwarded(body), host.calls.get(name)), request.method, callId)
+    } catch {
+      // The status alone reports the failure: an error's text may hold a request value.
+      answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
+    }
+    host.outcome(name, caller, answered.status)
+    return host.draining ? lastOnConnection(answered) : answered
+  } finally {
+    host.inFlight -= 1
+    if (host.draining && host.inFlight === 0) host.idle()
   }
 }
 
-// This listener is private loopback inside the function host's namespace. Only Session's Envoy
-// reaches it, through the owner-only relay socket, and the gateway supplies the person's bearer,
-// which the defineFunction binding hands to the function's product client.
-async function pageCall(request, handlers, pageFunctions, outcome, answerTimeout) {
-  const name = requestedFunction(request, handlers)
-  const refuse = (status, headers) => {
-    outcome(name, 'page', status)
-    return hostAnswer(status, { ...pageAnswerSecurity, ...headers })
-  }
-  if (!pageFunctions.has(name)) return refuse(404)
-  // Before a Request is built: the Fetch constructor refuses methods such as TRACE.
-  if (request.method !== 'POST') return refuse(405, { allow: 'POST' })
-  if (!bearer.test(request.headers.get('authorization') ?? '')) return refuse(401)
-  const body = await readBody(request)
-  if (body === null) {
-    // The rstack dev gateway's own refusal: it bounds a page's upload before it relays it.
-    outcome(name, 'page', 413)
-    return Response.json({ message: 'Payload too large' }, { status: 413, headers: pageAnswerSecurity })
-  }
-  const answered = await invoke(handlers.get(name), pageRequest(request, body), 'page',
-    response => pageAnswer(response, answerTimeout))
-  outcome(name, 'page', answered.status)
-  return answered
-}
-
-// This listener is private loopback too, and admits only the Coordinator's host key. The
-// function runs as a Coordinator call: its product client carries no registry authority.
-async function coordinatorCall(request, handlers, admits, outcome) {
-  const name = requestedFunction(request, handlers)
-  const refuse = status => {
-    outcome(name, 'coordinator', status)
+// This listener is private inside the function host's namespace. Only Session's gateway reaches
+// it, and only after its check has given the call a pass and its platform headers. The host
+// hands them on as they came: the function's binding reads them.
+async function pageCall(request, host) {
+  const name = requestedFunction(request, host.modules)
+  if (!name || forbiddenMethods.has(request.method)) {
+    const status = name ? 405 : 404
+    host.outcome(name, 'page', status)
     return hostAnswer(status)
   }
-  if (request.method !== 'POST' || !name) return refuse(404)
+  return runFunction(host, name, request, request.headers, 'page')
+}
+
+// This listener is private too, and admits only the Coordinator's host key.
+async function coordinatorCall(request, host, admits) {
+  const name = requestedFunction(request, host.modules)
+  const refuse = status => {
+    host.outcome(name, 'coordinator', status)
+    return hostAnswer(status)
+  }
+  if (!name) return refuse(404)
   if (!admits(request.headers.get('authorization'))) return refuse(401)
-  const body = await readBody(request)
-  if (body === null) return refuse(413)
-  const answered = await invoke(handlers.get(name), coordinatorRequest(request, body), 'coordinator', response => response)
-  outcome(name, 'coordinator', answered.status)
-  return answered
+  if (forbiddenMethods.has(request.method)) return refuse(405)
+  const headers = coordinatorHeaders(request, host.timeouts.get(name))
+  return runFunction(host, name, request, headers, 'coordinator')
 }
 
 function requestPage(request, assets, page) {
@@ -651,58 +749,91 @@ function requestPage(request, assets, page) {
   })
 }
 
+// The origin the public sees, equal to Session's public origin: a scheme, a host and a port,
+// with no path.
+function checkedPublicOrigin(value) {
+  const origin = typeof value === 'string' && URL.canParse(value) ? new URL(value) : undefined
+  if (!origin || !['https:', 'http:'].includes(origin.protocol) || origin.origin !== value) {
+    throw new HostError('Give the host its public origin, as scheme://host[:port], equal to Session\'s public origin.')
+  }
+  return value
+}
+
+// The functions door, as an address: unix:<path> or <host>:<port>.
+function checkedProductsUrl(value) {
+  const port = /:([0-9]{1,5})$/u.exec(value ?? '')?.[1]
+  const unix = typeof value === 'string' && /^unix:\/[^\0]*$/u.test(value)
+  const tcp = port !== undefined && /^[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}$/u.test(value) && Number(port) >= 1 && Number(port) <= 65_535
+  if (!unix && !tcp) throw new HostError('Give the host the functions door, as unix:<path> or <host>:<port>.')
+  return value
+}
+
 export async function startHost(directory, expectedDigest, {
-  functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile,
-  bregOrigin = 'http://127.0.0.1:8100', report = logOutcome, pageAnswerTimeout = pageAnswerTimeoutMs,
+  functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile, publicOrigin, productsUrl,
+  secretsDir = defaultSecretsDir, report = logOutcome,
 } = {}) {
+  const origin = checkedPublicOrigin(publicOrigin)
+  const door = checkedProductsUrl(productsUrl)
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
   const hostKey = hostKeyFile === undefined ? undefined : await readHostKey(hostKeyFile)
-  if (hostKey === undefined && bundle.coordinatorOnly.size) {
-    throw new HostError('The bundle has Coordinator-only functions. Give the host its function host key file.')
-  }
-  const modules = checkedModules(bundle.root, bundle.modules)
-  let handlers
+  const secrets = await functionSecrets(bundle.functions, secretsDir)
+  const checked = checkedModules(bundle.root, bundle.modules)
+  let modules
   try {
-    handlers = await functionHandlers(bundle, modules.urls, bregOrigin)
+    modules = await functionModules(bundle, checked.urls)
   } catch (error) {
-    modules.deregister()
+    checked.deregister()
     throw error
   }
-  const outcome = outcomeReporter(report)
+  let idle
+  const drained = new Promise(resolve => { idle = resolve })
+  const host = {
+    publicOrigin: origin,
+    modules,
+    calls: hostCalls(bundle, secrets, door),
+    timeouts: new Map(bundle.functions.map(({ id, timeoutSeconds }) => [id, timeoutSeconds])),
+    outcome: outcomeReporter(report),
+    draining: false,
+    inFlight: 0,
+    idle,
+  }
 
   const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false, maxRequestBodySize }
   // Each call reports its own failure. This answers only a fault in the host itself.
-  const failed = headers => () => {
+  const error = () => {
     console.error('The reference host could not answer a request.')
-    return hostAnswer(500, headers)
+    return new Response(null, { status: 500 })
   }
-  const error = failed()
   const listeners = [
-    serve({
-      ...options, port: functionsPort, error: failed(pageAnswerSecurity),
-      fetch: request => pageCall(request, handlers, bundle.page, outcome, pageAnswerTimeout),
-    }),
+    serve({ ...options, port: functionsPort, error, fetch: request => pageCall(request, host) }),
     serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
   if (hostKey !== undefined) {
     const admits = coordinatorAuthorizer(hostKey)
-    listeners.push(serve({
-      ...options, port: coordinatorPort, error, fetch: request => coordinatorCall(request, handlers, admits, outcome),
-    }))
+    listeners.push(serve({ ...options, port: coordinatorPort, error, fetch: request => coordinatorCall(request, host, admits) }))
   }
-  const close = async () => {
-    try {
-      await Promise.all(listeners.map(listener => listener.close(true)))
-    } finally {
-      modules.deregister()
-    }
+  // A host that stops answers each new call with its function's notStarted answer, lets the
+  // calls in flight end, then closes its listeners once their answers are sent.
+  let closing
+  const close = () => {
+    closing ??= (async () => {
+      host.draining = true
+      if (host.inFlight === 0) host.idle()
+      await drained
+      try {
+        await Promise.all(listeners.map(listener => listener.close()))
+      } finally {
+        checked.deregister()
+      }
+    })()
+    return closing
   }
   try {
     await Promise.all(listeners.map(listener => listener.ready()))
   } catch (error) {
     await Promise.allSettled(listeners.map(listener => listener.close(true)))
-    modules.deregister()
+    checked.deregister()
     throw error
   }
   const [functions, staticPages, coordinator] = listeners
@@ -722,6 +853,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
       const host = await startHost(process.env.BUSINESS_BUNDLE, process.env.BUSINESS_BUNDLE_SHA256, {
         hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
+        publicOrigin: process.env.REGISTRY_FUNCTIONS_PUBLIC_ORIGIN,
+        productsUrl: process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL,
+        secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
       })
       const stop = () => host.close().catch(() => {
         console.error('The reference host could not close its listeners.')

@@ -32,7 +32,9 @@ const limit = 4 * 1024 * 1024
 // A stand-in for the FunctionModule that defineFunction(name, handler) builds. It records what
 // the host hands it, and answers as the x-test-answer header asks.
 const functionModule = name => `
+  import { gzipSync } from 'node:zlib'
   const route = '/api/functions/${name}'
+  const gzip = bytes => new Response(gzipSync(bytes), { headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' } })
   const answers = {
     echo: () => Response.json({ served: true }, { status: 201 }),
     own: () => new Response('kept', { headers: [
@@ -44,6 +46,11 @@ const functionModule = name => `
     redirect: () => new Response(null, { status: 303, headers: { location: route + '/done' } }),
     exact: () => new Response(new Uint8Array(${limit})),
     past: () => new Response(new Uint8Array(${limit} + 1)),
+    'gzip-exact': () => gzip(new Uint8Array(${limit})),
+    'gzip-past': () => gzip(new Uint8Array(${limit} + 1)),
+    hold: () => new Promise(resolve => { globalThis.referenceRelease = () => resolve(Response.json({ held: true }, { status: 201 })) }),
+    throw: () => { throw new Error('synthetic failure with rsp1_abcdefgh_leaked') },
+    'not-a-response': () => ({ status: 200 }),
     log: host => {
       host.log({ callId: '${callId}', function: '${name}', note: 'checked' })
       host.log({ callId: '${callId}', function: '${name}', note: 'rsp1_abcdefgh_leaked' })
@@ -59,7 +66,11 @@ const functionModule = name => `
       })
       return answers[request.headers.get('x-test-answer') ?? 'echo'](host)
     },
-    notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503 }),
+    notStarted(request) {
+      globalThis.referenceNotStarted?.push({ function: '${name}', url: request.url, headers: [...request.headers] })
+      return Response.json({ code: 'function.not-started', traceId: request.headers.get('registry-call-id') },
+        { status: 503, headers: { 'retry-after': '1', 'content-type': 'application/problem+json' } })
+    },
   }
 `
 
@@ -90,6 +101,7 @@ async function fixture(t, { functions = [{ id: 'register-business' }], module = 
 
 async function start(t, root, options = {}) {
   globalThis.referenceHandled = []
+  globalThis.referenceNotStarted = []
   const host = await startHost(root, await bundleDigest(root), {
     functionsPort: 0, pagesPort: 0, coordinatorPort: 0, publicOrigin, productsUrl, report: () => {}, ...options,
   })
@@ -162,6 +174,77 @@ test('an answer past 4 MiB is 500 function.answer-too-large, with the call id', 
   assert.equal(problem.type, 'https://id.registrystack.org/problems/registry-platform/function/answer-too-large')
 })
 
+test('an answer is decoded from its content coding, and the 4 MiB limit counts the decoded bytes', async t => {
+  const host = await start(t, await fixture(t))
+  const exact = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'gzip-exact' } })
+  assert.equal(exact.status, 200)
+  assert.equal(exact.headers.get('content-encoding'), null)
+  assert.equal(exact.headers.get('content-type'), 'application/octet-stream')
+  assert.equal((await exact.arrayBuffer()).byteLength, limit)
+  const past = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'gzip-past' } })
+  assert.equal(past.status, 500)
+  assert.equal((await past.json()).code, 'function.answer-too-large')
+})
+
+test('a module that throws or answers with no Response is 500 function.failed, with the call id and no error text', async t => {
+  const host = await start(t, await fixture(t))
+  const errors = t.mock.method(console, 'error', () => {})
+  for (const answer of ['throw', 'not-a-response']) {
+    const failed = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': answer } })
+    assert.equal(failed.status, 500, answer)
+    assert.equal(failed.headers.get('content-type'), 'application/problem+json')
+    assert.equal(failed.headers.get('registry-call-id'), callId)
+    const text = await failed.text()
+    assert.doesNotMatch(text, /synthetic failure|rsp1_/u)
+    const problem = JSON.parse(text)
+    assert.deepEqual([problem.status, problem.code, problem.traceId], [500, 'function.failed', callId])
+    assert.equal(problem.type, 'https://id.registrystack.org/problems/registry-platform/function/failed')
+  }
+  assert.ok(errors.mock.calls.every(entry => !entry.arguments.join(' ').includes('rsp1_')))
+})
+
+test('a draining host answers a new call with the module\'s notStarted, and closes once calls in flight end', async t => {
+  const host = await start(t, await fixture(t))
+  const held = call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'hold' } })
+  while (!globalThis.referenceRelease) await new Promise(resolve => setTimeout(resolve, 5))
+  let closed = false
+  const closing = host.close().then(() => { closed = true })
+  const refused = await call(host, '/api/functions/register-business/records', { method: 'GET' })
+  assert.equal(refused.status, 503)
+  assert.equal(refused.headers.get('retry-after'), '1')
+  assert.deepEqual(await refused.json(), { code: 'function.not-started', traceId: callId })
+  const [notStarted] = globalThis.referenceNotStarted
+  assert.equal(notStarted.function, 'register-business')
+  assert.equal(notStarted.url, publicOrigin + '/api/functions/register-business/records')
+  assert.equal(new Map(notStarted.headers).get('registry-call-id'), callId)
+  assert.equal(globalThis.referenceHandled.length, 1)
+  assert.equal(closed, false)
+  globalThis.referenceRelease()
+  assert.equal((await held).status, 201)
+  await closing
+  assert.equal(closed, true)
+})
+
+test('a body past 32 KiB is 413 function.body-too-large before the function runs, on both listeners', async t => {
+  const keys = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
+  t.after(() => rm(keys, { recursive: true }))
+  await writeFile(join(keys, 'function-host-key'), hostKey + '\n', { mode: 0o600 })
+  const host = await start(t, await fixture(t), { hostKeyFile: join(keys, 'function-host-key') })
+  const full = 'x'.repeat(32_768)
+  assert.equal((await call(host, '/api/functions/register-business', { body: full })).status, 201)
+  const page = await call(host, '/api/functions/register-business', { body: full + 'x' })
+  const coordinator = await fetch(host.coordinatorOrigin + '/api/functions/register-business', {
+    method: 'POST', body: full + 'x', headers: { authorization: 'Bearer ' + hostKey },
+  })
+  for (const refused of [page, coordinator]) {
+    assert.equal(refused.status, 413)
+    assert.equal(refused.headers.get('content-type'), 'application/problem+json')
+    const problem = await refused.json()
+    assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.body-too-large', false])
+  }
+  assert.equal(globalThis.referenceHandled.length, 1)
+})
+
 test('the host serves only the public path of a function and what lies below it', async t => {
   const host = await start(t, await fixture(t))
   for (const path of [
@@ -179,9 +262,18 @@ test('the host needs the public origin before it starts', async t => {
   }), /public origin/iu)
 })
 
-test('the host refuses a function module that is not a defineFunction module', async t => {
-  const root = await fixture(t, { module: () => 'export default () => async () => new Response(null)\n' })
-  await assert.rejects(start(t, root), /defineFunction/u)
+test('the host refuses a function module that is not the FunctionModule defineFunction returns', async t => {
+  const modules = {
+    'a handler factory': () => 'export default () => async () => new Response(null)\n',
+    'no notStarted': name => `export default { name: '${name}', handle: async () => new Response(null) }\n`,
+    'no handle': name => `export default { name: '${name}', notStarted: () => new Response(null, { status: 503 }) }\n`,
+    'another name': () => `export default { name: 'other-function', handle: async () => new Response(null), notStarted: () => new Response(null, { status: 503 }) }\n`,
+  }
+  for (const [label, module] of Object.entries(modules)) {
+    const root = await fixture(t, { module })
+    await assert.rejects(start(t, root), error =>
+      /defineFunction/u.test(error.message) && error.message.includes('register-business'), label)
+  }
 })
 
 test('a function gets the secrets it declared, read from their files, and no other', async t => {
