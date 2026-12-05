@@ -2041,7 +2041,7 @@ def classify(
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
         # The chart cluster run serves the reference host's preview from the
-        # Helm chart with the shared CI-profile binaries.
+        # Helm chart through stack_operator.py with the shared CI-profile binaries.
         "chart_cluster": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
             "registry-session", "registry-breg", "registry-bregctl",
@@ -2050,6 +2050,8 @@ def classify(
             path,
             "deploy/helm/**",
             "deploy/one_host_config.py",
+            "deploy/stack_operator.py",
+            "deploy/state_bundle.py",
             "deploy/bin/install-helm.sh",
             "deploy/examples/business-registration/**",
             "clients/typescript/*.ts",

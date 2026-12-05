@@ -4454,6 +4454,8 @@ on:
             "deploy/helm/registry-stack/templates/session-deployment.yaml",
             "deploy/helm/registry-stack/tests/cluster/run-one-host.sh",
             "deploy/one_host_config.py",
+            "deploy/stack_operator.py",
+            "deploy/state_bundle.py",
             "deploy/examples/business-registration/session.yaml",
             "crates/registry-session/src/gateway.rs",
             "crates/registry-breg/src/lib.rs",

@@ -803,8 +803,9 @@ App Kit.
 
 `tests/cluster/run-one-host.sh` does start a cluster. On a Linux amd64 host
 with Docker, it creates a throwaway K3s cluster with k3d and runs the Compose
-recipe's ThunderID and PostgreSQL beside it. It installs BReg, Session, the
-gateway and the application from this chart and serves the business-registration
-preview through them. The Compose recipe's signed-out probe runs against the
+recipe's ThunderID and PostgreSQL beside it. `deploy/stack_operator.py`
+installs BReg, Session, the gateway and the application from this chart, then
+the run checks status, stops the release and reopens it, and serves the
+business-registration preview through them. The Compose recipe's signed-out probe runs against the
 gateway, then a browser signs in, registers a business and reads it back. CI
 runs it as the `chart-cluster` job.

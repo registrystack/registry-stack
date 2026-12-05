@@ -3,12 +3,13 @@ set -euo pipefail
 
 # Serve the business-registration preview from the chart on a throwaway K3s
 # cluster (k3d). BReg, Session, its gateway and the page and function host run
-# in the cluster. The issuer and the database are the Compose reference host's
-# own ThunderID and PostgreSQL, started from its compose.yaml, and the cluster
-# node joins their networks. The Session runtime file is the Compose recipe's
-# session.yaml, unchanged, and the gateway is generated from it with the same
-# arguments as the Compose recipe. Linux amd64 with Docker, Node.js 24, kubectl
-# and passwordless sudo.
+# in the cluster. stack_operator.py installs the release, stops it and reopens
+# it, and the probes run after the reopen. The issuer and the database are the
+# Compose reference host's own ThunderID and PostgreSQL, started from its
+# compose.yaml, and the cluster node joins their networks. The Session runtime
+# file is the Compose recipe's session.yaml, unchanged, and the gateway is
+# generated from it with the same arguments as the Compose recipe. Linux amd64
+# with Docker, Node.js 24, Python 3, kubectl and passwordless sudo.
 
 refuse() {
   printf 'Chart cluster run refused. %s\n' "$1" >&2
@@ -228,11 +229,9 @@ sudo -n chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 "${run[@]}" thunderid-setup
 "${compose[@]}" up --detach --wait --wait-timeout 90 thunderid identity-gateway edge
 
-phase 'activate the BReg package'
+phase 'provision the BReg database and roles'
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url
-"${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml \
-  --package /run/breg/package --expected-digest "$package_digest"
 
 phase 'build the CI-profile images and the host image'
 "$k3d" registry create "$registry" --port "127.0.0.1:$registry_port"
@@ -343,6 +342,7 @@ kubectl -n "$namespace" create secret generic breg-runtime-inputs \
   --from-file="$secrets/runtime-database-url" --from-file="$secrets/database-ca" \
   --from-file="$secrets/audit-key" --from-file="$secrets/cursor-key" \
   --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
+kubectl -n "$namespace" create secret generic breg-migration-inputs --from-file="$secrets/migration-database-url"
 kubectl -n "$namespace" create configmap one-host-gateway \
   --from-file=session.yaml="$one_host/session.yaml" --from-file=envoy.json="$one_host/envoy.json"
 kubectl -n "$namespace" create secret generic session-runtime-inputs \
@@ -352,7 +352,7 @@ kubectl -n "$namespace" create secret generic session-runtime-inputs \
 kubectl -n "$namespace" create secret generic session-gateway-tls \
   --from-file=app.crt="$REFERENCE_CONFIG/app-tls/app.crt" --from-file=app.key="$REFERENCE_CONFIG/app-tls/app.key"
 
-phase 'install the chart'
+phase 'install with the operator'
 jq -n \
   --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
   --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
@@ -370,6 +370,7 @@ jq -n \
       image: {repository: ($registry + "/breg"), digest: $breg_digest},
       runtimeConfig: {configMapName: "breg-runtime"},
       runtimeSecrets: {secretName: "breg-runtime-inputs"},
+      migrationSecrets: {secretName: "breg-migration-inputs"},
       caBundleKey: "https-ca.pem",
       package: {existingClaim: "breg-package", expectedDigest: $package_digest},
       audit: {existingClaim: "breg-audit"},
@@ -398,8 +399,14 @@ jq -n \
       bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest}
     }
   }' >"$scratch/values.json"
-"$helm" install "$release" "$chart" --namespace "$namespace" --values "$scratch/values.json" \
-  --wait --timeout 5m
+operator=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster"
+  --namespace "$namespace" --release "$release" --database-id business-registration --values "$scratch/values.json")
+"${operator[@]}" install --operator-reference chart-cluster-run
+
+phase 'status, stop and reopen with the operator'
+"${operator[@]}" status
+"${operator[@]}" stop
+"${operator[@]}" install
 
 phase 'smoke through the gateway'
 session_deployment="deployment/$release-registry-stack-session"
