@@ -2036,6 +2036,8 @@ def classify(
             "products/casework/examples/standalone-decision/**",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
         # The chart cluster run serves the reference host's preview from the
