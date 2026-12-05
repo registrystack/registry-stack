@@ -201,16 +201,17 @@ Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
 of the release source. Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
-`BUSINESS_BUNDLE` to a path that does not exist yet. Set `RSTACK_BREGCTL_BIN`
-to `$REFERENCE_ARTIFACTS/bregctl` when running without a managed rstack
-installation. The command checks and builds the preview without starting a
+`BUSINESS_BUNDLE` to a path that does not exist yet. The commands set
+`RSTACK_BREGCTL_BIN` to `$REFERENCE_ARTIFACTS/bregctl` for running without a
+managed rstack installation, and the host client step below uses it too. The command checks and builds the preview without starting a
 service, and refuses an existing output path.
 
 ```bash
+export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 npm --prefix "$PREVIEW" ci
 rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
   | tee export.json
-BUSINESS_BUNDLE_SHA256=$(jq -r .bundleDigest export.json)
+BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
 ```
 
 Generate the host's `register-business` client. The host image copies it in,
@@ -226,7 +227,6 @@ installed client files that ran, the project's file-tree digest, the
 a new private directory.
 
 ```bash
-export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 node "$RECIPE/tests/build-host-client.mjs" "$PREVIEW" "$REFERENCE_HOST_CLIENT"
 node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
 ```
