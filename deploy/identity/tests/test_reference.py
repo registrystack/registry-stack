@@ -77,6 +77,14 @@ class ReferenceIdentityContract(unittest.TestCase):
         self.assertIn("pure CA certificate", runbook)
         self.assertIn("qualification-root-ca.pem", runbook)
 
+    def test_runbook_creates_every_helm_pull_destination_first(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        pulls = list(re.finditer(r"helm pull .*?--destination (\S+)", runbook, re.DOTALL))
+        self.assertTrue(pulls)
+        for pull in pulls:
+            before = runbook[: pull.start()]
+            self.assertRegex(before, rf"install -d -m 0700 {re.escape(pull.group(1))}\n", pull.group(1))
+
     def test_runbook_rejects_line_terminated_secret_files(self) -> None:
         runbook = (ROOT / "README.md").read_text()
         self.assertIn("must not contain a trailing newline", runbook)

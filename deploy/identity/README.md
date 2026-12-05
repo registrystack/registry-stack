@@ -310,9 +310,11 @@ deploy/identity/prepare-material.sh \
 
 ## Render and install in the isolated namespace
 
-Verify the exact OCI chart content before rendering:
+Verify the exact OCI chart content before rendering. `helm pull` does not
+create its destination folder, so create it first:
 
 ```bash
+install -d -m 0700 /absolute/private/chart
 /usr/local/lib/registry-stack/helm pull oci://ghcr.io/thunder-id/helm-charts/thunderid \
   --version 1.0.1 --destination /absolute/private/chart
 printf '%s  %s\n' \
