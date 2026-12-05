@@ -1337,6 +1337,12 @@ class OneHostTest(ChartTest):
         self.assertIn('unauthenticatedRead: 403', script)
         self.assertIn('review.body.context.projection.display', (cluster / "browser.mjs").read_text())
 
+    def test_cluster_issuer_generation_uses_the_artifact_casework_cli(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        before_generation, generation = script.split('"$artifacts/rstack" identity generate thunderid', 1)
+        self.assertIn('--casework-project "$REFERENCE_CONFIG/casework/project"', generation)
+        self.assertIn('export RSTACK_CASEWORKCTL_BIN="$artifacts/caseworkctl"\n', before_generation)
+
     def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
         """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()

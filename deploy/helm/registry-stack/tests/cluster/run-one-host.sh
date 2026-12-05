@@ -77,6 +77,7 @@ REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
 export REFERENCE_SESSION_DIGEST
 export RSTACK_BREG_BIN="$artifacts/breg"
 export RSTACK_BREGCTL_BIN="$artifacts/bregctl"
+export RSTACK_CASEWORKCTL_BIN="$artifacts/caseworkctl"
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 export KUBECONFIG="$scratch/kubeconfig"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
