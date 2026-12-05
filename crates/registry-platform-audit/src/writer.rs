@@ -89,8 +89,11 @@ const COMPANION_SUFFIXES: [(&str, &str); 4] = [
 const MAX_FILE_NAME_BYTES: usize = 255;
 /// The longest active file name that leaves room for every sibling the
 /// writer names after it. The torn-line stage has the longest suffix.
-const MAX_AUDIT_FILE_NAME_BYTES: usize =
+const MAX_STREAM_FILE_NAME_BYTES: usize =
     MAX_FILE_NAME_BYTES - TORN_STAGING_SUFFIX.len() - UUID_NAME_BYTES;
+/// Leave room in the configured basename for the longest current operator
+/// companion role, including the dot inserted before the role.
+const MAX_CONFIGURED_FILE_NAME_BYTES: usize = MAX_STREAM_FILE_NAME_BYTES - ".schedulingctl".len();
 const _: () = assert!(SEQUENCE_TEMPORARY_SUFFIX.len() < TORN_STAGING_SUFFIX.len());
 const DETACHED_LOCK_ATTEMPTS: usize = 1024;
 /// How long a stream destination may hold one line. Past it the destination
@@ -302,8 +305,8 @@ pub enum AuditDestinationError {
     #[error("audit.path must end in a file name, not `/` or a `.` segment")]
     NoFileName,
     #[error(
-        "audit.path must end in a file name of at most {maximum} bytes, so the \
-         writer's companion files fit the {MAX_FILE_NAME_BYTES}-byte file-name limit"
+        "audit.path must end in a file name of at most {maximum} bytes, so companion streams \
+         and their recovery files fit the {MAX_FILE_NAME_BYTES}-byte file-name limit"
     )]
     FileNameTooLong { maximum: usize },
     #[error(
@@ -372,7 +375,10 @@ pub struct FileDestination {
 impl FileDestination {
     /// A file destination with the default rotation and retention.
     pub fn new(path: impl Into<PathBuf>) -> Result<Self, AuditDestinationError> {
-        let path = path.into();
+        Self::with_file_name_limit(path.into(), MAX_CONFIGURED_FILE_NAME_BYTES)
+    }
+
+    fn with_file_name_limit(path: PathBuf, maximum: usize) -> Result<Self, AuditDestinationError> {
         if !path.is_absolute() {
             return Err(AuditDestinationError::RelativePath);
         }
@@ -411,11 +417,8 @@ impl FileDestination {
         {
             return Err(AuditDestinationError::NonPortableFileName);
         }
-        // Leave room for rotation and for a torn-line copy.
-        if name.len() > MAX_AUDIT_FILE_NAME_BYTES {
-            return Err(AuditDestinationError::FileNameTooLong {
-                maximum: MAX_AUDIT_FILE_NAME_BYTES,
-            });
+        if name.len() > maximum {
+            return Err(AuditDestinationError::FileNameTooLong { maximum });
         }
         // A writer at the shorter name would rename its sequence companion
         // over this file, delete it as an expired sealed segment, or take it
@@ -660,19 +663,21 @@ impl AuditDestination {
                     name.push(extension);
                 }
                 let path = file.path.with_file_name(name);
-                let mut derived = FileDestination::new(&path).map_err(|error| match error {
-                    AuditDestinationError::FileNameTooLong { maximum } => {
-                        AuditDestinationError::FileNameTooLong {
-                            maximum: maximum - 1 - role.len(),
-                        }
-                    }
-                    AuditDestinationError::PathNamesReservedCompanion { .. }
-                        if namespaces_overlap(&file.path, &path) =>
-                    {
-                        AuditDestinationError::ProcessRoleOverlapsStream
-                    }
-                    other => other,
-                })?;
+                let mut derived =
+                    FileDestination::with_file_name_limit(path.clone(), MAX_STREAM_FILE_NAME_BYTES)
+                        .map_err(|error| match error {
+                            AuditDestinationError::FileNameTooLong { maximum } => {
+                                AuditDestinationError::FileNameTooLong {
+                                    maximum: maximum - 1 - role.len(),
+                                }
+                            }
+                            AuditDestinationError::PathNamesReservedCompanion { .. }
+                                if namespaces_overlap(&file.path, &path) =>
+                            {
+                                AuditDestinationError::ProcessRoleOverlapsStream
+                            }
+                            other => other,
+                        })?;
                 derived.rotate_bytes = file.rotate_bytes;
                 derived.retain_days = file.retain_days;
                 derived.role = Some(role.to_owned());
@@ -3887,13 +3892,16 @@ mod tests {
     #[tokio::test]
     async fn stale_torn_staging_fits_the_longest_active_name() {
         let directory = directory();
-        let longest = "a".repeat(207);
-        let active = directory.path().join(&longest);
-        assert_eq!(
-            FileDestination::new(directory.path().join(format!("{longest}a"))),
-            Err(AuditDestinationError::FileNameTooLong { maximum: 207 }),
-        );
-        let destination = FileDestination::new(&active).expect("longest supported audit name");
+        let configured = directory.path().join("a".repeat(193));
+        let destination = FileDestination::new(&configured).expect("configured name");
+        let AuditDestination::File(destination) = AuditDestination::File(destination)
+            .for_process("schedulingctl")
+            .expect("the longest built-in role fits")
+        else {
+            panic!("file companion");
+        };
+        let active = destination.path().to_path_buf();
+        assert_eq!(active.file_name().unwrap().len(), 207);
         let torn = b"{\"schema\":";
         seed_torn_tail(&destination, torn).await;
         let stage = torn_staging_fixture(&active);
@@ -5101,32 +5109,21 @@ mod tests {
     #[tokio::test]
     async fn a_file_name_leaves_room_for_the_longest_sibling_the_writer_names() {
         let directory = directory();
-        let longest = "a".repeat(MAX_AUDIT_FILE_NAME_BYTES);
-        let too_long = "a".repeat(MAX_AUDIT_FILE_NAME_BYTES + 1);
-        assert_eq!(
-            FileDestination::new(directory.path().join(&too_long)),
-            Err(AuditDestinationError::FileNameTooLong {
-                maximum: MAX_AUDIT_FILE_NAME_BYTES
-            })
-        );
+        let longest = "a".repeat(MAX_CONFIGURED_FILE_NAME_BYTES);
         let service = AuditDestination::File(
             FileDestination::new(directory.path().join(&longest)).expect("longest"),
         );
-        // A process role lengthens the name by the role and its separator.
+        // A caller supplying a longer custom role still gets the available
+        // limit for that role. All built-in operator roles already fit.
         assert_eq!(
-            service.for_process("bregctl"),
-            Err(AuditDestinationError::FileNameTooLong {
-                maximum: MAX_AUDIT_FILE_NAME_BYTES - ".bregctl".len()
-            })
+            service.for_process(&"a".repeat(32)),
+            Err(AuditDestinationError::FileNameTooLong { maximum: 174 })
         );
-        let shorter = "a".repeat(MAX_AUDIT_FILE_NAME_BYTES - ".bregctl".len());
-        AuditDestination::File(FileDestination::new(directory.path().join(shorter)).expect("fits"))
-            .for_process("bregctl")
-            .expect("the role still fits");
 
-        // The longest accepted name still rotates on a 255-byte name limit.
-        let AuditDestination::File(file) = service else {
-            unreachable!()
+        // The longest built-in companion still rotates at the filesystem limit.
+        let AuditDestination::File(file) = service.for_process("schedulingctl").expect("fits")
+        else {
+            panic!("file companion");
         };
         let path = file.path().to_path_buf();
         let writer = AuditWriter::open_without_posture(AuditDestination::File(
@@ -5147,6 +5144,38 @@ mod tests {
                 .expect("append across a rotation");
         }
         assert!(!sealed_segments(&path).expect("sealed").is_empty());
+    }
+
+    #[test]
+    fn the_configured_basename_reserves_room_for_every_builtin_companion() {
+        let directory = directory();
+        let basename = format!("{}.jsonl", "a".repeat(187));
+        assert_eq!(basename.len(), 193);
+        let service = AuditDestination::File(
+            FileDestination::new(directory.path().join(&basename)).expect("193-byte basename"),
+        );
+        for role in [
+            "activation",
+            "apply",
+            "bregctl",
+            "caseworkctl",
+            "documentsctl",
+            "messagingctl",
+            "schedulingctl",
+        ] {
+            let companion = service.for_process(role).expect("the built-in role fits");
+            let AuditDestination::File(companion) = companion else {
+                panic!("a file destination derives a file companion");
+            };
+            assert!(companion.path().file_name().unwrap().len() <= 207);
+        }
+        let refusal = FileDestination::new(directory.path().join(format!("a{basename}")))
+            .expect_err("194 bytes leave too little room for companion streams");
+        assert_eq!(
+            refusal,
+            AuditDestinationError::FileNameTooLong { maximum: 193 }
+        );
+        assert!(refusal.to_string().contains("companion streams"));
     }
 
     #[test]

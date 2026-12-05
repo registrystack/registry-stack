@@ -104,9 +104,11 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
 - `AuditSegments` names the files a stream owns beside its active file, including
   sealed segments, `.lock`, `.seq`, `.<uuid>.seq.tmp`, and `.torn`. It lists sealed
   segments oldest first, read-only, so inspection tooling reads the namespace
-  the writer manages. Active file names are limited to 207 bytes and use ASCII
-  letters, digits, dots, underscores, and hyphens. They cannot start with a
-  hyphen or two dots or use the reserved companion or staging names.
+  the writer manages. Configured file basenames are limited to 193 bytes,
+  including the extension. This leaves room for operator companion streams
+  and their recovery files. Basenames use ASCII letters, digits, dots,
+  underscores, and hyphens. They cannot start with a hyphen or two dots or
+  use the reserved companion or staging names.
 - `stdout` is best-effort by nature: a flush does not prove the entry reached
   durable storage.
 

@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- BREAKING: Audit journal basenames, including names derived for companion
-  commands, are limited to 207 bytes and use ASCII letters, digits, dots,
-  underscores, and hyphens. They cannot start with a hyphen or two dots,
+- BREAKING: Configured audit journal basenames are limited to 193 bytes.
+  The limit leaves room for operator companion streams and their recovery files.
+  Basenames use ASCII letters, digits, dots, underscores, and hyphens.
+  They cannot start with a hyphen or two dots,
   contain `.torn-stage-`, start with `.audit-torn-`, or end with a reserved
   companion suffix such as `.torn`, `.lock`, `.seq`, `.seq.tmp`, or an
   eight-digit segment suffix. The reserved-name checks ignore ASCII case.
