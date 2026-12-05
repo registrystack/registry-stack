@@ -109,6 +109,51 @@ fn bearer(page: &Page) -> &str {
 }
 
 #[tokio::test]
+async fn page_admission_uses_the_time_left_after_audit() {
+    for (spent, remaining) in [(300, Some("700")), (1000, None)] {
+        let journal = AuditSink::default();
+        let clock = TestClock::new();
+        let harness = Harness::start_with(Options {
+            functions: true,
+            audit_sink: Some(journal.clone()),
+            clock: Some(clock.clone()),
+            edit: Box::new(|text| {
+                text.replace(
+                    "      prefix: /api/functions/renew\n",
+                    "      prefix: /api/functions/renew\n      timeoutSeconds: 1\n",
+                )
+            }),
+            ..Options::default()
+        })
+        .await;
+        let person = harness.sign_in("/apply/", "citizen").await;
+        journal.advance_clock_on_next_write(clock, Duration::from_millis(spent));
+        let call = harness.function_call(&person.cookie).await;
+        let call_id = call.header("registry-call-id").expect("call id");
+        assert_eq!(call.header("registry-call-timeout"), remaining);
+        if remaining.is_some() {
+            assert_eq!(call.status, StatusCode::OK);
+            assert!(call.header("registry-call-pass").is_some());
+        } else {
+            assert_eq!(call.status, StatusCode::FAILED_DEPENDENCY);
+            assert_eq!(call.header("registry-session-status"), Some("504"));
+            assert_eq!(call.header("registry-call-pass"), None);
+            journal
+                .wait_for(|audit| {
+                    audit.lines().any(|line| {
+                        let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                        entry["phase"] == "response"
+                            && entry["record"]["action"] == "function-end"
+                            && entry["record"]["callId"] == call_id
+                            && entry["record"]["ended"] == "deadline"
+                    })
+                })
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_pass_expiring_during_audit_withholds_the_product_credential() {
     let journal = AuditSink::default();
     let clock = TestClock::new();

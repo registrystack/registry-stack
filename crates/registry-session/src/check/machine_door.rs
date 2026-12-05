@@ -338,7 +338,7 @@ impl<G: Grants> Checker<G> {
             .to_string(),
         );
         let pass = pass.keep();
-        let Some(remaining) = destination.passes.finish_machine_admission(&pass) else {
+        let Some(remaining) = destination.passes.finish_admission(&pass) else {
             return Decision::CallRefused {
                 call_id,
                 answer: Box::new(Decision::CoordinatorTimeout),

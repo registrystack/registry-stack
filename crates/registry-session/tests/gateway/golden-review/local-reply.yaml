@@ -60,6 +60,24 @@ local_reply_config:
                 comparison:
                   op: EQ
                   value:
+                    default_value: 424
+                    runtime_key: registry-session.local-reply.status
+            - response_flag_filter:
+                flags:
+                  - UAEX
+            - extension_filter:
+                name: "envoy.access_loggers.extension_filters.cel"
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                  expression: "response.headers['registry-session-status'] == '504'"
+      status_code: 504
+    - filter:
+        and_filter:
+          filters:
+            - status_code_filter:
+                comparison:
+                  op: EQ
+                  value:
                     default_value: 503
                     runtime_key: registry-session.local-reply.status
             - response_flag_filter:

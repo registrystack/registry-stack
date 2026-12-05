@@ -657,11 +657,18 @@ impl<G: Grants> Checker<G> {
             tracing::error!(%error, "a function call was refused: it could not be audited");
             return Decision::Unavailable;
         }
+        let pass = pass.keep();
+        let Some(remaining) = inner.passes.finish_admission(&pass) else {
+            return Decision::CallRefused {
+                call_id,
+                answer: Box::new(Decision::CoordinatorTimeout),
+            };
+        };
         Decision::Call(Box::new(CallHeaders {
-            pass: pass.keep(),
+            pass,
             call_id,
             caller,
-            timeout_milliseconds: lifetime.as_millis(),
+            timeout_milliseconds: remaining,
             traceparent,
             machine: None,
         }))

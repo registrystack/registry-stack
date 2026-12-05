@@ -771,9 +771,9 @@ impl PassTable {
         self.inner().remove(&digest(pass));
     }
 
-    /// Publish a machine pass after its admission is audited. If there is no
+    /// Finish an audited admission and publish any reserved pass. If there is no
     /// budget left, end the audited call while still holding the table lock.
-    pub(crate) fn finish_machine_admission(&self, pass: &Pass) -> Option<u128> {
+    pub(crate) fn finish_admission(&self, pass: &Pass) -> Option<u128> {
         let key = digest(pass.expose());
         let mut inner = self.inner();
         let held = inner.grants.get_mut(&key)?;
@@ -782,7 +782,9 @@ impl PassTable {
             .deadline
             .saturating_duration_since(self.clock.now())
             .as_millis();
-        held.state = State::Live;
+        if matches!(held.state, State::Pending) {
+            held.state = State::Live;
+        }
         if remaining > 0 {
             return Some(remaining);
         }
@@ -929,7 +931,7 @@ mod tests {
         ));
         assert!(ends.lock().unwrap().is_empty());
 
-        assert_eq!(table.finish_machine_admission(&pass), None);
+        assert_eq!(table.finish_admission(&pass), None);
         assert_eq!(table.live(), 0);
         let ends = ends.lock().unwrap();
         assert_eq!(ends.len(), 1);

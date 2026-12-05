@@ -1914,7 +1914,7 @@ fn local_reply(functions: bool, machine: bool) -> String {
     let mut out = header(&order);
     out.push_str("local_reply_config:\n  mappers:\n");
     check_mappers(&mut out);
-    if machine {
+    if functions || machine {
         mapper_filter(
             &mut out,
             CARRIER_STATUS,
@@ -3274,7 +3274,9 @@ end
                     && mapper.pointer("/filter/and_filter/filters/2/extension_filter/typed_config/expression") == Some(&json!("response.headers['registry-session-status'] == '504'"))
                     && mapper.get("body_format_override").is_none()
             }));
-        assert!(!local_reply(true, false)
+        assert!(local_reply(true, false)
+            .contains("response.headers['registry-session-status'] == '504'"));
+        assert!(!local_reply(false, false)
             .contains("response.headers['registry-session-status'] == '504'"));
     }
 
@@ -4597,7 +4599,7 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 7);
+        assert_eq!(mappers.len(), 8);
         assert_eq!(
             mappers[1].pointer("/filter/and_filter/filters/1/response_flag_filter/flags"),
             Some(&json!(["UAEX"]))
@@ -4605,7 +4607,7 @@ end
         let mut seen = Vec::new();
         for (index, status, flags, answer, code, unknown) in [
             (
-                3,
+                4,
                 503,
                 json!(["UF", "UH", "UO", "NC", "DF"]),
                 503,
@@ -4613,7 +4615,7 @@ end
                 false,
             ),
             (
-                4,
+                5,
                 503,
                 json!(["UR", "UC", "URX", "LR"]),
                 502,
@@ -4621,14 +4623,14 @@ end
                 true,
             ),
             (
-                5,
+                6,
                 504,
                 json!(["UT", "SI", "DT", "UMSDR"]),
                 502,
                 "upstream-failed",
                 true,
             ),
-            (6, 502, json!(["UPE"]), 502, "upstream-failed", true),
+            (7, 502, json!(["UPE"]), 502, "upstream-failed", true),
         ] {
             let mapper = &mappers[index];
             let filters = mapper
