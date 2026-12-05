@@ -22,11 +22,34 @@ filter_chains:
                           comparison:
                             op: EQ
                             value:
+                              default_value: 424
+                              runtime_key: registry-session.local-reply.status
+                      - response_flag_filter:
+                          flags:
+                            - UAEX
+                      - extension_filter:
+                          name: "envoy.access_loggers.extension_filters.cel"
+                          typed_config:
+                            "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                            expression: "response.headers['registry-session-status'] == '503'"
+                status_code: 503
+              - filter:
+                  and_filter:
+                    filters:
+                      - status_code_filter:
+                          comparison:
+                            op: EQ
+                            value:
                               default_value: 503
                               runtime_key: registry-session.local-reply.status
                       - response_flag_filter:
                           flags:
                             - UAEX
+                      - extension_filter:
+                          name: "envoy.access_loggers.extension_filters.cel"
+                          typed_config:
+                            "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                            expression: "!('registry-session-answer' in response.headers)"
                 headers_to_add:
                   - header:
                       key: "registry-session-answer"
@@ -125,6 +148,7 @@ filter_chains:
                     local source_header = "registry-source-authorization"
                     local call_id_header = "registry-call-id"
                     local answer_marker = "registry-session-answer"
+                    local session_status_header = "registry-session-status"
                     local call_namespace = "registry-session.call"
                     local log_namespace = "registry-session.log"
                     local check_namespace = "envoy.filters.http.ext_authz"
@@ -192,6 +216,8 @@ filter_chains:
                     function envoy_on_response(handle)
                       local headers = handle:headers()
                       local metadata = handle:streamInfo():dynamicMetadata()
+                      -- The check's carried status, which the first mapper has given back.
+                      headers:remove(session_status_header)
                       local marked = headers:get(answer_marker) ~= nil
                       local id = nil
                       local call = metadata:get(call_namespace)
@@ -238,6 +264,8 @@ filter_chains:
                         - exact: "content-type"
                         - exact: "cache-control"
                         - exact: "registry-session-answer"
+                        - exact: "retry-after"
+                        - exact: "registry-session-status"
                     dynamic_metadata_from_headers:
                       patterns:
                         - exact: "traceparent"

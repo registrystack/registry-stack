@@ -16,6 +16,17 @@ pub const ANSWER_MARKER_HEADER: &str = "registry-session-answer";
 /// The value of [`ANSWER_MARKER_HEADER`].
 pub const ANSWER_MARKER_VALUE: &str = "1";
 
+/// The status the check and pass listeners give in place of a 5xx answer of
+/// their own. Envoy's HTTP check client takes any 5xx from the check as a
+/// failed check and drops the answer, so the answer leaves with this status
+/// and [`SESSION_STATUS_HEADER`], and the generated local reply mapper gives
+/// it its own status back. Neither listener answers it for any other reason.
+pub const CARRIER_STATUS: u16 = 424;
+
+/// The header that holds the real status of an answer the check or pass
+/// listener gives with [`CARRIER_STATUS`].
+pub const SESSION_STATUS_HEADER: &str = "registry-session-status";
+
 /// The request header a page sets on its calls to a module.
 pub const CLIENT_HEADER: &str = "registry-client";
 

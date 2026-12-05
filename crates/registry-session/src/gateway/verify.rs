@@ -2248,16 +2248,16 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         });
     if mappers.first() != expected.mappers.first() {
         findings.push(
-            "the first local reply mapper is not the generated one for a failed check (a mapper \
-             ahead of it that matches status 503 would answer instead)"
+            "the first local reply mapper is not the generated one that gives the check's own 503 \
+             back (a mapper ahead of it that matches the check's answers would answer instead)"
                 .to_owned(),
         );
     }
     for (index, want) in expected.mappers.iter().enumerate().skip(1) {
         if mappers.get(index) != Some(want) {
             findings.push(format!(
-                "local reply mapper {index} is not the generated one for an unreachable session \
-                 route: the generated mappers come first, as generated and in order"
+                "local reply mapper {index} is not the generated one: the generated mappers come \
+                 first, as generated and in order"
             ));
         }
     }
@@ -5123,13 +5123,13 @@ end
         let mappers = manager(&mut document)["local_reply_config"]["mappers"]
             .as_array_mut()
             .expect("mappers");
-        let filters = mappers[1]["filter"]["and_filter"]["filters"]
+        let filters = mappers[2]["filter"]["and_filter"]["filters"]
             .as_array_mut()
             .expect("the session mapper's filters");
         let before = filters.len();
         filters.retain(|filter| filter.get("header_filter").is_none());
         assert_eq!(filters.len(), before - 1, "the path condition was there");
-        refuses(&document, "local reply mapper 1");
+        refuses(&document, "local reply mapper 2");
     }
 
     #[test]
@@ -5138,7 +5138,36 @@ end
         manager(&mut document)["local_reply_config"]["mappers"]
             .as_array_mut()
             .expect("mappers")
-            .truncate(1);
+            .truncate(2);
+        refuses(&document, "local reply mapper 2");
+    }
+
+    /// Without the mapper that gives the check's own 503 back, a carried
+    /// answer would reach the browser as 424.
+    #[test]
+    fn a_missing_restoring_mapper_fails() {
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .remove(0);
+        refuses(&document, "first local reply mapper");
+    }
+
+    /// The mapper for a failed check must not lose its condition, or it
+    /// would rewrite the check's own marked answers.
+    #[test]
+    fn a_failed_check_mapper_without_its_marker_condition_fails() {
+        let mut document = assembled();
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers");
+        let filters = mappers[1]["filter"]["and_filter"]["filters"]
+            .as_array_mut()
+            .expect("the failed check mapper's filters");
+        let before = filters.len();
+        filters.retain(|filter| filter.get("extension_filter").is_none());
+        assert_eq!(filters.len(), before - 1, "the marker condition was there");
         refuses(&document, "local reply mapper 1");
     }
 
@@ -6228,7 +6257,7 @@ end
         assert!(
             found
                 .iter()
-                .any(|finding| finding.contains("local reply mapper 8")
+                .any(|finding| finding.contains("local reply mapper 9")
                     && finding.contains("sender routes")),
             "{found:?}"
         );
@@ -6499,7 +6528,7 @@ end
                 "status_code": 302,
                 "headers_to_add": [{"header": {"key": "location", "value": "/"}}],
             }));
-        refuses(&document, "local reply mapper 2");
+        refuses(&document, "local reply mapper 3");
     }
 
     #[test]

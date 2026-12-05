@@ -218,6 +218,73 @@ async fn each_listener_serves_only_its_own_door() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
+/// Envoy's HTTP check client drops a 5xx answer whole, so the check and pass
+/// listeners give their own 503s as 424 with the real status in
+/// `registry-session-status`, the body and every other header as they were.
+#[tokio::test]
+async fn the_check_and_pass_listeners_carry_their_503s_as_424() {
+    let sink = AuditSink::default();
+    let harness = Harness::start_with(Options {
+        audit_sink: Some(sink.clone()),
+        functions: true,
+        edit: Box::new(|document| {
+            document.replace(
+                "functions:\n  declarationDigest:",
+                "functions:\n  passes:\n    perSession: 1\n  declarationDigest:",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    let pass = call
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+
+    // The session holds its one pass: the next call is busy.
+    let busy = harness.function_call(&citizen.cookie).await;
+    assert_eq!(busy.status.as_u16(), 424);
+    assert_eq!(busy.header("registry-session-status"), Some("503"));
+    assert_eq!(busy.header("retry-after"), Some("1"));
+    assert_eq!(busy.header("registry-session-answer"), Some("1"));
+    assert_eq!(busy.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        busy.header("content-type"),
+        Some("application/problem+json")
+    );
+    let call_id = busy.header("registry-call-id").expect("a call id");
+    assert_eq!(call_id.len(), 32);
+    let problem: serde_json::Value = serde_json::from_str(&busy.body).expect("a problem");
+    assert_eq!(problem["code"], "session.busy");
+    assert_eq!(problem["status"], 503);
+
+    // A refusal under 500 is not carried.
+    let refused = harness
+        .door("GET", "/pass/products/breg/records", Some(&pass))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.header("registry-session-status"), None);
+
+    // A pass from before a restart, at another start of the service.
+    let restarted = Harness::start_with(Options {
+        functions: true,
+        ..Options::default()
+    })
+    .await
+    .door("GET", "/pass/products/permits/records", Some(&pass))
+    .await;
+    assert_eq!(restarted.status.as_u16(), 424);
+    assert_eq!(restarted.header("registry-session-status"), Some("503"));
+    assert_eq!(restarted.header("retry-after"), Some("1"));
+    assert_eq!(restarted.header("registry-session-answer"), Some("1"));
+    let problem: serde_json::Value = serde_json::from_str(&restarted.body).expect("a problem");
+    assert_eq!(problem["code"], "session.restarted");
+    assert_eq!(problem["status"], 503);
+}
+
 /// A file journal whose writer stopped is opened again on the same file and
 /// lock, and the next call is audited and admitted, with no restart. The
 /// writer pins its active file, so one moved away stops it as a failed write

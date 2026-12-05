@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::middleware::map_response;
 use axum::Router;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::LoadedRuntimeConfig;
@@ -17,7 +18,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::call_ends::LiveCalls;
-use crate::check::{check_router, pass_router, Checker};
+use crate::check::{carry_server_error, check_router, pass_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
 use crate::issuer::HttpIssuer;
@@ -180,9 +181,13 @@ impl Service {
             .with_journal(journal.clone());
         let sender = source_pair_sender(&config, &secrets, &checker, posture)?
             .map(|sender| sender_router(sender).layer(posture_mark(posture)));
-        let pass = config
-            .pass_check_listener
-            .map(|_| pass_router(checker.clone()).layer(posture_mark(posture)));
+        // Both doors answer Envoy's HTTP check client, which drops a 5xx
+        // answer whole, so each carries its own 5xx.
+        let pass = config.pass_check_listener.map(|_| {
+            pass_router(checker.clone())
+                .layer(map_response(carry_server_error))
+                .layer(posture_mark(posture))
+        });
         let calls = checker.live_calls();
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
@@ -194,7 +199,9 @@ impl Service {
         });
         Ok(Self {
             public: public::router(app).layer(posture_mark(posture)),
-            check: check_router(checker).layer(posture_mark(posture)),
+            check: check_router(checker)
+                .layer(map_response(carry_server_error))
+                .layer(posture_mark(posture)),
             sender,
             pass,
             store,

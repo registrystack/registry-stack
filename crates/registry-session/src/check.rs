@@ -39,8 +39,9 @@ use crate::store::{
 };
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CALLER_HEADER,
-    CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER,
-    ORIGIN_HEADER, SOURCE_PROFILE_HEADER, TRACEPARENT_HEADER,
+    CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CARRIER_STATUS, CLIENT_HEADER,
+    FETCH_SITE_HEADER, ORIGIN_HEADER, SESSION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+    TRACEPARENT_HEADER,
 };
 
 /// The path prefix the gateway adds to the original path.
@@ -1041,6 +1042,25 @@ pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
         .route("/readyz", get(readiness::<G>))
         .fallback(check_handler::<G>)
         .with_state(checker)
+}
+
+/// The check and pass listeners' answers as they leave: a 5xx goes out as
+/// [`CARRIER_STATUS`] with its real status in [`SESSION_STATUS_HEADER`],
+/// its body and other headers untouched, since Envoy's HTTP check client
+/// drops a 5xx answer whole. Every other answer passes unchanged. Applied
+/// with `axum::middleware::map_response` where the service builds the two
+/// routers.
+pub async fn carry_server_error(mut response: Response) -> Response {
+    let status = response.status();
+    if status.is_server_error() {
+        *response.status_mut() =
+            StatusCode::from_u16(CARRIER_STATUS).expect("the carrier status is a valid status");
+        response.headers_mut().insert(
+            HeaderName::from_static(SESSION_STATUS_HEADER),
+            HeaderValue::from(status.as_u16()),
+        );
+    }
+    response
 }
 
 async fn healthy() -> Response {
@@ -3763,6 +3783,188 @@ pub(crate) mod tests {
             .await;
         assert!(matches!(fresh, Freshness::Reread));
         assert_eq!(limited.issuer.refresh_calls(), 0);
+    }
+
+    /// A marked busy refusal of a function call, as the check gives it.
+    fn busy_call() -> Response {
+        Decision::CallRefused {
+            call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            answer: Box::new(Decision::Busy),
+        }
+        .into_response()
+    }
+
+    #[tokio::test]
+    async fn a_server_error_goes_out_as_the_carrier_with_its_status() {
+        let before = reply(busy_call()).await;
+        assert_eq!(before.status, StatusCode::SERVICE_UNAVAILABLE);
+        let carried = reply(carry_server_error(busy_call()).await).await;
+        assert_eq!(carried.status.as_u16(), CARRIER_STATUS);
+        assert_eq!(carried.status, StatusCode::FAILED_DEPENDENCY);
+        let mut expected = before.headers.clone();
+        expected.insert(SESSION_STATUS_HEADER, HeaderValue::from_static("503"));
+        assert_eq!(carried.headers, expected);
+        assert_eq!(carried.header("retry-after"), Some("1"));
+        assert_eq!(carried.header(ANSWER_MARKER_HEADER), Some("1"));
+        assert_eq!(
+            carried.header(CALL_ID_HEADER),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(carried.body, before.body);
+        assert_eq!(carried.code(), "session.busy");
+        for status in [
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let carried =
+                reply(carry_server_error(problem(ProblemKind::Unavailable, status)).await).await;
+            assert_eq!(carried.status.as_u16(), CARRIER_STATUS, "{status}");
+            assert_eq!(
+                carried.header(SESSION_STATUS_HEADER),
+                Some(status.as_str()),
+                "{status}"
+            );
+        }
+
+        // Every other answer passes unchanged.
+        let others = || {
+            [
+                Decision::allow(None),
+                Decision::SignIn("/session/sign-in?return=%2Fapply%2F".to_owned()),
+                Decision::Refused,
+                Decision::Expired,
+                Decision::CallEnded,
+                Decision::NotFound,
+                Decision::DeclarationMismatch,
+                Decision::CallRefused {
+                    call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                    answer: Box::new(Decision::Expired),
+                },
+            ]
+        };
+        for (decision, again) in others().into_iter().zip(others()) {
+            let before = reply(decision.into_response()).await;
+            let after = reply(carry_server_error(again.into_response()).await).await;
+            assert_eq!(after.status, before.status);
+            assert_eq!(after.headers, before.headers, "{:?}", before.status);
+            assert_eq!(after.body, before.body, "{:?}", before.status);
+            assert_eq!(after.header(SESSION_STATUS_HEADER), None);
+        }
+    }
+
+    /// The carrier status means a carried 5xx and nothing else: no answer
+    /// either router gives has it before the carrier runs.
+    #[tokio::test]
+    async fn neither_router_answers_the_carrier_status_for_another_reason() {
+        for kind in ProblemKind::ALL {
+            assert!(!kind.http_statuses().contains(&CARRIER_STATUS), "{kind:?}");
+        }
+        let harness = Harness::new();
+        let pass = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
+                },
+                function: "renew".to_owned(),
+                as_caller: vec![],
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        let decisions = [
+            Decision::allow(None),
+            Decision::allow(Some(BearerToken::new("token-value").expect("token"))),
+            Decision::SignIn("/session/sign-in".to_owned()),
+            Decision::Refused,
+            Decision::Expired,
+            Decision::Unavailable,
+            Decision::Call(CallHeaders {
+                pass,
+                call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                caller: "e30".to_owned(),
+                timeout_milliseconds: 10,
+                traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
+            }),
+            Decision::Busy,
+            Decision::CallEnded,
+            Decision::Restarted,
+            Decision::DeclarationMismatch,
+            Decision::NotFound,
+            Decision::CallRefused {
+                call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                answer: Box::new(Decision::Busy),
+            },
+        ];
+        for decision in decisions {
+            // A variant added to `Decision` fails to compile here until this
+            // test lists it.
+            match &decision {
+                Decision::Allow { .. }
+                | Decision::SignIn(_)
+                | Decision::Refused
+                | Decision::Expired
+                | Decision::Unavailable
+                | Decision::Call(_)
+                | Decision::Busy
+                | Decision::CallEnded
+                | Decision::Restarted
+                | Decision::DeclarationMismatch
+                | Decision::NotFound
+                | Decision::CallRefused { .. } => {}
+            }
+            let outcome = decision.outcome();
+            assert_ne!(
+                decision.into_response().status().as_u16(),
+                CARRIER_STATUS,
+                "{outcome}"
+            );
+        }
+        // Every status the routers write is a named constant: nothing in
+        // their served source, but the carrier, builds one from a number.
+        for (name, source) in [
+            ("check.rs", include_str!("check.rs")),
+            ("check/pass_door.rs", include_str!("check/pass_door.rs")),
+        ] {
+            let served = source
+                .split_once("\n#[cfg(test)]\n")
+                .expect("a test module")
+                .0;
+            let served = match served.split_once("pub async fn carry_server_error") {
+                Some((before, rest)) => {
+                    format!("{before}{}", rest.split_once("\n}\n").expect("its end").1)
+                }
+                None => served.to_owned(),
+            };
+            for word in [
+                "FAILED_DEPENDENCY",
+                "424",
+                "from_u16",
+                "try_from",
+                "parse::<StatusCode>",
+            ] {
+                assert!(!served.contains(word), "{name} holds {word}");
+            }
+        }
+        // The health routes answer 200.
+        for path in ["/healthz", "/readyz"] {
+            let response = harness
+                .router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
     }
 
     #[tokio::test]

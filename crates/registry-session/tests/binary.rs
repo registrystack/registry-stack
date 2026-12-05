@@ -912,9 +912,19 @@ fn stub_listener(name: &str, port: u16, routes: serde_json::Value) -> serde_json
 }
 
 fn stub_route(prefix: &str, status: u16, headers: &[(&str, &str)]) -> serde_json::Value {
+    stub_answer(prefix, status, headers, "{}")
+}
+
+/// [`stub_route`] with `body` as the answer's body.
+fn stub_answer(
+    prefix: &str,
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> serde_json::Value {
     json!({
         "match": {"prefix": prefix},
-        "direct_response": {"status": status, "body": {"inline_string": "{}"}},
+        "direct_response": {"status": status, "body": {"inline_string": body}},
         "response_headers_to_add": headers
             .iter()
             .map(|(key, value)| json!({
@@ -971,15 +981,35 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     // What the check would see of a browser's bearer, in a header the
     // gateway hands back.
     refusal.push(("location", "%REQ(authorization)%"));
+    // The service's own 503 as its check listener gives it: the carrier
+    // status, with the real one beside it.
     let mut busy = problem.to_vec();
     busy.push(("registry-call-id", refused_id.as_str()));
     busy.push(("retry-after", "1"));
+    busy.push(("registry-session-status", "503"));
+    let session_problem = |code: &str, title: &str| {
+        json!({
+            "type": format!("https://id.registrystack.org/problems/registry-platform/session/{code}"),
+            "title": title,
+            "status": 503,
+            "code": format!("session.{code}"),
+        })
+        .to_string()
+    };
     listeners.push(stub_listener(
         "stub-check",
         8121,
         json!([
             stub_route("/check/api/functions/renew/refuse", 401, &refusal),
-            stub_route("/check/api/functions/renew/busy", 503, &busy),
+            stub_answer(
+                "/check/api/functions/renew/busy",
+                424,
+                &busy,
+                &session_problem("busy", "Busy"),
+            ),
+            // A check that fails: a 5xx it did not carry, which Envoy's
+            // check client drops.
+            stub_route("/check/api/functions/renew/fail", 500, &problem),
             stub_route("/check/api/functions/missing", 404, &problem),
             stub_route(
                 "/check/api/functions/renew",
@@ -1017,19 +1047,32 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("x-seen-timeout", "%REQ(registry-call-timeout)%"),
         ("x-seen-path", "%REQ(:PATH)%"),
     ];
-    // The pass door allows every swap, so only the internal listener's own
-    // routes decide where a call goes.
+    // The pass door allows every swap but two, so only the internal
+    // listener's own routes decide where a call goes: a pass from before a
+    // restart, carried as the door gives it, and a door that fails.
+    let mut restarted = problem.to_vec();
+    restarted.push(("retry-after", "1"));
+    restarted.push(("registry-session-status", "503"));
     listeners.push(stub_listener(
         "stub-pass",
         8124,
-        json!([stub_route(
-            "/pass/",
-            200,
-            &[
-                ("authorization", "Bearer swapped"),
-                ("traceparent", &pass_traceparent),
-            ]
-        )]),
+        json!([
+            stub_answer(
+                "/pass/products/permits/restarted",
+                424,
+                &restarted,
+                &session_problem("restarted", "Session service restarted"),
+            ),
+            stub_route("/pass/products/permits/fail", 500, &problem),
+            stub_route(
+                "/pass/",
+                200,
+                &[
+                    ("authorization", "Bearer swapped"),
+                    ("traceparent", &pass_traceparent),
+                ]
+            )
+        ]),
     ));
     listeners.push(stub_listener(
         "stub-functions",
@@ -1231,18 +1274,32 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         "the check saw a bearer"
     );
 
-    // The check's own 503 matches the generated mapper for a failed check,
-    // which answers in its place: a busy function call reaches the page as
-    // the gateway's marked session.unavailable, without Retry-After or the
-    // call id. Envoy's HTTP check client takes any 5xx from the check as a
-    // failed check and drops its answer, headers included, so no mapper can
-    // tell the two apart.
+    // The check's own 503, carried as 424, reaches the page as the check
+    // gave it: its status given back, with Retry-After, the call id, the
+    // marker and its problem, and without the carried status.
     let busy = get("/api/functions/renew/busy").await.expect("answer");
     assert_eq!(busy.status(), 503);
     assert_eq!(header(&busy, "registry-session-answer"), ["1"]);
-    assert_eq!(header(&busy, "retry-after"), Vec::<String>::new());
-    assert_eq!(header(&busy, "registry-call-id"), Vec::<String>::new());
+    assert_eq!(header(&busy, "retry-after"), ["1"]);
+    assert_eq!(header(&busy, "registry-call-id"), [refused_id.as_str()]);
+    assert_eq!(header(&busy, "content-type"), ["application/problem+json"]);
+    assert_eq!(header(&busy, "cache-control"), ["no-store"]);
+    assert_eq!(
+        header(&busy, "registry-session-status"),
+        Vec::<String>::new()
+    );
     let problem: serde_json::Value = busy.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.busy");
+    assert_eq!(problem["status"], 503);
+
+    // A check that fails is the gateway's marked session.unavailable,
+    // without Retry-After or a call id.
+    let failed = get("/api/functions/renew/fail").await.expect("answer");
+    assert_eq!(failed.status(), 503);
+    assert_eq!(header(&failed, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&failed, "retry-after"), Vec::<String>::new());
+    assert_eq!(header(&failed, "registry-call-id"), Vec::<String>::new());
+    let problem: serde_json::Value = failed.json().await.expect("a problem");
     assert_eq!(problem["code"], "session.unavailable");
 
     // A function host that is down: the gateway answers itself, in the
@@ -1342,6 +1399,32 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(swapped.status(), 200);
     assert_eq!(header(&swapped, "x-seen-path"), ["/records?q=1"]);
     assert_eq!(header(&swapped, "x-seen-authorization"), ["Bearer swapped"]);
+    // The door's own 503, carried as 424, reaches the host as the door gave
+    // it, and never the product.
+    let restarted = host("/products/permits/restarted").await.expect("answer");
+    assert_eq!(restarted.status(), 503);
+    assert_eq!(header(&restarted, "retry-after"), ["1"]);
+    assert_eq!(header(&restarted, "registry-session-answer"), ["1"]);
+    assert_eq!(
+        header(&restarted, "content-type"),
+        ["application/problem+json"]
+    );
+    assert_eq!(
+        header(&restarted, "registry-session-status"),
+        Vec::<String>::new()
+    );
+    assert_eq!(header(&restarted, "x-seen-path"), Vec::<String>::new());
+    let problem: serde_json::Value = restarted.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.restarted");
+    assert_eq!(problem["status"], 503);
+    // A door that fails is the gateway's marked session.unavailable.
+    let failed = host("/products/permits/fail").await.expect("answer");
+    assert_eq!(failed.status(), 503);
+    assert_eq!(header(&failed, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&failed, "retry-after"), Vec::<String>::new());
+    assert_eq!(header(&failed, "x-seen-path"), Vec::<String>::new());
+    let problem: serde_json::Value = failed.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.unavailable");
     // A module's public path, or a product no function reaches, has no
     // route there.
     for path in ["/api/registry/records", "/products/breg/records"] {
@@ -1373,7 +1456,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .filter(|line| line.starts_with('{'))
             .map(|line| serde_json::from_str(line).expect("a JSON line"))
             .collect();
-        if lines.len() >= 11 {
+        if lines.len() >= 14 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -1404,10 +1487,18 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(refused["status"], 401);
     assert_eq!(refused["checkStatus"], 401);
     assert_eq!(refused["responseFlags"], "UAEX");
+    // The carried answer is logged with the status it was given back, and
+    // the call id the check gave the refusal.
     let busy = find("cookie", "/renew/busy");
     assert_eq!(busy["status"], 503);
     assert_eq!(busy["checkStatus"], 503);
     assert_eq!(busy["responseFlags"], "UAEX");
+    assert_eq!(busy["callId"], refused_id.as_str());
+    let failed = find("cookie", "/renew/fail");
+    assert_eq!(failed["status"], 503);
+    assert_eq!(failed["checkStatus"], 503);
+    assert_eq!(failed["responseFlags"], "UAEX");
+    assert!(failed["callId"].is_null(), "{failed}");
     for (route, status, flags) in [("/renew/down", 503, "UF"), ("/renew/slow", 502, "UT")] {
         let line = find("cookie", route);
         assert_eq!(line["callId"], ok_id.as_str(), "{route}");
@@ -1449,6 +1540,15 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(public.len(), 1, "{public:#?}");
     assert_eq!(public[0]["status"], 404);
     assert!(public[0]["module"].is_null());
+    // The door's carried 503 and its failure are both logged as the 503 the
+    // host got, refused by the check.
+    for route in ["/restarted", "/fail"] {
+        let refused = pass_lines(route);
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert_eq!(refused[0]["status"], 503, "{route}");
+        assert_eq!(refused[0]["checkStatus"], 503, "{route}");
+        assert_eq!(refused[0]["responseFlags"], "UAEX", "{route}");
+    }
     drop(container);
 }
 

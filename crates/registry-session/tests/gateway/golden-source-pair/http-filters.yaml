@@ -11,6 +11,7 @@
         end
         function envoy_on_response(handle)
           handle:headers():remove("registry-source-authorization")
+          handle:headers():remove("registry-session-status")
         end
 - name: "registry-session.csrf"
   disabled: true
@@ -44,6 +45,7 @@
             - exact: "location"
             - exact: "retry-after"
             - exact: "registry-session-answer"
+            - exact: "registry-session-status"
     allowed_headers:
       patterns:
         - exact: "cookie"

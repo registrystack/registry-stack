@@ -116,6 +116,24 @@ code.
 | `session.method-not-allowed` | 405 | The public session route does not take that method. |
 | `session.internal` | 500 | The service cannot complete the request. |
 
+The check and pass listeners answer Envoy's HTTP check client, which takes
+any 5xx from them as a failed check and drops the answer, headers and body
+included. So each of their own 5xx answers (`session.busy`,
+`session.unavailable` and `session.restarted`, all 503) leaves them as 424,
+with its real status in `Registry-Session-Status` and its body and other
+headers unchanged. Neither listener answers 424 for any other reason. The
+generated gateway lets `Registry-Session-Status` and `Retry-After` through
+from both, and its first local reply mapper on each listener matches a 424
+the check refused (`UAEX`) with `Registry-Session-Status: 503` and answers it
+as 503, writing no body, so the problem, `Retry-After`, the call id and the
+marker pass as the service gave them. That mapper matches the answer's
+header with a CEL filter, since a mapper's `header_filter` reads the
+request's headers. Envoy's mappers cannot remove a header, so the gateway's
+head filter takes `Registry-Session-Status` off every answer instead: no
+browser or function host sees it. The mapper that answers a failed check as
+`session.unavailable` matches only an answer without the marker, so it never
+rewrites one the service marked.
+
 A page recognises a session problem by both its type URI and
 `registry-session-answer: 1`. The gateway removes that marker from product
 responses, and the sender drops it from every Casework answer, so a Casework
@@ -455,11 +473,13 @@ service's own.
 
 These answers match only the gateway's own flags for an unreachable or
 failed upstream, never the check's, so the service's refusals keep their
-status, code, `Retry-After` and call id. One exception predates them: a
-503 from the check itself (`session.busy`, `session.unavailable`) reaches
-the page as the gateway's `session.unavailable`, without `Retry-After` or
-the call id, because Envoy's HTTP check client takes any 5xx from the check
-as a failed check and drops its answer.
+status, code, `Retry-After` and call id. That holds for the check's own 503s
+too (`session.busy`, `session.unavailable`): the check listener carries them
+as 424 with `Registry-Session-Status: 503`, and the gateway's first mapper
+gives them their 503 back with the check's body and headers. Only a check
+the gateway cannot reach, or one that fails with a 5xx it did not carry,
+reaches the page as the gateway's `session.unavailable`, without
+`Retry-After` or a call id.
 
 The audit journal, schema `registry-session-audit/v1`, writes a request and
 a response entry with one correlation for each of these actions:
@@ -1117,8 +1137,9 @@ it does not try to model the rest of Envoy.
   appear once. The router ends the chain. An upgrade (`upgrade_configs`) may not
   bring its own filter list: upgrades use the main chain.
 - **Local reply.** The generated mappers must be the first mappers of the
-  connection manager's `local_reply_config`, as generated and in order: a 503 from
-  a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
+  connection manager's `local_reply_config`, as generated and in order: a 424
+  from the check (`UAEX`) carrying `Registry-Session-Status: 503`, given its
+  503 back, then an unmarked 503 from a failed check (`UAEX`), then a 503 with an upstream failure flag on a request
   path under `/session/`, then, with a `sourcePair`, a 503 overflow (`UO`) on a
   sender call answered as `session.busy`, then a 503 with a flag for a sender
   not reached, then a 503 with a flag for a failure after dispatch, answered as

@@ -10,6 +10,7 @@
         local source_header = "registry-source-authorization"
         local call_id_header = "registry-call-id"
         local answer_marker = "registry-session-answer"
+        local session_status_header = "registry-session-status"
         local call_namespace = "registry-session.call"
         local log_namespace = "registry-session.log"
         local check_namespace = "envoy.filters.http.ext_authz"
@@ -77,6 +78,8 @@
         function envoy_on_response(handle)
           local headers = handle:headers()
           local metadata = handle:streamInfo():dynamicMetadata()
+          -- The check's carried status, which the first mapper has given back.
+          headers:remove(session_status_header)
           local marked = headers:get(answer_marker) ~= nil
           local id = nil
           local call = metadata:get(call_namespace)
@@ -138,6 +141,7 @@
             - exact: "location"
             - exact: "retry-after"
             - exact: "registry-session-answer"
+            - exact: "registry-session-status"
             - exact: "registry-call-id"
     allowed_headers:
       patterns:
