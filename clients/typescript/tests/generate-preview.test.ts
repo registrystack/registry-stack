@@ -603,7 +603,7 @@ const origin = 'http://127.0.0.1:' + product.address().port
 const localProduct = { origin, profile: null, allows: () => true, authorization: () => 'Bearer synthetic-page' }
 const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
 const listener = await startCallListener({ passes, log() {} })
-const functionKey = 'synthetic-rate-fixture-key-0123456789'
+const functionKey = crypto.randomUUID()
 const atDoor = Promise.withResolvers()
 const allowRelay = Promise.withResolvers()
 const seed = defineFunction('renew', async (_request, ctx) => {
@@ -693,7 +693,7 @@ const { startFunctionHost, functionHostAuthorizer } = await import(new URL('host
 await writeFile(new URL('index.html', directory), '<p>Preview</p>')
 const passes = createCallPasses()
 const listener = await startCallListener({ passes, log() {} })
-const functionKey = 'synthetic-refusal-fixture-key-0123456789'
+const functionKey = crypto.randomUUID()
 const handler = defineFunction('renew', async (request, ctx) => {
   const authority = new URL(request.url).searchParams.get('authority') === 'caller' ? ctx.asCaller : ctx.asService
   await authority.messaging.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
