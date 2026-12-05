@@ -1198,11 +1198,9 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
             }
             Guarded::Module => {}
         }
+        // A function's own cookies pass; the strip filter removes only the
+        // service's.
         marker_removal_lines(&mut out);
-        if route.kind == Guarded::Function {
-            // A host sets no cookie on the service's origin.
-            out.push_str(&format!("    - {}\n", quoted("set-cookie")));
-        }
         out.push_str("  typed_per_filter_config:\n");
         csrf_on(&mut out);
         check_on(&mut out);
@@ -2983,14 +2981,10 @@ end
                 },
             ])
         );
-        // A host sets no cookie on the service's origin.
+        // A function's own cookies pass; the strip removes the service's.
         assert_eq!(
             route["response_headers_to_remove"],
-            json!([
-                "registry-session-answer",
-                "registry-source-authorization",
-                "set-cookie"
-            ])
+            json!(["registry-session-answer", "registry-source-authorization"])
         );
         let per_filter = route["typed_per_filter_config"]
             .as_object()

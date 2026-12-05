@@ -240,7 +240,6 @@
   response_headers_to_remove:
     - "registry-session-answer"
     - "registry-source-authorization"
-    - "set-cookie"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy

@@ -1046,13 +1046,11 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         header(&answer, "x-seen-authorization"),
         Vec::<String>::new()
     );
-    for name in [
-        "registry-call-pass",
-        "registry-session-answer",
-        "set-cookie",
-    ] {
+    for name in ["registry-call-pass", "registry-session-answer"] {
         assert_eq!(header(&answer, name), Vec::<String>::new(), "{name}");
     }
+    // A function may set its own cookies; never one of the service's.
+    assert_eq!(header(&answer, "set-cookie"), ["kept=1; Path=/"]);
     assert_eq!(header(&answer, "x-content-type-options"), ["nosniff"]);
 
     // The service's refusal reaches the browser marked, with its call id.
