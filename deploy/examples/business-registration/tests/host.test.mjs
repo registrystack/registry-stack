@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
@@ -175,6 +176,113 @@ test('the host builds each function from its default export and serves it to a p
     via: null, url: publicOrigin + route, authorization: 'Bearer synthetic.caller.token', body: JSON.stringify(submission),
   }])
   assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 200 }])
+})
+
+function connectionManifest() {
+  const manifest = manifestFor(['register-business', 'check-business'])
+  manifest.connections = { ledger: { kind: 'postgres' }, terminal: { kind: 'tcp' }, unused: { kind: 'tcp' } }
+  manifest.functions[0].connections = [{ name: 'ledger', kind: 'postgres' }]
+  manifest.functions[1].connections = [{ name: 'terminal', kind: 'tcp' }]
+  return manifest
+}
+
+async function mountedConnections(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'reference-connections-'))
+  t.after(() => rm(directory, { recursive: true }))
+  const connectionsDir = join(directory, 'connections')
+  const secretsDir = join(directory, 'secrets')
+  await mkdir(connectionsDir)
+  await mkdir(secretsDir)
+  for (const [name, address] of Object.entries({
+    ledger: { kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'public records/#' },
+    terminal: { kind: 'tcp', host: 'connection-terminal', port: 15432 },
+    unused: { kind: 'tcp', host: 'connection-unused', port: 15432 },
+  })) {
+    await writeFile(join(connectionsDir, name + '.json'), JSON.stringify(address))
+  }
+  const credentials = { user: 'fixture+user', password: 'canary p@ss:%/#?' }
+  await writeFile(join(secretsDir, 'projected'), JSON.stringify(credentials))
+  await symlink('projected', join(secretsDir, 'connection-ledger'))
+  return { connectionsDir, secretsDir, credentials }
+}
+
+test('the host exposes only declared function connections and encodes PostgreSQL URL components', async t => {
+  const { connectionsDir, secretsDir } = await mountedConnections(t)
+  const root = await fixture(t, { manifest: connectionManifest() })
+  const manifestSha256 = createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex')
+  const { host } = await start(t, root, { connectionsDir, secretsDir, manifestSha256 })
+  for (const name of ['register-business', 'check-business']) {
+    const response = await post(host.functionsOrigin, { path: '/api/functions/' + name })
+    assert.equal(response.status, 200)
+    await response.arrayBuffer()
+  }
+  const [first, second] = globalThis.referenceHosts
+  const { ledger } = first.connections
+  assert.deepEqual(first.connections, { ledger: {
+    kind: 'postgres',
+    url: 'postgresql://fixture%2Buser:canary%20p%40ss%3A%25%2F%23%3F@connection-ledger:15432/public%20records%2F%23',
+  } })
+  assert.deepEqual(second.connections, { terminal: { kind: 'tcp', host: 'connection-terminal', port: 15432 } })
+  assert.ok(Object.isFrozen(first.connections) && Object.isFrozen(ledger) && Object.isFrozen(second.connections.terminal))
+  assert.deepEqual(first.secrets, {})
+  assert.deepEqual(second.secrets, {})
+})
+
+test('the host refuses invalid manifest connection declarations and references', async t => {
+  for (const edit of [
+    manifest => { manifest.connections = [] },
+    manifest => { manifest.connections['../ledger'] = { kind: 'tcp' } },
+    manifest => { manifest.connections.ledger.database = 'inline' },
+    manifest => { manifest.functions[0].connections[0].name = 'unknown' },
+    manifest => { manifest.functions[0].connections[0].kind = 'tcp' },
+    manifest => { manifest.functions[0].connections.push(manifest.functions[0].connections[0]) },
+  ]) {
+    const manifest = connectionManifest()
+    edit(manifest)
+    await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/)
+  }
+})
+
+test('the host checks the exact manifest and every mounted declaration before listening', async t => {
+  const root = await fixture(t, { manifest: connectionManifest() })
+  const { connectionsDir, secretsDir } = await mountedConnections(t)
+  const options = { ...required, functionsPort: 0, pagesPort: 0, connectionsDir, secretsDir }
+  await assert.rejects(start(t, root, { ...options, manifestSha256: 'a'.repeat(64) }), /manifest.*deployment pin/)
+  await rm(join(connectionsDir, 'unused.json'))
+  await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
+  await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"postgres","host":"relay","port":15432}')
+  await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
+  await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"tcp","host":"relay","port":15432}')
+  await writeFile(join(secretsDir, 'projected'), '{"password":"private-canary","user":7}')
+  await assert.rejects(start(t, root, options), error => {
+    assert.match(error.message, /Connection ledger.*credential file/)
+    assert.doesNotMatch(error.message, /private-canary/)
+    return true
+  })
+  const manifest = connectionManifest()
+  manifest.functions[1].secrets.push('connection-ledger')
+  await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/)
+})
+
+test('the host scrubs PostgreSQL URLs and their credentials from logs and failure diagnostics', async t => {
+  const mounted = await mountedConnections(t)
+  const lines = []
+  t.mock.method(console, 'log', line => lines.push(line))
+  t.mock.method(console, 'error', line => lines.push(line))
+  const module = functionModule(`(_request, call) => {
+    const url = call.connections.ledger.url
+    const detail = url + ' ' + decodeURIComponent(new URL(url).password)
+    call.log({ detail })
+    return Response.json({ code: 'function.failed', detail }, {
+      status: 500, headers: { 'content-type': 'application/problem+json' },
+    })
+  }`)
+  const root = await fixture(t, { module, manifest: connectionManifest() })
+  const { host } = await start(t, root, mounted)
+  const response = await post(host.functionsOrigin)
+  assert.equal(response.status, 500)
+  assert.equal((await response.json()).detail, '[redacted] [redacted]')
+  assert.equal(JSON.parse(lines[0]).detail, '[redacted] [redacted]')
 })
 
 test('the reference host limits concurrency by caller and by function', async t => {
