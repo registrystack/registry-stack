@@ -34,10 +34,10 @@ export async function checkConnections({ ledger, issuer }: Connections) {
 
   const socket = connect({
     host: issuer.host, port: issuer.port, servername: 'identity.reference.test',
-    ca: upstreamCa, rejectUnauthorized: true, signal: AbortSignal.timeout(3500),
+    ca: upstreamCa, rejectUnauthorized: true,
   })
   try {
-    await once(socket, 'secureConnect')
+    await once(socket, 'secureConnect', { signal: AbortSignal.timeout(3500) })
     return Response.json({ postgresTls, wrongIdentityRefused, tcpTls: socket.authorized })
   } finally {
     socket.destroy()

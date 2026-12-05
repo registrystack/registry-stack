@@ -145,6 +145,7 @@ JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
 # Postgres.js is an ESM driver bundled into the test handler only.
 npm install --prefix "$preview" --save-exact --ignore-scripts --no-audit --no-fund postgres@3.4.8
+npm install --prefix "$preview" --save-dev --save-exact --ignore-scripts --no-audit --no-fund @types/node@24.10.1
 
 phase 'prepare synthetic inputs as the Compose recipe does'
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
