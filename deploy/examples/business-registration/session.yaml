@@ -40,15 +40,25 @@ modules:
 functions:
   serviceId: register-business
   declarationDigest: sha256:d22e1bbc173ef89adcebd22c1cfbd5b9baa7581ec8a2d0d8adb0210e905b7088
+  passes:
+    perSession: 16
+    perFunction: 64
+    total: 1024
+  serviceCallsPerPerson:
+    requestsPerMinute: 120
+    burst: 30
+  serviceIdentities: []
   entries:
     register-business:
       prefix: /api/functions/register-business
-      asCaller:
-        - product: businesses
-          module: businesses
+      timeoutSeconds: 10
       callers:
         page:
-          signIns: [registrar]
+          signIns:
+          - registrar
+      asCaller:
+      - product: businesses
+        module: businesses
 pages:
   - prefix: /apply/
     signIn: registrar

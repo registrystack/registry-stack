@@ -48,11 +48,13 @@ test('the issuer roles come from the preview service, never a recipe copy', { sk
     ['casework-administrator', 'casework-requester', 'casework-staff'])
 })
 
-test('the Coordinator issuer receipt hashes the exact service declaration exported with the bundle', {
+test('the BReg and Coordinator receipts hash the exact service declaration exported with the bundle', {
   skip: !yamlModule,
 }, async t => {
-  const read = await stage(t, 'coordinator')
-  assert.equal(read('service.yaml', text => text), readFileSync(join(preview, 'service.yaml'), 'utf8'))
+  for (const profile of ['breg', 'coordinator']) {
+    const read = await stage(t, profile)
+    assert.equal(read('service.yaml', text => text), readFileSync(join(preview, 'service.yaml'), 'utf8'), profile)
+  }
 })
 
 test('the Casework profile relays pages through the function host and seeding apart from it', {

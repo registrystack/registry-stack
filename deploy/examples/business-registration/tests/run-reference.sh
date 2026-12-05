@@ -380,7 +380,7 @@ session_file="$recipe/session.yaml"
 if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
-if [[ "$profile" == coordinator ]]; then
+if [[ "$profile" == breg || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
     --identity "$generated/identity-receipt.json" --check
 fi

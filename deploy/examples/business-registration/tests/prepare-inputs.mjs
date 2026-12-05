@@ -177,7 +177,7 @@ if (profile === 'casework') {
   })
   await write('session/secrets/admin-client', secretFiles.CASEWORK_ADMIN_CLIENT_SECRET)
 }
-if (profile === 'coordinator') {
+if (profile !== 'casework') {
   // The identity receipt and bundle must name the same declaration digest.
   await copyFile(join(previewProject, '..', 'service.yaml'), join(root, 'service.yaml'))
 } else {
