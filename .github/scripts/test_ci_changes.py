@@ -761,12 +761,11 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner. The
-        # shared binary builder starts in the first wave too, because the
-        # jobs that run its binaries, such as the two reference-host
-        # profiles, wait for it.
+        # Evidence doctor and the shared binary builder each use one runner.
+        # Deployment, the reference host and the chart cluster await the
+        # shared binaries before exercising them.
         self.assertLessEqual(slots, 22)
-        self.assertEqual(22, slots)
+        self.assertEqual(21, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
