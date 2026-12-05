@@ -491,9 +491,9 @@ if [[ "$profile" == coordinator ]]; then
       jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
   }
   # Function code runs in the host's process and can log its own objects with a
-  # caller field. A failed proof prints only each line's validated function,
-  # caller and status, to show which side answered.
-  coordinator_outcome_fields='[.[] | {function: (.function | select(type == "string" and test("^[a-z][a-z0-9_-]{0,63}$")) // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  # caller field. A failed proof prints only each line's caller, its function
+  # when the bundle serves it, and a valid status, to show which side answered.
+  coordinator_outcome_fields='[.[] | {function: (.function | select(. == "register-business") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
   coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
   if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
