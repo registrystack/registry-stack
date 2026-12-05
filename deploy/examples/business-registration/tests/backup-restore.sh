@@ -90,7 +90,6 @@ REFERENCE_UID=${REFERENCE_UID:?}
 REFERENCE_GID=${REFERENCE_GID:?}
 BUSINESS_BUNDLE=/nonexistent/unused
 BUSINESS_BUNDLE_SHA256=unused
-REFERENCE_HOST_CLIENT=/nonexistent/unused
 EOF
 before_outside=$(outside_digests)
 [[ "$before_outside" == *'artifacts/registry-session '* ]] || refuse 'The outside inputs hold no executables.'

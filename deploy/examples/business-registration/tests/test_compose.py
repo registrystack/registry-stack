@@ -26,7 +26,7 @@ class ComposeReference(unittest.TestCase):
     def run_config(*overlays, session_digest=SESSION_DIGEST):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                    BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
-                   REFERENCE_HOST_CLIENT="/reference/host-client")
+                   REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64)
         env.pop("REFERENCE_SESSION_IMAGE", None)
         env.pop("REFERENCE_SESSION_DIGEST", None)
         if session_digest is not None:
@@ -119,8 +119,36 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
         self.assertTrue(app["volumes"][0]["read_only"])
         self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
-        # The image takes the generated register-business client from its own build context.
-        self.assertEqual(app["build"]["additional_contexts"], {"host-client": "/reference/host-client"})
+        # The image holds the host and its locked dependencies. Every function comes from the bundle.
+        self.assertNotIn("additional_contexts", app["build"])
+
+    def test_the_coordinator_overlay_gives_the_function_host_its_key_file(self):
+        self.assertNotIn("FUNCTION_HOST_KEY_FILE", self.services["application"]["environment"])
+        services = self.render("coordinator/compose.yaml")["services"]
+        app = services["application"]
+        # The environment names the file. The key itself stays out of it.
+        self.assertEqual(app["environment"]["FUNCTION_HOST_KEY_FILE"], "/run/function-host/key")
+        key = next(mount for mount in app["volumes"] if mount["target"] == "/run/function-host")
+        self.assertEqual(key["source"], "/reference/config/coordinator/function-host")
+        self.assertTrue(key["read_only"])
+        self.assertEqual(app["network_mode"], "service:function-relay")
+        # The Coordinator reaches the host's Coordinator listener through the products' relay.
+        self.assertEqual(services["coordinator"]["network_mode"], "service:upstreams")
+        self.assertNotIn("/reference/config/coordinator/function-host",
+                         {mount["source"] for mount in services["coordinator"]["volumes"]})
+
+    def test_the_coordinator_readiness_probe_runs_once_in_the_products_namespace(self):
+        probe = self.render("coordinator/compose.yaml")["services"]["function-host-ready"]
+        self.assertEqual(probe["profiles"], ["setup"])
+        self.assertEqual(probe["network_mode"], "service:upstreams")
+        self.assertEqual(probe["entrypoint"], ["node", "/run/reference/function-host-ready.mjs"])
+        self.assertTrue(probe["read_only"])
+        self.assertEqual(probe["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", probe["security_opt"])
+        # It holds no key: the check is a call the listener refuses.
+        self.assertEqual([(mount["source"], mount["target"], mount.get("read_only", False)) for mount in probe["volumes"]],
+                         [(str(EXAMPLE / "coordinator" / "function-host-ready.mjs"), "/run/reference/function-host-ready.mjs", True)])
+        self.assertNotIn("environment", probe)
 
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):

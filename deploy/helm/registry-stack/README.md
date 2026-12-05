@@ -389,6 +389,27 @@ with a relay, and reaches BReg at `127.0.0.1:8100` through the same relay.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
 
+The host serves every function the bundle's manifest names through the
+`defineFunction` binding each compiled function exports, as the [Compose
+reference host](../../examples/business-registration/README.md) does. Page
+functions need nothing more from the chart. Coordinator calls use a separate
+loopback listener on port 8301 that admits only the function host key, and the
+host opens it only when `FUNCTION_HOST_KEY_FILE` names that key's file. A
+bundle with Coordinator-only functions refuses to start without it. The chart
+does not provide this listener yet. To serve Coordinator calls it needs:
+
+- the key in a Secret, mounted read-only into the `application` container,
+  with `FUNCTION_HOST_KEY_FILE` set to the mounted file's absolute path. The
+  key itself never goes in an environment value.
+- a relay listener that publishes the host's `127.0.0.1:8301` on its own Pod
+  port, and an application network policy that admits only the Coordinator Pod
+  to that port.
+- the same key in the Coordinator's runtime secrets, named by its service
+  function connection's `hostKeyRef`. The Coordinator accepts only HTTPS or
+  numeric loopback HTTP for that connection's `baseUrl`, so the Coordinator Pod
+  reaches the application Pod through a loopback relay of its own, or the
+  application relay terminates TLS on that port.
+
 Preload both claims before the release serves them. `prepare_local.py`
 prepares only BReg's claims. Provision the `session.audit` claim root as a
 real directory owned by UID/GID 65532 with mode `0700`, as for BReg's audit

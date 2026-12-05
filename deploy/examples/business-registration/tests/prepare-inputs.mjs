@@ -193,12 +193,15 @@ if (profile === 'casework') {
     addRelay(edge, name, loopback(front), { pipe: { path } })
     addRelay(config, name, { pipe: { path, mode: 0o600 } }, loopback(target))
   }
-  // The seeding client runs beside the function host and files review work at
-  // Casework's private address through its own relay.
-  const seedPath = '/run/relay/function-casework.sock'
-  addRelay(functionRelay, 'to_casework', loopback(8500), { pipe: { path: seedPath } })
-  addRelay(upstreams, 'from_function_casework', { pipe: { path: seedPath, mode: 0o600 } }, loopback(8500))
+  // The seeding client runs in the machine clients' namespace, apart from the
+  // function host, and files review work at Casework's private address
+  // through that namespace's own relay.
+  const backendRelay = { static_resources: { listeners: [], clusters: [] } }
+  const backendPath = '/run/relay/backend-casework.sock'
+  addRelay(backendRelay, 'to_casework', loopback(8500), { pipe: { path: backendPath } })
+  addRelay(upstreams, 'from_backend_casework', { pipe: { path: backendPath, mode: 0o600 } }, loopback(8500))
   await yaml('casework/edge.yaml', edge)
   await yaml('casework/upstreams.yaml', upstreams)
   await yaml('casework/function-relay.yaml', functionRelay)
+  await yaml('casework/backend-relay.yaml', backendRelay)
 }

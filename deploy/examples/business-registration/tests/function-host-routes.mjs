@@ -1,0 +1,102 @@
+// The routes out of the function host's namespace. The host mounts no relay
+// socket, so it reaches only its relay's loopback listeners. Function code is
+// adopter code: a route to a product is listed here on purpose, or not at all,
+// and so is where the products' relay forwards each one.
+import assert from 'node:assert/strict'
+
+// Each route as [where the host connects, where its relay forwards].
+export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock']]
+// The products' relay forwards that socket to BReg only.
+export const functionRegistrySocket = '/run/relay/function-registry.sock'
+export const allowedFunctionRegistryRoutes = [[`pipe:${functionRegistrySocket}`, '127.0.0.1:8100']]
+
+const TCP_PROXY = 'envoy.filters.network.tcp_proxy'
+const HTTP_CONNECTION_MANAGER = 'envoy.filters.network.http_connection_manager'
+const ROUTER = 'envoy.filters.http.router'
+// A socket file directly in the relay directory, which the function host does not mount. Any
+// other pipe may be reachable from the host's namespace: an abstract socket, named with `@` or
+// a null byte, belongs to the network namespace the host shares with its relay.
+const relaySocket = /^\/run\/relay\/[a-z0-9][a-z0-9-]*\.sock$/u
+
+const place = address => {
+  if (address?.pipe) return `pipe:${address.pipe.path}`
+  assert.ok(address?.socket_address, 'every address is a pipe or a socket address')
+  return `${address.socket_address.address}:${address.socket_address.port_value}`
+}
+
+// Every cluster a filter can send a connection or request to.
+function filterClusters(listener, filter) {
+  const config = filter.typed_config ?? {}
+  if (filter.name === TCP_PROXY) {
+    if (config.weighted_clusters) return config.weighted_clusters.clusters.map(item => item.name)
+    assert.ok(config.cluster, `${listener.name} names its TCP proxy cluster`)
+    return [config.cluster]
+  }
+  assert.equal(filter.name, HTTP_CONNECTION_MANAGER, `${listener.name} uses a filter the route check reads`)
+  assert.ok(config.route_config, `${listener.name} routes from a static route configuration`)
+  // Any other HTTP filter, such as an external authorization check, may call a cluster itself.
+  for (const http of config.http_filters ?? []) {
+    assert.equal(http.name, ROUTER, `${listener.name} uses only the router HTTP filter`)
+  }
+  return (config.route_config.virtual_hosts ?? []).flatMap(host => (host.routes ?? []).flatMap(entry => {
+    // A redirect or direct response sends nothing upstream.
+    if (!entry.route) return []
+    // A mirrored request goes to its own cluster as well.
+    const mirrors = (entry.route.request_mirror_policies ?? []).map(policy => policy.cluster)
+    if (entry.route.weighted_clusters) {
+      return [...entry.route.weighted_clusters.clusters.map(item => item.name), ...mirrors]
+    }
+    assert.ok(entry.route.cluster, `${listener.name} routes each request to a named cluster`)
+    return [entry.route.cluster, ...mirrors]
+  }))
+}
+
+// Every address of every endpoint of a static cluster.
+function clusterEndpoints(clusters, name) {
+  const cluster = clusters.find(item => item.name === name)
+  assert.ok(cluster, `the relay defines the ${name} cluster`)
+  // An extension cluster type replaces the discovery type and picks its own endpoints.
+  assert.ok((cluster.type ?? 'STATIC') === 'STATIC' && cluster.cluster_type === undefined, `${name} is a static cluster`)
+  assert.ok(cluster.load_assignment, `${name} lists its endpoints`)
+  return cluster.load_assignment.endpoints.flatMap(locality => locality.lb_endpoints.flatMap(item => [
+    item.endpoint?.address, ...(item.endpoint?.additional_addresses ?? []).map(extra => extra.address),
+  ].map(place)))
+}
+
+// Each route as [listener name, where it listens, where it forwards], through
+// every address, filter chain, filter, route and endpoint of the listeners of
+// a relay's static_resources that `listens` selects, in listener order.
+function routesFrom({ listeners, clusters }, listens) {
+  const routes = []
+  for (const listener of listeners) {
+    const addresses = [listener.address, ...(listener.additional_addresses ?? []).map(item => item.address)]
+    const selected = addresses.map(place).filter(listens)
+    if (selected.length === 0) continue
+    const chains = [...(listener.filter_chains ?? []), ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
+    for (const chain of chains) {
+      for (const filter of chain.filters ?? []) {
+        for (const name of filterClusters(listener, filter)) {
+          for (const target of clusterEndpoints(clusters, name)) {
+            for (const listen of selected) routes.push([listener.name, listen, target])
+          }
+        }
+      }
+    }
+  }
+  return routes
+}
+
+// Each [where it listens, where it forwards] pair, sorted and without repeats.
+const pairs = routes => [...new Set(routes.map(([, listen, target]) => JSON.stringify([listen, target])))]
+  .sort().map(route => JSON.parse(route))
+
+// Every route of every listener of a relay.
+export const relayRoutes = resources => routesFrom(resources, () => true)
+
+// Each route through every address of a function relay the host's namespace can reach: every
+// address but a socket file in the relay directory.
+export const functionHostRoutes = resources => pairs(routesFrom(resources,
+  listen => !(listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length)))))
+
+// Each route through every listener bound on the socket at `path`.
+export const socketRoutes = (resources, path) => pairs(routesFrom(resources, listen => listen === `pipe:${path}`))

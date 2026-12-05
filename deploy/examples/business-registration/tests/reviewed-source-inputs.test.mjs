@@ -8,6 +8,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import {
+  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, socketRoutes,
+} from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/breg/acceptance/reviewed-evidence-journey', import.meta.url))
@@ -77,6 +80,8 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
   assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_function_host', 'from_registry', 'review-tasks'])
   // The desk reaches only BReg from the function host's namespace.
   assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages', 'to_registry'])
+  assert.deepEqual(functionHostRoutes(functionRelay), allowedFunctionHostRoutes)
+  assert.deepEqual(socketRoutes(upstreams, functionRegistrySocket), allowedFunctionRegistryRoutes)
   for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }

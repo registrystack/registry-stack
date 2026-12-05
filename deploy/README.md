@@ -297,7 +297,7 @@ This walkthrough adds the business-registration service project (the [Compose re
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 
-On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export and the host client step use. Export the preview bundle, generate the host's client and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
+On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export uses. Export the preview bundle and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
 
 ```bash
 umask 077
@@ -305,11 +305,8 @@ export RSTACK_BREGCTL_BIN="$BREGCTL"
 npm --prefix "$PREVIEW" ci
 rstack --format json dev export-preview "$PREVIEW" --output "$PWD/bundle" | tee export.json
 BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
-node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" "$PREVIEW" "$PWD/host-client"
-node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" --check "$PREVIEW" "$PWD/host-client"
 HOST=registry.example.org/directory/business-host:1
-docker build --platform linux/amd64 --tag "$HOST" --build-context host-client="$PWD/host-client" \
-  "$RELEASE/deploy/examples/business-registration"
+docker build --platform linux/amd64 --tag "$HOST" "$RELEASE/deploy/examples/business-registration"
 [[ "$(docker run --rm --network none --platform linux/amd64 \
   --mount "type=bind,source=$PWD/bundle,target=/run/bundle,readonly" "$HOST" --digest /run/bundle)" == "$BUNDLE_SHA256" ]]
 docker push "$HOST"

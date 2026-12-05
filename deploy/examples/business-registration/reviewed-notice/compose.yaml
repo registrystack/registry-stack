@@ -15,8 +15,8 @@ x-node: &node
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  # The desk and the intake backend stand in for adopter code, so they run in
-  # the function host's namespace, never on the products' loopback.
+  # The desk stands in for adopter code, so it runs in the function host's
+  # namespace, never on the products' loopback.
   network_mode: service:function-relay
 
 services:
@@ -115,9 +115,12 @@ services:
       MP_DATABASE: /data/mailpit.db
 
   # The institution's intake backend: it files an application and starts its
-  # review run with its own machine client.
+  # review run with its own machine client. It fetches its tokens from the
+  # issuer, so it runs in the machine clients' namespace, apart from the
+  # function host and the products' loopback.
   intake:
     <<: *node
+    network_mode: service:backend-relay
     profiles: [setup]
     entrypoint: [node, /run/reference/intake.mjs]
     environment:

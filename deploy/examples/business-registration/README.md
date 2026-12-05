@@ -2,7 +2,9 @@
 
 Run the business-registration preview's compiled function and static page with
 Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The Node host serves
-the function as a holder binding from `@registrystack/client/holder-function`. The application opens
+every function the preview bundle's manifest names, through the
+`defineFunction` binding each compiled function exports, as `rstack dev`
+serves it. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
 registrars. The example uses production posture and loopback host bindings.
 Product, Session and database connections use verified TLS. Two issuer hops on
@@ -11,28 +13,87 @@ internal Docker networks are plain HTTP, as described in
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
-The Node host checks the request against its binding and runs only the
-bundle's `prepare` export, over the two registration fields. The host then
-calls the existing `register-business` Action with the registrar's token,
-through a client generated from the sealed project. The function never
-receives the token, the Request or a product client, and its result may name
-only the two fields, so it cannot choose another Action or target, or name
-who registers the business. The Action declares only those two inputs. Its
-plan writes the registering office, `central`, and BReg refuses a registrar
-whose verified `registry_office` claim names another office. BReg also applies
-its own access profile, issuer and scope rules. The Node host has read-only
-bundle files and no database or issuer credentials.
+The Node host hands each page call to the function's binding as the `rstack
+dev` gateway relays it: with that token and only the `Accept`, `Content-Type`,
+`If-Match` and `Idempotency-Key` request headers, and `Accept: */*` when the
+page sends none, as the gateway's own HTTP client does. The binding gives the
+function a product client that carries the token, and a copy of the request
+without its `Authorization`, `Cookie` and `Proxy-Authorization` headers. The
+browser gets the function's status and body with only its `Content-Type`,
+`ETag`, `Retry-After` and well-formed `traceparent` headers, plus
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, so a function
+cannot set a cookie. `register-business` calls the existing
+`register-business` Action through that client. The Action declares only the
+two registration fields. Its plan writes the registering office, `central`, and
+BReg refuses a registrar whose verified `registry_office` claim names another
+office. BReg also applies its own access profile, issuer and scope rules. The
+Node host has read-only bundle files and no database or issuer credentials.
 
-The binding minimises the function's arguments. It does not isolate the
-function: `prepare` runs in the host's process, and the bundle's top-level
-code runs when the host imports it, before the host loads its client. Such
-code could read the token on its way to BReg. Serve only reviewed function
-code this way.
+The binding does not isolate the function. Function code runs in the host's
+process, and its product client carries the registrar's token, so it can make
+any call that token and its access profile allow, as under `rstack dev`. BReg's
+access profile, not the host, bounds what a function can do. Serve only
+reviewed function code this way.
 
-For each answer the host logs one line with the outcome class, the attempt key
-and the HTTP status, for example
-`{"event":"holder-outcome","class":"succeeded","attemptKey":"...","status":200}`.
-The line carries no submitted value, Record value or token.
+Each function gets the same prepared run as under `rstack dev`: the BReg
+connection at `http://127.0.0.1:8100` for the manifest's product, and no
+credential or secret. The host checks the manifest's shape before it imports
+anything: a manifest of at most 1 MiB, distinct function names of 1 to 64 lowercase letters, digits, `-` or
+`_`, starting with a letter, exactly the page and Coordinator-only functions
+the preview selects, a relative `staticOutput` with no empty, `.` or `..`
+segment, the preview's HTML page in it, only directories and regular files,
+and every named module present and covered by the bundle digest. It loads each
+module under its own file URL in the bundle, as `rstack dev` does, from the
+bytes it hashed. The URL carries a query unique to each host start, so a module
+the process imported before from the same file never stands in for those
+bytes. A function's build bundles everything but Node's builtins into it, so
+the host refuses any other import from a function, a `data:` module or a native
+addon included, before Node resolves it. Whatever module asks, the host refuses
+a request that names a bundle file or resolves to one, compared after links and
+letter case, and it imports a function's entry only for itself. The digest
+therefore covers the source bytes the host imports. That is all the load hook
+guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
+code can still read a file, or build source, and run it by its own means. The
+host reads the whole request body before any function runs, and refuses one
+over 32 KiB with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
+function's whole answer to a page too, decoded from the content codings that
+gateway's HTTP client decodes (`gzip`, `deflate`, `br` and `zstd`). It answers
+502 to one over 4 MiB once decoded, to one it cannot read within 15 seconds, or
+to a redirect (301, 302, 303, 307 or 308), as that gateway does, and it does not
+wait for the function's answer stream to stop first.
+
+With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
+Coordinator listener on private loopback port 8301. It admits only
+`Authorization: Bearer` with the function host key, compared in constant time
+as fixed-size SHA-256 digests. It hands the function a fresh request without
+the `Authorization`, `Cookie` and `Proxy-Authorization` headers, and runs it as a Coordinator call: its product
+client carries no registry authority, and a registry call answers 403 with
+`preview.coordinator-registry-authority-denied`. A function the preview selects
+for the Coordinator only answers 404 to a page. `FUNCTION_HOST_KEY_FILE` names
+the key file, a regular file, and the key never enters the environment. Without that variable
+the host opens no Coordinator listener, and a bundle with Coordinator-only
+functions refuses to start.
+
+For each call the host logs one line naming the function, the caller kind and
+the HTTP status, for example
+`{"function":"register-business","caller":"page","status":200}`. A path that
+names no function in the bundle logs `"function":null`. The line carries no
+submitted value, Record value, header or token. A function that fails answers
+a generic 500 with no error text.
+
+Five answers at the private listeners differ from the `rstack dev` function
+host on purpose. A page function's path answers any method but `POST` with 405
+and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
+404 to a Coordinator-only function before it checks the caller, where `rstack
+dev` answers 401 to a call without its key. The Coordinator listener answers
+404 to a function path with a query, where `rstack dev` serves the path, and
+413 to a body over 32 KiB before any function runs, where `rstack dev` hands
+that body to the function. The page listener reads an encoded answer whole
+before it decodes it, so it answers 502 to one whose encoded bytes pass 4 MiB,
+where the `rstack dev` gateway decodes as it reads. A bare `?` is an empty query on both hosts. A page
+function also gets none of the headers that `rstack dev`'s HTTP client adds on
+the way to its function host: `Accept-Encoding`, `Accept-Language`,
+`Sec-Fetch-Mode` and `User-Agent`. The parity test pins all of these.
 
 ## Plain HTTP issuer hops
 
@@ -58,10 +119,19 @@ The function host runs in its own network namespace, held by the
 `function-relay` Envoy, which joins no network. It does not share BReg's
 namespace and cannot reach PostgreSQL. Its relay serves the host's page and
 function ports to Session's Envoy over owner-only Unix sockets, and forwards
-`127.0.0.1:8100` in the host's namespace to BReg, the address the holder
-binding uses. With the Casework overlay, the namespace also joins the internal
-`issuer` network, so the seeding client can fetch its token, and a second
-relay reaches Casework at `127.0.0.1:8500`.
+`127.0.0.1:8100` in the host's namespace to BReg, the address each function's
+product client uses. A third owner-only socket carries the products'
+namespace's `127.0.0.1:8301` to the host's Coordinator listener, which admits
+only the function host key. With the Casework overlay, the namespace still
+joins no network and gains no route to Casework.
+
+The overlay's machine clients stand in for an institution's backends:
+`casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
+their tokens from the issuer, so they run in a namespace of their own, held
+by the `backend-relay` Envoy on the internal `issuer` network, never in the
+function host's. That relay reaches Casework, or BReg and Coordinator for
+`intake`, only through its own owner-only sockets, and never the function
+host.
 
 Every process in the products' namespace (`upstreams`) can bind or read the
 loopback hops that carry reviewers' tokens, and only platform processes and
@@ -70,7 +140,10 @@ the overlays, `casework`, `coordinator` and `messaging`. The reviewed-notice
 overlay adds `mail-relay`, the Mailpit sink that stands in for the
 institution's mail relay, because Messaging's plaintext SMTP transport
 requires a loopback relay. A deployment points Messaging at the institution's
-relay with `starttls` or `implicit` TLS instead.
+relay with `starttls` or `implicit` TLS instead. With the Coordinator
+overlay, the Coordinator sends the function host key over that namespace's
+loopback to `127.0.0.1:8301`, so any of these processes that binds the port
+first could read the key.
 
 Other reach is wider than the function needs:
 
@@ -79,17 +152,16 @@ Other reach is wider than the function needs:
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
 - The gateway check for the function route is the network path, not a shared
-  secret. The host's function listener binds private loopback inside the
+  secret. The host's page listener binds private loopback inside the
   function host's namespace. From outside that namespace, only Session's
-  Envoy reaches it, through the owner-only relay socket. The host serves only
-  `POST /functions/register-business`, hands it to the binding as
-  `/api/functions/register-business`, and refuses every other path and method.
-  It checks only the token's shape: BReg verifies the token when the Action is
-  called, after `prepare` has run. Any host process running as `REFERENCE_UID`
-  can connect to the relay sockets directly and make the host run `prepare`.
-  With the Casework overlay, `casework-seed` shares the host's namespace and
-  can call the listener directly too. BReg still verifies every token, so such
-  a caller gains no registry authority. Session cannot yet add a secret header
+  Envoy reaches it, through the owner-only relay socket. The host serves
+  `POST /functions/<name>` for each page function the bundle declares, and
+  refuses every other path, query and method. It checks only the bearer's
+  shape: BReg verifies the token when the function calls it, after function
+  code has run. Any host process running as `REFERENCE_UID` can connect to the
+  relay sockets directly and make the host run a page function.
+  BReg still verifies every token, so such a caller gains no registry
+  authority. Session cannot yet add a secret header
   on an upstream route, which would let the host tell Envoy's requests from
   others.
 
@@ -161,8 +233,8 @@ cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
 `jq` and root access through `sudo` for the ownership step. Exporting the
-preview and generating the host client require Node.js 24 with npm. The
-two-person browser check needs Playwright.
+preview requires Node.js 24 with npm. The two-person browser check needs
+Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
@@ -188,8 +260,9 @@ recipe from pulling a real image if the overlay is omitted.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
-inputs differs from 1000. Both Envoy relays use this same UID. Run one instance
-per host: the host ports 8443 and 9443 are fixed.
+inputs differs from 1000. Every Envoy container, in the recipe and in its
+overlays, runs as this same UID and GID. Run one instance per host: the host
+ports 8443 and 9443 are fixed.
 
 | Variable | Value |
 | --- | --- |
@@ -198,7 +271,6 @@ per host: the host ports 8443 and 9443 are fixed.
 | `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
-| `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
@@ -206,8 +278,8 @@ of the release source. Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
 `BUSINESS_BUNDLE` to a path that does not exist yet. The commands set
 `RSTACK_BREGCTL_BIN` to `$REFERENCE_ARTIFACTS/bregctl` for running without a
-managed rstack installation, and the host client step below uses it too. The command checks and builds the preview without starting a
-service, and refuses an existing output path.
+managed rstack installation. The command checks and builds the preview
+without starting a service, and refuses an existing output path.
 
 ```bash
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
@@ -217,35 +289,17 @@ rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
 BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
 ```
 
-Generate the host's `register-business` client. The host image copies it in,
-so the image digest binds its bytes, but it never comes from the function
-bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
-`@registrystack/client` package the preview's `package-lock.json` pins, over
-the sealed project in `$PREVIEW/project`, using `bregctl` from the same release
-as the serving BReg. It bundles the server client and the holder binding into
-`host-client.mjs`. It writes `host-client.json` beside it. The record holds
-the client version with the lock's source and integrity, a digest of the
-installed client files that ran, the project's file-tree digest, the
-`bregctl --version` line and the output digest. Set `REFERENCE_HOST_CLIENT` to
-a new private directory.
-
-```bash
-node "$RECIPE/tests/build-host-client.mjs" "$PREVIEW" "$REFERENCE_HOST_CLIENT"
-node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
-```
-
-The `--check` run regenerates into a scratch directory and refuses a missing or
-stale `host-client.mjs` or `host-client.json`. It proves the client is what
-this install, project and `bregctl` generate now. It does not prove where the
-install came from beyond the lock's integrity check at `npm ci`, and nothing
-compares the image's copy with the record. Run the check again immediately
-before every image build. Compose passes the directory to the image build as
-the `host-client` build context.
+The host image holds only `host.mjs` and its locked dependencies. Every
+function it serves comes from the bundle, through the function's own
+`defineFunction` binding.
 
 The bundle holds exactly the preview's `manifest.json`, the compiled
 `functions/register-business.mjs` and every file of the manifest's
 `staticOutput` directory, including `index.html`, `app.js` and `service.css`.
-The page loads its assets by relative URL, so the same page runs at `/` under
+The host serves the page the manifest's `preview.page` names at `/`, here
+`index.html`, and every other HTML, CSS, JavaScript, icon, image or font file
+of the static output whose path segments are plain names, as the `rstack dev`
+gateway does. The page loads its assets by relative URL, so the same page runs at `/` under
 `rstack dev` and at `/apply/` here. Two exports of the same source give the same
 bytes. The bundle digest is the SHA-256 of a compact UTF-8 JSON array of
 `["path","sha256"]` pairs, one per bundle file, sorted by the bytes of the path,
@@ -255,7 +309,7 @@ the instance's input file. The host recomputes the same digest and refuses a
 bundle that differs from it:
 
 ```bash
-bundle_host=$(docker build --quiet --build-context host-client="$REFERENCE_HOST_CLIENT" "$RECIPE")
+bundle_host=$(docker build --quiet "$RECIPE")
 docker run --rm --network none \
   --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "$bundle_host" --digest /run/bundle
@@ -470,7 +524,7 @@ a staged copy of the supplied Envoy file. It installs those exact bytes after
 the export succeeds. The startup inventory is temporary. BReg runs in the
 upstream namespace and the application in its own. Session's check listener
 is in the separate gateway namespace. Three Envoy relays connect these
-namespaces over four private owner-only Unix sockets. The host app port passes TLS through to
+namespaces over five private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.
 
 ### Set ownership and modes
@@ -595,12 +649,17 @@ Authorization headers throughout.
 
 The [Coordinator overlay](coordinator/compose.yaml) adds an independent,
 synthetic workflow. It reads ThunderID's public discovery document over
-verified HTTPS and returns the issuer identifier. A separate, short-lived
-fixture bearer can start and read this one workflow. The proof discovers the
-active revision, starts a run once, checks that a read without a bearer
-returns 401, and reads back the same run and revision until the expected
-output is finished. Business submissions still use the BReg Action. This
-fixture has no business trigger, registry access or Casework authority.
+verified HTTPS, then calls the bundle's `register-business` function on the
+host's Coordinator listener, and returns the issuer identifier and the
+function's answer. The function answers 400 with
+`Send the registration attempt key.` before any registry call, because the
+Coordinator's command key is not the UUID attempt key a person's page sends.
+The call registers nothing. A separate, short-lived fixture bearer can start
+and read this one workflow. The proof discovers the active revision, starts a
+run once, checks that a read without a bearer returns 401, and reads back the
+same run and revision until the expected output is finished. Business
+submissions still use the BReg Action. This fixture has no business trigger,
+registry access or Casework authority.
 It is an alternative to the [reviewed-notice overlay](#run-the-reviewed-notice-service),
 never an addition: both declare the `coordinator` and `coordinator-admin`
 services on `127.0.0.1:8108` with inputs under `REFERENCE_CONFIG/coordinator`,
@@ -642,9 +701,15 @@ coordinator_admin=("${compose[@]}" run -T --rm coordinator-admin \
 "${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
 "${coordinator_admin[@]}" apply
 "${coordinator_admin[@]}" deployment-status
-"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator
+"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator application
+timeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready
 timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof
 ```
+
+`function-host-ready` waits up to 30 seconds, from the products' namespace,
+until the host's Coordinator listener refuses a call without the function host
+key with 401. It holds no key, so the call runs no function, and the host logs
+it as a 401 Coordinator call. The proof starts only once the listener serves.
 
 The setup uses the existing private PostgreSQL server and creates a separate
 `reference_coordinator` database with distinct migration and runtime roles
@@ -653,13 +718,36 @@ setup. The proof's signing key is mounted only for the one-shot proof. The
 Coordinator listener binds loopback inside the private upstream namespace,
 with no edge route or host port. Use the extended Compose command for teardown.
 
+`prepare.mjs` also writes one function host key: to
+`REFERENCE_CONFIG/coordinator/function-host/key`, which the overlay mounts
+read-only into the application and names in `FUNCTION_HOST_KEY_FILE`, and to the
+serving Coordinator's `function-host-key` secret. The `up` command above
+recreates the application with that file, so it opens its Coordinator
+listener. The proof's [runtime file](coordinator/runtime.yaml) declares the
+service function connection to the host through the products' relay. A
+workflow that calls another function, such as the permit-review example's
+`assess-permit`, declares one connection per function the same way:
+
+```yaml
+connections:
+  function-host:
+    type: service-function
+    baseUrl: http://127.0.0.1:8301/
+    function: register-business
+    hostKeyRef: secret:file/function-host-key
+    responseSchema:
+      type: object
+```
+
 For a source-checkout run, build `registry-coordinator` with the same build
 command as the other reference binaries, and pass `coordinator` in place of
 `casework` to `tests/run-reference.sh`. This selects the existing local
 overlay plus the [Coordinator local overlay](coordinator/compose.local.yaml),
 using the local `coordinator` and `coordinatorctl` executables. The runner
 checks the BReg browser journey and includes the Coordinator run ID, workflow
-ID, revision and finished state in its receipt.
+ID, revision and finished state in its receipt. It also requires exactly one
+Coordinator call in the application's outcome log:
+`{"function":"register-business","caller":"coordinator","status":400}`.
 
 ## Back up and restore the instance
 
@@ -675,10 +763,10 @@ databases, the issuer's keys and the audit files describe the same moment.
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
 | Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
-| The preview bundle, the host client and the executables | `BUSINESS_BUNDLE`, `REFERENCE_HOST_CLIENT` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts the bundle and executables, and builds the application image from the host client |
+| The preview bundle and the executables | `BUSINESS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
 | The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
 
-The backup below archives the four inputs outside `REFERENCE_CONFIG` with
+The backup below archives the three inputs outside `REFERENCE_CONFIG` with
 their absolute paths, because the environment file names them and a restore
 on another host needs them at the same paths. Both archives use
 `--dereference`, so a link is stored as its contents: a service's
@@ -705,27 +793,27 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
-sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
+sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 "${compose[@]}" up --detach --wait --no-build
 ```
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
-path, the same `REFERENCE_UID` and `REFERENCE_GID`, this recipe from the same
-release, and the preview source as `PREVIEW` with its `npm ci` done. Set
-`RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ENV` and the four input paths as
+path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the
+same release. Set `RECIPE`, `REFERENCE_CONFIG` and the three input paths,
+`BUSINESS_BUNDLE`, `REFERENCE_ARTIFACTS` and `REFERENCE_ENV`, as
 before, and the `compose` array as in the manual steps. Stop any other copy of
 the instance first, so two copies never serve the same databases. Keep the
 audit files of an instance you replace: they can hold entries newer than the
 backup.
 
-The restore first makes any missing parent directory of the four inputs, owned
+The restore first makes any missing parent directory of the three inputs, owned
 by `REFERENCE_UID` and `REFERENCE_GID` (1000 unless you set them, as for
 Compose) and private, and leaves an existing one as it is. Otherwise
 `sudo tar` would create it owned by root, and with the caller's umask on hosts
-where `sudo` keeps it. It then puts the inputs back at their paths, checks the
-host client again and rebuilds the application image: removing the instance
+where `sudo` keeps it. It then puts the inputs back at their paths and
+rebuilds the application image: removing the instance
 deletes that image, and a new host never had it.
 `docker compose create --build` makes the empty project volumes and builds the
 image without starting a service. Do not run the setup jobs: the restored
@@ -733,13 +821,11 @@ databases are already provisioned and activated, and PostgreSQL skips its
 initialization scripts on a restored data directory.
 
 ```bash
-for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_HOST_CLIENT%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
   [[ -d "$dir" ]] || sudo install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
 done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
-export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
-node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
 "${compose[@]}" create --build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
@@ -763,8 +849,8 @@ for anything other than a compatible addition.
 
 1. Verify and stage the target release's executables in a new
    `REFERENCE_ARTIFACTS` directory, set `REFERENCE_SESSION_DIGEST` from its
-   manifest, and use this recipe from the same release. Regenerate the host
-   client and export the preview again when the release changes them. Keep the
+   manifest, and use this recipe from the same release. Export the preview
+   again when the release changes the preview or its client. Keep the
    previous directory, digest and recipe for a rollback.
 2. Take a backup as above.
 3. Stop serving with `"${compose[@]}" stop`. Put the successor package in
