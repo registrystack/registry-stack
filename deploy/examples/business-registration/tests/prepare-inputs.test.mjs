@@ -54,7 +54,7 @@ test('the Casework profile relays pages through the function host and seeding ap
   const read = await stage(t, 'casework')
   const names = file => read(file).static_resources.listeners.map(item => item.name).sort()
   assert.deepEqual(names('casework/function-relay.yaml'),
-    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_functions_door'])
+    ['admin-pages', 'from_functions', 'from_pages', 'to_functions_door'])
   // Casework adds no route out of the function host.
   assert.deepEqual(functionHostRoutes(read('casework/function-relay.yaml').static_resources),
     allowedFunctionHostRoutes)

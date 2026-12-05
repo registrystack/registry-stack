@@ -14,7 +14,6 @@ const publicOrigin = 'https://apply.example.test'
 // The gateway's internal door for functions, as an address: <host>:<port> or unix:<path>.
 const productsUrl = '127.0.0.1:8130'
 const declarationDigest = 'd'.repeat(64)
-const hostKey = 'synthetic-function-host-key-0123456789abcdef'
 const callId = '0af7651916cd43dd8448eb211c80319c'
 const caller = { kind: 'person', via: 'page', person: {
   subject: 'synthetic-registrar', issuer: 'https://identity.example.test', signInKind: 'registrar', claims: {},
@@ -27,6 +26,9 @@ const platform = {
   'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
   traceparent: `00-${callId}-b7ad6b7169203331-01`,
 }
+const coordinatorHeader = Buffer.from(JSON.stringify({
+  kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator',
+})).toString('base64url')
 const limit = 4 * 1024 * 1024
 
 // A stand-in for the FunctionModule that defineFunction(name, handler) builds. It records what
@@ -103,7 +105,7 @@ async function start(t, root, options = {}) {
   globalThis.referenceHandled = []
   globalThis.referenceNotStarted = []
   const host = await startHost(root, await bundleDigest(root), {
-    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, publicOrigin, productsUrl, report: () => {}, ...options,
+    functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl, report: () => {}, ...options,
   })
   t.after(host.close)
   return host
@@ -225,16 +227,13 @@ test('a draining host answers a new call with the module\'s notStarted, and clos
   assert.equal(closed, true)
 })
 
-test('a body past the manifest limit is 413 function.body-too-large before the function runs, on both listeners', async t => {
-  const keys = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
-  t.after(() => rm(keys, { recursive: true }))
-  await writeFile(join(keys, 'function-host-key'), hostKey + '\n', { mode: 0o600 })
-  const host = await start(t, await fixture(t), { hostKeyFile: join(keys, 'function-host-key') })
+test('a body past the manifest limit is 413 function.body-too-large before a page or machine call runs', async t => {
+  const host = await start(t, await fixture(t))
   const full = 'x'.repeat(65_536)
   assert.equal((await call(host, '/api/functions/register-business', { body: full })).status, 201)
   const page = await call(host, '/api/functions/register-business', { body: full + 'x' })
-  const coordinator = await fetch(host.coordinatorOrigin + '/api/functions/register-business', {
-    method: 'POST', body: full + 'x', headers: { authorization: 'Bearer ' + hostKey },
+  const coordinator = await call(host, '/api/functions/register-business', {
+    body: full + 'x', headers: { 'registry-call-caller': coordinatorHeader },
   })
   for (const refused of [page, coordinator]) {
     assert.equal(refused.status, 413)
@@ -258,7 +257,7 @@ test('the host serves only the public path of a function and what lies below it'
 test('the host needs the public origin before it starts', async t => {
   const root = await fixture(t)
   await assert.rejects(startHost(root, await bundleDigest(root), {
-    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, productsUrl, report: () => {},
+    functionsPort: 0, pagesPort: 0, productsUrl, report: () => {},
   }), /public origin/iu)
 })
 
@@ -308,26 +307,16 @@ test('a function logs one JSON line per entry, and never a line that holds a pas
   assert.ok(lines.every(line => !line.includes('rsp1_')), lines.join('\n'))
 })
 
-// Until Coordinator calls through Session's machine door, the host's Coordinator listener plays
-// that door's check: it sets the platform headers itself, from nothing the Coordinator sent.
-test('a Coordinator call gets platform headers the host set, and no pass', async t => {
-  const keys = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
-  t.after(() => rm(keys, { recursive: true }))
-  await writeFile(join(keys, 'function-host-key'), hostKey + '\n', { mode: 0o600 })
-  const host = await start(t, await fixture(t), { hostKeyFile: join(keys, 'function-host-key') })
-  const response = await fetch(host.coordinatorOrigin + '/api/functions/register-business', {
-    method: 'POST', body: '{}', headers: { ...platform, authorization: 'Bearer ' + hostKey },
+test('a Coordinator call preserves the platform headers from Session without a pass or bearer', async t => {
+  const host = await start(t, await fixture(t))
+  const headers = { ...platform, 'registry-call-caller': coordinatorHeader }
+  delete headers['registry-call-pass']
+  const response = await fetch(host.functionsOrigin + '/api/functions/register-business', {
+    method: 'POST', body: '{}', headers,
   })
   assert.equal(response.status, 201)
   const seen = new Map(globalThis.referenceHandled[0].headers)
   assert.equal(seen.get('registry-call-pass'), undefined)
   assert.equal(seen.get('authorization'), undefined)
-  assert.deepEqual(JSON.parse(Buffer.from(seen.get('registry-call-caller'), 'base64url')),
-    { kind: 'service', via: 'coordinator', role: null })
-  const id = seen.get('registry-call-id')
-  assert.match(id, /^[0-9a-f]{32}$/u)
-  assert.notEqual(id, callId)
-  assert.match(seen.get('traceparent'), new RegExp(`^00-${id}-[0-9a-f]{16}-01$`, 'u'))
-  const timeout = Number(seen.get('registry-call-timeout'))
-  assert.ok(Number.isInteger(timeout) && timeout > 0 && timeout <= 10_000, String(timeout))
+  for (const [name, value] of Object.entries(headers)) assert.equal(seen.get(name), value, name)
 })

@@ -408,7 +408,7 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
   const program = /^\s*coordinator_outcome_fields='([^']+)'$/mu.exec(runner)?.[1]
   assert.ok(program, 'The runner names the outcome projection.')
   const logged = [
-    { function: 'register-business', caller: 'coordinator', status: 400, input: 'synthetic value' },
+    { function: 'coordinator-check', caller: 'coordinator', status: 400, input: 'synthetic value' },
     { function: 'Bearer synthetic', caller: 'coordinator', status: '401 synthetic' },
     { function: null, caller: 'coordinator', status: 404 },
     // A well-formed name the bundle does not serve, which function code could log.
@@ -417,7 +417,7 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
   const run = spawnSync('jq', ['-c', program], { input: JSON.stringify(logged), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(JSON.parse(run.stdout), [
-    { function: 'register-business', caller: 'coordinator', status: 400 },
+    { function: 'coordinator-check', caller: 'coordinator', status: 400 },
     { function: null, caller: 'coordinator', status: null },
     { function: null, caller: 'coordinator', status: 404 },
     { function: null, caller: 'coordinator', status: 200 },
@@ -426,37 +426,25 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
   assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
 })
 
-// The probe waits for the host's Coordinator listener from the products' namespace, so the
-// proof's one call never races the host's start.
-test('the runner and the guide probe the Coordinator listener before the proof', () => {
+test('the runner checks machine-door refusals before the proof and requires one host call', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
   const serving = runner.indexOf('\nwait_for_serving || refuse ')
-  const ready = runner.indexOf('"${run[@]}" --no-deps function-host-ready')
+  const ready = runner.indexOf('"${run[@]}" --no-deps machine-door-proof')
   const proof = runner.indexOf(' coordinator-proof ')
-  assert.ok(serving !== -1 && serving < ready && ready < proof, 'The runner probes the listener between serving and the proof.')
-  // The probe may retry after its own timeout, so it may log more than one refused call. They
-  // all come before the run's one call, which is the last.
-  const program = /^\s*coordinator_sequence='([^']+)'$/mu.exec(runner)?.[1]
-  assert.ok(program, 'The runner names the Coordinator call sequence it requires.')
-  assert.ok(runner.includes('coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||'), 'The runner checks the sequence.')
-  // register-business refuses the run's call, which names no person, with 403.
-  const call = status => ({ function: 'register-business', caller: 'coordinator', status })
+  assert.ok(serving !== -1 && serving < ready && ready < proof, 'The runner checks the door between serving and the proof.')
+  const program = /^\s*coordinator_calls \| jq -e '([^']+)'/mu.exec(runner)?.[1]
+  assert.ok(program, 'The runner requires exact host outcomes.')
+  const receipt = { function: 'coordinator-check', caller: 'coordinator', status: 200 }
   const accepts = calls => spawnSync('jq', ['-e', program], { input: JSON.stringify(calls), encoding: 'utf8' }).status === 0
-  for (const calls of [[call(401), call(403)], [call(401), call(401), call(401), call(403)]]) {
-    assert.ok(accepts(calls), JSON.stringify(calls))
-  }
+  assert.ok(accepts([receipt]))
   for (const calls of [
-    [], [call(403)], [call(401)], [call(401), call(403), call(403)], [call(403), call(401)],
-    [call(401), call(401), call(403), call(401)], [call(401), { ...call(403), function: null }],
-    [{ ...call(401), function: null }, call(403)], [call(401), { ...call(403), input: 'synthetic' }],
-    [call(401), call(404), call(403)], [call(401), call(400)], [call(401), call(200)],
+    [], [receipt, receipt], [{ ...receipt, status: 403 }], [{ ...receipt, caller: 'machine' }],
+    [{ ...receipt, function: 'register-business' }], [{ ...receipt, input: 'synthetic' }],
   ]) {
     assert.ok(!accepts(calls), JSON.stringify(calls))
   }
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  const guideReady = readme.indexOf('\ntimeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready\n')
-  const guideProof = readme.indexOf('\ntimeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof\n')
-  assert.ok(guideReady !== -1 && guideReady < guideProof, 'The guide probes the listener before the proof.')
+  assert.match(readme, /runs `machine-door-proof`[\s\S]*?then runs `coordinator-proof`/u)
 })
 
 test('the Coordinator proof runs once the reference host serves', () => {

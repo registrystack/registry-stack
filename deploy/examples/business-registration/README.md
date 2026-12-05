@@ -67,18 +67,12 @@ its own: at the call's deadline, the function's binding answers 504
 `function.timeout`, and the host answers the same status if the binding cuts the answer body. It lets other calls run as it reads, so an answer of endless empty or
 one-byte chunks does not hold the host.
 
-With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
-Coordinator listener on private loopback port 8301. It admits only
-`Authorization: Bearer` with the function host key, compared in constant time
-as fixed-size SHA-256 digests. It hands the function the request at the same
-path without the `Authorization`, `Cookie` and `Proxy-Authorization` headers or
-any platform call header Coordinator sent, and sets those call headers itself:
-a fresh call ID, the function's timeout, a `traceparent`, and a caller of kind
-`service` via `coordinator`. The request carries no call pass, so the function
-reaches no product. Session's check, not the host, decides which functions a
-page may call. `FUNCTION_HOST_KEY_FILE` names the key file, a regular file, and
-the key never enters the environment. Without that variable the host opens no
-Coordinator listener.
+With the [Coordinator overlay](coordinator/compose.yaml), Session checks the
+Coordinator's OAuth token at the public machine route. It admits the exact
+function and caller configured in its runtime file, gives the call a fresh
+ID and deadline, and forwards it through the same private function listener
+that serves page calls. The Coordinator's bearer and browser cookies stay
+outside the function host.
 
 For each call the host logs one line naming the function, the caller kind and
 the HTTP status, for example
@@ -87,14 +81,11 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Five answer cases at the private listeners differ from `rstack dev` on purpose:
+Four answer cases at the private listeners differ from `rstack dev` on purpose:
 
 - The page listener runs a Coordinator-only function when a call for it
   reaches the listener, because Session's check decides which functions a page
   may call. The `rstack dev` function host answers 404 to its gateway for one.
-- The Coordinator listener runs a function that declares no Coordinator
-  caller, because Session's machine door will check the callers a function
-  declares. The `rstack dev` function host answers 404 to Coordinator for one.
 - The page listener has no bearer check. A call without the platform's call
   headers reaches the function's binding, which answers 500
   `function.failed`. The `rstack dev` function host answers 401 to a call
@@ -110,7 +101,7 @@ any method, every request header, every answer header (the function's own
 cookie included), redirects with their `Location` and body, empty answers,
 an answer over 4 MiB once decoded (500 `function.answer-too-large`) or whose
 content coding does not decode (500 `function.failed`), and a query or a bare
-`?` on either listener. Both also return 413 `function.body-too-large` when a
+`?` on the function listener. Both also return 413 `function.body-too-large` when a
 request exceeds its manifest limit, and 504 `function.timeout` with the call
 ID when the binding cuts an answer stream at the deadline.
 
@@ -141,9 +132,7 @@ function listener at `/run/registry/functions/host.sock`. The host's relay
 forwards `127.0.0.1:8130` to the gateway's internal functions door at
 `/run/registry/doors/functions.sock`. The gateway checks each product call
 with Session on `127.0.0.1:8124` before forwarding it. Product sockets live in
-a separate directory mounted by the edge and the products' relay. The
-products' namespace still reaches the key-protected Coordinator listener over
-its own relay.
+a separate directory mounted by the edge and the products' relay.
 
 ### HTTP and HTTPS egress
 
@@ -207,10 +196,7 @@ the overlays, `casework`, `coordinator` and `messaging`. The reviewed-notice
 overlay adds `mail-relay`, the Mailpit sink that stands in for the
 institution's mail relay, because Messaging's plaintext SMTP transport
 requires a loopback relay. A deployment points Messaging at the institution's
-relay with `starttls` or `implicit` TLS instead. With the Coordinator
-overlay, the Coordinator sends the function host key over that namespace's
-loopback to `127.0.0.1:8301`, so any of these processes that binds the port
-first could read the key.
+relay with `starttls` or `implicit` TLS instead.
 
 Other reach is wider than the function needs:
 
@@ -588,7 +574,7 @@ a staged copy of the supplied Envoy file. It installs those exact bytes after
 the export succeeds. The startup inventory is temporary. BReg runs in the
 upstream namespace and the application in its own. Session's check listener
 is in the separate gateway namespace. Three Envoy relays connect these
-namespaces over five private owner-only Unix sockets. The host app port passes TLS through to
+namespaces over four private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.
 
 ### Set ownership and modes
@@ -711,116 +697,31 @@ Authorization headers throughout.
 
 ## Add the Coordinator proof
 
-The [Coordinator overlay](coordinator/compose.yaml) adds an independent,
-synthetic workflow. It reads ThunderID's public discovery document over
-verified HTTPS, then calls the bundle's `register-business` function on the
-host's Coordinator listener, and returns the issuer identifier and the
-function's answer. The host names the call's caller a service via the
-Coordinator, not a person, so the function answers 403 with no body before any
-registry call, and the workflow records an empty message. The call registers
-nothing. The proof shows that the listener admits only the host key, that the
-host names a caller that is not a person, and that the binding and the
-function run. The host's Coordinator listener does not enforce which callers a
-function declares: `register-business` declares only a page caller. Session's
-machine door will enforce that, and the proof will then call a function
-declared for the Coordinator. A separate, short-lived fixture bearer can start
-and read this one workflow. The proof discovers the active revision, starts a
-run once, checks that a read without a bearer returns 401, and reads back the
-same run and revision until the expected output is finished. Business
-submissions still use the BReg Action. This fixture has no business trigger,
-registry access or Casework authority.
-It is an alternative to the [reviewed-notice overlay](#run-the-reviewed-notice-service),
-never an addition: both declare the `coordinator` and `coordinator-admin`
-services on `127.0.0.1:8108` with inputs under `REFERENCE_CONFIG/coordinator`,
-so add only one of them to a Compose project.
+The [Coordinator overlay](coordinator/compose.yaml) adds an independent
+synthetic workflow. It reads ThunderID's discovery document and calls
+`coordinator-check` over HTTPS at Session's public machine door. That function
+returns a fixed message and has no registry or Casework access. The
+workflow's connection requests the functions resource and the single
+`function:coordinator-check` scope. ThunderID uses a fresh per-run key for
+the Coordinator client. Session validates its token, applies the function's
+caller policy and sends the call to the host. The overlay's loopback relay
+passes TLS through to the public edge without publishing a port.
 
-Use the release source and a verified release manifest that contains both the
-`registry-session` and `coordinator` image records. Stage the signed
-`coordinatorctl` executable for Linux amd64 with the same-version tools in
-`REFERENCE_ARTIFACTS` and verify it against that manifest. Complete the BReg
-manual startup above before adding the overlay. Use the same Compose project
-and environment file.
+The automated profile exports the bundle with that function, stages
+[Session's function entries](coordinator/session-functions.yaml), generates
+the issuer configuration and provisions Coordinator's own PostgreSQL
+database. It runs `machine-door-proof` to prove Session refuses Coordinator
+on the page-only function and refuses an ordinary machine write without
+an idempotency key. It then runs `coordinator-proof` to start and separately
+read back one finished workflow. The two refusals produce no invocation at
+the host. The run must produce exactly one host outcome with HTTP 200.
 
-```bash
-reference_image_digest() {
-  jq -er --arg name "$1" '
-    [.images[] | select(.name == $name) | .digest]
-    | select(length == 1) | .[0]
-    | select(test("^sha256:[0-9a-f]{64}$") and . != ("sha256:" + ("0" * 64)))' \
-    "$RELEASE_MANIFEST"
-}
-REFERENCE_SESSION_DIGEST=$(reference_image_digest registry-session)
-REFERENCE_COORDINATOR_DIGEST=$(reference_image_digest coordinator)
-export REFERENCE_SESSION_DIGEST REFERENCE_COORDINATOR_DIGEST
-
-umask 077
-mkdir -p "$REFERENCE_CONFIG/coordinator"
-"$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
-  --project "$RECIPE/coordinator/workflow" \
-  --output "$REFERENCE_CONFIG/coordinator/package" \
-  > "$REFERENCE_CONFIG/coordinator/package-report.json"
-coordinator_digest=$(jq -er '.packageDigest' "$REFERENCE_CONFIG/coordinator/package-report.json")
-node "$RECIPE/coordinator/prepare.mjs" "$REFERENCE_CONFIG" "$coordinator_digest"
-
-compose+=(--file "$RECIPE/coordinator/compose.yaml")
-"${compose[@]}" pull session coordinator
-coordinator_admin=("${compose[@]}" run -T --rm coordinator-admin \
-  --runtime-config /run/coordinator/runtime.yaml --posture production)
-"${coordinator_admin[@]}" check --deny-warnings
-"${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
-"${coordinator_admin[@]}" apply
-"${coordinator_admin[@]}" deployment-status
-"${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator application
-timeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready
-timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof
-```
-
-`function-host-ready` waits up to 30 seconds, from the products' namespace,
-until the host's Coordinator listener refuses a call without the function host
-key with 401. It holds no key, so its calls run no function, and the host logs
-each as a 401 Coordinator call. It retries after its own timeout, so the host
-may log more than one. The proof starts only once the listener serves.
-
-The setup uses the existing private PostgreSQL server and creates a separate
-`reference_coordinator` database with distinct migration and runtime roles
-and verified TLS. The administrator and migration URLs are mounted only for
-setup. The proof's signing key is mounted only for the one-shot proof. The
-Coordinator listener binds loopback inside the private upstream namespace,
-with no edge route or host port. Use the extended Compose command for teardown.
-
-`prepare.mjs` also writes one function host key: to
-`REFERENCE_CONFIG/coordinator/function-host/key`, which the overlay mounts
-read-only into the application and names in `FUNCTION_HOST_KEY_FILE`, and to the
-serving Coordinator's `function-host-key` secret. The `up` command above
-recreates the application with that file, so it opens its Coordinator
-listener. The proof's [runtime file](coordinator/runtime.yaml) declares the
-service function connection to the host through the products' relay. A
-workflow that calls another function, such as the permit-review example's
-`assess-permit`, declares one connection per function the same way:
-
-```yaml
-connections:
-  function-host:
-    type: service-function
-    baseUrl: http://127.0.0.1:8301/api/
-    function: register-business
-    hostKeyRef: secret:file/function-host-key
-    responseSchema:
-      type: object
-```
-
-For a source-checkout run, build `registry-coordinator` with the same build
-command as the other reference binaries, and pass `coordinator` in place of
-`casework` to `tests/run-reference.sh`. This selects the existing local
-overlay plus the [Coordinator local overlay](coordinator/compose.local.yaml),
-using the local `coordinator` and `coordinatorctl` executables. The runner
-checks the BReg browser journey and includes the Coordinator run ID, workflow
-ID, revision and finished state in its receipt. It also requires the
-application's outcome log to hold these Coordinator calls, in order: one or
-more of the probe's
-`{"function":"register-business","caller":"coordinator","status":401}`, then
-exactly one of the run's
-`{"function":"register-business","caller":"coordinator","status":403}`.
+For a source-checkout run, build the `registry-coordinator` package along
+with the other reference binaries, then pass `coordinator` in place of
+`casework` to `tests/run-reference.sh`. The receipt covers both registrars'
+browser journeys and identifies the finished Coordinator run, workflow and
+revision. The Coordinator proof and the reviewed-notice overlay each own
+the Coordinator service, so run them in separate Compose projects.
 
 ## Back up and restore the instance
 

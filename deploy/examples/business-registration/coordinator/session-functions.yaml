@@ -1,0 +1,22 @@
+machineCheckListener: 127.0.0.1:8123
+functions:
+  serviceId: register-business
+  machineAudience: urn:registry:service:register-business:functions
+  entries:
+    register-business:
+      prefix: /api/functions/register-business
+      timeoutSeconds: 10
+      callers:
+        page:
+          signIns: [registrar]
+      asCaller:
+        - product: businesses
+          module: businesses
+    coordinator-check:
+      prefix: /api/functions/coordinator-check
+      timeoutSeconds: 10
+      callers:
+        coordinator:
+          - clientId: reference-coordinator-functions
+        machine:
+          - clientId: register-business-functions-caller

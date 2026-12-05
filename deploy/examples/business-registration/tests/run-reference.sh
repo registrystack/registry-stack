@@ -122,6 +122,9 @@ export REGISTRY_FUNCTIONS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
+if [[ "$profile" == coordinator ]]; then
+  export RSTACK_COORDINATORCTL_BIN="$REFERENCE_ARTIFACTS/coordinatorctl"
+fi
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
 rstack="$REFERENCE_ARTIFACTS/rstack"
@@ -257,6 +260,9 @@ else
   archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
   archive="$scratch/$archive"
 fi
+if [[ "$profile" == coordinator ]]; then
+  node "$recipe/coordinator/prepare-service.mjs" "$preview" "$yaml"
+fi
 node --input-type=module - "$repo" "$preview" "$archive" "${version:-}" <<'JS'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -277,7 +283,7 @@ REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bund
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
-install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors,machine-edge}
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
 issue() {
@@ -292,7 +298,7 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
-node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project" "$REGISTRY_FUNCTIONS_BUNDLE"
 
 if "$candidate"; then
   node_image=$(jq -er '.services.application.image' <<<"$model")
@@ -365,7 +371,7 @@ if (profile === 'casework') {
 }
 JS
 session_file="$recipe/session.yaml"
-if [[ "$profile" == casework ]]; then
+if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
@@ -380,21 +386,32 @@ sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deplo
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
 "${run[@]}" thunderid-setup
 
-if [[ "$profile" == casework ]]; then
+if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   # The stock first bootstrap creates the password flow. A second setup admits
   # only this recipe's generated agent and its exact public key.
   install -d "$REFERENCE_CONFIG/thunderid/agent-secrets"
-  sudo -n cp "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD" \
-    "$REFERENCE_CONFIG/thunderid/secrets/"{DB_CONFIG_PASSWORD,REGISTRAR_CLIENT_SECRET,REGISTRAR_PASSWORD,SECOND_REGISTRAR_PASSWORD,CASEWORK_ADMIN_CLIENT_SECRET,ADMIN_REVIEW_PASSWORD} \
-    "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  agent_secrets=(DB_CONFIG_PASSWORD REGISTRAR_CLIENT_SECRET REGISTRAR_PASSWORD SECOND_REGISTRAR_PASSWORD)
+  if [[ "$profile" == casework ]]; then
+    agent_secrets+=(CASEWORK_ADMIN_CLIENT_SECRET ADMIN_REVIEW_PASSWORD)
+  fi
+  sudo -n cp "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD" "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  for secret in "${agent_secrets[@]}"; do
+    sudo -n cp "$REFERENCE_CONFIG/thunderid/secrets/$secret" "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  done
   sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/agent-secrets"
   sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/agent-secrets"
   agents=("$generated/registry-schema/agents/"*.yaml)
-  [[ ${#agents[@]} == 1 && -f "${agents[0]}" ]]
-  sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[0]}"
-  "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" --volume "${agents[0]}:/opt/thunderid/bootstrap/80-registry-agent.yaml:ro" thunderid-setup setup-casework
+  [[ -f "${agents[0]}" ]]
+  sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[@]}"
+  agent_mounts=()
+  for agent in "${!agents[@]}"; do
+    agent_mounts+=(--volume "${agents[$agent]}:/opt/thunderid/bootstrap/8$agent-registry-agent.yaml:ro")
+  done
+  "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" "${agent_mounts[@]}" thunderid-setup setup-casework
   # The agent bootstrap has read the copied issuer secrets; keep no second copy.
   sudo -n rm -r -- "$REFERENCE_CONFIG/thunderid/agent-secrets"
+fi
+if [[ "$profile" == casework ]]; then
   "$REFERENCE_ARTIFACTS/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production --output "$REFERENCE_CONFIG/casework/admin/package"
   "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
@@ -405,7 +422,17 @@ bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
 if [[ "$profile" == coordinator ]]; then
   phase 'package and activate the synthetic Coordinator workflow'
-  install -d "$REFERENCE_CONFIG/coordinator"
+  node --input-type=module - "$yaml" "$generated/secrets/caller" "$REFERENCE_CONFIG/coordinator/default-caller.jwk" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, caller, destination] = process.argv.slice(2)
+const { parse } = await import(pathToFileURL(yaml))
+const config = parse(await readFile(join(caller, 'function-caller.yaml'), 'utf8'))
+const key = /^secret:file\/(signing-[a-z0-9-]+\.jwk)$/u.exec(config.signingKeyRef)?.[1]
+if (!key) throw new Error('The generated function caller has no local signing key reference.')
+await writeFile(destination, await readFile(join(caller, key)), { mode: 0o600, flag: 'wx' })
+JS
   "$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
     --project "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
   coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
@@ -494,11 +521,11 @@ if [[ "$profile" == coordinator ]]; then
   # Function code runs in the host's process and can log its own objects with a
   # caller field. A failed proof prints only each line's caller, its function
   # when the bundle serves it, and a valid status, to show which side answered.
-  coordinator_outcome_fields='[.[] | {function: (.function | select(. == "register-business") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  coordinator_outcome_fields='[.[] | {function: (.function | select(. == "coordinator-check") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
   coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
-  if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps function-host-ready; then
+  if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps machine-door-proof; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
-    refuse "The reference host's Coordinator listener did not answer."
+    refuse 'Session did not enforce the function machine-door admission rules.'
   fi
   if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
@@ -510,12 +537,8 @@ if [[ "$profile" == coordinator ]]; then
       and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
     {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
     "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-  # The probe's calls, each refused without the host key, then the run's one
-  # function call reached the host's Coordinator listener. The probe retries
-  # after its own timeout, so it may log more than one refused call.
-  coordinator_sequence='length >= 2 and .[-1] == {"function":"register-business","caller":"coordinator","status":403} and (.[:-1] | all(. == {"function":"register-business","caller":"coordinator","status":401}))'
-  coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||
-    refuse 'The Coordinator run did not call register-business once on the reference host.'
+  coordinator_calls | jq -e '. == [{"function":"coordinator-check","caller":"coordinator","status":200}]' >/dev/null ||
+    refuse 'Only the completed Coordinator run should reach the reference host.'
 fi
 
 phase 'start test-only browser edge'

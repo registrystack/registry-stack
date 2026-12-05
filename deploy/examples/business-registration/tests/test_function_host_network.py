@@ -63,6 +63,7 @@ GENERATED_RELAY = "/reference/config/casework/function-relay.yaml"
 UPSTREAMS_TARGET = "/run/reference/upstreams.yaml"
 BASE_UPSTREAMS = str(RECIPE / "upstreams.yaml")
 GENERATED_UPSTREAMS = "/reference/config/casework/upstreams.yaml"
+COORDINATOR_UPSTREAMS = "/reference/config/coordinator/upstreams.yaml"
 BACKEND_RELAY = "backend-relay"
 BACKEND_TARGET = "/run/reference/backend-relay.yaml"
 GENERATED_BACKEND = "/reference/config/casework/backend-relay.yaml"
@@ -79,7 +80,6 @@ INTAKE_CLIENT = (("/run/products-relay/backend-registry.sock", "127.0.0.1:8100")
 
 # Each member's host mounts, as (source, target, read-only).
 BUNDLE = ("/reference/bundle", "/run/bundle", True)
-HOST_KEY = ("/reference/config/coordinator/function-host", "/run/function-host", True)
 HOST_CODE = ("/reference/host", "/app", True)
 DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs", True)
 
@@ -88,8 +88,7 @@ DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs",
 # ports, Coordinator its function port, and Casework's admin pages the host's
 # pages or the reviewed desk. The relay binds no product socket.
 BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
-                ["pipe:/run/registry/functions/host.sock", "127.0.0.1:8300"],
-                ["pipe:/run/relay/coordinator-functions.sock", "127.0.0.1:8301"]]
+                ["pipe:/run/registry/functions/host.sock", "127.0.0.1:8300"]]
 CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
                 ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
@@ -136,7 +135,7 @@ COMPOSITIONS = {
                             GENERATED_RELAY, {"application": {BUNDLE}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
     "coordinator": Composition(("run-reference.sh", "coordinator", False),
                                (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, BROWSER_EDGE),
-                               BASE_RELAY, {"application": {BUNDLE, HOST_KEY}}, BASE_UPSTREAMS),
+                               BASE_RELAY, {"application": {BUNDLE}}, COORDINATOR_UPSTREAMS),
     "breg candidate": Composition(("run-reference.sh", "breg", True), (BASE, CANDIDATE_HOST, BROWSER_EDGE),
                                   BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}, BASE_UPSTREAMS),
     "casework candidate": Composition(("run-reference.sh", "casework", True),
@@ -145,7 +144,7 @@ COMPOSITIONS = {
                                       SEEDING_CLIENT),
     "coordinator candidate": Composition(("run-reference.sh", "coordinator", True),
                                          (BASE, COORDINATOR, CANDIDATE_HOST, BROWSER_EDGE),
-                                         BASE_RELAY, {"application": {BUNDLE, HOST_KEY, HOST_CODE}}, BASE_UPSTREAMS),
+                                         BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}, COORDINATOR_UPSTREAMS),
     "reviewed-notice": Composition(("run-reviewed-notice.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE),
                                    GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
@@ -637,7 +636,7 @@ class FunctionRelayConfig(unittest.TestCase):
         sources = {}
         for name, composition in COMPOSITIONS.items():
             runner = composition.runner[:2]
-            if GENERATED_RELAY in (composition.relay_config, composition.upstreams_config) and runner not in generated:
+            if any(path.startswith("/reference/config/") for path in (composition.relay_config, composition.upstreams_config)) and runner not in generated:
                 generated[runner] = cls.generate(*runner)
 
             def source(path):

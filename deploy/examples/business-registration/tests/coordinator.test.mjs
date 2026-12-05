@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { generateKeyPairSync, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
+import { checkMachineDoor } from '../coordinator/machine-door-proof.mjs'
 import { proveCoordinator } from '../coordinator/prove.mjs'
 
 const yamlModule = process.env.REFERENCE_YAML_MODULE
@@ -17,9 +16,7 @@ const workflowRevision = 'sha256:' + '1'.repeat(64)
 const runId = '74289567-e3f1-4746-abc9-56655cd1dc04'
 const issuer = 'https://identity.reference.test:9443'
 const identity = { workflow, workflowRevision, runId }
-// register-business's own answer to the Coordinator: a caller that is not a person gets 403
-// with no body, which the workflow records with an empty message.
-const functionAnswer = { functionStatus: 403, functionMessage: '' }
+const functionAnswer = { functionStatus: 200, functionMessage: 'Coordinator admitted by Session.' }
 const output = { issuer, ...functionAnswer }
 const finished = {
   ...identity, state: 'finished', outcome: 'issuer-checked', output,
@@ -83,7 +80,7 @@ test('refuses mismatched, unauthenticated, ambiguous or nonterminal evidence', a
     await assert.rejects(fixture([{ ...finished, ...change }]).run, /different run/u)
   }
   for (const change of [{ outcome: 'other' }, { output: {} }, { output: { issuer } },
-    { output: { ...output, extra: true } }, { output: { ...output, functionStatus: 200 } },
+    { output: { ...output, extra: true } }, { output: { ...output, functionStatus: 403 } },
     { output: { ...output, functionMessage: 'Sign in to continue.' } },
     { uncertain: true }, { restoreReviewRequired: true }]) {
     await assert.rejects(fixture([{ ...finished, ...change }]).run, /expected completion/u)
@@ -110,73 +107,45 @@ test('names the step a run stopped or waits at, and the status the function answ
     { message: 'Coordinator did not return the expected completion.' })
 })
 
-test('the workflow calls the bundle function through the host relay with the prepared key', {
+test('Coordinator admission is declared only for the machine-door proof function', {
   skip: !yamlModule && !yamlRequired,
 }, async () => {
-  assert.ok(yamlModule, 'Set REFERENCE_YAML_MODULE to the staged yaml package: this run requires the workflow check.')
+  assert.ok(yamlModule, 'Set REFERENCE_YAML_MODULE to the staged yaml package.')
   const { parse } = await import(pathToFileURL(yamlModule))
   const read = path => parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
   const { connections } = read('coordinator/runtime.yaml')
-  // The products' relay listens on 127.0.0.1:8301 for the host's Coordinator
-  // listener, which serves each function at /api/functions/<name>, and prepare.mjs
-  // writes the serving Coordinator's function-host-key.
-  assert.deepEqual(connections['function-host'], {
-    type: 'service-function', baseUrl: 'http://127.0.0.1:8301/api/', function: 'register-business',
-    hostKeyRef: 'secret:file/function-host-key', responseSchema: { type: 'object' },
+  const connection = connections['function-host']
+  const { functions } = read('coordinator/session-functions.yaml')
+  assert.equal(connection.baseUrl, 'https://127.0.0.1:8443/api/machine/')
+  assert.equal(connection.function, 'coordinator-check')
+  assert.ok(!('hostKeyRef' in connection))
+  const { clientId, resource, scopes } = connection.authorization
+  assert.equal(resource, functions.machineAudience)
+  assert.deepEqual(scopes, ['function:coordinator-check'])
+  assert.deepEqual(functions.entries['coordinator-check'].callers, {
+    coordinator: [{ clientId }], machine: [{ clientId: 'register-business-functions-caller' }],
   })
+  assert.deepEqual(functions.entries['register-business'].callers, { page: { signIns: ['registrar'] } })
   const { operations, workflow: steps } = read('coordinator/workflow/workflow.yaml')
   assert.deepEqual(Object.values(operations).filter(operation => operation.uses === 'service.invoke-function/v1')
-    .map(({ connection, serviceFunction }) => [connection, serviceFunction]), [['function-host', 'register-business']])
-  const manifest = JSON.parse(readFileSync(new URL('bundle/manifest.json', import.meta.url), 'utf8'))
-  assert.ok(manifest.functions.some(({ id }) => id === 'register-business'))
-  assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(),
-    Object.keys(output).sort())
+    .map(({ connection, serviceFunction }) => [connection, serviceFunction]), [['function-host', 'coordinator-check']])
+  assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(), Object.keys(output).sort())
 })
 
-// The overlay's readiness probe, run from the products' namespace before the proof, by the
-// runner and the guide alike. A stand-in listener answers as the host's Coordinator listener
-// does to a call without the host key, which host.test.mjs pins on the host itself.
-const readinessProbe = fileURLToPath(new URL('../coordinator/function-host-ready.mjs', import.meta.url))
-const probe = (origin, seconds) => new Promise(resolve => {
-  execFile(process.execPath, [readinessProbe, origin, String(seconds)], (error, stdout, stderr) =>
-    resolve({ code: error?.code ?? 0, stdout, stderr }))
-})
-
-async function listener(t, status) {
+test('the live machine-door probe checks a page-only path and a write missing its key', async () => {
   const calls = []
-  const server = createServer((request, response) => {
-    const chunks = []
-    request.on('data', chunk => chunks.push(chunk))
-    request.on('end', () => {
-      calls.push([request.method, request.url, request.headers.authorization ?? null, Buffer.concat(chunks).length])
-      response.writeHead(status).end()
-    })
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
-  return { origin: 'http://127.0.0.1:' + server.address().port, calls }
-}
-
-test('the readiness probe passes once the listener refuses a call without the host key', async t => {
-  const { origin, calls } = await listener(t, 401)
-  assert.deepEqual(await probe(origin, 5), { code: 0, stdout: '', stderr: '' })
-  // One call that names the function and carries no key and no body, so no function runs.
-  assert.deepEqual(calls, [['POST', '/api/functions/register-business', null, 0]])
-})
-
-test('the readiness probe fails within its deadline for a listener that never answers 401', async t => {
-  const { origin } = await listener(t, 200)
-  // A port whose listener has closed answers nothing.
-  const closed = createServer()
-  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
-  const port = closed.address().port
-  await new Promise(resolve => closed.close(resolve))
-  for (const [target, failure] of [[origin, 'HTTP 200'], ['http://127.0.0.1:' + port, 'ECONNREFUSED']]) {
-    const started = Date.now()
-    const result = await probe(target, 1)
-    assert.deepEqual(result, {
-      code: 1, stdout: '', stderr: "The function host's Coordinator listener did not answer 401: " + failure + '\n',
-    }, target)
-    assert.ok(Date.now() - started < 4000, target)
+  const door = async (url, init) => {
+    calls.push([new URL(url).pathname, init.method, init.headers])
+    if (calls.length === 1) return Response.json({ code: 'session.refused' }, { status: 401 })
+    return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
   }
+  await checkMachineDoor('synthetic-coordinator', 'synthetic-default', door)
+  const [[page, method, pageHeaders], [machine, write, machineHeaders]] = calls
+  assert.deepEqual([page, method, machine, write], ['/api/machine/functions/register-business', 'POST', '/api/machine/functions/coordinator-check', 'POST'])
+  assert.equal(pageHeaders.authorization, 'Bearer synthetic-coordinator')
+  assert.ok(pageHeaders['idempotency-key'])
+  assert.equal(machineHeaders.authorization, 'Bearer synthetic-default')
+  assert.equal(machineHeaders['idempotency-key'], undefined)
+  await assert.rejects(checkMachineDoor('synthetic-coordinator', 'synthetic-default',
+    async () => new Response()), /must refuse a Coordinator call/u)
 })

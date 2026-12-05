@@ -287,7 +287,7 @@ export async function startSession({ manifest, breg, credential, person, passes 
   const refusals = []
   const timeoutFor = wire.functionTimeoutFor(manifestTimeoutsMs(manifest))
   const door = await wire.startCallListener({ passes: store, log: message => refusals.push(message) })
-  const caller = wire.callerHeader(wire.pageCaller(person))
+  const pageCaller = wire.pageCaller(person)
   const owner = Symbol('session')
 
   async function forward(request, response, _product, path, rawQuery) {
@@ -300,20 +300,21 @@ export async function startSession({ manifest, breg, credential, person, passes 
 
   // One page call to a function host at url, as Session's check sends it. A body goes as bytes,
   // so the call carries a content type only when the page sent one.
-  function call(url, name, { method = 'POST', headers = {}, body, signal } = {}) {
+  function call(url, name, { method = 'POST', headers = {}, body, signal, caller = pageCaller } = {}) {
     const callId = wire.newCallId()
     const timeout = timeoutFor(name)
-    const pass = store.mint({
+    const pass = caller === pageCaller ? store.mint({
       owner, functionName: name, callId, products: manifest.functionProducts[name] ?? [],
       deadline: performance.now() + timeout, forward,
-    })
+    }) : null
     if (pass === undefined) throw new Error('The stand-in Session holds its limit of live passes.')
     const sent = new Headers(headers)
     for (const header of [...sent.keys()]) if (wire.isCallHeader(header)) sent.delete(header)
-    sent.set(wire.functionCallHeaders.pass, pass)
+    if (pass !== null) sent.set(wire.functionCallHeaders.pass, pass)
+    else sent.delete("authorization")
     sent.set(wire.functionCallHeaders.id, callId)
     sent.set(wire.functionCallHeaders.timeout, String(timeout))
-    sent.set(wire.functionCallHeaders.caller, caller)
+    sent.set(wire.functionCallHeaders.caller, wire.callerHeader(caller))
     sent.set('traceparent', wire.callTraceparent(callId))
     return fetch(url, {
       method, headers: sent, body: typeof body === 'string' ? Buffer.from(body) : body, signal, redirect: 'manual',

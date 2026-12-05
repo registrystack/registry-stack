@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
@@ -23,7 +23,6 @@ const maximumManifestBytes = 1024 * 1024
 const maxRequestBodySize = 8 * 1024 * 1024
 // The limit on a function's answer, once decoded, that the dev gateway and this host collect.
 const maxAnswerSize = 4 * 1024 * 1024
-const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
 const defaultSecretsDir = '/run/secrets/functions'
 // The host's own answers outside a function call carry a short body, never error text.
 const answers = new Map([[401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed']])
@@ -34,10 +33,6 @@ const emptyStatuses = new Set([204, 205, 304])
 // The headers that frame the bytes a function answered with. The host sends the decoded bytes,
 // so it drops them and lets its server frame the answer.
 const answerFraming = ['connection', 'content-encoding', 'content-length', 'keep-alive', 'transfer-encoding']
-// The headers Session's check sets on a call. On the Coordinator listener the host sets them
-// itself, so none the Coordinator sent reaches a function.
-const platformHeader = /^(?:registry-call-|traceparent$|tracestate$)/u
-const credentialHeaders = ['authorization', 'cookie', 'proxy-authorization']
 const problemType = 'https://id.registrystack.org/problems/registry-platform/function/'
 // The content codings Node's fetch decodes, as leniently and to the same limits: an answer may
 // name five at most, and one naming any other coding passes as it is.
@@ -230,30 +225,6 @@ async function withBundleFile(root, path, read) {
 
 export async function bundleDigest(directory) {
   return (await readBundle(directory)).digest
-}
-
-// The key the Coordinator presents as its bearer. It stays in this closure: never in the
-// environment, a log line or an answer.
-async function readHostKey(path) {
-  if (!isAbsolute(path)) throw new HostError('Use an absolute function host key file path.')
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
-  try {
-    const info = await file.stat()
-    if (!info.isFile()) throw new HostError('Use a regular function host key file.')
-    const key = info.size <= 257 ? hostKeyLine.exec(await file.readFile('utf8'))?.[1] : undefined
-    if (!key) throw new HostError('Expected one function host key of 32 to 256 URL-safe characters.')
-    return key
-  } finally {
-    await file.close()
-  }
-}
-
-// Compares fixed-size SHA-256 digests in constant time, so the timing shows neither the key
-// nor its length.
-function coordinatorAuthorizer(key) {
-  const digest = value => createHash('sha256').update(value).digest()
-  const expected = digest('Bearer ' + key)
-  return header => timingSafeEqual(digest(header ?? ''), expected)
 }
 
 // Each function loads under its own file URL in the bundle, as rstack dev loads it, from the
@@ -544,23 +515,6 @@ async function readBody(request, limit) {
 
 const bodyless = method => method === 'GET' || method === 'HEAD'
 
-// Until Coordinator calls through Session's machine door, this listener does that door's check:
-// it sets the call's platform headers itself, from nothing the Coordinator sent, and drops the
-// host key and any other credential.
-function coordinatorHeaders(request, timeoutSeconds) {
-  const headers = new Headers()
-  for (const [name, value] of request.headers) {
-    if (!credentialHeaders.includes(name) && !platformHeader.test(name)) headers.append(name, value)
-  }
-  const callId = randomBytes(16).toString('hex')
-  const caller = { kind: 'service', via: 'coordinator', role: null }
-  headers.set('registry-call-id', callId)
-  headers.set('registry-call-timeout', String(timeoutSeconds * 1000))
-  headers.set('registry-call-caller', Buffer.from(JSON.stringify(caller)).toString('base64url'))
-  headers.set('traceparent', `00-${callId}-${randomBytes(8).toString('hex')}-01`)
-  return headers
-}
-
 // Stops a function's answer stream without waiting for it, since its cancel callback may never
 // settle. A stream that fails to stop is reported apart from the answer, with no error text.
 function stopAnswer(stream) {
@@ -680,35 +634,38 @@ function lastOnConnection(response) {
   return answer
 }
 
-// Only the verified caller identity is used for the host's concurrency accounting. The
-// Coordinator listener supplies a single caller while it admits one shared service key.
-function callerKey(headers, caller) {
-  if (caller === 'coordinator') return 'coordinator'
+// This listener receives caller metadata from the gateway. The binding still
+// validates the headers. Session identifies people and gives machines their
+// caller kind and role, so machines of one kind and role share a caller slot.
+function functionCaller(headers) {
+  const fallback = { via: 'page', key: 'unknown' }
   const encoded = headers.get('registry-call-caller')
-  if (!encoded || !/^[A-Za-z0-9_-]+$/u.test(encoded)) return 'unknown'
+  if (!encoded || !/^[A-Za-z0-9_-]+$/u.test(encoded)) return fallback
   try {
     const identity = JSON.parse(Buffer.from(encoded, 'base64url'))
     const person = identity?.person
     if (identity?.kind === 'person' && identity.via === 'page'
       && typeof person?.issuer === 'string' && typeof person.subject === 'string') {
-      return JSON.stringify([person.issuer, person.subject])
+      return { via: 'page', key: JSON.stringify(['page', person.issuer, person.subject]) }
+    }
+    if (identity?.kind === 'service' && ['machine', 'coordinator'].includes(identity.via)) {
+      return { via: identity.via, key: JSON.stringify([identity.via, identity.role ?? null]) }
     }
   } catch (error) {
-    // Invalid caller headers use one shared slot. The binding reports the invalid call.
     if (!(error instanceof SyntaxError)) throw error
   }
-  return 'unknown'
+  return fallback
 }
 
 // One call at its public URL, with the headers the listener hands on. A slot covers reading
 // the request body and collecting the answer, including an answer that reaches its deadline.
-async function runFunction(host, name, request, headers, caller) {
+async function runFunction(host, name, request, { via: caller, key }) {
+  const { headers } = request
   const callId = headers.get('registry-call-id')
   const url = new URL(request.url)
   const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, { method: request.method, headers, body })
   const module = host.modules.get(name)
   const state = host.concurrency.get(name)
-  const key = callerKey(headers, caller)
   const callerInFlight = state.callers.get(key) ?? 0
   if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
     const answered = notStartedAnswer(module, forwarded(null), callId)
@@ -725,11 +682,9 @@ async function runFunction(host, name, request, headers, caller) {
       body = await readBody(request, call.limits.bodyBytes)
       if (body === null) {
         host.outcome(name, caller, 413)
-        // The direct listener matches the binding's private cache policy.
-        const cacheControl = caller === 'coordinator' ? 'private, no-store' : 'no-store'
         return problem(413, 'body-too-large', 'Function body too large',
           'The request body exceeds the function limit.', callId,
-          { outcomeUnknown: false, headers: { 'cache-control': cacheControl } })
+          { outcomeUnknown: false })
       }
     }
     let answered
@@ -754,28 +709,15 @@ async function runFunction(host, name, request, headers, caller) {
 // This listener is private inside the function host's namespace. Only Session's gateway reaches
 // it, and only after its check has given the call a pass and its platform headers. The host
 // hands them on as they came: the function's binding reads them.
-async function pageCall(request, host) {
+async function gatewayCall(request, host) {
+  const caller = functionCaller(request.headers)
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
     const status = name ? 405 : 404
-    host.outcome(name, 'page', status)
+    host.outcome(name, caller.via, status)
     return hostAnswer(status)
   }
-  return runFunction(host, name, request, request.headers, 'page')
-}
-
-// This listener is private too, and admits only the Coordinator's host key.
-async function coordinatorCall(request, host, admits) {
-  const name = requestedFunction(request, host.modules)
-  const refuse = status => {
-    host.outcome(name, 'coordinator', status)
-    return hostAnswer(status)
-  }
-  if (!name) return refuse(404)
-  if (!admits(request.headers.get('authorization'))) return refuse(401)
-  if (forbiddenMethods.has(request.method)) return refuse(405)
-  const headers = coordinatorHeaders(request, host.calls.get(name).limits.timeoutSeconds)
-  return runFunction(host, name, request, headers, 'coordinator')
+  return runFunction(host, name, request, caller)
 }
 
 function requestPage(request, assets, page) {
@@ -826,7 +768,7 @@ function listenOptions(address, port) {
 }
 
 export async function startHost(directory, expectedDigest, {
-  functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile, publicOrigin, productsUrl,
+  functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, functionsListen, report = logOutcome,
 } = {}) {
   const functionListener = listenOptions(functionsListen, functionsPort)
@@ -834,7 +776,6 @@ export async function startHost(directory, expectedDigest, {
   const door = checkedProductsUrl(productsUrl)
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
-  const hostKey = hostKeyFile === undefined ? undefined : await readHostKey(hostKeyFile)
   const secrets = await functionSecrets(bundle.functions, secretsDir)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
@@ -866,13 +807,9 @@ export async function startHost(directory, expectedDigest, {
     return new Response(null, { status: 500 })
   }
   const listeners = [
-    serve({ ...options, ...functionListener, error, fetch: request => pageCall(request, host) }),
+    serve({ ...options, ...functionListener, error, fetch: request => gatewayCall(request, host) }),
     serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
-  if (hostKey !== undefined) {
-    const admits = coordinatorAuthorizer(hostKey)
-    listeners.push(serve({ ...options, port: coordinatorPort, error, fetch: request => coordinatorCall(request, host, admits) }))
-  }
   // A host that stops answers each new call with its function's notStarted answer, lets the
   // calls in flight end, then closes its listeners once their answers are sent.
   let closing
@@ -896,11 +833,10 @@ export async function startHost(directory, expectedDigest, {
     checked.deregister()
     throw error
   }
-  const [functions, staticPages, coordinator] = listeners
+  const [functions, staticPages] = listeners
   return {
     functionsOrigin: functionListener.node ? undefined : new URL(functions.url).origin,
     pagesOrigin: new URL(staticPages.url).origin,
-    coordinatorOrigin: coordinator && new URL(coordinator.url).origin,
     close,
   }
 }
@@ -910,7 +846,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(await bundleDigest(process.argv[3]))
   } else {
     try {
-      // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
+      if (Object.hasOwn(process.env, 'FUNCTION_HOST_KEY_FILE')) {
+        throw new HostError("Remove FUNCTION_HOST_KEY_FILE. Coordinator calls Session's machine door.")
+      }
       process.umask(0o077)
       for (const [legacy, current] of [
         ['BUSINESS_BUNDLE', 'REGISTRY_FUNCTIONS_BUNDLE'],
@@ -919,7 +857,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         if (Object.hasOwn(process.env, legacy)) throw new HostError(`Remove ${legacy} and set ${current}.`)
       }
       const host = await startHost(process.env.REGISTRY_FUNCTIONS_BUNDLE, process.env.REGISTRY_FUNCTIONS_BUNDLE_SHA256, {
-        hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
         publicOrigin: process.env.REGISTRY_FUNCTIONS_PUBLIC_ORIGIN,
         productsUrl: process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL,
         functionsListen: process.env.REGISTRY_FUNCTIONS_LISTEN,

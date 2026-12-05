@@ -13,13 +13,13 @@ replies:
   call:
     - type: response
       value:
-        status: 403
-        body: null
+        status: 200
+        body: {message: Coordinator admitted by Session.}
 expect:
   path: [read, call, checked]
   state: completed
   outcome: {type: named, value: issuer-checked}
   output:
     issuer: 'https://identity.reference.test:9443'
-    functionStatus: 403
-    functionMessage: ''
+    functionStatus: 200
+    functionMessage: Coordinator admitted by Session.

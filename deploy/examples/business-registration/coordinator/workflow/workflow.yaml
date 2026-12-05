@@ -14,7 +14,7 @@ types:
         type: integer
         minimum: 200
         maximum: 499
-      # register-business answers a caller that is not a person with no body.
+      # The proof reads the function’s status and message.
       body:
         oneOf:
           - type: object
@@ -62,11 +62,11 @@ operations:
   read-issuer:
     uses: external.get/v1
     connection: identity-metadata
-  # The bundle's register-business, on the reference host's Coordinator listener.
+  # The proof function through Session’s public machine door.
   call-function:
     uses: service.invoke-function/v1
     connection: function-host
-    serviceFunction: register-business
+    serviceFunction: coordinator-check
     responseSchema:
       typeRef: function-response
     interpret: function-answer

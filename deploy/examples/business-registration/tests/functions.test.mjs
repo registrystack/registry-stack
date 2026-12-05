@@ -3,7 +3,7 @@
 // Session: each page call gets a pass and the platform headers Session's check sets, and the
 // functions door admits the pass for the function's declared products only.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -11,7 +11,7 @@ import { bundleDigest, startHost } from '../host.mjs'
 import { clientPackage, permitReviewBundle, startSession, stubBreg } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
-const hostKey = 'synthetic-function-host-key-0123456789abcdef'
+const coordinatorCaller = { kind: 'service', via: 'coordinator', role: null }
 // The bearer a page's own request may carry. Session's door never hands it on.
 const person = 'Bearer synthetic.person.token'
 // The actor's own BReg credential, which Session's door swaps a live pass for.
@@ -26,7 +26,6 @@ let service
 let breg
 let session
 let host
-let keyFile
 const outcomes = []
 
 before(async () => {
@@ -35,10 +34,8 @@ before(async () => {
   service = await permitReviewBundle(scratch)
   breg = await stubBreg()
   session = await startSession({ manifest: service.manifest, breg: breg.origin, credential, person: signedIn })
-  keyFile = join(scratch, 'function-host-key')
-  await writeFile(keyFile, hostKey + '\n', { mode: 0o600 })
   host = await startHost(service.bundle, await bundleDigest(service.bundle), {
-    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, hostKeyFile: keyFile, publicOrigin, productsUrl: session.productsUrl,
+    functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl: session.productsUrl,
     report: outcome => outcomes.push(outcome),
   })
 })
@@ -59,10 +56,10 @@ function page(name, { headers = {}, body = application, signal } = {}) {
   })
 }
 
-function coordinator(name, { authorization, body = application } = {}) {
-  const headers = { 'content-type': 'application/json' }
-  if (authorization) headers.authorization = authorization
-  return fetch(host.coordinatorOrigin + path(name), { method: 'POST', headers, body: JSON.stringify(body) })
+function coordinator(name, body = application) {
+  return session.call(host.functionsOrigin + path(name), name, {
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), caller: coordinatorCaller,
+  })
 }
 
 test('a page calls assess-permit through Session\'s check', { skip }, async () => {
@@ -72,8 +69,8 @@ test('a page calls assess-permit through Session\'s check', { skip }, async () =
   assert.deepEqual(await response.json(), { assessment: 'conditions' })
 })
 
-test('the Coordinator calls digest-application with the host key', { skip }, async () => {
-  const response = await coordinator('digest-application', { authorization: 'Bearer ' + hostKey })
+test('the Coordinator calls digest-application through Session’s check', { skip }, async () => {
+  const response = await coordinator('digest-application')
   assert.equal(response.status, 200)
   assert.match((await response.json()).digest, /^sha256:[0-9a-f]{64}$/u)
 })
@@ -85,17 +82,6 @@ test('the page listener leaves the page caller check to Session', { skip }, asyn
   const response = await page('digest-application')
   assert.equal(response.status, 200)
   assert.match((await response.json()).digest, /^sha256:[0-9a-f]{64}$/u)
-})
-
-test('the Coordinator listener admits only the host key, and leaves which functions a Coordinator may call to Session', { skip }, async () => {
-  for (const authorization of [undefined, person, 'Bearer ' + hostKey + 'x', 'Basic ' + hostKey]) {
-    const response = await coordinator('digest-application', { authorization })
-    assert.equal(response.status, 401, String(authorization))
-  }
-  assert.equal((await coordinator('unknown', { authorization: 'Bearer ' + hostKey })).status, 404)
-  // The callers a function declares are checked by Session's machine door. Until Coordinator
-  // calls through it, this listener serves every function in the bundle, page functions included.
-  assert.equal((await coordinator('assess-permit', { authorization: 'Bearer ' + hostKey })).status, 200)
 })
 
 test('a page call reaches BReg through the functions door with its pass, and a Coordinator call reaches no product', { skip }, async t => {
@@ -111,7 +97,7 @@ test('a page call reaches BReg through the functions door with its pass, and a C
 
   // A Coordinator call carries no pass, so the function's client for permits has no one to act
   // as, and the function fails before it sends anything.
-  const machine = await coordinator('list-records', { authorization: 'Bearer ' + hostKey })
+  const machine = await coordinator('list-records')
   assert.equal(machine.status, 500)
   const problem = await machine.json()
   assert.deepEqual([problem.code, problem.detail], ['function.failed', 'The function failed.'])
@@ -125,7 +111,7 @@ test('a page call reaches BReg through the functions door with its pass, and a C
 test('each call logs one outcome naming the function, its status and the caller kind', { skip }, async () => {
   outcomes.length = 0
   await page('assess-permit')
-  await coordinator('digest-application', { authorization: 'Bearer ' + hostKey })
+  await coordinator('digest-application')
   await page('digest-application')
   await page('unknown')
   assert.deepEqual(outcomes, [

@@ -8,7 +8,7 @@
 // stand-in for Session's check to the reference host's page listener, which Session's relay
 // reaches in Compose.
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,7 +31,7 @@ const application = { applicationId: 'application-1', revisionId: 'revision-1', 
 const json = body => JSON.stringify(body)
 const callIdShape = /^[0-9a-f]{32}$/u
 
-// Each case: the caller kind, the function, the body and, for a refused Coordinator, its bearer.
+// Each case names a function and sends a page request body.
 // The page listener has no bearer check, so no page case is refused for its bearer: Session's
 // check admits a page call before it reaches either host.
 const cases = [
@@ -42,11 +42,6 @@ const cases = [
   ['page', 'assess-permit', json({ activity: 'Fence repair' })],
   ['page', 'list-records', '{}'],
   ['page', 'unknown', '{}'],
-  ['coordinator', 'digest-application', json(application)],
-  ['coordinator', 'digest-application', json({ ...application, revisionId: '' })],
-  ['coordinator', 'unknown', '{}'],
-  ['coordinator', 'digest-application', json(application), person],
-  ['coordinator', 'digest-application', json(application), null],
 ]
 
 let scratch
@@ -69,7 +64,7 @@ before(async () => {
   breg = await stubBreg()
   session = await startSession({ manifest, breg: breg.origin, credential, person: signedIn })
   reference = await startHost(bundle, await bundleDigest(bundle), {
-    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, hostKeyFile: await keyFile(), publicOrigin,
+    functionsPort: 0, pagesPort: 0, publicOrigin,
     productsUrl: session.productsUrl, report: () => {},
   })
 
@@ -115,11 +110,6 @@ before(async () => {
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
 })
 
-async function keyFile() {
-  const path = join(scratch, 'function-host-key')
-  await writeFile(path, hostKey + '\n', { mode: 0o600 })
-  return path
-}
 
 after(async () => {
   await gateway?.close()
@@ -157,33 +147,22 @@ async function seen(sending) {
 const devPage = (name, init) => devSession.call(development.origin + '/functions/' + name, name,
   { ...init, headers: { ...init.headers, 'x-registry-preview-function': hostKey } })
 const refPage = (name, init, below = '') => session.call(reference.functionsOrigin + '/api/functions/' + name + below, name, init)
-// The Coordinator presents the key as its bearer to either host.
-const coordinator = (origin, path, body, bearer) => fetch(origin + path, {
-  method: 'POST', body, headers: { 'content-type': 'application/json', ...bearer === null ? {} : { authorization: bearer } },
-})
-
 // One host at a time, so each answer's BReg calls are its own.
-async function both(caller, name, body, bearer = 'Bearer ' + hostKey) {
-  if (caller === 'page') {
-    const init = { headers: { 'content-type': 'application/json' }, body }
-    return [await seen(devPage(name, init)), await seen(refPage(name, init))]
-  }
-  return [
-    await seen(coordinator(development.origin, '/functions/' + name, body, bearer)),
-    await seen(coordinator(reference.coordinatorOrigin, '/api/functions/' + name, body, bearer)),
-  ]
+async function both(_caller, name, body) {
+  const init = { headers: { 'content-type': 'application/json' }, body }
+  return [await seen(devPage(name, init)), await seen(refPage(name, init))]
 }
 
 test('each call answers alike on the rstack dev function host and the reference host', { skip }, async () => {
   const statuses = new Set()
-  for (const [caller, name, body, bearer] of cases) {
-    const label = [caller, name, body.slice(0, 40), bearer].join(' ')
-    const [dev, ref] = await both(caller, name, body, bearer)
+  for (const [caller, name, body] of cases) {
+    const label = [caller, name, body.slice(0, 40)].join(' ')
+    const [dev, ref] = await both(caller, name, body)
     assert.deepEqual(ref, dev, label)
     statuses.add(dev.status)
   }
   // The cases reach every answer class both hosts give alike.
-  assert.deepEqual([...statuses].sort(), [200, 400, 401, 404])
+  assert.deepEqual([...statuses].sort(), [200, 400, 404])
 })
 
 const fullBody = json({ padding: 'x'.repeat(32_768 - '{"padding":""}'.length) })
@@ -371,14 +350,7 @@ test('a page function answer with content codings answers alike', { skip }, asyn
   assert.deepEqual(answered, Array(9).fill(200))
 })
 
-// Both Coordinator listeners serve a function path with a query, as they serve one without.
 test('a query, a bare ? included, reaches a function alike on both hosts', { skip }, async () => {
-  const bearer = 'Bearer ' + hostKey
-  for (const query of ['?', '?attempt=1']) {
-    const ref = await seen(coordinator(reference.coordinatorOrigin, '/api/functions/digest-application' + query, json(application), bearer))
-    assert.deepEqual(ref, await seen(coordinator(development.origin, '/functions/digest-application' + query, json(application), bearer)))
-    assert.equal(ref.status, 200, query)
-  }
   const body = json({ activity: 'Night roadworks', site: 'Harbour road' })
   const dev = await throughGateway('assess-permit', body, pageHeaders, '/api/functions/assess-permit?')
   const ref = await throughSession('assess-permit', body, pageHeaders, '?')
@@ -401,13 +373,6 @@ test('the private page listeners differ on Coordinator-only functions', { skip }
   // also checks whether the function is Coordinator-only.
   const coordinatorOnly = await both('page', 'digest-application', json(application))
   assert.deepEqual(coordinatorOnly.map(answer => answer.status), [404, 200])
-})
-
-test('the private Coordinator listeners differ on page-only functions', { skip }, async () => {
-  // The reference listener relies on its temporary key. Preview also checks
-  // whether the function admits a Coordinator call.
-  const pageOnly = await both('coordinator', 'assess-permit', json({ activity: 'Road closure', site: 'Harbour road' }))
-  assert.deepEqual(pageOnly.map(answer => answer.status), [404, 200])
 })
 
 test('the private page listeners differ on calls without platform headers', { skip }, async t => {
@@ -476,8 +441,7 @@ test('a request past its manifest body limit answers alike on both hosts', { ski
   }
   assert.deepEqual(await throughGateway('list-records', oversize), rejected)
   assert.deepEqual(await throughSession('list-records', oversize), rejected)
-  const direct = { ...rejected, headers: { ...rejected.headers, 'cache-control': 'private, no-store' } }
-  assert.deepEqual(await both('coordinator', 'list-records', oversize), [direct, direct])
+
 })
 
 test('a declared answer length over the function limit answers alike on both hosts', { skip }, async () => {
@@ -523,7 +487,7 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
   assert.deepEqual(cut, [deadlineAnswer, deadlineAnswer])
 
   const withoutId = line => line.replace(/ call [0-9a-f]{32} /u, ' call <call id> ')
-  assert.deepEqual(errors.mock.calls.map(call => call.arguments.map(withoutId)), [
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments.map(withoutId)).sort(), [
     ['Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'],
     ['Function endless-answer call <call id> did not answer in time.'],
   ])
