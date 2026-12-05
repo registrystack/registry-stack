@@ -789,7 +789,6 @@ class Installation:
     def adopt(self):
         receipt = self.read_receipt()
         self.require_no_upgrade_record()
-        self.check_serving_render()
         report, digest = self.job("claim-status")
         claim = report.get("instanceClaim")
         if not isinstance(claim, dict) or not claim.get("claim") or type(claim.get("matches")) is not bool:

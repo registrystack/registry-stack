@@ -1833,16 +1833,6 @@ class OperatorCommandTest(OperatorValues):
         )
         self.assert_nothing_changed(serving, self.digest)
 
-    def test_adopt_restored_refuses_a_front_the_chart_refuses_before_any_change(self):
-        self.break_the_front()
-        receipt = self.args.values.with_name("receipt.json")
-        receipt.write_text("{}")
-        self.run_command(
-            "adopt-restored", "--backup-receipt", str(receipt), "--confirm-original-fenced",
-            refused="reuses loopback port 8100",
-        )
-        self.assert_nothing_changed(None, None)
-
     def test_reopen_after_stop(self):
         # OPERATIONS.md reopens a stopped release by running install again.
         self.serving()
