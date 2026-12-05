@@ -393,6 +393,10 @@ because a changed bundle needs a new claim. On a single K3s server,
 [Serve a service project through Session](../../README.md#serve-a-service-project-through-session)
 creates both claims and copies the bundle.
 
+Session holds sign-ins only in memory. Any restart or replacement of the
+Session Pod, including a `stop`, an upgrade or a changed Session input, signs
+everyone out. Their data is kept, and they sign in again.
+
 ### Generate the runtime file and gateway from the Compose source
 
 The Compose reference host's `session.yaml` is the one source. Generate the
