@@ -124,11 +124,16 @@ async function readBundle(directory) {
   const paths = await bundlePaths(root)
   const manifestPath = 'manifest.json'
   const manifestBytes = await withBundleFile(root, manifestPath, async file => {
-    const tooLarge = () => new HostError('The preview manifest exceeds 1 MiB.')
-    if ((await file.stat()).size > maximumManifestBytes) throw tooLarge()
-    const bytes = await file.readFile()
-    if (bytes.length > maximumManifestBytes) throw tooLarge()
-    return bytes
+    // At most one byte past the limit, so a manifest that grows while it is read is refused too.
+    const buffer = Buffer.alloc(maximumManifestBytes + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    if (length > maximumManifestBytes) throw new HostError('The preview manifest exceeds 1 MiB.')
+    return buffer.subarray(0, length)
   })
   const manifest = parsedManifest(manifestBytes)
   const selection = functionSelection(manifest)
@@ -191,8 +196,10 @@ async function withBundleFile(root, path, read) {
   if (location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
     throw new HostError('A runtime file leaves the bundle.')
   }
-  // A link anywhere on the path resolves elsewhere. Open the path as named, never what it
-  // resolves to, so a link swapped in after this check is refused too.
+  // A link anywhere on the path resolves elsewhere, so the path must resolve to itself. The open
+  // below takes the path as named, and O_NOFOLLOW refuses a link only as its last component: a
+  // parent directory swapped for a link between the two checks is not refused here. Either way,
+  // the bytes read here are the bytes the digest covers.
   if (resolved !== joined) throw new HostError('A preview bundle holds only regular files.')
   const file = await open(joined, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
