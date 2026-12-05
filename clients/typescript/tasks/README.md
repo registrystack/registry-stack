@@ -182,8 +182,9 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
   derived from the command, the task, that revision and the body. Retrying a call on the same copy,
   after a reload too, sends the same request under the same key. Once the retry passes the
   command's current checks, such as access, Casework replays the answer it kept for a first attempt
-  that landed. Otherwise Casework answers it as any request and may refuse it, so a page that gets a
-  refusal reads the task again.
+  that landed. If the first attempt did not land, Casework handles the retry as a new request.
+  Either way Casework may refuse it, for example when access has changed, the kept answer has
+  expired, or the task has moved on, so a page that gets a refusal reads the task again.
 - **Chain writes on the task the last one returned.** Writes on one task run one at a time, in call
   order.
 - **Commands take a task or a supervision row.** They need only `taskId` and `revision`.
