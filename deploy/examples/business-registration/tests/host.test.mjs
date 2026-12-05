@@ -848,7 +848,7 @@ test('a loader with a parent outside the bundle cannot load a bundle file, named
 
 // A function names another's entry URL with its own query, itself or through a loader whose
 // parent lies outside the bundle.
-test('a function imports no other function, even by its exact entry URL', async t => {
+test('a function imports no other function, even by that function\'s file with its own entry query', async t => {
   const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
   t.after(() => rm(outside, { recursive: true }))
   const module = `
