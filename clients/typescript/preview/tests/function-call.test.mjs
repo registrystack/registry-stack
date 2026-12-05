@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 import {
   functionCallHeaders as clientCallHeaders, functionDoorHeaders as clientDoorHeaders, createFunctionInvoker,
 } from '../../core.ts'
@@ -515,6 +516,81 @@ test('a function answer that redirects reaches the page as the function gave it'
     assert.match(answer.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
     assert.equal(await answer.text(), 'See the record')
   }
+})
+
+// The type of a function problem names its suffix under this prefix.
+const functionProblem = 'https://id.registrystack.org/problems/registry-platform/function/'
+
+test('a function answer past 4 MiB once decoded, or one that does not decode, answers 500 with a function problem', async t => {
+  const answerSize = 4 * 1024 * 1024
+  const { page, logs } = await functionRun(t, {
+    handlers: {
+      sized: request => new Response(new Uint8Array(Number(new URL(request.url).searchParams.get('bytes'))).fill(97)),
+      packed: () => new Response(gzipSync(new Uint8Array(answerSize + 1)), { headers: { 'content-encoding': 'gzip' } }),
+      corrupt: () => new Response('not a gzip stream', { headers: { 'content-encoding': 'gzip' } }),
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+  })
+  // An answer of 4 MiB exactly reaches the page.
+  const largest = await page('/api/functions/sized?bytes=' + answerSize)
+  assert.equal(largest.status, 200)
+  assert.equal((await largest.arrayBuffer()).byteLength, answerSize)
+  // One byte more is too large, sent as it is or compressed, and a body that does not decode fails.
+  const tooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
+  const calls = []
+  for (const [path, [suffix, title, detail]] of [
+    ['sized?bytes=' + (answerSize + 1), tooLarge],
+    ['packed', tooLarge],
+    ['corrupt', ['failed', 'Function failed', "The function's answer could not be decoded."]],
+  ]) {
+    const answer = await page('/api/functions/' + path)
+    const callId = answer.headers.get(functionCallHeaders.id)
+    calls.push(callId)
+    assert.equal(answer.status, 500, path)
+    assert.match(callId ?? '', callIdShape)
+    assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+    assert.equal(answer.headers.get('cache-control'), 'no-store')
+    assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(await answer.json(), {
+      type: functionProblem + suffix, title, status: 500, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown: true,
+    })
+  }
+  assert.deepEqual(logs, [
+    'Function sized call ' + calls[0] + ': its answer exceeds 4 MiB.',
+    'Function packed call ' + calls[1] + ': its answer exceeds 4 MiB.',
+    'Function corrupt call ' + calls[2] + ': its answer could not be decoded.',
+  ])
+})
+
+test('a function answer cut at the call deadline reaches the page as the gateway\'s timeout', async t => {
+  const { page, logs } = await functionRun(t, {
+    handlers: {
+      // As the binding does, the answer's body errors at the call's deadline, the time left the call names.
+      endless: request => {
+        const timeLeft = Number(request.headers.get(functionCallHeaders.timeout))
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('first'))
+            setTimeout(() => controller.error(new DOMException("The answer did not end by the call's deadline.", 'TimeoutError')),
+              timeLeft)
+          },
+        }))
+      },
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+    functionTimeouts: { endless: 300 },
+  })
+  const started = performance.now()
+  const answer = await page('/api/functions/endless')
+  const elapsed = performance.now() - started
+  const callId = answer.headers.get(functionCallHeaders.id)
+  assert.equal(answer.status, 504)
+  assert.ok(elapsed >= 290 && elapsed < 3000, String(elapsed))
+  assert.match(callId ?? '', callIdShape)
+  assert.deepEqual(await answer.json(), { message: 'The function did not answer in time' })
+  assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 
 test('a function answer keeps its own headers and cookies, but cannot set a session cookie or speak for the session service', async t => {

@@ -210,13 +210,16 @@ async function readRequestBody(request, limit) {
   return Buffer.concat(chunks)
 }
 
+// An answer longer than the gateway reads, counted once decoded.
+class AnswerTooLarge extends Error {}
+
 async function readResponseBody(response) {
   let length = 0
   const chunks = []
   if (!response.body) return Buffer.alloc(0)
   for await (const chunk of response.body) {
     length += chunk.length
-    if (length > maxResponseSize) throw new Error('Preview upstream response exceeds its limit.')
+    if (length > maxResponseSize) throw new AnswerTooLarge('Preview upstream response exceeds its limit.')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
@@ -262,6 +265,28 @@ const sessionProblems = new Map([
   [413, ['refused', 'Forbidden']], [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
   [503, ['unavailable', 'Session service unavailable']], [504, ['upstream-timeout', 'Upstream timeout']],
 ])
+
+// A function problem the gateway answers itself, in the shape of the binding's
+// own. The function ran, so whether its work took effect is unknown.
+const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
+const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
+const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
+
+function sendFunctionProblem(response, status, callId, [suffix, title, detail]) {
+  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json' })
+  response.end(JSON.stringify({
+    type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown: true,
+  }))
+}
+
+// Node's fetch decodes gzip, deflate, br and zstd as it reads. A body that
+// does not decode ends the read with the decoder's own error, which carries
+// an errno and a code and names no system call, unlike a network failure.
+function undecodable(error) {
+  const cause = error?.cause
+  return cause instanceof Error && typeof cause.errno === 'number' && typeof cause.code === 'string'
+    && cause.syscall === undefined
+}
 
 function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}) {
   response.writeHead(status, {
@@ -706,6 +731,16 @@ export async function startPreviewGateway({
       answer = await readResponseBody(upstream)
     } catch (error) {
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
+      // An answer the function gave in time that the page cannot be given is
+      // the function's failure: 500, with a function problem.
+      let unanswerable
+      if (!late && error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
+      else if (!late && undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
+      if (unanswerable !== undefined) {
+        log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
+        sendFunctionProblem(response, 500, callId, unanswerable[1])
+        return
+      }
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
       throw new RequestError(late ? 504 : 502, late ? 'The function did not answer in time' : 'Preview service unavailable')
     }

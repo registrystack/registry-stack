@@ -269,6 +269,11 @@ as `traceId`, and `outcomeUnknown` is true, because the function may have writte
 stopped. An answer whose body has not ended by the deadline is cut there. Its body ends with an
 error, and the call ends.
 
+The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
+4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with
+`function.answer-too-large`. An answer whose content coding does not decode gets 500 with
+`function.failed`. Both problems carry the call ID as `traceId`, and `outcomeUnknown` is true.
+
 Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID in
 the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
 An answer the gateway gives before it routes the call to a function carries none. Examples are a

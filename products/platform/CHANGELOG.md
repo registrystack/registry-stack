@@ -94,6 +94,10 @@
   and one that has not answered by the deadline gets 504 `function.timeout`.
   An answer body that has not ended by the deadline is cut there with an
   error, so the call still ends on time.
+- Under `rstack dev`, the gateway reads a function's answer up to 4 MiB once
+  decoded. A larger answer gets 500 `function.answer-too-large`, and an
+  answer whose content coding does not decode gets 500 `function.failed`,
+  where both were 502.
 - Under `rstack dev`, the gateway removes every `Registry-Call-*` header a
   page sends or a function answers, and sets the call's own: the pass, a
   call ID of 32 lowercase hex characters that is also the trace ID of the
