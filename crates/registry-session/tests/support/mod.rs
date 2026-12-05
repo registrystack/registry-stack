@@ -880,13 +880,10 @@ pub struct Options {
     /// The clock every expiry reads. The system clock when absent.
     pub clock: Option<Arc<dyn registry_session::clock::Clock>>,
     pub posture: Posture,
-    /// A plain loopback Casework peer: the Casework module gets a source
-    /// pair sent there, and the service a sender listener. Development only.
-    pub sender_peer: Option<String>,
     /// A `renew` function the citizen and staff may call, reaching BReg and
     /// Casework, and the pass listener it needs.
     pub functions: bool,
-    /// A Casework module with a private source read check, without a sender.
+    /// A Casework module with a private source read check.
     pub source_reads: bool,
     pub machine: bool,
     pub service_identity: bool,
@@ -900,7 +897,6 @@ impl Default for Options {
             extra_document: String::new(),
             clock: None,
             posture: Posture::Development,
-            sender_peer: None,
             functions: false,
             source_reads: false,
             machine: false,
@@ -1003,8 +999,6 @@ pub struct Harness {
     pub calls: registry_session::call_ends::LiveCalls,
     pub public: String,
     pub check: String,
-    /// The sender listener's base URL, when the options name a peer.
-    pub sender: Option<String>,
     /// The pass listener's base URL, when the options declare functions.
     pub pass: Option<String>,
     /// The review listener's base URL, when source reads are configured.
@@ -1044,30 +1038,6 @@ signIns:\n\
 audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
         secrets = secrets.display(),
         audit = audit.display(),
-    )
-}
-
-/// `text` with a sender listener at `sender` and a source pair on the Casework
-/// module, sent to `peer` over controlled loopback.
-fn with_source_pair(
-    text: &str,
-    check: std::net::SocketAddr,
-    sender: std::net::SocketAddr,
-    peer: &str,
-) -> String {
-    let check_line = format!("checkListener: \"{check}\"\n");
-    let casework = format!("    audience: {CASEWORK_AUDIENCE}\n    signIns: [staff]\n");
-    assert!(text.contains(&check_line) && text.contains(&casework));
-    text.replace(
-        &check_line,
-        &format!("{check_line}senderListener: \"{sender}\"\n"),
-    )
-    .replace(
-        &casework,
-        &format!(
-            "{casework}    sourcePair:\n      sourceAudience: person\n      sourceProfiles:\n        \
-             staff: proposal-reviewer\n      peer: {peer}\n      peerTransport: controlled-loopback\n"
-        ),
     )
 }
 
@@ -1183,22 +1153,6 @@ impl Harness {
             &secrets,
             &audit_path,
         );
-        let sender_listener = match &options.sender_peer {
-            Some(peer) => {
-                assert_eq!(
-                    posture.posture,
-                    Posture::Development,
-                    "a sender peer is plain loopback"
-                );
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("bind");
-                let address = listener.local_addr().expect("address");
-                text = with_source_pair(&text, check_address, address, peer);
-                Some((listener, address))
-            }
-            None => None,
-        };
         let pass_check_listener = if options.functions {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -1273,18 +1227,6 @@ impl Harness {
             service.check,
             std::future::pending(),
         ));
-        let sender = match (sender_listener, service.sender) {
-            (Some((listener, address)), Some(router)) => {
-                tokio::spawn(registry_session::runtime::serve_until(
-                    listener,
-                    router,
-                    std::future::pending(),
-                ));
-                Some(format!("http://{address}"))
-            }
-            (None, None) => None,
-            _ => panic!("the sender listener and the sender router go together"),
-        };
         let pass = match (pass_check_listener, service.pass) {
             (Some((listener, address)), Some(router)) => {
                 tokio::spawn(registry_session::runtime::serve_until(
@@ -1327,7 +1269,6 @@ impl Harness {
             calls,
             public,
             check: format!("http://{check_address}"),
-            sender,
             pass,
             review,
             machine,

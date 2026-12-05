@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Assembling the service from a loaded runtime file, and serving its
-//! listeners: the public one, the check listener, and with a source pair the
-//! sender listener.
+//! public and private check listeners.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +25,6 @@ use crate::issuer::HttpIssuer;
 use crate::journal::{Journal, OpenWriter};
 use crate::public::{self, App};
 use crate::revoker;
-use crate::sender::{sender_router, Sender};
 use crate::store::Store;
 
 /// Why the service could not start. The text names the member at fault and
@@ -43,17 +41,14 @@ pub enum RuntimeError {
     Audit(String),
     #[error("rateLimits could not be configured")]
     Limits,
-    #[error("{0}")]
-    Sender(String),
 }
 
 /// The routers of a running service: the public listener's, the gateway
-/// check listener's, the sender listener's when a module has a source pair,
-/// and the pass listener's when the file declares a function.
+/// check listener's, and the pass, machine and review check listeners when
+/// configured.
 pub struct Service {
     pub public: Router,
     pub check: Router,
-    pub sender: Option<Router>,
     pub pass: Option<Router>,
     pub review: Option<Router>,
     pub machine: Option<Router>,
@@ -184,9 +179,7 @@ impl Service {
         let checker = Checker::new(config.clone(), store.clone(), issuer.clone())
             .with_service_tokens(service_tokens)
             .with_journal(journal.clone());
-        let sender = source_pair_sender(&config, &secrets, &checker, posture)?
-            .map(|sender| sender_router(sender).layer(posture_mark(posture)));
-        // Both doors answer Envoy's HTTP check client, which drops a 5xx
+        // The private doors answer Envoy's HTTP check client, which drops a 5xx
         // answer whole, so each carries its own 5xx.
         let pass = config.pass_check_listener.map(|_| {
             pass_router(checker.clone())
@@ -217,7 +210,6 @@ impl Service {
             check: check_router(checker)
                 .layer(map_response(carry_server_error))
                 .layer(posture_mark(posture)),
-            sender,
             pass,
             review,
             machine,
@@ -225,40 +217,6 @@ impl Service {
             calls,
         })
     }
-}
-
-/// The sender for the file's source pair, sharing the check's renewal, with
-/// the peer's roots read from `caBundleRef`. `None` without a source pair.
-fn source_pair_sender<G: crate::grants::Grants>(
-    config: &Arc<RuntimeConfig>,
-    secrets: &registry_platform_config::SecretResolver,
-    checker: &Checker<G>,
-    posture: registry_platform_posture::Posture,
-) -> Result<Option<Sender<G>>, RuntimeError> {
-    let bundle = match config
-        .source_pair()
-        .and_then(|(_, pair)| pair.ca_bundle_ref.as_ref())
-    {
-        Some(reference) => {
-            let reference = reference.as_str();
-            let secret = secrets.resolve(reference).map_err(|error| {
-                RuntimeError::Secret(describe_secret_failure(
-                    "modules.sourcePair.caBundleRef",
-                    reference,
-                    &error,
-                ))
-            })?;
-            Some(Zeroizing::new(secret.expose_secret().to_vec()))
-        }
-        None => None,
-    };
-    Sender::new(
-        config.clone(),
-        checker.clone(),
-        PeerPolicy::from_posture(posture),
-        bundle.as_deref().map(Vec::as_slice),
-    )
-    .map_err(|error| RuntimeError::Sender(error.to_string()))
 }
 
 /// Serve `router` on `listener` until `shutdown` completes, letting requests
@@ -276,27 +234,15 @@ pub async fn serve_until(
 /// Serve every listener until the process is interrupted or terminated,
 /// then end the function calls still held, waiting a bounded time for their
 /// ends to be journaled.
-/// `sender` is the sender listener, required when the service has a sender
-/// router and refused otherwise. The pass and review routers likewise
-/// require their respective listeners.
+/// Each configured private check router requires its corresponding listener.
 pub async fn serve(
     public: tokio::net::TcpListener,
     check: tokio::net::TcpListener,
-    sender: Option<tokio::net::TcpListener>,
     pass: Option<tokio::net::TcpListener>,
     review: Option<tokio::net::TcpListener>,
     machine: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
-    let sender = match (sender, service.sender) {
-        (Some(listener), Some(router)) => Some((listener, router)),
-        (None, None) => None,
-        _ => {
-            return Err(std::io::Error::other(
-                "the sender listener and the source pair must be configured together",
-            ));
-        }
-    };
     let pass = match (pass, service.pass) {
         (Some(listener), Some(router)) => Some((listener, router)),
         (None, None) => None,
@@ -357,10 +303,9 @@ pub async fn serve(
             }
         }
     };
-    let (public_result, check_result, sender_result, pass_result, review_result, machine_result) = tokio::join!(
+    let (public_result, check_result, pass_result, review_result, machine_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
         serve_until(check, service.check, until(stopped.clone())),
-        optional(sender),
         optional(pass),
         optional(review),
         optional(machine),
@@ -368,7 +313,6 @@ pub async fn serve(
     service.calls.end_all(CALL_ENDS_GRACE).await;
     public_result?;
     check_result?;
-    sender_result?;
     pass_result?;
     review_result?;
     machine_result?;

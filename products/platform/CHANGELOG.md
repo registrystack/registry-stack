@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: Configure Casework live reads with Session's `sourceReads`.
+  Session rejects `sourcePair`, `senderListener` and `gateway.service.senderPort`.
+  The chart rejects `session.caseworkSender`.
+  The sender problems `session.request-timeout`, `session.upstream-unavailable`
+  and `session.upstream-timeout` have been removed.
+
 - The TypeScript package's `functions` entry uses the service's generated
   handler types and exposes only the secret names that function declares.
 

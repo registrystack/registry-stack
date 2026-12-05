@@ -50,17 +50,9 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }
         },
         {
-            "if": {"required": ["sourcePair"]},
-            "then": {
-                "required": ["product", "signIns"],
-                "properties": {"product": {"const": "casework"}}
-            }
-        },
-        {
             "if": {"required": ["sourceReads"]},
             "then": {
                 "required": ["product", "signIns"],
-                "not": {"required": ["sourcePair"]},
                 "properties": {"product": {"const": "casework"}}
             }
         }
@@ -99,16 +91,6 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                     "service": {"not": {"required": ["reviewCheckPort"]}}
                 }}}
             }
-        },
-        // A module with a source pair needs the sender listener; without one
-        // the listener is refused.
-        {
-            "if": {
-                "required": ["modules"],
-                "properties": {"modules": {"contains": {"required": ["sourcePair"]}}}
-            },
-            "then": {"required": ["senderListener"]},
-            "else": {"not": {"required": ["senderListener"]}}
         },
         // A function needs the pass check listener; without one the listener
         // is refused.
@@ -237,20 +219,6 @@ fn route_inventory_schema() -> Value {
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/api/functions/[A-Za-z0-9._:~-]+$"},
                         "signIns": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id},
                         "modules": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id}
-                    }
-                }
-            },
-            "senderRoutes": {
-                "description": "Present only with a source pair: each Casework call the session service sends itself, with the source pair, instead of the module's upstream. The path is Casework's template under the module prefix; an identifier is a lower-case hyphenated UUID.",
-                "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
-                "items": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["module", "operation", "method", "path"],
-                    "properties": {
-                        "module": id,
-                        "operation": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$"},
-                        "method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]},
-                        "path": {"type": "string", "maxLength": 512, "pattern": "^(?:/(?:[A-Za-z0-9._:~-]+|\\{[a-z][A-Za-z0-9]{0,63}\\}))+$"}
                     }
                 }
             }
@@ -596,60 +564,6 @@ mod tests {
                 "schema: {to}"
             );
         }
-    }
-
-    #[test]
-    fn a_source_pair_is_judged_alike_by_schema_and_reader() {
-        let validator = validator();
-        let paired = crate::config::source_pair_tests::paired();
-        assert!(reader_accepts(&paired));
-        assert!(validator.is_valid(&as_json(&paired)));
-        for (from, to, accepted) in [
-            ("product: casework\n", "product: messaging\n", false),
-            ("    signIns: [staff]\n    sourcePair", "    sourcePair", false),
-            ("staff: proposal-reviewer", "staff: 'proposal reviewer'", false),
-            ("staff: proposal-reviewer", "Staff: proposal-reviewer", false),
-            ("sourceAudience: person", "sourceAudience: urn:registry", true),
-            ("sourceAudience: person", "sourceAudience: 'urn:a b'", false),
-            (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      deadlineSeconds: 61\n",
-                false,
-            ),
-            (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      maximumRequestBytes: 1048576\n",
-                true,
-            ),
-            (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      peerTransport: tls\n",
-                false,
-            ),
-            (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      unknownMember: 1\n",
-                false,
-            ),
-            ("caBundleRef: secret:file/casework-ca.pem", "caBundleRef: inline", false),
-            ("senderListener: 10.0.0.5:8122\n", "", false),
-        ] {
-            let text = paired.replacen(from, to, 1);
-            assert_ne!(text, paired, "{to}");
-            assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
-            assert_eq!(
-                validator.is_valid(&as_json(&text)),
-                accepted,
-                "schema: {to}"
-            );
-        }
-        let lone = document().replacen(
-            "checkListener: 10.0.0.5:8121\n",
-            "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
-            1,
-        );
-        assert!(!reader_accepts(&lone));
-        assert!(!validator.is_valid(&as_json(&lone)));
     }
 
     #[test]

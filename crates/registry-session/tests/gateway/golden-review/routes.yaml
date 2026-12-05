@@ -226,7 +226,6 @@
   request_headers_to_remove:
     - "cookie"
     - "authorization"
-    - "registry-source-authorization"
   response_headers_to_add:
     - header:
         key: "x-content-type-options"
@@ -330,7 +329,6 @@
   request_headers_to_remove:
     - "cookie"
     - "authorization"
-    - "registry-source-authorization"
   response_headers_to_remove:
     - "registry-session-answer"
     - "registry-source-authorization"

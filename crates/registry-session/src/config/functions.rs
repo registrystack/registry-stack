@@ -329,7 +329,6 @@ fn internal_door_findings(
     let same = |other: ListenerBind| super::door_sockets_overlap(socket, other.socket_addr());
     if (same(config.listener.bind) && !defers("/listener/bind"))
         || (same(config.check_listener) && !defers("/checkListener"))
-        || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
         || (config.pass_check_listener.is_some_and(same) && !defers("/passCheckListener"))
         || (config.machine_check_listener.is_some_and(same) && !defers("/machineCheckListener"))
         || (config.review_check_listener.is_some_and(same) && !defers("/reviewCheckListener"))
@@ -612,10 +611,10 @@ fn machine_findings(
                 .audiences()
                 .enumerate()
                 .any(|(position, product_audience)| {
-                    let member = match (position, module.source_pair.is_some()) {
-                        (0, _) => "audience",
-                        (1, true) => "sourcePair/sourceAudience",
-                        _ => "sourceReads/sourceAudience",
+                    let member = if position == 0 {
+                        "audience"
+                    } else {
+                        "sourceReads/sourceAudience"
                     };
                     !defers(&format!("/modules/{index}/{member}"))
                         && config.audience_of(product_audience) == Some(audience)
@@ -642,7 +641,6 @@ fn machine_findings(
         let occupied = [
             (Some(config.listener.bind), "/listener/bind"),
             (Some(config.check_listener), "/checkListener"),
-            (config.sender_listener, "/senderListener"),
             (config.pass_check_listener, "/passCheckListener"),
             (config.review_check_listener, "/reviewCheckListener"),
         ]
@@ -673,12 +671,7 @@ fn machine_findings(
             || port.is_some_and(|port| {
                 port == service.public_port
                     || port == service.check_port
-                    || [
-                        service.pass_check_port,
-                        service.review_check_port,
-                        service.sender_port,
-                    ]
-                    .contains(&Some(port))
+                    || [service.pass_check_port, service.review_check_port].contains(&Some(port))
                     || check.is_some_and(|check| {
                         !defers(CHECK) && u32::from(check.socket_addr().port()) != port.get()
                     })
@@ -765,13 +758,11 @@ fn pass_check_listener_findings(
     let same = |other: ListenerBind| other == pass;
     if (same(config.listener.bind) && !defers("/listener/bind"))
         || (same(config.check_listener) && !defers("/checkListener"))
-        || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
     {
         findings.push(Finding::new(
             "platform.session-runtime.pass-check-listener-not-distinct",
             POINTER,
-            "passCheckListener is the same address as listener.bind, checkListener or \
-             senderListener",
+            "passCheckListener is the same address as listener.bind or checkListener",
             "Give the pass door its own loopback address.",
         ));
     }
@@ -800,16 +791,12 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
         )),
         (Some(port), true)
             if port.get() == service.public_port.get()
-                || port.get() == service.check_port.get()
-                || service
-                    .sender_port
-                    .is_some_and(|sender| sender.get() == port.get()) =>
+                || port.get() == service.check_port.get() =>
         {
             findings.push(Finding::new(
                 "platform.session-runtime.gateway-ports-equal",
                 "/gateway/service/passCheckPort",
-                "gateway.service.passCheckPort is the same port as publicPort, checkPort or \
-                 senderPort",
+                "gateway.service.passCheckPort is the same port as publicPort or checkPort",
                 "Give the pass door its own port, the one passCheckListener binds.",
             ));
         }

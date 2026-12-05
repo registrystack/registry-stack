@@ -362,7 +362,7 @@ test('a page client reads the preview\'s unusable peer answer as a busy or unava
   const error = await transport.call({ method: 'GET', path: '/v1/review-tasks', responses: { 200: [{ mediaType: 'application/json', mode: 'json' }] } })
     .then(() => assert.fail('expected a failure'), caught => caught)
   assert.ok(error instanceof RegistryError, String(error))
-  assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'busy', 502, 'session.upstream-unavailable'])
+  assert.deepEqual([error.kind, error.reason, error.status, error.code], ['unreachable', 'status', 502, undefined])
 })
 
 // The token's characters written as JSON escapes, so the raw bytes do not contain it.

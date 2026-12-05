@@ -434,13 +434,6 @@
           "maximum": 65535,
           "minimum": 1,
           "type": "integer"
-        },
-        "senderPort": {
-          "description": "The port of the service's sender listener. Required when a module has\n`sourcePair`, refused otherwise.",
-          "format": "uint32",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
         }
       },
       "required": [
@@ -601,33 +594,10 @@
         {
           "if": {
             "required": [
-              "sourcePair"
-            ]
-          },
-          "then": {
-            "properties": {
-              "product": {
-                "const": "casework"
-              }
-            },
-            "required": [
-              "product",
-              "signIns"
-            ]
-          }
-        },
-        {
-          "if": {
-            "required": [
               "sourceReads"
             ]
           },
           "then": {
-            "not": {
-              "required": [
-                "sourcePair"
-              ]
-            },
             "properties": {
               "product": {
                 "const": "casework"
@@ -687,10 +657,6 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
-        },
-        "sourcePair": {
-          "$ref": "#/$defs/SourcePairConfig",
-          "description": "On a Casework module: the service sends the calls that need a source\ncredential to Casework itself, with the source pair this block fixes."
         },
         "sourceReads": {
           "$ref": "#/$defs/SourceReadsConfig",
@@ -837,21 +803,6 @@
         }
       },
       "type": "object"
-    },
-    "PeerTransport": {
-      "description": "How the service reaches the Casework peer.",
-      "oneOf": [
-        {
-          "const": "verified-tls",
-          "description": "HTTPS, verified against `caBundleRef` only. The default.",
-          "type": "string"
-        },
-        {
-          "const": "controlled-loopback",
-          "description": "Plain HTTP to a numeric loopback address. Every process that can bind\nor read that address is trusted with reviewers' tokens. An explicit\nproduction setting.",
-          "type": "string"
-        }
-      ]
     },
     "PrivateListenerConfig": {
       "additionalProperties": false,
@@ -1101,80 +1052,6 @@
       },
       "type": "object"
     },
-    "SourcePairConfig": {
-      "additionalProperties": false,
-      "description": "The source pair the service attaches when it sends a reviewer's call to\nCasework.",
-      "properties": {
-        "caBundleRef": {
-          "$ref": "#/$defs/SecretReference",
-          "description": "Secret reference to the PEM roots that verify the peer. Required for\n`https`; the system roots are never used."
-        },
-        "deadlineSeconds": {
-          "default": 9,
-          "description": "How long one send may take, from reading the request body to the end of\nCasework's answer. The generated gateway route waits one second more.\nDefault: 9.",
-          "format": "uint64",
-          "maximum": 60,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumConcurrentSends": {
-          "default": 32,
-          "description": "The most sends in flight across every session. Default: 32.",
-          "format": "uint32",
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumConcurrentSendsPerSession": {
-          "default": 8,
-          "description": "The most sends in flight for one session, at most\n`maximumConcurrentSends`. Default: 8.",
-          "format": "uint32",
-          "maximum": 32,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumRequestBytes": {
-          "default": 262144,
-          "description": "The largest request body the sender reads. Default: 262144.",
-          "format": "uint32",
-          "maximum": 1048576,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "peer": {
-          "$ref": "#/$defs/Url",
-          "description": "Casework's origin with an optional base path that ends with `/`, as the\nservice reaches it: `https` with `caBundleRef`, or `http` to a numeric\nloopback address with `peerTransport: controlled-loopback`."
-        },
-        "peerTransport": {
-          "$ref": "#/$defs/PeerTransport",
-          "description": "`verified-tls` (the default) or `controlled-loopback`, an explicit\nproduction setting for plain HTTP to a numeric loopback address.",
-          "x-registry-explicit-production": [
-            "platform.posture.session-sender-controlled-loopback"
-          ]
-        },
-        "sourceAudience": {
-          "$ref": "#/$defs/ModuleAudience",
-          "description": "The audience of the second bearer, the source token: `person` for the\nfile's `personAudience`, or an absolute URI. Every kind the module\nadmits gets it at sign-in."
-        },
-        "sourceProfiles": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceProfile"
-          },
-          "description": "The source access profile sent with each sign-in kind's calls, keyed by\nkind. Every kind in the module's `signIns` needs one, and only those.",
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "sourceAudience",
-        "sourceProfiles",
-        "peer"
-      ],
-      "type": "object"
-    },
     "SourceProfile": {
       "maxLength": 128,
       "minLength": 1,
@@ -1409,34 +1286,6 @@
       "else": {
         "not": {
           "required": [
-            "senderListener"
-          ]
-        }
-      },
-      "if": {
-        "properties": {
-          "modules": {
-            "contains": {
-              "required": [
-                "sourcePair"
-              ]
-            }
-          }
-        },
-        "required": [
-          "modules"
-        ]
-      },
-      "then": {
-        "required": [
-          "senderListener"
-        ]
-      }
-    },
-    {
-      "else": {
-        "not": {
-          "required": [
             "passCheckListener"
           ]
         }
@@ -1610,10 +1459,6 @@
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"
-    },
-    "senderListener": {
-      "$ref": "#/$defs/ListenerBind",
-      "description": "The address the gateway sends the source-pair calls of a Casework\nmodule to. Required when a module has `sourcePair`, refused otherwise.\nIt follows `checkListener`'s rules and differs from both listeners."
     },
     "session": {
       "$ref": "#/$defs/SessionConfig"

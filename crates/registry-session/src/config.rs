@@ -26,7 +26,7 @@ use registry_platform_audit::{
 pub use registry_platform_config::describe_secret_failure;
 use registry_platform_config::{
     AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
-    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig,
+    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
     SettingOrigin, TlsTermination,
 };
@@ -101,6 +101,22 @@ const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     kind: RUNTIME_KIND,
 };
 
+const RETIRED_SENDER_KEYS: &[RemovedKey] = &[
+    RemovedKey {
+        path: "modules.*.sourcePair",
+        replacement: "Configure sourceReads on the Casework module.",
+    },
+    RemovedKey {
+        path: "senderListener",
+        replacement: "Remove this listener and configure sourceReads with a reviewCheckListener.",
+    },
+    RemovedKey {
+        path: "gateway.service.senderPort",
+        replacement:
+            "Remove this port and configure sourceReads with gateway.service.reviewCheckPort.",
+    },
+];
+
 const TLS_TERMINATION_POINTER: &str = "/listener/tlsTermination";
 const DEVELOPMENT_LOOPBACK: DevelopmentSetting = DevelopmentSetting {
     code: "platform.posture.session-development-loopback",
@@ -154,15 +170,6 @@ pub struct RuntimeConfig {
     /// public listener's `tlsTermination` and `networkExposure` and must
     /// differ from `listener.bind`.
     pub check_listener: ListenerBind,
-    /// The address the gateway sends the source-pair calls of a Casework
-    /// module to. Required when a module has `sourcePair`, refused otherwise.
-    /// It follows `checkListener`'s rules and differs from both listeners.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
-    )]
-    pub sender_listener: Option<ListenerBind>,
     /// The loopback address the gateway's internal listener checks a
     /// function's call pass at, in the network namespace the service shares
     /// with the gateway. Required when the file declares a function, refused
@@ -386,14 +393,6 @@ pub struct ModuleConfig {
         schemars(with = "UpstreamConfig", skip_serializing_if = "Option::is_none")
     )]
     pub upstream: Option<UpstreamConfig>,
-    /// On a Casework module: the service sends the calls that need a source
-    /// credential to Casework itself, with the source pair this block fixes.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "SourcePairConfig", skip_serializing_if = "Option::is_none")
-    )]
-    pub source_pair: Option<SourcePairConfig>,
     /// On a Casework module: server-held credentials for BReg review reads.
     #[serde(default)]
     #[cfg_attr(
@@ -421,13 +420,11 @@ impl ModuleConfig {
     /// The audiences a kind admitted to the module needs: the module's own,
     /// then the source audience of its review configuration.
     pub fn audiences(&self) -> impl Iterator<Item = &ModuleAudience> {
-        std::iter::once(&self.audience)
-            .chain(self.source_pair.as_ref().map(|pair| &pair.source_audience))
-            .chain(
-                self.source_reads
-                    .as_ref()
-                    .map(|reads| &reads.source_audience),
-            )
+        std::iter::once(&self.audience).chain(
+            self.source_reads
+                .as_ref()
+                .map(|reads| &reads.source_audience),
+        )
     }
 }
 
@@ -511,14 +508,6 @@ pub struct GatewayServiceConfig {
     pub public_port: BoundedU32<1, 65535>,
     /// The port of the service's check listener.
     pub check_port: BoundedU32<1, 65535>,
-    /// The port of the service's sender listener. Required when a module has
-    /// `sourcePair`, refused otherwise.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
-    )]
-    pub sender_port: Option<BoundedU32<1, 65535>>,
     /// The port of the service's pass check listener. Required when the
     /// file declares a function, refused otherwise.
     #[serde(default)]
@@ -989,9 +978,26 @@ checked_text!(
     )
 );
 
+checked_text!(
+    /// A source access profile identifier, as Casework reads it from
+    /// `Registry-Source-Profile`: 1 to 128 ASCII letters, digits, `-`, `_`,
+    /// `.` or `:`.
+    SourceProfile,
+    |text| {
+        (1..=128).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    },
+    Invalid::expected(
+        "a source access profile of 1 to 128 ASCII letters, digits, hyphens, underscores, dots, \
+         or colons",
+        "Write the source access profile exactly as the source declares it."
+    )
+);
+
 mod address;
 mod functions;
-mod source_pair;
 mod source_reads;
 pub(crate) use address::door_sockets_overlap;
 pub use address::{AddressForm, GatewayAddress};
@@ -1004,9 +1010,6 @@ pub use registry_platform_config::session_functions::{
     PassCaps as PassesConfig, ProductModule, ResourceUri, ServiceCallsPerPerson as RateLimitConfig,
     SessionFunction as FunctionConfig, SessionFunctionsBlock, FUNCTIONS_PREFIX,
 };
-#[cfg(test)]
-pub(crate) use source_pair::tests as source_pair_tests;
-pub use source_pair::{PeerTransport, SourcePairConfig, SourceProfile};
 pub use source_reads::SourceReadsConfig;
 
 fn name_byte(byte: u8) -> bool {
@@ -1147,7 +1150,9 @@ impl RuntimeConfig {
     /// The loader for the session service runtime file.
     #[must_use]
     pub const fn loader(posture: DeclaredPosture) -> RuntimeConfigLoader {
-        RuntimeConfigLoader::new(RUNTIME_ENVELOPE, posture).require_trusted_ownership()
+        RuntimeConfigLoader::new(RUNTIME_ENVELOPE, posture)
+            .removed_keys(RETIRED_SENDER_KEYS)
+            .require_trusted_ownership()
     }
 
     /// Whether the document declares the loopback-only development mode.
@@ -1204,8 +1209,18 @@ impl RuntimeConfig {
         )
     }
 
+    /// The audience `audience` names: its own URI, or the person audience.
+    /// `None` only for a document the loader refuses.
+    #[must_use]
+    pub fn audience_of<'a>(&'a self, audience: &'a ModuleAudience) -> Option<&'a str> {
+        match audience {
+            ModuleAudience::Person => self.person_audience.as_ref().map(ResourceUri::as_str),
+            ModuleAudience::Resource(resource) => Some(resource.as_str()),
+        }
+    }
+
     /// The distinct audiences of the modules `kind` may call, with the source
-    /// audience of a module's `sourcePair` right after the module's own: the
+    /// audience of a module's `sourceReads` right after the module's own: the
     /// person audience first when any of them uses it, then the others in
     /// module order.
     #[must_use]
@@ -1404,7 +1419,7 @@ fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> boo
                 "audience",
                 "signIns",
                 "product",
-                "sourcePair/sourceAudience",
+                "sourceReads/sourceAudience",
             ]
             .iter()
             .any(|member| defers(&format!("/modules/{index}/{member}")))
@@ -1486,7 +1501,6 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     }
     route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
-    source_pair::source_pair_findings(config, defers, &mut findings);
     source_reads::findings(config, defers, &mut findings);
     functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
@@ -2092,9 +2106,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
-        "/senderListener" => "127.0.0.1:8082",
         "/passCheckListener" => "127.0.0.1:8083",
         "/machineCheckListener" => "127.0.0.1:8086",
+        "/reviewCheckListener" => "127.0.0.1:8087",
         "/functions/machineAudience" => "urn:deferred:machine",
         "/gateway/internalDoors/functions" => "127.0.0.1:8084",
         "/gateway/functionHost/address" => "127.0.0.1:8085",
@@ -2109,12 +2123,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         }
         other if other.starts_with("/modules/") && other.ends_with("/audience") => "person",
         other
-            if other.starts_with("/modules/") && other.ends_with("/sourcePair/sourceAudience") =>
+            if other.starts_with("/modules/") && other.ends_with("/sourceReads/sourceAudience") =>
         {
             "urn:deferred"
-        }
-        other if other.starts_with("/modules/") && other.ends_with("/sourcePair/peer") => {
-            "https://deferred.invalid/"
         }
         other if other.starts_with("/modules/") && other.ends_with("/product") => "breg",
         other if other.starts_with("/modules/") && other.ends_with("/prefix") => "/deferred/",
@@ -2500,6 +2511,48 @@ audit:
     }
 
     #[test]
+    fn retired_sender_keys_point_to_source_reads() {
+        let runtime = include_str!("../tests/gateway/runtime-review.yaml");
+        for (from, to, pointer) in [
+            (
+                "reviewCheckListener:",
+                "senderListener: 127.0.0.1:8122\nreviewCheckListener:",
+                "/senderListener",
+            ),
+            (
+                "    reviewCheckPort:",
+                "    senderPort: 8122\n    reviewCheckPort:",
+                "/gateway/service/senderPort",
+            ),
+            (
+                "    sourceReads:",
+                "    sourcePair: {}\n    sourceReads:",
+                "/modules/4/sourcePair",
+            ),
+        ] {
+            assert!(runtime.contains(from), "missing fixture member {from}");
+            let text = runtime.replacen(from, to, 1);
+            let (_dir, path) = written(&text);
+            for substitute in [false, true] {
+                let report = check_runtime(&path, substitute, TEST_PRODUCTION);
+                let rejection = report
+                    .diagnostics
+                    .iter()
+                    .find(|diagnostic| {
+                        diagnostic.path == pointer && diagnostic.code == "config.removed-key"
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "expected a removed key at {pointer}: {:?}",
+                            report.diagnostics
+                        )
+                    });
+                assert!(rejection.suggested_action.contains("sourceReads"));
+            }
+        }
+    }
+
+    #[test]
     fn a_production_document_loads_with_its_defaults() {
         let (_directory, path) = written(&document());
         let loaded = RuntimeConfig::load(&path, TEST_PRODUCTION).expect("valid document");
@@ -2695,11 +2748,11 @@ audit:
     /// and is checked once it resolves.
     #[test]
     fn a_deferred_source_audience_skips_its_value_checks() {
-        let text = crate::config::source_pair_tests::paired().replace(
+        let text = include_str!("../tests/gateway/runtime-review.yaml").replace(
             "      sourceAudience: person\n",
             "      sourceAudience: ${SESSION_TEST_UNSET_SOURCE_AUDIENCE}\n",
         );
-        assert_ne!(text, crate::config::source_pair_tests::paired());
+        assert_ne!(text, include_str!("../tests/gateway/runtime-review.yaml"));
         let (_directory, path) = written(&text);
         let check = check_runtime(&path, false, TEST_PRODUCTION);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);

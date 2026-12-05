@@ -359,9 +359,9 @@ journal records no values.
 
 **Platform** also owns `registry-session`, a supporting service beside an
 Envoy gateway. It holds a person's tokens in memory and answers the gateway's
-per-call check. For the closed set of Casework staff calls that carry a
-source credential, it sends the call to Casework itself from a sender
-listener, so no check response carries that credential. A page's call to a
+per-call check. For Casework live source reads, a private review check swaps
+the person's Casework bearer for a BReg bearer on a profile-bound route to
+BReg. A page's call to a
 declared service function gets a short-lived call pass instead of a token:
 the function's host reaches the products the function declares only through
 the gateway's internal listener, where a private pass listener swaps the
@@ -372,7 +372,7 @@ workspace crates and other `registry-*` packages it depends on
 `registry-platform-*` only, and no crate but `registry-cli-docs`, which reads
 its command tree, depends on it.
 `products/platform/scripts/check-session-dependencies.py` enforces both
-directions. It runs as one replica, with check, sender and pass listeners
+directions. It runs as one replica, with check, review and pass listeners
 private to the gateway. Numbered releases ship its binary from v0.51.0, as
 `SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py` sets.
 `SESSION_IMAGE_FIRST_RELEASE` adds its container image from v0.52.0.

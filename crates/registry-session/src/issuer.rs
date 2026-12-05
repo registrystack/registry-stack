@@ -127,17 +127,12 @@ impl HttpIssuer {
             kinds,
             peer_policy,
             machine: crate::check::machine_door::MachineVerifier::new(config, jwks, peer_policy),
-            source_audiences: [
-                config.source_pair().map(|(_, pair)| &pair.source_audience),
-                config
-                    .source_reads()
-                    .map(|(_, reads)| &reads.source_audience),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|audience| config.audience_of(audience))
-            .map(str::to_owned)
-            .collect(),
+            source_audiences: config
+                .source_reads()
+                .and_then(|(_, reads)| config.audience_of(&reads.source_audience))
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             ended: None,
         })
     }

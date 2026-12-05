@@ -841,27 +841,21 @@ On a new connection, Casework checks DNS again and refuses the read if any addre
 
 ### Reviewer pages behind the session service
 
-A reviewer page behind [the session service](../session/#send-casework-staff-calls-with-a-source-pair) needs no second token handling.
-With a `sourcePair` on the Casework module, the session service sends the calls that take a source credential to Casework itself.
-It attaches the reviewer's Casework token, their source-audience token and the source profile the runtime file sets for their sign-in kind.
-The page sends neither token nor the profile header.
-The session service refuses a page's own `Authorization` or `Registry-Source-Profile`.
-The generated gateway removes a page's `Registry-Source-Authorization` on every route, so the call goes on with the session's pair.
-The preview gateway refuses that header instead.
-Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
-The session service refuses another spelling of the same call, and a `HEAD` on its `GET` path, with 403 `session.refused`.
+For a deployed reviewer page, [configure Casework source reads](../session/#configure-casework-source-reads).
+The ordinary Casework route carries the reviewer's Casework bearer.
+For live reads, the provider presents that bearer at Session's review door.
+The gateway sends the authorised read to BReg with the reviewer's BReg bearer.
 
-Configure the source pair only for a Casework project with exactly one current-source provider.
-Casework resolves one provider for a list call that carries the pair, and refuses the call when the project has none or more than one.
-A project that reviews submitted context only keeps an ordinary Casework module, without the pair.
-Casework accepts and ignores a well-formed pair on a single submitted-context task.
-So a project that mixes both kinds of policy works with one current-source provider.
+Set `humanSourceReads.mode` to `session`. Give the provider its own `readUrl` for the review door and keep `baseUrl` for service status reads.
+Keep the provider's `accessProfile` in sync with the sign-in kind's source profile in Session.
 
-{/* Evidence: crates/registry-casework/src/review.rs collection_human_source_provider;
-    crates/registry-casework/tests/review_http.rs well_formed_source_pair_is_ignored_on_every_admitted_submitted_context_route;
-    products/casework/contracts/source-pair-routes.json;
-    crates/registry-session/src/sender/browser.rs no_credentials;
-    crates/registry-session/src/sender/shapes.rs identifier_segment. */}
+The local `rstack dev` preview uses the provider's pair mode.
+A submitted-context-only project can use the ordinary Casework route.
+
+{/* Evidence: crates/registry-session/src/check/review_door.rs decide_review;
+    crates/registry-session/src/gateway.rs review_listener;
+    deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
+    clients/typescript/preview/source-pair.mjs. */}
 
 ### Read decided and settled work
 

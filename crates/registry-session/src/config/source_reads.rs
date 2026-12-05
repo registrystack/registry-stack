@@ -71,14 +71,6 @@ pub(super) fn findings(
             continue;
         };
         let base = format!("/modules/{index}/sourceReads");
-        if module.source_pair.is_some() {
-            findings.push(Finding::new(
-                "platform.session-runtime.conflicting-source-configuration",
-                &base,
-                "a Casework module cannot configure both sourcePair and sourceReads",
-                "Choose either sourcePair or sourceReads for the module.",
-            ));
-        }
         if present || module.product != Some(ModuleProduct::Casework) {
             findings.push(Finding::new(
                 "platform.session-runtime.source-reads-casework",
@@ -172,7 +164,6 @@ fn listener_findings(
         let conflicts = [
             (Some(config.listener.bind), "/listener/bind"),
             (Some(config.check_listener), "/checkListener"),
-            (config.sender_listener, "/senderListener"),
             (config.pass_check_listener, "/passCheckListener"),
         ];
         if !check.ip().is_loopback()
@@ -198,7 +189,6 @@ fn listener_findings(
             port == service.public_port
                 || port == service.check_port
                 || service.pass_check_port == Some(port)
-                || service.sender_port == Some(port)
                 || check.is_some_and(|bind| {
                     !defers("/reviewCheckListener")
                         && u32::from(bind.socket_addr().port()) != port.get()
@@ -246,7 +236,6 @@ fn listener_findings(
         let conflicts = [
             (Some(config.listener.bind), "/listener/bind"),
             (Some(config.check_listener), "/checkListener"),
-            (config.sender_listener, "/senderListener"),
             (config.pass_check_listener, "/passCheckListener"),
             (config.machine_check_listener, "/machineCheckListener"),
             (check, "/reviewCheckListener"),
@@ -357,19 +346,40 @@ mod tests {
     fn review_config_refuses_wrong_products_profiles_and_shared_listeners() {
         let valid = include_str!("../../tests/gateway/runtime-review.yaml");
         for (from, to, code) in [
-            ("      upstream: registry\n", "      upstream: documents\n", "source-reads-upstream"),
-            ("      sourceProfiles: {staff: reviewer}", "      sourceProfiles: {citizen: reviewer}", "source-reads-profiles"),
-            ("      sourceAudience: person", "      sourceAudience: https://casework.example/api", "source-reads-audience"),
-            ("reviewCheckListener: 127.0.0.1:8125", "reviewCheckListener: 127.0.0.1:8124", "review-check-listener-private"),
+            (
+                "      upstream: registry\n",
+                "      upstream: documents\n",
+                "source-reads-upstream",
+            ),
+            (
+                "      sourceProfiles: {staff: reviewer}",
+                "      sourceProfiles: {citizen: reviewer}",
+                "source-reads-profiles",
+            ),
+            (
+                "      sourceAudience: person",
+                "      sourceAudience: https://casework.example/api",
+                "source-reads-audience",
+            ),
+            (
+                "reviewCheckListener: 127.0.0.1:8125",
+                "reviewCheckListener: 127.0.0.1:8124",
+                "review-check-listener-private",
+            ),
             ("    reviewCheckPort: 8125\n", "", "review-check-port"),
-            ("    review: unix:/run/registry/doors/review.sock", "    review: unix:/run/registry/doors/functions.sock", "review-door-private"),
-            ("    sourceReads:\n", "    sourcePair:\n      sourceAudience: person\n      sourceProfiles: {staff: reviewer}\n      peer: https://casework.example/\n    sourceReads:\n",
-                "conflicting-source-configuration"),
+            (
+                "    review: unix:/run/registry/doors/review.sock",
+                "    review: unix:/run/registry/doors/functions.sock",
+                "review-door-private",
+            ),
         ] {
             let changed = valid.replace(from, to);
             assert_ne!(changed, valid);
             let findings = findings_of(&changed);
-            assert!(findings.iter().any(|(found, _)| found.ends_with(code)), "{findings:?}");
+            assert!(
+                findings.iter().any(|(found, _)| found.ends_with(code)),
+                "{findings:?}"
+            );
         }
     }
 }

@@ -586,8 +586,8 @@ mod tests {
         }
     }
 
-    /// The shared shape file is the contract the session service's sender is tested
-    /// against. Over the closed universe of operations in the committed OpenAPI
+    /// The shared shape file is the contract for pair-mode callers. Over the
+    /// closed universe of operations in the committed OpenAPI
     /// document, `target()` admits an operation if and only if the file lists it, and
     /// the file's query names are the operation's.
     #[test]

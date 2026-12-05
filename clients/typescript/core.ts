@@ -627,24 +627,12 @@ function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answ
 
 interface SessionFailure { kind: ErrorKind; reason: ErrorReason; notForwarded: boolean; problem?: Record<string, unknown> }
 
-/**
- * The answers the session part gives when it sends a call itself and cannot complete it. A page reads
- * them as a busy or unavailable service. `session.busy` and `session.request-timeout` mean nothing was
- * sent on; after the other two a write may have landed.
- */
-const senderAnswers: Readonly<Record<number, { answer: string; notForwarded: boolean }>> = {
-  503: { answer: 'busy', notForwarded: true },
-  408: { answer: 'request-timeout', notForwarded: true },
-  502: { answer: 'upstream-unavailable', notForwarded: false },
-  504: { answer: 'upstream-timeout', notForwarded: false },
-}
-const senderAnswerStatuses = Object.keys(senderAnswers).map(Number)
 // A read answered busy is tried once more, after Retry-After but never later than this.
 const longestBusyWaitMs = 2_000
 
 /**
  * How a page reads the session service's own answer to one of its calls: an expired sign-in, a
- * session check that cannot complete, or a call the session service could not send or complete.
+ * session check that cannot complete, or a function admission refused for capacity.
  * Undefined for any other answer, which is the product's or the function's own.
  */
 function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
@@ -654,9 +642,8 @@ function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status
   if (status === 503 && isSessionProblem(raw, media, headers, 'unavailable')) {
     return { kind: 'unreachable', reason: 'status', notForwarded: true }
   }
-  const sender = senderAnswers[status]
-  const problem = sender && sessionProblem(raw, media, headers, sender.answer, status)
-  return sender && problem ? { kind: 'unreachable', reason: 'busy', notForwarded: sender.notForwarded, problem } : undefined
+  const busy = status === 503 ? sessionProblem(raw, media, headers, 'busy', status) : undefined
+  return busy ? { kind: 'unreachable', reason: 'busy', notForwarded: true, problem: busy } : undefined
 }
 
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -879,9 +866,9 @@ export class Transport {
       const size = bodySize(body)
       if (transfer) wait(this.#timeout + uploadAllowanceMs(size))
       const moved = () => { if (transfer) wait(this.#timeout) }
-      // A session answer is small, so a page 401, 408, 502, 503 or 504 is read up to the larger of the
+      // A session answer is small, so a page 401 or 503 is read up to the larger of the
       // call's cap and the client default.
-      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || senderAnswerStatuses.includes(head.status))
+      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503)
         ? Math.max(cap ?? 0, this.#limit) : cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       const Xhr = xhrConstructor()
       if (pageMode && progress && body !== undefined && Xhr !== undefined) {

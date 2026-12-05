@@ -102,7 +102,6 @@ filter_chains:
                     timeout: 30s
                   request_headers_to_remove:
                     - "cookie"
-                    - "registry-source-authorization"
                     - "registry-source-profile"
                     - "registry-function-authority"
                     - "registry-declaration-digest"

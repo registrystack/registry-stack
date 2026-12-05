@@ -204,10 +204,6 @@ async fn main() -> ExitCode {
 async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), String> {
     let public_bind = loaded.config.listener.bind.socket_addr();
     let check_bind = loaded.config.check_listener.socket_addr();
-    let sender_bind = loaded
-        .config
-        .sender_listener
-        .map(registry_platform_config::ListenerBind::socket_addr);
     let pass_bind = loaded
         .config
         .pass_check_listener
@@ -229,14 +225,6 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
     let check = tokio::net::TcpListener::bind(check_bind)
         .await
         .map_err(|error| format!("could not listen on {check_bind}: {error}"))?;
-    let sender = match sender_bind {
-        Some(sender_bind) => Some(
-            tokio::net::TcpListener::bind(sender_bind)
-                .await
-                .map_err(|error| format!("could not listen on {sender_bind}: {error}"))?,
-        ),
-        None => None,
-    };
     let pass = match pass_bind {
         Some(pass_bind) => Some(
             tokio::net::TcpListener::bind(pass_bind)
@@ -264,13 +252,12 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
     tracing::info!(
         %public_bind,
         %check_bind,
-        sender_bind = sender_bind.map(tracing::field::display),
         pass_bind = pass_bind.map(tracing::field::display),
         review_bind = review_bind.map(tracing::field::display),
         machine_bind = machine_bind.map(tracing::field::display),
         "the session service is listening"
     );
-    serve(public, check, sender, pass, review, machine, service)
+    serve(public, check, pass, review, machine, service)
         .await
         .map_err(|error| format!("the session service stopped: {error}"))?;
     tracing::info!("the session service stopped");

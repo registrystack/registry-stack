@@ -4621,7 +4621,6 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
                 "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
-                "$recipe/tests/source-pairs.test.mjs",
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",

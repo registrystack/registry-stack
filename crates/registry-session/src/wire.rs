@@ -76,7 +76,7 @@ pub const CALL_RUN_HEADERS: [&str; 3] = [
 ];
 pub(crate) const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 pub(crate) const MACHINE_REMOVES: &str =
-    "authorization,cookie,registry-source-authorization,registry-run-id,registry-run-step,registry-run-attempt,registry-run-timeout";
+    "authorization,cookie,registry-run-id,registry-run-step,registry-run-attempt,registry-run-timeout";
 
 /// The W3C trace context the check sets on a function call and on a pass
 /// swap, with the call id as its trace id. It replaces any the caller sent.
@@ -148,9 +148,6 @@ pub enum ProblemKind {
     NotFound,
     MethodNotAllowed,
     Internal,
-    UpstreamUnavailable,
-    UpstreamTimeout,
-    RequestTimeout,
     CallEnded,
     Restarted,
     DeclarationMismatch,
@@ -160,7 +157,7 @@ pub enum ProblemKind {
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 14] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -170,9 +167,6 @@ impl ProblemKind {
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Internal,
-        Self::UpstreamUnavailable,
-        Self::UpstreamTimeout,
-        Self::RequestTimeout,
         Self::CallEnded,
         Self::Restarted,
         Self::DeclarationMismatch,
@@ -193,20 +187,17 @@ impl ProblemKind {
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Internal => 500,
-            Self::UpstreamUnavailable => 502,
-            Self::UpstreamTimeout | Self::CoordinatorTimeout => 504,
-            Self::RequestTimeout => 408,
+            Self::CoordinatorTimeout => 504,
         }
     }
 
     /// Every HTTP status the service answers this problem with, for the
-    /// catalog: the sender also answers `session.refused` with 400 for a
-    /// malformed request, 413 for a body over its bound and 415 for a body
-    /// that is not declared JSON.
+    /// catalog. Machine checks also use `session.refused` for a missing
+    /// idempotency key or a refused bearer.
     #[must_use]
     pub const fn http_statuses(self) -> &'static [u16] {
         match self {
-            Self::Refused => &[403, 400, 401, 413, 415],
+            Self::Refused => &[403, 400, 401],
             Self::Expired => &[401],
             Self::CallEnded => &[403],
             Self::DeclarationMismatch => &[409],
@@ -216,9 +207,7 @@ impl ProblemKind {
             Self::NotFound => &[404],
             Self::MethodNotAllowed => &[405],
             Self::Internal => &[500],
-            Self::UpstreamUnavailable => &[502],
-            Self::UpstreamTimeout | Self::CoordinatorTimeout => &[504],
-            Self::RequestTimeout => &[408],
+            Self::CoordinatorTimeout => &[504],
         }
     }
 
@@ -238,13 +227,6 @@ impl ProblemKind {
             Self::NotFound => "The requested session route does not exist.",
             Self::MethodNotAllowed => "The session route does not accept this HTTP method.",
             Self::Internal => "The session service cannot complete the request.",
-            Self::UpstreamUnavailable => {
-                "The session service could not get a usable answer from the product it sends the call to."
-            }
-            Self::UpstreamTimeout => {
-                "The product the session service sends the call to did not answer in time."
-            }
-            Self::RequestTimeout => "The request body did not arrive in time.",
             Self::CallEnded => {
                 "The call pass is unknown, was given back, or is past its deadline. The call is \
                  over."
@@ -278,9 +260,6 @@ impl ProblemKind {
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Internal => "internal",
-            Self::UpstreamUnavailable => "upstream-unavailable",
-            Self::UpstreamTimeout => "upstream-timeout",
-            Self::RequestTimeout => "request-timeout",
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
             Self::DeclarationMismatch => "declaration-mismatch",
@@ -314,9 +293,6 @@ impl ProblemKind {
             Self::NotFound => "Not found",
             Self::MethodNotAllowed => "Method not allowed",
             Self::Internal => "Something went wrong",
-            Self::UpstreamUnavailable => "Upstream unavailable",
-            Self::UpstreamTimeout => "Upstream timeout",
-            Self::RequestTimeout => "Request timeout",
             Self::CallEnded => "Call ended",
             Self::Restarted => "Session service restarted",
             Self::DeclarationMismatch => "Declaration mismatch",
@@ -546,13 +522,6 @@ mod tests {
             (ProblemKind::NotFound, "not-found", 404),
             (ProblemKind::MethodNotAllowed, "method-not-allowed", 405),
             (ProblemKind::Internal, "internal", 500),
-            (
-                ProblemKind::UpstreamUnavailable,
-                "upstream-unavailable",
-                502,
-            ),
-            (ProblemKind::UpstreamTimeout, "upstream-timeout", 504),
-            (ProblemKind::RequestTimeout, "request-timeout", 408),
             (ProblemKind::CallEnded, "call-ended", 403),
             (ProblemKind::Restarted, "restarted", 503),
             (
@@ -596,7 +565,7 @@ mod tests {
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 17);
+        assert_eq!(seen.len(), 14);
     }
 
     /// A busy answer, and a pass from before a restart, say when to try

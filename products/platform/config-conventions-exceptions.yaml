@@ -54,30 +54,6 @@ exceptions:
   reason: "This is OpenID Connect's issuer identifier, compared byte-exactly with iss, so it must not be typed LocalId or parsed as a URL (parsing would normalise a trailing slash)."
   resolution: Permanent for the OpenID Connect issuer identifier.
 - rule: CFG-NAME-2
-  format: platform/session-route-inventory
-  location: products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json#/properties/senderRoutes/items/properties/method/enum/DELETE
-  class: protocol-constant
-  reason: DELETE is written as HTTP methods (RFC 9110) defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
-  format: platform/session-route-inventory
-  location: products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json#/properties/senderRoutes/items/properties/method/enum/GET
-  class: protocol-constant
-  reason: GET is written as HTTP methods (RFC 9110) defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
-  format: platform/session-route-inventory
-  location: products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json#/properties/senderRoutes/items/properties/method/enum/POST
-  class: protocol-constant
-  reason: POST is written as HTTP methods (RFC 9110) defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
-  format: platform/session-route-inventory
-  location: products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json#/properties/senderRoutes/items/properties/method/enum/PUT
-  class: protocol-constant
-  reason: PUT is written as HTTP methods (RFC 9110) defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
   format: breg/mcp-runtime
   location: products/breg/generated/mcp-runtime/mcp-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/ES256
   class: protocol-constant

@@ -451,26 +451,8 @@ For protected calls in a page:
   A small cap does not hide an expiry.
 - These session and configuration failures have `outcomeUnknown: false`.
   A bare 403 still means the person is not allowed.
-- The session part sends some calls itself, such as the [review task commands](#review-tasks-in-a-staff-page) that need the reviewer's second token.
-  When it cannot complete one, it answers with its own marked problem, with the same header and a `type` under `https://id.registrystack.org/problems/registry-platform/session/`:
-
-  | Code | Status | Meaning | A write's outcome |
-  | --- | --- | --- | --- |
-  | `session.busy` | 503, with `Retry-After` | Too many calls at once | Not sent on |
-  | `session.request-timeout` | 408 | The request body did not arrive in time, or the time ran out before the call was sent | Not sent on |
-  | `session.upstream-unavailable` | 502 | The product could not be reached or gave an answer the session part refuses | Unknown |
-  | `session.upstream-timeout` | 504 | The product did not answer in time | Unknown |
-
-  The client reports each as `kind: 'unreachable'` and `reason: 'busy'`, keeps the problem, and sets `retryAfterSeconds` from `Retry-After`.
-  `describeError` says the service is busy or unavailable.
-- A read answered with a `Retry-After` is tried once more after that delay, at most 2 seconds later.
-  The wait and the second attempt count against the same `timeoutMs` as the first, and the read is not tried again when its wait would use up the time left, or ended after it.
-  The call's `signal` ends the wait.
-- A write is not tried again by the client.
-  Retry it under the same `idempotencyKey`, which the task helpers keep.
-- An unmarked 502, 503 or 504 is a product failure, as before.
-- The session part gives up on such a call after 9 seconds by default, below the client's 10-second `timeoutMs`.
-  If the operator raises that deadline, raise `timeoutMs` above it.
+- A marked 503 `session.busy` means Session refused a function admission for capacity. The client reports `reason: 'busy'` and `outcomeUnknown: false`.
+- A busy read can retry once after `Retry-After` if the wait fits within its timeout and is at most 2 seconds. The caller's signal can end the wait.
 
 In a page and on a server:
 
@@ -482,7 +464,7 @@ Operations authenticated by a signature never send cookies.
 
 {/* Evidence: clients/typescript/core.ts registryClientHeader, ClientOptions, isSessionProblem, Transport, describeError;
     clients/typescript/tests/page.test.ts; clients/typescript/tests/service.test.ts;
-    clients/typescript/tests/session-sender.test.ts;
+    clients/typescript/tests/function-invoker.test.ts;
     products/platform/scripts/check-no-cross-origin.sh; products/platform/scripts/check-client-assumptions.py. */}
 
 ## Review tasks in a staff page

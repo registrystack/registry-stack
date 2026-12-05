@@ -18,11 +18,6 @@ const examples = join(root, 'products/platform/examples/service-previews')
 const reference = join(root, 'deploy/examples/business-registration')
 const sampleId = '00000000-0000-4000-8000-000000000001'
 const caseworkOpenApi = join(root, 'products/casework/generated/registry-casework.openapi.json')
-// Where the test's Session file says Casework is for sender routes. Nothing
-// listens there: the checked assembly and inventory need no running peer.
-const senderPort = 8122
-const caseworkPeer = 'http://127.0.0.1:8599/'
-
 // Deployment-side scope exceptions:
 // - Module prefixes forward any method and path. Compare the declared upstream
 //   browser contract, since Envoy applies prefix routing and upstreams decide admission.
@@ -65,29 +60,6 @@ for (const [label, seeded, message] of [
   test('route parity reports a seeded ' + label + ' change', () => {
     const original = route('GET', '/registry/businesses/v1/records/businesses/{recordId}')
     assert.throws(() => assertRouteParity([original], [seeded]), message)
-  })
-}
-
-// The routes the session service sends itself, with the reviewer's source
-// pair, against the routes the preview gateway sends with the actor's pair.
-function assertSenderParity(development, deployed) {
-  const local = new Set(development)
-  const production = new Set(deployed)
-  const developmentExtra = [...local].filter(key => !production.has(key)).sort()
-  const deploymentExtra = [...production].filter(key => !local.has(key)).sort()
-  assert(developmentExtra.length === 0 && deploymentExtra.length === 0,
-    'Sender route parity failed\nPreview only: ' + developmentExtra.join(', ') +
-    '\nSession only: ' + deploymentExtra.join(', '))
-}
-
-for (const [label, change, message] of [
-  ['dropped', routes => routes.slice(1), /Session only: GET \/registry\/casework\/v1\/review-tasks/u],
-  ['added', routes => [...routes, 'POST /registry/casework/v1/review-tasks/{taskId}/release'], /Preview only: POST .*\/release/u],
-]) {
-  test('sender route parity reports a ' + label + ' preview shape', () => {
-    const routes = ['GET /registry/casework/v1/review-tasks', 'GET /registry/casework/v1/review-tasks/{taskId}']
-    assertSenderParity(routes, routes)
-    assert.throws(() => assertSenderParity(change(routes), routes), message)
   })
 }
 
@@ -134,21 +106,6 @@ async function caseworkOperations() {
     .map(([method, operation]) => ({ method: method.toUpperCase(), path, body: operation.requestBody !== undefined })))
 }
 
-// A Casework module bound to a current-source project: the service sends the
-// source-pair routes itself, from its own sender listener.
-function pairModule(runtime, moduleId) {
-  const module = runtime.modules.find(candidate => candidate.id === moduleId)
-  assert(module && module.product === 'casework', 'Missing Casework module ' + moduleId)
-  module.sourcePair = {
-    sourceAudience: 'person',
-    sourceProfiles: Object.fromEntries(module.signIns.map(kind => [kind, 'permit-reader'])),
-    peer: caseworkPeer,
-    peerTransport: 'controlled-loopback',
-  }
-  runtime.senderListener = '127.0.0.1:' + senderPort
-  runtime.gateway.service.senderPort = senderPort
-}
-
 async function deployedRoutes(scratch, deployment) {
   const binary = process.env.REGISTRY_SESSION_BIN ?? join(root, 'target/debug/registry-session')
   assert(isAbsolute(binary), 'Use an absolute REGISTRY_SESSION_BIN path.')
@@ -172,7 +129,6 @@ async function deployedRoutes(scratch, deployment) {
       delete runtime.gateway.functionHost
       delete runtime.gateway.internalDoors
     }
-    if (deployment.sourcePair) pairModule(runtime, deployment.sourcePair)
     runtimePath = join(scratch, 'session.json')
     await writeFile(runtimePath, JSON.stringify(runtime))
   }
@@ -221,11 +177,7 @@ async function deployedRoutes(scratch, deployment) {
     assert.ok(entry.modules.includes(module))
     routes.push(route(method, entry.prefix))
   }
-  const senderRoutes = (checked.senderRoutes ?? []).map(sent => {
-    assert.equal(sent.module, deployment.sourcePair, 'A sender route belongs to another module.')
-    return sent.method + ' ' + sent.path
-  })
-  return { routes, senderRoutes }
+  return { routes }
 }
 
 // The functions a preview serves, as rstack dev reads them from service.yaml:
@@ -348,7 +300,7 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
   }
   // The routes the preview sends with the actor's source pair: every Casework
   // route a page could declare, probed through one actor's gateway.
-  const senderRoutes = []
+  const pairedRoutes = []
   if (sourcePair) {
     const declarable = operations.filter(({ method, path }) => {
       try {
@@ -371,12 +323,12 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
     for (const { method, path, body } of declarable) {
       const entry = route(method, '/registry/' + ids.casework + path)
       await probe(gateway, headers, entry, path, body, 'probe: ' + describeRoute(entry))
-      if (observedPairs.pop()) senderRoutes.push(method + ' ' + entry.path)
+      if (observedPairs.pop()) pairedRoutes.push(method + ' ' + entry.path)
     }
   }
   const exceptions = new Map(developmentOnly)
   if (!preview.actors) exceptions.delete('GET /_rstack/actor')
-  return { routes, exceptions, senderRoutes }
+  return { routes, exceptions, pairedRoutes }
 }
 
 test('shipped development routes agree with their declared browser API contracts under checked Session prefixes', async t => {
@@ -389,7 +341,6 @@ test('shipped development routes agree with their declared browser API contracts
         const deployment = await deployedRoutes(scratch, deployments[name])
         const development = await developmentRoutes(t, scratch, name)
         assertRouteParity(development.routes, deployment.routes, development.exceptions)
-        assert.deepEqual(deployment.senderRoutes, [])
       } finally {
         await rm(scratch, { recursive: true })
       }
@@ -397,19 +348,17 @@ test('shipped development routes agree with their declared browser API contracts
   }
 })
 
-// permit-review's officer reviews submitted work. Here its Casework project is
-// bound as a context provider, as a current-source project is: rstack dev marks
-// the Casework route product `sourcePair`, and the deployment gives the Casework
-// module a `sourcePair` and the service a sender listener.
-test('a current-source Casework module sends the same routes with the source pair in the preview and behind Session', async t => {
+// The preview is a pair-mode caller. Exercise all Casework shapes against
+// the Casework contract, independently of the deployed Session routing.
+test('the current-source preview sends a pair on exactly the Casework source-pair routes', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
   try {
-    const deployment = { ...structuredClone(deployments['permit-review']), sourcePair: 'casework' }
-    const deployed = await deployedRoutes(scratch, deployment)
+    const { shapes } = JSON.parse(await readFile(join(root, 'products/casework/contracts/source-pair-routes.json'), 'utf8'))
     const development = await developmentRoutes(t, scratch, 'permit-review', { sourcePair: true })
-    assertRouteParity(development.routes, deployed.routes, development.exceptions)
-    assert.equal(deployed.senderRoutes.length, 25)
-    assertSenderParity(development.senderRoutes, deployed.senderRoutes)
+    const casework = deployments['permit-review'].modules.find(module => module.product === 'casework')
+    assert(casework, 'The permit review example declares Casework.')
+    const expected = shapes.map(({ method, path }) => method + ' ' + casework.prefix.replace(/\/$/u, '') + path)
+    assert.deepEqual(development.pairedRoutes.sort(), expected.sort())
   } finally {
     await rm(scratch, { recursive: true })
   }

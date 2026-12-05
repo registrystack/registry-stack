@@ -6,7 +6,7 @@ human Casework call. The OpenAPI document declares the `Registry-Source-Authoriz
 header parameter on exactly the operations that accept the pair. This script writes
 those operations, with their query and header parameter names, to
 `products/casework/contracts/source-pair-routes.json`. Casework's admission table and
-the session service's sender table are both tested against that file.
+the development gateway's pair-mode caller are both tested against that file.
 
 Run without arguments to write the file, or with `--check` to fail when it is stale.
 """
@@ -23,14 +23,14 @@ OPENAPI = ROOT / "products/casework/generated/registry-casework.openapi.json"
 OUTPUT = ROOT / "products/casework/contracts/source-pair-routes.json"
 METHODS = ("get", "post", "put", "delete", "patch", "head", "options")
 SOURCE_AUTHORIZATION = "registry-source-authorization"
-# The pair's own headers are attached by the sender, never copied from a browser.
+# The pair's own headers are attached by the pair-mode caller, never copied from a browser.
 PAIR_HEADERS = {SOURCE_AUTHORIZATION, "registry-source-profile"}
 DESCRIPTION = (
     "The Casework human routes that accept a separate source credential "
     "(Registry-Source-Authorization with Registry-Source-Profile). Generated from "
     "products/casework/generated/registry-casework.openapi.json by "
     "products/casework/scripts/source-pair-routes.py. Casework's own admission table and "
-    "the session service's sender table are both tested against this file."
+    "the development gateway's pair-mode caller are both tested against this file."
 )
 
 

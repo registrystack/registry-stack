@@ -54,7 +54,7 @@ const CALLER_AUTHORITY: &str = "caller";
 const SERVICE_AUTHORITY: &str = "service";
 
 /// The headers the gateway removes from a swapped call before it goes on.
-const SWAP_REMOVES: &str = "cookie,registry-source-authorization,registry-function-authority,\
+const SWAP_REMOVES: &str = "cookie,registry-function-authority,\
                             registry-declaration-digest,registry-bundle-digest";
 
 /// What the door decided for one request.
@@ -129,17 +129,6 @@ fn product_path(path: &str) -> Option<(&str, &str)> {
         .find('/')
         .map_or((named, ""), |slash| named.split_at(slash));
     (!product.is_empty()).then_some((product, rest))
-}
-
-/// The path the module sees from its public route for `rest` below the
-/// product: the module's prefix joined with `rest` at a segment boundary.
-fn public_path(module: &ModuleConfig, rest: &str) -> String {
-    let path = format!("{}{rest}", module.prefix.trim_end_matches('/'));
-    if path.is_empty() {
-        "/".to_owned()
-    } else {
-        path
-    }
 }
 
 /// The door's answer to a swap the check allowed, with a fresh span of the
@@ -364,12 +353,6 @@ impl<G: Grants> Checker<G> {
         let Some(module) = module else {
             return self.refuse_swap(grant, facts, refused).await;
         };
-        // The module sees the path its public route would give it, and a
-        // pass never reaches a call the sender sends.
-        let public = public_path(module, rest);
-        if crate::sender::reaches_a_sender_operation(config, method.as_str(), &public) {
-            return self.refuse_swap(grant, facts, refused).await;
-        }
         if service {
             return self
                 .swap_service(grant, pass, module, facts, deadline)
@@ -1279,7 +1262,7 @@ mod tests {
         assert_eq!(
             reply.header("x-envoy-auth-headers-to-remove"),
             Some(
-                "cookie,registry-source-authorization,registry-function-authority,\
+                "cookie,registry-function-authority,\
                  registry-declaration-digest,registry-bundle-digest"
             )
         );
@@ -1489,54 +1472,6 @@ mod tests {
             .await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN);
         assert_eq!(reply.code(), "session.call-ended");
-    }
-
-    /// A pass never reaches a call the sender sends, through the product's
-    /// path either.
-    #[tokio::test]
-    async fn a_pass_never_reaches_a_sender_operation() {
-        let lines = AuditLines::default();
-        let text = text()
-            .replace(
-                "checkListener: 10.0.0.5:8121\n",
-                "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
-            )
-            .replace(
-                "    signIns: [staff]\n",
-                "    signIns: [staff]\n    sourcePair:\n      sourceAudience: person\n      \
-                 sourceProfiles:\n        staff: proposal-reviewer\n      peer: \
-                 https://casework.internal:8543/\n      caBundleRef: secret:file/casework-ca.pem\n",
-            );
-        let harness = Harness::with_functions(&text, &lines);
-        let (pass, cookie) = harness.pass_for("staff").await;
-        for (method, target) in [
-            ("GET", "/pass/products/casework/v1/review-tasks"),
-            ("HEAD", "/pass/products/casework/v1/review-tasks"),
-        ] {
-            let bearer = format!("Bearer {pass}");
-            let reply = harness
-                .door(
-                    method,
-                    target,
-                    &[
-                        ("authorization", &bearer),
-                        ("registry-function-authority", "caller"),
-                        ("registry-declaration-digest", DECLARATION),
-                    ],
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {target}");
-            assert_eq!(reply.authorization(), None, "{method} {target}");
-        }
-        // A Casework path outside the sender's shapes is swapped.
-        let reply = harness
-            .swap(&pass, "/pass/products/casework/v1/review-policies")
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.authorization(),
-            Some(harness.bearer(&cookie, CASEWORK))
-        );
     }
 
     #[tokio::test]

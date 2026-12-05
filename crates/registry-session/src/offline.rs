@@ -548,23 +548,39 @@ mod tests {
         assert!(findings[0].message.contains("https://casework.example/apj"));
     }
 
-    /// A kind admitted to a source-pair module reaches the source audience
-    /// even with no BReg route, and the receipt must grant it.
+    /// A kind admitted to a Casework review needs the BReg audience even
+    /// when the BReg module does not admit its ordinary calls.
     #[test]
-    fn the_receipt_holds_the_source_audience_of_a_source_pair_kind() {
+    fn the_receipt_holds_the_source_audience_of_a_review_kind() {
         let config = crate::config::tests::load(
-            &crate::config::source_pair_tests::paired_without_breg_route(),
+            &include_str!("../tests/gateway/runtime-review.yaml").replace(
+                "audience: person\n    upstream:",
+                "audience: person\n    signIns: [citizen]\n    upstream:",
+            ),
         )
         .expect("config");
         let mut stated = receipt();
         stated["sessionApps"]["citizen-app"]["products"] = json!(["breg", "documents"]);
+        stated["sessionApps"]["citizen-app"]["audiences"] = json!([
+            "https://api.example/person",
+            "https://data.example/api",
+            "https://functions.example/api"
+        ]);
+        stated["sessionApps"]["staff-app"]["audiences"] = json!([
+            "https://api.example/person",
+            "https://casework.example/api",
+            "https://functions.example/api"
+        ]);
         stated["sessionApps"]["staff-app"]["products"] = json!(["casework"]);
         assert!(
             receipt_findings(&config, &stated).is_empty(),
             "{:?}",
             receipt_findings(&config, &stated)
         );
-        stated["sessionApps"]["staff-app"]["audiences"] = json!(["https://casework.example/api"]);
+        stated["sessionApps"]["staff-app"]["audiences"] = json!([
+            "https://casework.example/api",
+            "https://functions.example/api"
+        ]);
         let findings = receipt_findings(&config, &stated);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(

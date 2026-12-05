@@ -1,5 +1,5 @@
 {
-  "description": "The Casework human routes that accept a separate source credential (Registry-Source-Authorization with Registry-Source-Profile). Generated from products/casework/generated/registry-casework.openapi.json by products/casework/scripts/source-pair-routes.py. Casework's own admission table and the session service's sender table are both tested against this file.",
+  "description": "The Casework human routes that accept a separate source credential (Registry-Source-Authorization with Registry-Source-Profile). Generated from products/casework/generated/registry-casework.openapi.json by products/casework/scripts/source-pair-routes.py. Casework's own admission table and the development gateway's pair-mode caller are both tested against this file.",
   "shapes": [
     {
       "operationId": "applyReviewCaseload",

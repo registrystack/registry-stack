@@ -107,7 +107,6 @@ filter_chains:
                     timeout: 30s
                   request_headers_to_remove:
                     - "cookie"
-                    - "registry-source-authorization"
                   response_headers_to_remove:
                     - "registry-session-answer"
                     - "registry-source-authorization"
@@ -124,7 +123,6 @@ filter_chains:
                     timeout: 30s
                   request_headers_to_remove:
                     - "cookie"
-                    - "registry-source-authorization"
                   response_headers_to_remove:
                     - "registry-session-answer"
                     - "registry-source-authorization"

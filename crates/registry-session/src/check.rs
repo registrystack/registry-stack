@@ -219,7 +219,7 @@ impl Decision {
                     HeaderValue::from_static(if call.machine.is_some() {
                         crate::wire::MACHINE_REMOVES
                     } else {
-                        "cookie,authorization,registry-source-authorization"
+                        "cookie,authorization"
                     }),
                 );
                 if let Some(machine) = &call.machine {
@@ -386,11 +386,6 @@ impl<G: Grants> Checker<G> {
         }
     }
 
-    /// The session store the check reads.
-    pub(crate) fn store(&self) -> &Store {
-        &self.inner.store
-    }
-
     /// The call passes the check mints and the pass door swaps.
     #[must_use]
     pub fn passes(&self) -> &Arc<PassTable> {
@@ -445,14 +440,8 @@ impl<G: Grants> Checker<G> {
             },
             _ => None,
         };
-        // An operation the sender sends is never checked: the gateway routes
-        // it to the sender, and a check reaching for one, as a HEAD on a
-        // sender read or in any spelling Casework reads as the same
-        // operation, means a route out of place.
-        let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
-            Decision::Refused
-        } else {
-            self.decide_route(
+        let decision = self
+            .decide_route(
                 route,
                 method,
                 stripped,
@@ -460,8 +449,7 @@ impl<G: Grants> Checker<G> {
                 deadline,
                 call_id.as_deref(),
             )
-            .await
-        };
+            .await;
         tracing::info!(
             outcome = decision.outcome(),
             module = label,
@@ -784,8 +772,7 @@ impl<G: Grants> Checker<G> {
         }
     }
 
-    /// The renewal every caller that sends a session's token shares: the
-    /// check, and the sender for each audience of its pair. `access` is the
+    /// The renewal shared by checks that attach a session's token. `access` is the
     /// token read for `audience` at `now`. It is renewed when due, in its own
     /// task under the session's renewal lock and one of the shared permits,
     /// waiting no later than `deadline`.
@@ -1627,216 +1614,6 @@ pub(crate) mod tests {
             reply.header("x-envoy-auth-headers-to-remove"),
             Some("cookie,registry-source-authorization")
         );
-    }
-
-    /// The check refuses a sender shape only on a module that has a source
-    /// pair. A Casework module without one keeps its ordinary checked route
-    /// on the same path.
-    #[tokio::test]
-    async fn only_a_module_with_a_source_pair_refuses_its_sender_shapes_at_the_check() {
-        let path = "/check/api/casework/v1/review-tasks";
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let reply = plain
-            .call("GET", path, &[("cookie", &plain.cookie_header(&cookie))])
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.headers.get_all(header::AUTHORIZATION).iter().count(),
-            1
-        );
-        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let reply = paired
-            .call("GET", path, &[("cookie", &paired.cookie_header(&cookie))])
-            .await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN);
-        assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
-        assert!(reply.authorization().is_none());
-        // A Casework path outside the shapes is still checked on the paired module.
-        let reply = paired
-            .call(
-                "GET",
-                "/check/api/casework/v1/review-policies",
-                &[("cookie", &paired.cookie_header(&cookie))],
-            )
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.authorization(),
-            Some(paired.bearer(&cookie, CASEWORK))
-        );
-    }
-
-    /// A HEAD to a path the sender reads with GET is refused on a module
-    /// with a source pair: the operation has one door, the sender's. Other
-    /// HEAD calls, and every call on a module without a pair, keep the
-    /// ordinary checked route.
-    #[tokio::test]
-    async fn a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair() {
-        let task = "/check/api/casework/v1/review-tasks/00000000-0000-4000-8000-000000000001";
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let cookie_header = paired.cookie_header(&cookie);
-        for path in [
-            "/check/api/casework/v1/review-tasks".to_owned(),
-            "/check/api/casework/v1/review-tasks/supervision?queue=a".to_owned(),
-            task.to_owned(),
-            format!("{task}/draft"),
-        ] {
-            let reply = paired
-                .call("HEAD", &path, &[("cookie", &cookie_header)])
-                .await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
-            assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
-            assert!(reply.authorization().is_none());
-        }
-        // A HEAD on no GET shape: a POST-only shape's path, and a path outside
-        // the shapes.
-        for path in [
-            format!("{task}/claim"),
-            "/check/api/casework/v1/review-policies".to_owned(),
-        ] {
-            let reply = paired
-                .call("HEAD", &path, &[("cookie", &cookie_header)])
-                .await;
-            assert_eq!(reply.status, StatusCode::OK, "{path}");
-            assert_eq!(
-                reply.authorization(),
-                Some(paired.bearer(&cookie, CASEWORK))
-            );
-        }
-
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let reply = plain
-            .call(
-                "HEAD",
-                "/check/api/casework/v1/review-tasks",
-                &[("cookie", &plain.cookie_header(&cookie))],
-            )
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-    }
-
-    /// Casework reads an identifier in a path in every spelling its UUID
-    /// parser accepts, after percent-decoding. On a module with a source pair,
-    /// a path that names a sender operation in any such spelling is refused,
-    /// so the sender stays the only door to it. A path naming no operation
-    /// keeps the ordinary route, and a module without a pair is unchanged.
-    #[tokio::test]
-    async fn every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair() {
-        let base = "/check/api/casework/v1";
-        let id = "00000000-0000-4000-8000-00000000000a";
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let session = paired.cookie_header(&cookie);
-        let page = [
-            ("cookie", session.as_str()),
-            ("registry-client", "page"),
-            ("origin", "https://app.example"),
-            ("sec-fetch-site", "same-origin"),
-        ];
-        for (method, path) in [
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/0000000000004000800000000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/0000000000004000800000000000000A"),
-            ),
-            ("GET", format!("{base}/review-tasks/{{{id}}}")),
-            ("GET", format!("{base}/review-tasks/%7B{id}%7D")),
-            ("GET", format!("{base}/review-tasks/urn:uuid:{id}")),
-            ("GET", format!("{base}/review-tasks/URN:UUID:{id}")),
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000%2D0000-4000-8000-00000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000%2d0000-4000-8000-00000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/%30%30000000-0000-4000-8000-00000000000%61"),
-            ),
-            ("GET", format!("{base}/review%2Dtasks/{id}")),
-            ("GET", format!("{base}/review-tasks%2Fsupervision")),
-            (
-                "HEAD",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
-            ),
-            (
-                "PUT",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
-            ),
-            (
-                "POST",
-                format!("{base}/review-tasks/0000000000004000800000000000000a/claim"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-requests/urn:uuid:{id}/history"),
-            ),
-        ] {
-            let reply = paired.call(method, &path, &page).await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
-            assert_eq!(
-                reply.header(ANSWER_MARKER_HEADER),
-                Some("1"),
-                "{method} {path}"
-            );
-            assert!(reply.authorization().is_none(), "{method} {path}");
-        }
-        // Near misses that name no operation keep the ordinary route.
-        for (method, path) in [
-            ("GET", format!("{base}/review-tasks/{id}/")),
-            ("GET", format!("{base}/review-tasks/{id}/draft/extra")),
-            ("GET", format!("{base}/review-tasks/not-a-task")),
-            (
-                "GET",
-                format!("{base}/review-tasks/{{0000000000004000800000000000000a}}"),
-            ),
-            (
-                "POST",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/release"),
-            ),
-        ] {
-            let reply = paired.call(method, &path, &page).await;
-            assert_eq!(reply.status, StatusCode::OK, "{method} {path}");
-            assert_eq!(
-                reply.authorization(),
-                Some(paired.bearer(&cookie, CASEWORK)),
-                "{method} {path}"
-            );
-        }
-
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let session = plain.cookie_header(&cookie);
-        let page = [
-            ("cookie", session.as_str()),
-            ("registry-client", "page"),
-            ("origin", "https://app.example"),
-            ("sec-fetch-site", "same-origin"),
-        ];
-        for path in [
-            format!("{base}/review-tasks/{id}"),
-            format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
-        ] {
-            let reply = plain.call("GET", &path, &page).await;
-            assert_eq!(reply.status, StatusCode::OK, "{path}");
-            assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-        }
     }
 
     #[tokio::test]
@@ -3037,7 +2814,7 @@ pub(crate) mod tests {
         assert_eq!(reply.authorization(), None);
         assert_eq!(
             reply.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,authorization,registry-source-authorization")
+            Some("cookie,authorization")
         );
         let pass = pass_of(&reply);
         assert!(crate::pass::well_formed_pass(pass));

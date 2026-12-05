@@ -52,7 +52,7 @@ class ReviewedSourceOverlay(unittest.TestCase):
         self.assertEqual({(row["host_ip"], row["published"], row["target"]) for row in bindings["edge"]},
                          {("127.0.0.1", "18443", 8080), ("127.0.0.1", "19443", 9443)})
 
-    def test_session_and_its_sender_share_the_edge_namespace_with_the_gateway(self):
+    def test_session_shares_the_edge_namespace_with_the_gateway(self):
         services = self.render()
         for name in ("session", "gateway"):
             self.assertEqual(services[name]["network_mode"], "service:edge", name)

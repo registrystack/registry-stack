@@ -2750,7 +2750,7 @@ jobs:
       matrix:
         # workflow proves the reviewed-notice service: BReg, Casework,
         # Coordinator and Messaging from their candidate images. source proves
-        # Casework reading BReg live through Session's sender. coordinator is
+        # Casework reading BReg live through Session's review door. coordinator is
         # the opt-in image-backed Coordinator proof.
         profile: ${{ fromJSON(needs.validate.outputs.reference_host_profiles) }}
     permissions:
