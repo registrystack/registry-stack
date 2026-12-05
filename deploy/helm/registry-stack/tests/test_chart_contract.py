@@ -1496,6 +1496,19 @@ class OneHostTest(ChartTest):
         self.assertIn('casework_reaches "$session_ip" 8131 ||', script)
         self.assertIn('if casework_reaches "$session_ip" 8130', script)
 
+    def test_cluster_run_proves_named_function_connections(self):
+        cluster = CHART / "tests" / "cluster"
+        script = (cluster / "run-one-host.sh").read_text()
+        browser = (cluster / "browser.mjs").read_text()
+        self.assertIn('node "$here/prepare-connections.mjs"', script)
+        self.assertIn('create secret generic chart-connection', script)
+        self.assertIn('ledger: {host: $postgres, port: 5432', script)
+        self.assertIn('issuer: {host: $edge, port: 9443}', script)
+        self.assertIn('if reaches "$postgres_ip" 5432', script)
+        self.assertIn('/api/functions/register-business?connections-proof=1', browser)
+        for result in ('postgresTls', 'wrongIdentityRefused', 'tcpTls'):
+            self.assertIn(result + ': true', browser)
+
     def test_cluster_run_drives_current_source_context_through_the_review_service(self):
         cluster = CHART / "tests" / "cluster"
         script = (cluster / "run-one-host.sh").read_text()

@@ -143,6 +143,8 @@ const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
 await stagePreviewClient(preview, await previewClientArchive(path), { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
+# Postgres.js is an ESM driver bundled into the test handler only.
+npm install --prefix "$preview" --save-exact --ignore-scripts --no-audit --no-fund postgres@3.4.8
 
 phase 'prepare synthetic inputs as the Compose recipe does'
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
@@ -170,6 +172,8 @@ node "$recipe/tests/prepare-inputs.mjs" casework "$REFERENCE_CONFIG" "$yaml" "$p
 node "$here/prepare-review.mjs" "$yaml" "$recipe" "$repo/products/breg/acceptance/reviewed-evidence-journey" \
   "$preview/project" "$REFERENCE_CONFIG"
 
+node "$here/prepare-connections.mjs" "$yaml" "$preview" "$REFERENCE_CONFIG/session.yaml" "$ca.pem"
+
 phase 'start PostgreSQL and package BReg'
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
   "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" \
@@ -178,6 +182,15 @@ done
 sudo -n chown -R 999:999 "$REFERENCE_CONFIG/postgres"
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
 "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+# Create a dedicated database and role and write the credential without logging it.
+"${compose[@]}" exec -T --user postgres postgres psql --no-psqlrc --quiet --tuples-only --no-align \
+  --set ON_ERROR_STOP=1 --username postgres --dbname postgres >"$scratch/connection-credentials.json" <<'SQL'
+SET log_min_error_statement = panic;
+SELECT replace(gen_random_uuid()::text, '-', '') || '@:/%' AS password \gset
+CREATE ROLE chart_connection LOGIN PASSWORD :'password';
+CREATE DATABASE chart_connection OWNER chart_connection;
+SELECT json_build_object('user', 'chart_connection', 'password', :'password');
+SQL
 rehearse() {
   "${run[@]}" --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro" --volume "$scratch/rehearsal:/run/rehearsal" \
     --volume "$preview/project:/run/project:ro" breg-admin "$@"
@@ -440,6 +453,9 @@ kubectl -n "$namespace" create secret generic session-runtime-inputs \
 kubectl -n "$namespace" create secret generic session-gateway-tls \
   --from-file=app.crt="$REFERENCE_CONFIG/app-tls/app.crt" --from-file=app.key="$REFERENCE_CONFIG/app-tls/app.key"
 
+kubectl -n "$namespace" create secret generic chart-connection \
+  --from-file=credentials.json="$scratch/connection-credentials.json"
+
 phase 'install with the operator'
 jq -n \
   --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
@@ -506,7 +522,13 @@ jq -n \
       hostAliases: [issuer],
       networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
     },
-    functions: {manifest: $functions_manifest},
+    functions: {
+      manifest: $functions_manifest,
+      connections: {
+        ledger: {host: $postgres, port: 5432, database: "chart_connection", secretName: "chart-connection"},
+        issuer: {host: $edge, port: 9443}
+      }
+    },
     application: {
       enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
       image: {repository: ($registry + "/host"), digest: $host_digest},
@@ -521,6 +543,8 @@ phase 'status, stop and reopen with the operator'
 "${operator[@]}" status
 "${operator[@]}" stop
 "${operator[@]}" install
+kubectl -n "$namespace" rollout status deployment \
+  -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=connection" --timeout=90s
 
 phase 'connect the review fixture to the chart Services'
 # The application clients permit HTTP on loopback. These test relays proxy
@@ -598,16 +622,25 @@ docker exec -u 65532:65532 "$node_container" cat "$volume_root/session-audit/aud
   '
 
 phase 'the application Pod reaches products only through the functions door'
-# A TCP connect from the host container, which runs Node. Exit 0 when the
-# connection opens, 1 when it is refused, reset or times out.
+# Distinguish a refused socket from a failure to execute the probe.
 reaches() {
-  kubectl -n "$namespace" exec "deployment/$release-registry-stack-application" -c application -- \
+  local outcome
+  outcome=$(kubectl -n "$namespace" exec "deployment/$release-registry-stack-application" -c application -- \
     node -e '
       const socket = require("node:net").connect({host: process.argv[1], port: Number(process.argv[2])});
-      socket.setTimeout(3000, () => process.exit(1));
-      socket.on("connect", () => process.exit(0));
-      socket.on("error", () => process.exit(1));
-    ' "$1" "$2"
+      function finish(outcome) {
+        socket.destroy();
+        process.stdout.write(outcome);
+      }
+      socket.setTimeout(3000, () => finish("refused"));
+      socket.once("connect", () => finish("open"));
+      socket.once("error", () => finish("refused"));
+    ' "$1" "$2") || refuse 'Could not execute the application network probe.'
+  case "$outcome" in
+  open) return 0 ;;
+  refused) return 1 ;;
+  *) refuse 'The application network probe returned an unexpected result.' ;;
+  esac
 }
 session_ip=$(kubectl -n "$namespace" get pods \
   -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=session" \
@@ -616,6 +649,9 @@ session_ip=$(kubectl -n "$namespace" get pods \
 breg_port=$(kubectl -n "$namespace" get service "$release-registry-stack-breg" -o jsonpath='{.spec.ports[0].port}')
 [[ "$breg_port" =~ ^[0-9]+$ ]] || refuse 'Could not read the BReg Service port.'
 reaches "$session_ip" 8130 || refuse 'The application Pod cannot reach the functions door on 8130.'
+if reaches "$postgres_ip" 5432; then
+  refuse 'The application Pod reaches PostgreSQL directly.'
+fi
 if reaches "$release-registry-stack-breg" "$breg_port"; then
   refuse 'The application Pod reaches BReg directly.'
 fi
@@ -660,6 +696,7 @@ jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_dige
     previewBundleSha256: $bundle,
     packageDigest: $package,
     reviewDoor: { unauthenticatedRead: 403, sourceSwapAudited: true },
+    directPostgresRefused: true,
     browser: .
   }' "$scratch/browser.json" >"$scratch/receipt.json"
 (set -C && cat "$scratch/receipt.json" >"$receipt")

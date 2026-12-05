@@ -1,0 +1,33 @@
+// Add the connection proof to the staged preview and bind Session to its declaration.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const [yaml, preview, sessionPath, caPath] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex')
+const servicePath = join(preview, 'service.yaml')
+const serviceSource = await readFile(servicePath, 'utf8')
+const service = parse(serviceSource)
+const session = parse(await readFile(sessionPath, 'utf8'))
+assert.equal(session.functions.declarationDigest, digest(serviceSource))
+assert.equal(service.connections, undefined)
+service.connections = { ledger: { kind: 'postgres' }, issuer: { kind: 'tcp' } }
+service.functions['register-business'].connections = ['ledger', 'issuer']
+const updated = stringify(service)
+session.functions.declarationDigest = digest(updated)
+await writeFile(servicePath, updated)
+await writeFile(sessionPath, stringify(session))
+
+const directory = join(preview, 'functions', 'register-business')
+const entry = join(directory, 'index.ts')
+const source = await readFile(entry, 'utf8')
+const anchor = '  const { businesses } = ctx.asCaller'
+assert.equal(source.split(anchor).length, 2, 'Find the proof insertion point in the staged handler.')
+await writeFile(entry, "import { checkConnections } from './connection-proof.js'\n" + source.replace(anchor,
+  "  if (new URL(request.url).searchParams.get('connections-proof') === '1') return checkConnections(ctx.connections)\n" + anchor))
+const fixture = await readFile(new URL('connection-proof.ts', import.meta.url), 'utf8')
+const ca = await readFile(caPath, 'utf8')
+await writeFile(join(directory, 'connection-proof.ts'), fixture + '\nconst upstreamCa = ' + JSON.stringify(ca) + '\n', { flag: 'wx' })

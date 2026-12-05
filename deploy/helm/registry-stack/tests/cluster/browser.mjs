@@ -84,6 +84,10 @@ try {
   assert.equal(read.status, 200)
   assert.equal(JSON.stringify(read.body).includes(registrationNumber), true)
 
+  const connections = await callPage(page, '/api/functions/register-business?connections-proof=1', { method: 'POST' })
+  assert.equal(connections.status, 200, 'The connection proof did not finish.')
+  assert.deepEqual(connections.body, { postgresTls: true, wrongIdentityRefused: true, tcpTls: true })
+
   const reviewer = await signIn('/apply/', 'reference-registrar-two', 'SECOND_REGISTRAR_PASSWORD', 'registrar')
   assert.notEqual(reviewer.subject, registrar.subject)
   const admin = await signIn('/admin/', 'reference-review-admin', 'ADMIN_REVIEW_PASSWORD', 'casework-admin')
@@ -131,6 +135,7 @@ try {
     assets,
     registered: { status: registrationStatus, recordId },
     readBack: { status: read.status },
+    connections: connections.body,
     review: { proposalId: proposal, status: review.status, currentStatus, proposedStatus },
     noBrowserAuthorizationHeader: true,
   }, null, 2))
