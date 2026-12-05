@@ -44,7 +44,8 @@ class ThunderIdLauncher(unittest.TestCase):
             (root / "work" / script).write_text(body)
             (root / "work" / script).chmod(0o755)
         return subprocess.run(
-            [DOCKER, "run", "--rm", "--network", "none", "--workdir", "/work",
+            # --quiet keeps a first-time image pull off stderr, which the tests compare exactly.
+            [DOCKER, "run", "--quiet", "--rm", "--network", "none", "--workdir", "/work",
              "--volume", f"{root / 'work'}:/work:ro", "--volume", f"{root / 'secrets'}:/run/identity-secrets:ro",
              "--volume", f"{launcher}:/run/reference/thunderid.sh:ro", UBUNTU,
              "bash", "/run/reference/thunderid.sh", mode],
