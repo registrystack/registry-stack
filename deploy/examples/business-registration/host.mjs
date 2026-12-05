@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
+import { registerHooks } from 'node:module'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
@@ -101,6 +102,7 @@ async function readBundle(directory) {
   const digest = createHash('sha256').update(JSON.stringify(hashes)).digest('hex')
   return {
     digest,
+    root,
     productId: manifest.product.id,
     page: selection.page,
     coordinatorOnly: selection.coordinatorOnly,
@@ -152,20 +154,50 @@ function coordinatorAuthorizer(key) {
   }
 }
 
+// The function module URLs this process has loaded. The module cache keeps each module, so a
+// second load would run it again rather than the bytes that load checked.
+const loadedModules = new Set()
+
+// Each function loads under its own file URL in the bundle, as rstack dev loads it, from the
+// bytes hashed at start. No other bundle file loads, so nothing is read from the bundle after
+// the digest check.
+function checkedModules(root, modules) {
+  const urls = new Map(Array.from(modules.keys(), name => [name, pathToFileURL(join(root, 'functions', name + '.mjs')).href]))
+  const sources = new Map(Array.from(urls, ([name, url]) => [url, modules.get(name)]))
+  if ([...sources.keys()].some(url => loadedModules.has(url))) {
+    throw new HostError('This process already loaded the functions of this bundle. Start a new host process.')
+  }
+  const inside = pathToFileURL(root).href + '/'
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (sources.has(specifier)) return { url: specifier, format: 'module', shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      const source = sources.get(url)
+      if (source) return { format: 'module', source, shortCircuit: true }
+      if (url.startsWith(inside)) throw new HostError('A function imports a bundle file the host did not check.')
+      return nextLoad(url, context)
+    },
+  })
+  for (const url of sources.keys()) loadedModules.add(url)
+  return { urls, deregister: () => hooks.deregister() }
+}
+
 // Each function's default export is its generated defineFunction binding. It gets the same
 // prepared run rstack dev gives it: the product's connection, and no credential.
-async function functionHandlers(bundle, bregOrigin) {
+async function functionHandlers(bundle, urls, bregOrigin) {
   const run = Object.freeze({
     products: Object.freeze({ [bundle.productId]: Object.freeze({ baseUrl: bregOrigin }) }),
   })
   const handlers = new Map()
-  for (const [name, bytes] of bundle.modules) {
+  for (const name of bundle.modules.keys()) {
     let handler
     try {
-      // Import the bytes that were checked, never the file again.
-      const { default: createHandler } = await import('data:text/javascript;base64,' + bytes.toString('base64'))
+      const { default: createHandler } = await import(urls.get(name))
       handler = await createHandler(run)
     } catch (cause) {
+      if (cause instanceof HostError) throw cause
       throw new HostError('Cannot initialize function ' + name + '. Export the generated defineFunction binding.', { cause })
     }
     if (typeof handler !== 'function') {
@@ -309,7 +341,14 @@ export async function startHost(directory, expectedDigest, {
   if (hostKey === undefined && bundle.coordinatorOnly.size) {
     throw new HostError('The bundle has Coordinator-only functions. Give the host its function host key file.')
   }
-  const handlers = await functionHandlers(bundle, bregOrigin)
+  const modules = checkedModules(bundle.root, bundle.modules)
+  let handlers
+  try {
+    handlers = await functionHandlers(bundle, modules.urls, bregOrigin)
+  } catch (error) {
+    modules.deregister()
+    throw error
+  }
   const outcome = outcomeReporter(report)
 
   const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false, maxRequestBodySize }
@@ -328,11 +367,18 @@ export async function startHost(directory, expectedDigest, {
       ...options, port: coordinatorPort, error, fetch: request => coordinatorCall(request, handlers, admits, outcome),
     }))
   }
-  const close = () => Promise.all(listeners.map(listener => listener.close(true)))
+  const close = async () => {
+    try {
+      await Promise.all(listeners.map(listener => listener.close(true)))
+    } finally {
+      modules.deregister()
+    }
+  }
   try {
     await Promise.all(listeners.map(listener => listener.ready()))
   } catch (error) {
     await Promise.allSettled(listeners.map(listener => listener.close(true)))
+    modules.deregister()
     throw error
   }
   const [functions, staticPages, coordinator] = listeners
