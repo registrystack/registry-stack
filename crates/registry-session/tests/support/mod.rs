@@ -32,6 +32,7 @@ pub const CASEWORK_AUDIENCE: &str = "https://casework.example/api";
 pub const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
+pub const SERVICE_CLIENT: &str = "permits-functions-lookup";
 
 /// A random value for a test to use as a secret, never printed.
 pub fn random(bytes: usize) -> String {
@@ -144,6 +145,8 @@ struct Shared {
     authorize_calls: AtomicU64,
     token_calls: AtomicU64,
     refresh_calls: AtomicU64,
+    service_calls: AtomicU64,
+    service_lifetime: AtomicU64,
     revoke_calls: AtomicU64,
     /// The lifetime in seconds of the next access tokens.
     access_lifetime: AtomicU64,
@@ -185,6 +188,8 @@ impl FakeIssuer {
             authorize_calls: AtomicU64::new(0),
             token_calls: AtomicU64::new(0),
             refresh_calls: AtomicU64::new(0),
+            service_calls: AtomicU64::new(0),
+            service_lifetime: AtomicU64::new(600),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
             omit_refresh_token: AtomicBool::new(false),
@@ -229,6 +234,16 @@ impl FakeIssuer {
 
     pub fn refresh_calls(&self) -> u64 {
         self.shared.refresh_calls.load(Ordering::Acquire)
+    }
+
+    pub fn service_calls(&self) -> u64 {
+        self.shared.service_calls.load(Ordering::Acquire)
+    }
+
+    pub fn set_service_lifetime(&self, lifetime: u64) {
+        self.shared
+            .service_lifetime
+            .store(lifetime, Ordering::Release);
     }
 
     pub fn revoke_calls(&self) -> u64 {
@@ -553,6 +568,12 @@ fn issue_refresh(
 async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     shared.token_calls.fetch_add(1, Ordering::AcqRel);
     let form = form(&body);
+    if form
+        .get("grant_type")
+        .is_some_and(|kind| kind == "client_credentials")
+    {
+        return service_token(&shared, &form);
+    }
     let Some(client) = authenticated(&shared, &form) else {
         return json_response(
             StatusCode::UNAUTHORIZED,
@@ -662,6 +683,38 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
         }
         _ => oauth_error("unsupported_grant_type"),
     }
+}
+
+fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
+    shared.service_calls.fetch_add(1, Ordering::AcqRel);
+    let get = |name| form.get(name).map_or("", String::as_str);
+    let client = get("client_id");
+    let audience = get("resource");
+    let key = PrivateJwk::parse(fixtures::ED25519_ROTATED_PRIVATE_JWK)
+        .expect("fixture key")
+        .public();
+    let key = jsonwebtoken::DecodingKey::from_ed_components(key.x.as_deref().expect("public key"))
+        .expect("decoding key");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    validation.set_audience(&[&shared.origin]);
+    validation.set_issuer(&[SERVICE_CLIENT]);
+    validation.sub = Some(SERVICE_CLIENT.to_owned());
+    if client != SERVICE_CLIENT
+        || get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        || form.contains_key("client_secret")
+        || !matches!(audience, PERSON_AUDIENCE | CASEWORK_AUDIENCE)
+        || jsonwebtoken::decode::<Value>(get("client_assertion"), &key, &validation).is_err()
+    {
+        return oauth_error("invalid_client");
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "access_token": access_token(shared, client, client, audience),
+            "token_type": "Bearer",
+            "expires_in": shared.service_lifetime.load(Ordering::Acquire)
+        }),
+    )
 }
 
 async fn revoke(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
@@ -807,6 +860,7 @@ pub struct Options {
     /// A Casework module with a private source read check, without a sender.
     pub source_reads: bool,
     pub machine: bool,
+    pub service_identity: bool,
 }
 
 impl Default for Options {
@@ -821,6 +875,7 @@ impl Default for Options {
             functions: false,
             source_reads: false,
             machine: false,
+            service_identity: false,
         }
     }
 }
@@ -1080,6 +1135,13 @@ impl Harness {
         write_secret(&secrets, "citizen-secret", citizen_secret.as_bytes());
         write_secret(&secrets, "staff-secret", staff_secret.as_bytes());
         write_secret(&secrets, "audit-key", &[0x5a; 32]);
+        if options.service_identity {
+            write_secret(
+                &secrets,
+                "lookup-key",
+                fixtures::ED25519_ROTATED_PRIVATE_JWK.as_bytes(),
+            );
+        }
         let audit_directory = root.join("audit");
         std::fs::create_dir(&audit_directory).expect("audit directory");
         std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))

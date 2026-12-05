@@ -155,6 +155,29 @@ pub struct PassProduct {
     pub module: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassService {
+    pub role: String,
+    pub products: Vec<PassProduct>,
+}
+
+impl PassService {
+    pub(crate) fn declared(function: &crate::config::FunctionConfig) -> Option<Self> {
+        let declared = function.as_service.as_ref()?;
+        Some(Self {
+            role: declared.role.as_str().to_owned(),
+            products: declared
+                .products
+                .iter()
+                .map(|pair| PassProduct {
+                    product: pair.product.as_str().to_owned(),
+                    module: pair.module.as_str().to_owned(),
+                })
+                .collect(),
+        })
+    }
+}
+
 /// What one pass allows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PassGrant {
@@ -165,6 +188,7 @@ pub struct PassGrant {
     /// those the function declares whose module admits the holder's sign-in
     /// kind.
     pub as_caller: Vec<PassProduct>,
+    pub as_service: Option<PassService>,
     /// The call the pass belongs to, as the function's host was told it.
     pub call_id: String,
     /// When the pass stops working.
@@ -180,6 +204,21 @@ impl PassGrant {
             .iter()
             .find(|pair| pair.product == product)
             .map(|pair| pair.module.as_str())
+    }
+
+    pub(crate) fn service_module_of(&self, product: &str) -> Option<&str> {
+        self.as_service
+            .as_ref()?
+            .products
+            .iter()
+            .find(|pair| pair.product == product)
+            .map(|pair| pair.module.as_str())
+    }
+
+    fn products(&self) -> impl Iterator<Item = &PassProduct> {
+        self.as_caller
+            .iter()
+            .chain(self.as_service.iter().flat_map(|service| &service.products))
     }
 
     fn session(&self) -> Option<SessionKey> {
@@ -316,8 +355,7 @@ impl Held {
     fn count(&mut self, product: &str, ok: bool) {
         let Some(index) = self
             .grant
-            .as_caller
-            .iter()
+            .products()
             .position(|pair| pair.product == product)
         else {
             return;
@@ -340,13 +378,13 @@ impl Held {
             State::Released(release) => (Ended::Released, release),
         };
         let mut swaps: Vec<(String, SwapCounts)> = Vec::new();
-        for (pair, counts) in self.grant.as_caller.into_iter().zip(self.swaps) {
+        for (pair, counts) in self.grant.products().zip(self.swaps) {
             match swaps.iter_mut().find(|(module, _)| *module == pair.module) {
                 Some((_, total)) => {
                     total.ok = total.ok.saturating_add(counts.ok);
                     total.refused = total.refused.saturating_add(counts.refused);
                 }
-                None => swaps.push((pair.module, counts)),
+                None => swaps.push((pair.module.clone(), counts)),
             }
         }
         EndedPass {
@@ -550,7 +588,7 @@ impl PassTable {
             // live pass keeps its grant.
             return Err(MintError::Busy);
         }
-        let swaps = vec![SwapCounts::default(); grant.as_caller.len()];
+        let swaps = vec![SwapCounts::default(); grant.products().count()];
         inner.grants.insert(
             key,
             Held {
@@ -778,6 +816,7 @@ mod tests {
                 product: "permits".to_owned(),
                 module: "breg".to_owned(),
             }],
+            as_service: None,
             call_id: "call-1".to_owned(),
             deadline: clock.now() + Duration::from_secs(seconds),
         }

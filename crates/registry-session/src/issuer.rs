@@ -254,7 +254,7 @@ fn access_token_check(
 
 /// Whether the access token an issuer returned may be kept for `resource`.
 /// A token whose audience cannot be read is refused like a mismatch.
-fn access_token_accepted(
+pub(crate) fn access_token_accepted(
     token: &BearerToken,
     resource: &str,
     peer: PeerPolicy,

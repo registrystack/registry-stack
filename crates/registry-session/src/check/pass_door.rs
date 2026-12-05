@@ -271,7 +271,10 @@ impl<G: Grants> Checker<G> {
                 return refused;
             };
             let (module, rest) = target.map_or((None, ""), |(product, rest)| {
-                (self.swap_module(&grant, product), rest)
+                (
+                    self.swap_module(&grant, product, service_authority(headers)),
+                    rest,
+                )
             });
             let facts = swap_facts(&grant, method, module, rest, headers);
             let (answer, _) = self.refuse_swap(&grant, facts, SwapRefusal::REFUSED).await;
@@ -298,8 +301,17 @@ impl<G: Grants> Checker<G> {
         answer
     }
 
-    fn swap_module(&self, grant: &PassGrant, product: &str) -> Option<&ModuleConfig> {
-        let id = grant.module_of(product)?;
+    fn swap_module(
+        &self,
+        grant: &PassGrant,
+        product: &str,
+        service: bool,
+    ) -> Option<&ModuleConfig> {
+        let id = if service {
+            grant.service_module_of(product)
+        } else {
+            grant.module_of(product)
+        }?;
         self.inner
             .config
             .modules
@@ -320,13 +332,14 @@ impl<G: Grants> Checker<G> {
         deadline: Instant,
     ) -> (Answer, Counted) {
         let config = &self.inner.config;
-        let module = self.swap_module(grant, product);
-        let facts = swap_facts(grant, method, module, rest, headers);
         let authority = single_header(headers, FUNCTION_AUTHORITY_HEADER);
+        let service = authority == Ok(Some(SERVICE_AUTHORITY));
+        let module = self.swap_module(grant, product, service);
+        let facts = swap_facts(grant, method, module, rest, headers);
         let refused = SwapRefusal::REFUSED;
         // Read after the lookup, so an ended pass says so whatever the host
         // sent.
-        if authority != Ok(Some(CALLER_AUTHORITY)) {
+        if !service && authority != Ok(Some(CALLER_AUTHORITY)) {
             return self.refuse_swap(grant, facts, refused).await;
         }
         // The bundle was built from the declaration the runtime file was
@@ -354,6 +367,11 @@ impl<G: Grants> Checker<G> {
         let public = public_path(module, rest);
         if crate::sender::reaches_a_sender_operation(config, method.as_str(), &public) {
             return self.refuse_swap(grant, facts, refused).await;
+        }
+        if service {
+            return self
+                .swap_service(grant, pass, module, facts, deadline)
+                .await;
         }
         let PassHolder::Person { session, kind, .. } = &grant.holder else {
             return self.refuse_swap(grant, facts, refused).await;
@@ -410,6 +428,75 @@ impl<G: Grants> Checker<G> {
             answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
             answer => (answer, Counted::Refused),
         }
+    }
+
+    async fn swap_service(
+        &self,
+        grant: &PassGrant,
+        pass: &str,
+        module: &ModuleConfig,
+        facts: CallFacts,
+        deadline: Instant,
+    ) -> (Answer, Counted) {
+        let inner = &self.inner;
+        let unavailable = SwapRefusal {
+            outcome: Outcome::Unavailable,
+            problem: ProblemKind::Unavailable,
+            answer: Decision::Unavailable,
+        };
+        let (Some(service), Some(tokens), Some(audience), Some(journal)) = (
+            &grant.as_service,
+            &inner.service_tokens,
+            inner.config.module_audience(module),
+            &inner.journal,
+        ) else {
+            return self.refuse_swap(grant, facts, unavailable).await;
+        };
+        if !journal.ready().await {
+            tracing::error!("a service swap was refused: the audit journal is not ready");
+            return (Answer::Decided(Decision::Unavailable), Counted::Refused);
+        }
+        if let Err(refusal) = self.service_swap_live(grant, pass) {
+            return self.refuse_swap(grant, facts, refusal).await;
+        }
+        let remaining = grant.deadline.saturating_duration_since(inner.passes.now());
+        let deadline = deadline.min(Instant::now() + remaining);
+        let Some(token) = tokens
+            .token(&service.role, audience, journal, deadline)
+            .await
+        else {
+            return self.refuse_swap(grant, facts, unavailable).await;
+        };
+        if let Err(refusal) = self.service_swap_live(grant, pass) {
+            return self.refuse_swap(grant, facts, refusal).await;
+        }
+        let allowed = self
+            .record_swap(grant, facts, Decision::allow(Some(token)))
+            .await;
+        match swapped(allowed, &grant.call_id) {
+            answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
+            answer => (answer, Counted::Refused),
+        }
+    }
+
+    fn service_swap_live(&self, grant: &PassGrant, pass: &str) -> Result<(), SwapRefusal> {
+        if let PassHolder::Person { session, .. } = &grant.holder {
+            if self.inner.store.still_live(session).is_none() {
+                return Err(SwapRefusal {
+                    outcome: Outcome::Refused,
+                    problem: ProblemKind::Expired,
+                    answer: Decision::Expired,
+                });
+            }
+        }
+        if !matches!(self.inner.passes.lookup(pass), Lookup::Live(_)) {
+            return Err(SwapRefusal {
+                outcome: Outcome::Refused,
+                problem: ProblemKind::CallEnded,
+                answer: Decision::CallEnded,
+            });
+        }
+        Ok(())
     }
 
     /// Record a refused swap, then give its answer; one the journal cannot
@@ -486,11 +573,23 @@ fn swap_facts(
         single_header(headers, FUNCTION_AUTHORITY_HEADER)
     {
         facts = facts.authority(named);
+        if named == SERVICE_AUTHORITY {
+            facts = facts.service_role(
+                grant
+                    .as_service
+                    .as_ref()
+                    .map(|service| service.role.as_str()),
+            );
+        }
     }
     if let Some(module) = module {
         facts = facts.module(module.id.as_str(), module.product.map(|kind| kind.as_str()));
     }
     facts
+}
+
+fn service_authority(headers: &HeaderMap) -> bool {
+    single_header(headers, FUNCTION_AUTHORITY_HEADER) == Ok(Some(SERVICE_AUTHORITY))
 }
 
 /// A swap refused on a live pass: recorded with this outcome and the
@@ -829,6 +928,7 @@ mod tests {
                     product: "casework".to_owned(),
                     module: "casework".to_owned(),
                 }],
+                as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
@@ -1302,6 +1402,7 @@ mod tests {
                     product: "casework".to_owned(),
                     module: "casework".to_owned(),
                 }],
+                as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
@@ -1637,6 +1738,7 @@ mod tests {
                     product: "permits".to_owned(),
                     module: "breg".to_owned(),
                 }],
+                as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
@@ -1755,6 +1857,7 @@ mod tests {
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![],
+                as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })

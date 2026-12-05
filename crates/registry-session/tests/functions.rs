@@ -11,6 +11,25 @@ use std::time::Duration;
 
 use support::{audience_of, AuditSink, Harness, Options, Page, TestClock, PERSON_AUDIENCE};
 
+async fn service_started(sink: &AuditSink) -> Harness {
+    Harness::start_with(Options {
+        audit_sink: Some(sink.clone()),
+        functions: true,
+        service_identity: true,
+        edit: Box::new(|text| {
+            text.replace(
+                "functions:\n",
+                "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
+            ).replace(
+                "      callers:\n",
+                "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}, {product: casework, module: casework}]\n      callers:\n",
+            )
+        }),
+        ..Options::default()
+    })
+    .await
+}
+
 async fn started(sink: &AuditSink) -> Harness {
     Harness::start_with(Options {
         audit_sink: Some(sink.clone()),
@@ -21,6 +40,21 @@ async fn started(sink: &AuditSink) -> Harness {
 }
 
 impl Harness {
+    async fn service_swap(&self, pass: &str, path: &str) -> Page {
+        let base = self.pass.as_deref().expect("a pass listener");
+        support::page(
+            self.http
+                .get(format!("{base}/pass/products/{path}"))
+                .header("authorization", format!("Bearer {pass}"))
+                .header("registry-function-authority", "service")
+                .header("registry-declaration-digest", "d".repeat(64))
+                .send()
+                .await
+                .expect("swap answer"),
+        )
+        .await
+    }
+
     /// What the gateway's call to the check listener gets back for a page's
     /// call to the `renew` function.
     async fn function_call(&self, cookie: &str) -> Page {
@@ -61,6 +95,98 @@ fn bearer(page: &Page) -> &str {
     page.header("authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
         .expect("a bearer")
+}
+
+#[tokio::test]
+async fn service_swaps_cache_a_token_per_audience_and_audit_the_declared_role() {
+    let journal = AuditSink::default();
+    let harness = service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+
+    let first = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(first.status, StatusCode::OK);
+    let again = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert!(bearer(&first) == bearer(&again));
+    assert_eq!(audience_of(bearer(&first)), PERSON_AUDIENCE);
+    assert_eq!(harness.issuer.service_calls(), 1);
+    let other = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(audience_of(bearer(&other)), support::CASEWORK_AUDIENCE);
+    assert_eq!(harness.issuer.service_calls(), 2);
+    let undeclared = harness.service_swap(pass, "documents/objects").await;
+    assert_eq!(undeclared.status, StatusCode::FORBIDDEN);
+    assert_eq!(undeclared.header("authorization"), None);
+    assert_eq!(harness.issuer.service_calls(), 2);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while journal
+            .text()
+            .matches("\"action\":\"service-token\"")
+            .count()
+            < 4
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("two service credential acquisitions were audited");
+    let entries = journal.text();
+    assert_eq!(entries.matches("\"action\":\"function-swap\"").count(), 8);
+    assert!(entries.contains("\"authority\":\"service\""));
+    assert!(entries.contains("\"serviceRole\":\"lookup\""));
+    assert!(!entries.contains(support::SERVICE_CLIENT));
+    assert_eq!(entries.matches("\"action\":\"service-token\"").count(), 4);
+}
+
+#[tokio::test]
+async fn service_swaps_renew_before_expiry_and_refuse_the_wrong_audience() {
+    let harness = service_started(&AuditSink::default()).await;
+    harness.issuer.set_service_lifetime(5);
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    let first = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(first.status, StatusCode::OK);
+    harness.issuer.set_service_lifetime(600);
+    let replacement = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(replacement.status, StatusCode::OK);
+    assert!(bearer(&first) != bearer(&replacement));
+    assert_eq!(harness.issuer.service_calls(), 2);
+
+    harness
+        .issuer
+        .set_fault(Some(support::Fault::WrongAccessAudience));
+    let unavailable = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(unavailable.header("registry-session-status"), Some("503"));
+    assert_eq!(unavailable.header("authorization"), None);
+    assert!(unavailable.body.contains("session.unavailable"));
+    assert_eq!(harness.issuer.service_calls(), 3);
+}
+
+#[tokio::test]
+async fn service_swaps_fail_closed_when_the_audit_sink_stops() {
+    let journal = AuditSink::default();
+    let harness = service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    assert_eq!(
+        harness.service_swap(pass, "permits/records").await.status,
+        StatusCode::OK
+    );
+    journal.fail_after(0);
+    let stopped = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(stopped.header("registry-session-status"), Some("503"));
+    assert_eq!(stopped.header("authorization"), None);
+    let before = harness.issuer.service_calls();
+    let unavailable = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(unavailable.header("registry-session-status"), Some("503"));
+    assert_eq!(unavailable.header("authorization"), None);
+    assert!(unavailable.body.contains("session.unavailable"));
+    assert_eq!(harness.issuer.service_calls(), before);
 }
 
 #[tokio::test]

@@ -74,6 +74,8 @@ pub enum Action {
     SourceSwap,
     /// A function call's pass ended.
     FunctionEnd,
+    /// A service identity acquired a token for a module audience.
+    ServiceToken,
 }
 
 impl Action {
@@ -86,6 +88,7 @@ impl Action {
             Self::FunctionSwap => "function-swap",
             Self::SourceSwap => "source-swap",
             Self::FunctionEnd => "function-end",
+            Self::ServiceToken => "service-token",
         }
     }
 }
@@ -501,6 +504,26 @@ impl Journal {
                     .await
             }
         }
+    }
+
+    pub(crate) async fn record_service_token(
+        &self,
+        client: &str,
+        role: &str,
+    ) -> Result<(), JournalError> {
+        let client = self.client(client).map_err(|_| JournalError::NotReady)?;
+        let holder = crate::pass::PassHolder::Service {
+            client,
+            role: Some(role.to_owned()),
+        };
+        self.record_holder(
+            Action::ServiceToken,
+            &holder,
+            CallFacts(Map::new()),
+            Outcome::Ok,
+            None,
+        )
+        .await
     }
 
     /// Reopen the destination through `open` once the writer in use stops,

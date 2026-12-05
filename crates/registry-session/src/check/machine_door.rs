@@ -253,6 +253,7 @@ impl<G: Grants> Checker<G> {
             holder: holder.clone(),
             function: function.id.as_str().to_owned(),
             as_caller: vec![],
+            as_service: crate::pass::PassService::declared(function),
             call_id: call_id.clone(),
             deadline,
         });

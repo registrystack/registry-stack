@@ -121,11 +121,11 @@ impl Service {
         ))
         .map_err(|error| RuntimeError::Audit(error.to_string()))?;
         drop(audit_key);
+        let peer = PeerPolicy::from_posture(posture);
+        let service_tokens = crate::service_tokens::ServiceTokens::load(&config, &secrets, peer)?;
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
-        let issuer = Arc::new(
-            HttpIssuer::new(&config, &secrets, PeerPolicy::from_posture(posture))?
-                .with_ended_sessions(ended.clone()),
-        );
+        let issuer =
+            Arc::new(HttpIssuer::new(&config, &secrets, peer)?.with_ended_sessions(ended.clone()));
 
         let (writer, reopen) = match writer {
             Some(writer) => (writer, None),
@@ -182,6 +182,7 @@ impl Service {
             }
         });
         let checker = Checker::new(config.clone(), store.clone(), issuer.clone())
+            .with_service_tokens(service_tokens)
             .with_journal(journal.clone());
         let sender = source_pair_sender(&config, &secrets, &checker, posture)?
             .map(|sender| sender_router(sender).layer(posture_mark(posture)));

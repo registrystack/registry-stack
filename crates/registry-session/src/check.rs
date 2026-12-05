@@ -270,6 +270,7 @@ struct Inner<G> {
     ends: Option<Arc<CallEnds>>,
     /// The live call passes.
     passes: Arc<PassTable>,
+    service_tokens: Option<crate::service_tokens::ServiceTokens>,
     refresh_permits: Semaphore,
     /// How many renewals have reached the session's renewal lock.
     #[cfg(test)]
@@ -305,6 +306,7 @@ impl<G: Grants> Checker<G> {
                 journal: None,
                 ends: None,
                 passes,
+                service_tokens: None,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
                 #[cfg(test)]
                 lock_requests: std::sync::atomic::AtomicUsize::new(0),
@@ -335,6 +337,16 @@ impl<G: Grants> Checker<G> {
             .on_end(Box::new(move |ended| sink.record(ended)));
         inner.ends = Some(ends);
         inner.journal = Some(journal);
+        self
+    }
+
+    pub(crate) fn with_service_tokens(
+        mut self,
+        tokens: crate::service_tokens::ServiceTokens,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("a checker is configured before it is cloned")
+            .service_tokens = Some(tokens);
         self
     }
 
@@ -580,6 +592,7 @@ impl<G: Grants> Checker<G> {
             },
             function: function.id.as_str().to_owned(),
             as_caller,
+            as_service: crate::pass::PassService::declared(function),
             call_id: call_id.clone(),
             deadline: inner.passes.now() + lifetime,
         };
@@ -3949,6 +3962,7 @@ pub(crate) mod tests {
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![],
+                as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })

@@ -345,6 +345,12 @@ The bearer needs the dedicated `functions.machineAudience` and the scope
 `function:<id>`. Session selects the caller from the addressed function's
 client list and records the admission before forwarding the call.
 
+An entry can declare an `asService` role and the products it reaches with that
+role. Each role names a `functions.serviceIdentities` entry whose
+`signingKeyRef` Session resolves at startup. Session uses private-key JWT
+client authentication and caches a token for each identity and module
+audience. The pass door audits each service swap before releasing its token.
+
 A service function is the host's own code behind the gateway, reached at
 `/api/functions/<id>` and the paths below it. It acts for the person who
 called it, at the products it declares, and never holds that person's
