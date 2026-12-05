@@ -2,7 +2,7 @@
 # work, and the one producer it trusts to ask for a review. Coordinator is
 # that producer. The producer's issuer and subject name the deployment's
 # issuer and the review-producer machine client; the deployment sets both.
-apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
   id: application-review

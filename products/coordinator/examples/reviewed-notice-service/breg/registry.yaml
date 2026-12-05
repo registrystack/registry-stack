@@ -2,7 +2,7 @@
 # permission and the address a notice goes to. Coordinator reads it through
 # its own service profile; the intake backend files it; a reviewer reads the
 # reviewed facts but never the address.
-apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
   id: applications
