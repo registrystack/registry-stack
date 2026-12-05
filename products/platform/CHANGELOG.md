@@ -8,6 +8,8 @@
   Each indexed-bearer decision is audited before the door answers.
 - Session audits refusals on live function passes even when the request
   reaches the wrong path or carries a cookie or source-profile header.
+- Session requires tokens for a configured Casework source audience to carry
+  exactly that audience at sign-in and renewal.
 
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
