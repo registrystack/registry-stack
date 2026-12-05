@@ -373,7 +373,7 @@ EOF
 done
 ```
 
-`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name. Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin:
+`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name. Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin. Save that certificate's chain and key as `apply.crt` and `apply.key` in `$SESSION_IN`, from a CA your clients trust, as for BReg's `ingress.crt`. For a test, make a self-signed one as root with `umask 077` and `subjectAltName=DNS:apply.example.org`, like the BReg command above:
 
 ```bash
 sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
@@ -381,7 +381,7 @@ sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
 sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
   --from-file="$SESSION_IN/session-secrets/registrar-client" --from-file="$SESSION_IN/session-secrets/audit-key" \
   --from-file=https-ca.pem="$SESSION_IN/session-secrets/https-ca.pem"
-sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert=apply.crt --key=apply.key
+sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert="$SESSION_IN/apply.crt" --key="$SESSION_IN/apply.key"
 ```
 
 Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the `registry-session` digest from the release manifest and the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
