@@ -6,16 +6,61 @@ import assert from 'node:assert/strict'
 // Each route as [where the host connects, where its relay forwards].
 export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock']]
 
-const place = address => address.pipe
-  ? `pipe:${address.pipe.path}`
-  : `${address.socket_address.address}:${address.socket_address.port_value}`
+const TCP_PROXY = 'envoy.filters.network.tcp_proxy'
+const HTTP_CONNECTION_MANAGER = 'envoy.filters.network.http_connection_manager'
 
-// Each loopback listener in a function relay's static_resources, as a route.
+const place = address => {
+  if (address?.pipe) return `pipe:${address.pipe.path}`
+  assert.ok(address?.socket_address, 'every address is a pipe or a socket address')
+  return `${address.socket_address.address}:${address.socket_address.port_value}`
+}
+
+// Every cluster a filter can send a connection or request to.
+function filterClusters(listener, filter) {
+  const config = filter.typed_config ?? {}
+  if (filter.name === TCP_PROXY) {
+    if (config.weighted_clusters) return config.weighted_clusters.clusters.map(item => item.name)
+    assert.ok(config.cluster, `${listener.name} names its TCP proxy cluster`)
+    return [config.cluster]
+  }
+  assert.equal(filter.name, HTTP_CONNECTION_MANAGER, `${listener.name} uses a filter the route check reads`)
+  assert.ok(config.route_config, `${listener.name} routes from a static route configuration`)
+  return (config.route_config.virtual_hosts ?? []).flatMap(host => (host.routes ?? []).flatMap(entry => {
+    // A redirect or direct response sends nothing upstream.
+    if (!entry.route) return []
+    if (entry.route.weighted_clusters) return entry.route.weighted_clusters.clusters.map(item => item.name)
+    assert.ok(entry.route.cluster, `${listener.name} routes each request to a named cluster`)
+    return [entry.route.cluster]
+  }))
+}
+
+// Every endpoint of a static cluster.
+function clusterEndpoints(clusters, name) {
+  const cluster = clusters.find(item => item.name === name)
+  assert.ok(cluster, `the relay defines the ${name} cluster`)
+  assert.ok((cluster.type ?? 'STATIC') === 'STATIC', `${name} is a static cluster`)
+  assert.ok(cluster.load_assignment, `${name} lists its endpoints`)
+  return cluster.load_assignment.endpoints.flatMap(locality => locality.lb_endpoints.map(item => place(item.endpoint?.address)))
+}
+
+// Each route through every loopback address, filter chain, filter, route and
+// endpoint of a function relay's static_resources, sorted and without repeats.
 export function functionHostRoutes({ listeners, clusters }) {
-  return listeners.filter(listener => listener.address.socket_address).map(listener => {
-    const proxy = listener.filter_chains[0].filters[0].typed_config
-    const cluster = clusters.find(item => item.name === proxy.cluster)
-    assert.ok(cluster, `${listener.name} forwards through a TCP proxy cluster`)
-    return [place(listener.address), place(cluster.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address)]
-  })
+  const routes = new Set()
+  for (const listener of listeners) {
+    const addresses = [listener.address, ...(listener.additional_addresses ?? []).map(item => item.address)]
+    const loopbacks = addresses.filter(address => !address?.pipe).map(place)
+    if (loopbacks.length === 0) continue
+    const chains = [...(listener.filter_chains ?? []), ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
+    for (const chain of chains) {
+      for (const filter of chain.filters ?? []) {
+        for (const name of filterClusters(listener, filter)) {
+          for (const target of clusterEndpoints(clusters, name)) {
+            for (const listen of loopbacks) routes.add(JSON.stringify([listen, target]))
+          }
+        }
+      }
+    }
+  }
+  return [...routes].sort().map(route => JSON.parse(route))
 }
