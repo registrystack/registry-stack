@@ -523,19 +523,23 @@ reaches "$session_ip" 8130 || refuse 'The application Pod cannot reach the funct
 if reaches "$release-registry-stack-breg" "$breg_port"; then
   refuse 'The application Pod reaches BReg directly.'
 fi
-# This Pod has unrestricted egress and no application labels. Port 8130
-# listens on the Session Pod address, so only Session's ingress policy denies it.
+# This Pod has unrestricted egress and no application labels. Both doors
+# listen on the Session Pod address, so only Session's ingress policy denies it.
 # shellcheck disable=SC2016 # The probe Pod's shell expands its own positional arguments.
 kubectl -n "$namespace" run session-door-probe \
   --image "$busybox_repository@$busybox_digest" --restart=Never --attach --rm --override-type=strategic \
   --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"session-door-probe","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' \
   --command -- \
   sh -ec '
-    if nc -w 3 "$1" "$2" -e /bin/true; then
-      printf "%s\n" "An unadmitted Pod reaches the functions door." >&2
-      exit 1
-    fi
-  ' probe "$session_ip" 8130
+    session_address=$1
+    shift
+    for port in "$@"; do
+      if nc -w 3 "$session_address" "$port" -e /bin/true; then
+        printf "An unadmitted Pod reaches the Session door on port %s.\n" "$port" >&2
+        exit 1
+      fi
+    done
+  ' probe "$session_ip" 8130 8131
 
 casework_reaches() {
   # shellcheck disable=SC2016 # Bash in the Casework container expands its own arguments.

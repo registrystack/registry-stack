@@ -1314,7 +1314,8 @@ class OneHostTest(ChartTest):
         self.assertIn('reaches "$session_ip" 8130', script)
         self.assertIn('run session-door-probe', script)
         self.assertIn('sh -ec', script)
-        self.assertIn('"$session_ip" 8130\n', script)
+        self.assertIn('probe "$session_ip" 8130 8131\n', script)
+        self.assertIn('for port in "$@"; do', script)
         self.assertNotIn("for port in 8121 8124", script)
 
     def test_cluster_run_proves_isolation_between_the_application_and_casework_doors(self):
