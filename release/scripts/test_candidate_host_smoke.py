@@ -258,7 +258,11 @@ class CandidateHostSmokeTest(TestCase):
                     "runId": "34d7d1b3-edfb-4b3b-b57d-d9923ad14f6e",
                     "state": "finished",
                     "outcome": "issuer-checked",
-                    "output": {"issuer": "https://identity.reference.test:9443"},
+                    "output": {
+                        "issuer": "https://identity.reference.test:9443",
+                        "functionStatus": 400,
+                        "functionMessage": "Send the registration attempt key.",
+                    },
                     "uncertain": False,
                     "restoreReviewRequired": False,
                 },
@@ -294,12 +298,22 @@ class CandidateHostSmokeTest(TestCase):
                 (("coordinator_runtime", "state"), "running"),
                 (("coordinator_runtime", "outcome"), "different-outcome"),
                 (("coordinator_runtime", "output"), {"issuer": "https://different.example"}),
+                # The issuer-only output of a run whose function call was never checked.
+                (("coordinator_runtime", "output"), {"issuer": "https://identity.reference.test:9443"}),
+                (("coordinator_runtime", "output", "issuer"), "https://different.example"),
+                (("coordinator_runtime", "output", "functionStatus"), 200),
+                (("coordinator_runtime", "output", "functionStatus"), 400.0),
+                (("coordinator_runtime", "output", "functionStatus"), "400"),
+                (("coordinator_runtime", "output", "functionMessage"), "A different answer."),
+                (("coordinator_runtime", "output", "token"), "extra"),
                 (("coordinator_runtime", "uncertain"), 0),
                 (("coordinator_runtime", "restoreReviewRequired"), True),
             ):
-                with self.subTest(path=path):
+                with self.subTest(path=path, replacement=replacement):
                     changed = deepcopy(proof)
-                    parent = changed if len(path) == 1 else changed[path[0]]
+                    parent = changed
+                    for key in path[:-1]:
+                        parent = parent[key]
                     parent[path[-1]] = replacement
                     receipt.write_text(json.dumps(changed))
                     with self.assertRaises(inputs.CandidateError):
@@ -314,6 +328,13 @@ class CandidateHostSmokeTest(TestCase):
                     changed["coordinator_runtime"][runtime_key] = value
                     receipt.write_text(json.dumps(changed))
                     with self.assertRaisesRegex(inputs.CandidateError, "expected Coordinator workflow"):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            for key in ("issuer", "functionStatus", "functionMessage"):
+                with self.subTest(missing=key):
+                    changed = deepcopy(proof)
+                    del changed["coordinator_runtime"]["output"][key]
+                    receipt.write_text(json.dumps(changed))
+                    with self.assertRaises(inputs.CandidateError):
                         inputs.verify_coordinator_receipt(stage, receipt)
             for invalid in (
                 json.dumps({**proof, "coordinator": {**proof["coordinator"], "output": "extra"}}),
@@ -331,6 +352,22 @@ class CandidateHostSmokeTest(TestCase):
             with self.assertRaisesRegex(inputs.CandidateError, "sha256 mismatch"):
                 inputs.verify_coordinator_receipt(stage, receipt)
             check.assert_not_called()
+
+    def test_coordinator_receipt_expects_the_output_the_proof_requires(self):
+        # The verifier and the recipe's proof name one completion: the issuer, and the
+        # status and message register-business answers the Coordinator.
+        proof = (RECIPE / "coordinator/prove.mjs").read_text()
+        issuer = re.search(r"^const issuer = '([^']+)'$", proof, re.M)
+        output = re.search(
+            r"^const expectedOutput = \{ issuer, functionStatus: (\d+), functionMessage: '([^']+)' \}$", proof, re.M,
+        )
+        self.assertIsNotNone(issuer)
+        self.assertIsNotNone(output)
+        self.assertEqual(inputs.COORDINATOR_OUTPUT, {
+            "issuer": issuer.group(1),
+            "functionStatus": int(output.group(1)),
+            "functionMessage": output.group(2),
+        })
 
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40
