@@ -11,6 +11,8 @@ import { serve } from 'srvx/node'
 const functionPath = /^\/functions\/([a-z][a-z0-9_-]{0,63})$/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 const maximumFunctions = 64
+// The manifest size rstack dev export-preview accepts.
+const maximumManifestBytes = 1024 * 1024
 // The rstack dev function host's request body limit.
 const maxRequestBodySize = 32_768
 const bearer = /^Bearer [A-Za-z0-9._-]+$/u
@@ -95,13 +97,33 @@ function staticRoutes(paths, staticOutput) {
   })
 }
 
+// The manifest as one JSON object, or a refusal.
+function parsedManifest(bytes) {
+  let manifest
+  try {
+    manifest = JSON.parse(bytes)
+  } catch {
+    throw new HostError('Use a preview bundle from rstack dev export-preview.')
+  }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new HostError('Use a preview bundle from rstack dev export-preview.')
+  }
+  return manifest
+}
+
 async function readBundle(directory) {
   if (!isAbsolute(directory ?? '')) throw new HostError('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
   const paths = await bundlePaths(root)
   const manifestPath = 'manifest.json'
-  const manifestBytes = await withBundleFile(root, manifestPath, file => file.readFile())
-  const manifest = JSON.parse(manifestBytes)
+  const manifestBytes = await withBundleFile(root, manifestPath, async file => {
+    const tooLarge = () => new HostError('The preview manifest exceeds 1 MiB.')
+    if ((await file.stat()).size > maximumManifestBytes) throw tooLarge()
+    const bytes = await file.readFile()
+    if (bytes.length > maximumManifestBytes) throw tooLarge()
+    return bytes
+  })
+  const manifest = parsedManifest(manifestBytes)
   const selection = functionSelection(manifest)
   const page = previewPage(manifest.preview)
   // A relative static output with no empty, current or parent segment.
@@ -150,12 +172,16 @@ async function readBundle(directory) {
 }
 
 async function withBundleFile(root, path, read) {
-  const resolved = await realpath(join(root, path))
+  const joined = join(root, path)
+  const resolved = await realpath(joined)
   const location = relative(root, resolved)
   if (location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
     throw new HostError('A runtime file leaves the bundle.')
   }
-  const file = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  // A link anywhere on the path resolves elsewhere. Open the path as named, never what it
+  // resolves to, so a link swapped in after this check is refused too.
+  if (resolved !== joined) throw new HostError('A preview bundle holds only regular files.')
+  const file = await open(joined, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     if (!(await file.stat()).isFile()) throw new HostError('A preview bundle holds only regular files.')
     return await read(file)
@@ -174,8 +200,9 @@ async function readHostKey(path) {
   if (!isAbsolute(path)) throw new HostError('Use an absolute function host key file path.')
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
-    const { size } = await file.stat()
-    const key = size <= 257 ? hostKeyLine.exec(await file.readFile('utf8'))?.[1] : undefined
+    const info = await file.stat()
+    if (!info.isFile()) throw new HostError('Use a regular function host key file.')
+    const key = info.size <= 257 ? hostKeyLine.exec(await file.readFile('utf8'))?.[1] : undefined
     if (!key) throw new HostError('Expected one function host key of 32 to 256 URL-safe characters.')
     return key
   } finally {
@@ -264,8 +291,10 @@ function outcomeReporter(report) {
   }
 }
 
+// The host's own answer, with the headers the rstack dev part that gives it sends: none on the
+// Coordinator listener, as from the function host, and the gateway's own on the page listener.
 function hostAnswer(status, headers = {}) {
-  return new Response(answers.get(status), { status, headers: { 'cache-control': 'no-store', ...headers } })
+  return new Response(answers.get(status), { status, headers })
 }
 
 // The function a path names, when it is a declared one, without a query.
@@ -293,9 +322,13 @@ async function readBody(request) {
   return Buffer.concat(chunks, length)
 }
 
-// The request a function receives: the body read above, never the stream again.
-function bufferedRequest(request, body) {
-  return new Request(request.url, { method: request.method, headers: request.headers, body })
+// A Coordinator function receives a fresh request with the body read above and the headers
+// the Coordinator sent, less any credential: nothing on it leads back to the host key.
+const credentialHeaders = ['authorization', 'cookie', 'proxy-authorization']
+function coordinatorRequest(request, body) {
+  const headers = new Headers(request.headers)
+  for (const name of credentialHeaders) headers.delete(name)
+  return new Request(request.url, { method: 'POST', headers, body })
 }
 
 // A page function sees what the rstack dev gateway relays to it: the person's bearer, which the
@@ -342,7 +375,7 @@ async function pageCall(request, handlers, pageFunctions, outcome) {
   const name = requestedFunction(request, handlers)
   const refuse = (status, headers) => {
     outcome(name, 'page', status)
-    return hostAnswer(status, headers)
+    return hostAnswer(status, { ...pageAnswerSecurity, ...headers })
   }
   if (!pageFunctions.has(name)) return refuse(404)
   // Before a Request is built: the Fetch constructor refuses methods such as TRACE.
@@ -369,9 +402,7 @@ async function coordinatorCall(request, handlers, admits, outcome) {
   if (!admits(request.headers.get('authorization'))) return refuse(401)
   const body = await readBody(request)
   if (body === null) return refuse(413)
-  const called = bufferedRequest(request, body)
-  called.headers.delete('authorization')
-  return invoke(handlers.get(name), name, called, 'coordinator', outcome)
+  return invoke(handlers.get(name), name, coordinatorRequest(request, body), 'coordinator', outcome)
 }
 
 function requestPage(request, assets, page) {
@@ -414,12 +445,16 @@ export async function startHost(directory, expectedDigest, {
 
   const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false, maxRequestBodySize }
   // Each call reports its own failure. This answers only a fault in the host itself.
-  const error = () => {
+  const failed = headers => () => {
     console.error('The reference host could not answer a request.')
-    return hostAnswer(500)
+    return hostAnswer(500, headers)
   }
+  const error = failed()
   const listeners = [
-    serve({ ...options, port: functionsPort, error, fetch: request => pageCall(request, handlers, bundle.page, outcome) }),
+    serve({
+      ...options, port: functionsPort, error: failed(pageAnswerSecurity),
+      fetch: request => pageCall(request, handlers, bundle.page, outcome),
+    }),
     serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
   if (hostKey !== undefined) {

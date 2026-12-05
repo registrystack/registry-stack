@@ -300,7 +300,9 @@ test('each listener hands a function a fresh request without credential headers'
   const page = await (await fetch(host.functionsOrigin + route, {
     method: 'POST', body: '{}', headers: { ...headers, authorization: 'Bearer synthetic.caller.token' },
   })).json()
-  assert.deepEqual(page, { native: true, runtime: false, headers: ['authorization'] })
+  // fetch sends its own Accept and a content type for a string body, two of the four headers a
+  // page function gets.
+  assert.deepEqual(page, { native: true, runtime: false, headers: ['accept', 'authorization', 'content-type'] })
 })
 
 test('host answers carry the headers of the rstack dev part that gives them', async t => {
