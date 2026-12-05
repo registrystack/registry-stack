@@ -312,6 +312,18 @@ def rendered_operation(output):
     return job, policies[0] if policies else None, digest
 
 
+def named_item(item):
+    """A listed object with a name and, if any, annotations and a deletion mark."""
+    metadata = item.get("metadata")
+    return isinstance(metadata, dict) and isinstance(metadata.get("name"), str) and \
+        isinstance(metadata.get("annotations"), (dict, type(None)))
+
+
+def phased_item(item):
+    """A listed object whose status, if any, is an object."""
+    return isinstance(item.get("status", {}), dict)
+
+
 class Installation:
     def __init__(self, args):
         self.args = args
@@ -524,7 +536,7 @@ class Installation:
         message = "Could not check the front Deployments. The products still serve."
         if (remaining := deadline - time.monotonic()) <= 0:
             raise OperationError(message)
-        deployments = self.list_within("deployments", selector, remaining, message)
+        deployments = self.list_within("deployments", selector, remaining, message, named_item)
         if deadline - time.monotonic() <= 0:
             raise OperationError(message)
         for deployment in deployments:
@@ -541,8 +553,11 @@ class Installation:
                     f"With the kubeconfig this operator used, run `{command}`, then retry stop."
                 )
 
-    def list_within(self, resource, selector, remaining, message):
-        """List resource by selector in the remaining budget; any failure names message's state."""
+    def list_within(self, resource, selector, remaining, message, usable=phased_item):
+        """List resource by selector in the remaining budget; any failure names message's state.
+
+        usable says whether an item holds the fields its caller reads.
+        """
         try:
             listed = decode_json(self.kubectl(
                 "get", resource, "-l", selector, "-o", "json",
@@ -551,6 +566,8 @@ class Installation:
             if not isinstance(listed, dict) or not isinstance(listed.get("items"), list) or \
                     not all(isinstance(item, dict) for item in listed["items"]):
                 raise OperationError(f"{resource} did not produce a list.")
+            if not all(usable(item) for item in listed["items"]):
+                raise OperationError(f"{resource} did not produce usable items.")
         except OperationError as error:
             raise OperationError(f"{message} {error}") from error
         return listed["items"]

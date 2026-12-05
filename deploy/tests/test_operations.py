@@ -763,7 +763,7 @@ class StopTest(unittest.TestCase):
     def test_a_poll_answer_that_is_not_a_list_reports_the_wait_state(self):
         # A kubectl wrapper can succeed after printing something else first.
         self.recorded = release_values(self.target, serve=False)
-        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}"):
+        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}", "{\"items\": [{\"status\": null}]}"):
             with self.subTest(answer=answer):
                 installation = self.installation()
                 installation.kubectl = Mock(return_value=answer)
@@ -960,7 +960,12 @@ class FrontStopStartTest(StopTest):
         def failed():
             raise OperationError("kubectl get failed with exit 1.")
 
-        for answer, cause in ((failed, "kubectl get failed"), (lambda: "banner", "deployments did not produce JSON")):
+        for answer, cause in (
+            (failed, "kubectl get failed"), (lambda: "banner", "deployments did not produce JSON"),
+            (lambda: '{"items": [{}]}', "deployments did not produce usable items"),
+            (lambda: '{"items": [{"metadata": {"name": "x", "annotations": []}}]}',
+             "deployments did not produce usable items"),
+        ):
             with self.subTest(cause=cause):
                 self.deployments_answer = answer
                 with (
