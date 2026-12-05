@@ -13,6 +13,7 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
 import {
@@ -92,7 +93,15 @@ before(async () => {
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
     })
     const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
-    handlers.set(name, { handle: request => module.handle(request, hostCall), notStarted: module.notStarted })
+    handlers.set(name, {
+      async handle(request) {
+        // The gateway already started its deadline when it forwarded the request.
+        // Exercise the watchdog even if dispatch takes longer than timer rounding.
+        if (name === 'endless-answer') await delay(50)
+        return module.handle(request, hostCall)
+      },
+      notStarted: module.notStarted,
+    })
   }
   const timeouts = manifestTimeoutsMs(manifest)
   development = await startFunctionHost(handlers, {
@@ -489,8 +498,12 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
   assert.deepEqual(cut, [deadlineAnswer, deadlineAnswer])
 
   const withoutId = line => line.replace(/ call [0-9a-f]{32} /u, ' call <call id> ')
-  assert.deepEqual(errors.mock.calls.map(call => call.arguments.map(withoutId)).sort(), [
-    ['Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'],
+  const previewErrors = errors.mock.calls.map(call => call.arguments.map(withoutId))
+  const bindingTimeout = 'Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'
+  // The gateway may cancel the stream before the binding's own timer logs.
+  const bindingErrors = previewErrors.filter(([message]) => message === bindingTimeout)
+  assert.ok(bindingErrors.length <= 1)
+  assert.deepEqual(previewErrors.filter(call => !bindingErrors.includes(call)), [
     ['Function endless-answer call <call id> did not answer in time.'],
   ])
   const [entry] = logged.mock.calls
