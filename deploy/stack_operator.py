@@ -496,14 +496,24 @@ class Installation:
             front_stopped = without_front(recorded)
             if recorded != front_stopped:
                 self.apply_values(front_stopped, "Stop Session and the application host")
+            if any(recorded.get(module, {}).get("enabled") for module in FRONT):
+                # Helm's wait does not cover the Pods of removed Deployments,
+                # and a terminating front Pod can still forward to BReg.
+                self.wait_for_pods(
+                    f"{self.selector},app.kubernetes.io/component in (session,application)",
+                    "Session and application host Pods did not terminate. The products still serve.",
+                )
             self.apply_values(stopped, "Stop the Helm release")
+        self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
+
+    def wait_for_pods(self, selector, message):
         deadline = time.monotonic() + self.args.timeout
         while time.monotonic() < deadline:
-            pods = decode_json(self.kubectl("get", "pods", "-l", self.selector, "-o", "json"), "Pods")
+            pods = decode_json(self.kubectl("get", "pods", "-l", selector, "-o", "json"), "Pods")
             if all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods["items"]):
                 return
             time.sleep(2)
-        raise OperationError("Serving Pods did not terminate. The release is held in maintenance.")
+        raise OperationError(message)
 
     def apply_values(self, values, label):
         command_output([

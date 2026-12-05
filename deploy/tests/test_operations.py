@@ -752,6 +752,55 @@ class FrontStopStartTest(StopTest):
             {"breg": True, "appKit": True, "session": True, "application": True},
         ])
 
+    FRONT_SELECTOR = "app.kubernetes.io/instance=directory,app.kubernetes.io/component in (session,application)"
+
+    def kubectl(self, command, *args, **kwargs):
+        if args[2] == self.FRONT_SELECTOR:
+            return json.dumps({"items": []})
+        return super().kubectl(command, *args, **kwargs)
+
+    def hold_front_pod(self, polls):
+        """Keep one front Pod Running, as during its termination, for the first polls."""
+        self.front_polls = []
+
+        def kubectl(command, *args, **kwargs):
+            if args[2] != self.FRONT_SELECTOR:
+                return StopTest.kubectl(self, command, *args, **kwargs)
+            self.assertEqual((command, *args), ("get", "pods", "-l", self.FRONT_SELECTOR, "-o", "json"))
+            self.front_polls.append(copy.deepcopy(self.applied))
+            running = len(self.front_polls) <= polls
+            return json.dumps({"items": [{"status": {"phase": "Running"}}] if running else []})
+
+        self.kubectl = kubectl
+
+    def test_stop_waits_for_the_front_pods_before_stopping_the_products(self):
+        self.args.timeout = 30
+        self.hold_front_pod(polls=2)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        front_off = {"breg": True, "appKit": True, "session": False, "application": False}
+        # While the front Pod still runs, BReg and the other products keep serving.
+        self.assertEqual(self.front_polls, [[front_off]] * 3)
+        self.assertEqual(self.applied[1], {"breg": False, "appKit": False, "session": False, "application": False})
+
+    def test_a_retried_stop_waits_for_the_front_pods_too(self):
+        self.args.timeout = 30
+        self.recorded["session"]["serve"] = self.recorded["application"]["serve"] = False
+        self.hold_front_pod(polls=1)
+        with patch("stack_operator.time", fake_clock()):
+            self.installation().stop()
+        self.assertEqual(self.front_polls, [[], []])
+        self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
+
+    def test_front_pods_that_do_not_exit_hold_the_products_serving(self):
+        self.hold_front_pod(polls=10**6)
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, "Session and application host Pods did not terminate"),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
     def test_a_held_install_keeps_the_front_down(self):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
