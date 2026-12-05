@@ -26,9 +26,10 @@ Axum and PostgreSQL clients. Evidence and BReg may reach only Adapter core
 and engine.
 
 Adapterctl may directly use the shared CLI report and ThunderID identity
-tooling. The platform config crate may use the shared report type. Adapter
-checks the dependencies of both crates and permits no other direct Adapter
-edge to either helper.
+tooling. The rstack dev runner also carries ThunderID tooling for adopter
+CLIs without granting runtime authority. The platform config crate may use
+the shared report type. Adapter checks those dependency closures and permits
+no other direct Adapter edge to either helper.
 
 Edges are read with every feature enabled and on every target, so an
 optional dependency no default build enables still cannot escape the
@@ -353,8 +354,14 @@ def authoring_refused(start, names, every, linked) -> set[str]:
             permits = lambda name: (
                 engine_may_reach("registry-adapterctl", name)
                 or name == CLI_REPORT
-                or (name == _DEV_RUNNER and "registry-adapterctl" in _DEV_RUNNER_HOSTS)
                 or (name == IDENTITY_TOOLING and dependency_name == IDENTITY_TOOLING)
+                or (
+                    "registry-adapterctl" in _DEV_RUNNER_HOSTS
+                    and (
+                        name == _DEV_RUNNER
+                        or (name == IDENTITY_TOOLING and dependency_name == _DEV_RUNNER)
+                    )
+                )
             )
         for reached in {dependency, *linked_closure(dependency, linked)}:
             # The host is the declared authoring edge itself.
