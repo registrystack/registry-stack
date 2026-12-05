@@ -30,3 +30,39 @@ export function functionRouteDifferences(session, declaration) {
     ...declared.filter(route => !forwarded.includes(route)).map(route => 'declared but not forwarded: ' + route),
   ]
 }
+
+// The only page a person signs in to as an applicant. Every other page is a staff page.
+const APPLICANT_PAGES = new Set(['/apply/'])
+
+// Session hands each module's upstream the person's product token. The function host's
+// namespace serves the function cluster and every page cluster, so a module on any of them
+// sends that token to function or page code. Each sign-in such a module admits must stay apart
+// from the sign-ins of Casework modules and staff pages: never the same sign-in, never the
+// same client, never a shared scope. A route that carries no product token, such as a function
+// route that gets a call pass instead, is not a module and passes by construction.
+export function staffTokensToFunctionHost(session) {
+  const modules = session?.modules ?? []
+  const signIns = session?.signIns ?? {}
+  const hostClusters = new Set([CLUSTER, ...(session?.pages ?? []).map(page => page?.upstream?.cluster)])
+  const onFunctions = new Set(modules.filter(module => hostClusters.has(module?.upstream?.cluster))
+    .flatMap(module => module.signIns ?? []))
+  const staff = new Set([
+    ...modules.filter(module => module?.product === 'casework').flatMap(module => module.signIns ?? []),
+    ...(session?.pages ?? []).filter(page => !APPLICANT_PAGES.has(page?.prefix)).map(page => page?.signIn),
+  ])
+  const findings = []
+  for (const name of onFunctions) {
+    const own = signIns[name] ?? {}
+    if (staff.has(name)) findings.push(`${name} sends a product token to the function host and reaches staff work`)
+    for (const other of staff) {
+      if (other === name) continue
+      const theirs = signIns[other] ?? {}
+      if (own.clientId !== undefined && own.clientId === theirs.clientId) {
+        findings.push(`${name} shares client ${own.clientId} with ${other}`)
+      }
+      const shared = (own.scopes ?? []).filter(scope => (theirs.scopes ?? []).includes(scope))
+      if (shared.length) findings.push(`${name} shares scope ${shared.join(', ')} with ${other}`)
+    }
+  }
+  return findings
+}

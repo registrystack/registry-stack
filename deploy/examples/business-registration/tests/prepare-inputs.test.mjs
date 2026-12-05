@@ -14,6 +14,7 @@ import {
   allowedFunctionHostRoutes, allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, relayRoutes,
   socketRoutes,
 } from './function-host-routes.mjs'
+import { staffTokensToFunctionHost } from './routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
@@ -84,4 +85,27 @@ test('the Casework profile relays pages through the function host and seeding ap
   assert.deepEqual(socketRoutes(upstreams, '/run/products-relay/backend-casework.sock'),
     [['pipe:/run/products-relay/backend-casework.sock', '127.0.0.1:8500']])
   assert.deepEqual(socketRoutes(upstreams, gatewayRegistrySocket), allowedGatewayRegistryRoutes)
+})
+
+// The security condition for function code that holds the caller's token: no profile this
+// recipe ships sends the function host a product token under a sign-in that reaches staff work.
+test('no profile sends the function host a staff or reviewer product token', { skip: !yamlModule }, async t => {
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const shipped = path => parse(readFileSync(join(recipe, path), 'utf8'))
+  const profiles = {
+    breg: (await stage(t, 'breg'))('session.yaml'),
+    casework: (await stage(t, 'casework'))('session.yaml'),
+    'reviewed-notice': shipped('reviewed-notice/session.yaml'),
+    'reviewed-source': shipped('reviewed-source/session.yaml'),
+  }
+  // The Coordinator profile and the chart's cluster run serve the recipe's own file.
+  assert.deepEqual(profiles.breg, shipped('session.yaml'))
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  assert.match(runner, /session_file="\$recipe\/session\.yaml"\nif \[\[ "\$profile" == casework \]\]; then/u)
+  const chart = readFileSync(join(recipe, '../../helm/registry-stack/tests/cluster/run-one-host.sh'), 'utf8')
+  assert.match(chart, /--source "\$recipe\/session\.yaml"/u)
+  assert.match(chart, /cmp "\$one_host\/session\.yaml" "\$recipe\/session\.yaml"/u)
+  // Every profile's findings at once, so one failing profile hides no other.
+  const findings = Object.entries(profiles).map(([profile, session]) => [profile, staffTokensToFunctionHost(session)])
+  assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))
 })
