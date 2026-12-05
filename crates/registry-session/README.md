@@ -701,8 +701,8 @@ it does not try to model the rest of Envoy.
   `raw_value`, a format read from a file). With a `sourcePair`, those levels may
   add only the literal headers `strict-transport-security`,
   `x-content-type-options`, `x-frame-options`, `referrer-policy` and
-  `content-security-policy` to the sender's answers, and remove none. The
-  last two may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
+  `content-security-policy` to the sender's answers, and remove none.
+  `content-security-policy` and `x-content-type-options` may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
   `append: true`) or added with `ADD_IF_ABSENT`, never with an overwrite
   action, `append: false`, or both `append` and `append_action`. An appended
   `x-content-type-options` must be `nosniff`. No request header added at those
