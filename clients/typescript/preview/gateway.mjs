@@ -285,10 +285,13 @@ function undecodable(error) {
 }
 
 function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}, detail) {
+  const head = response.req.method === 'HEAD'
   response.writeHead(status, {
-    ...sessionProblemSecurity, ...headers, connection: 'close', 'content-type': 'application/problem+json', 'registry-session-answer': '1',
+    ...sessionProblemSecurity, ...headers, connection: 'close', 'registry-session-answer': '1',
+    ...(!head && { 'content-type': 'application/problem+json' }),
   })
-  response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind, ...(detail && { detail }) }))
+  response.end(head ? undefined
+    : JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind, ...(detail && { detail }) }))
 }
 
 // A W3C trace context the browser may receive from the peer: version 00 and
@@ -759,7 +762,7 @@ export async function startPreviewGateway({
       || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
       || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
-      if (pageFunctionWrite) {
+      if (functionPrefix) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
         return

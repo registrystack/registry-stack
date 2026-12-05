@@ -61,6 +61,11 @@ export const sessionFunctionNotFound = {
   title: 'Not found', status: 404, code: 'session.not-found',
 }
 
+export const sessionFunctionRefused = {
+  type: 'https://id.registrystack.org/problems/registry-platform/session/refused',
+  title: 'Forbidden', status: 403, code: 'session.refused',
+}
+
 // Envoy's generated CSRF policy compares the source authority first. After
 // lookup, Session separately checks the full Origin on a declared function.
 export function sessionFunctionWriteOrigins(origin) {
@@ -84,6 +89,20 @@ export function sessionFunctionWriteOrigins(origin) {
     ['foreign Origin with same-origin Referer', { origin: otherSite, referer: page }, 'csrf', 'csrf'],
     ['same Origin with foreign Referer', { origin, referer: otherSite + '/apply' }, 'admitted', 'not-found'],
     ['same Origin', { origin }, 'admitted', 'not-found'],
+  ]
+}
+
+// The CSRF filter skips GET and HEAD. Session looks up the function before
+// checking browser headers, and omits the problem body and content type on HEAD.
+export function sessionFunctionReadOrigins(origin) {
+  return [
+    ['no Origin or Referer', { 'registry-client': 'page' }, 'admitted'],
+    ['same Origin', { 'registry-client': 'page', origin }, 'admitted'],
+    ['foreign Referer only', { 'registry-client': 'page', referer: 'https://other.invalid/page' }, 'admitted'],
+    ['foreign Origin', { 'registry-client': 'page', origin: 'https://other.invalid' }, 'refused'],
+    ['null Origin', { 'registry-client': 'page', origin: 'null' }, 'refused'],
+    ['cross-site request', { 'registry-client': 'page', 'sec-fetch-site': 'cross-site' }, 'refused'],
+    ['missing page header', {}, 'refused'],
   ]
 }
 

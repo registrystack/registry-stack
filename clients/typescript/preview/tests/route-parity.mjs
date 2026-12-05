@@ -12,7 +12,8 @@ import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
 import {
-  deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionWriteOrigins,
+  deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
+  sessionFunctionRefused, sessionFunctionWriteOrigins,
 } from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -739,10 +740,6 @@ test('function write origins follow the Envoy and Session checks in order', asyn
   const call = (door, name, method, headers) => fetch(gateway.origin + door + name, {
     method, headers: { 'registry-client': 'page', ...headers },
   })
-  const refused = {
-    type: 'https://id.registrystack.org/problems/registry-platform/session/refused',
-    title: 'Forbidden', status: 403, code: 'session.refused',
-  }
   for (const [label, headers, known, unknown] of sessionFunctionWriteOrigins(gateway.origin)) {
     await t.test(label, async () => {
       const methods = ['POST', 'PUT', 'PATCH', 'DELETE']
@@ -762,7 +759,7 @@ test('function write origins follow the Envoy and Session checks in order', asyn
             assert.deepEqual([answer.status, marker], [204, null])
             assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
           } else {
-            const problem = expected === 'refused' ? refused : sessionFunctionNotFound
+            const problem = expected === 'refused' ? sessionFunctionRefused : sessionFunctionNotFound
             assert.deepEqual([answer.status, marker, await answer.json()], [problem.status, '1', problem])
             if (name === 'draft') assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
             else assert.equal(callId, null)
@@ -770,15 +767,44 @@ test('function write origins follow the Envoy and Session checks in order', asyn
           const machine = await call('/api/machine/functions/', name, method, headers)
           assert.deepEqual([machine.status, machine.headers.get('registry-session-answer'),
             machine.headers.get('www-authenticate'), machine.headers.get(functionCallHeaders.id),
-            await machine.json()], [401, '1', 'Bearer', null, { ...refused, status: 401 }])
+            await machine.json()], [401, '1', 'Bearer', null, { ...sessionFunctionRefused, status: 401 }])
         }
       }
       assert.deepEqual(seen.slice(before).map(request => request.method), known === 'admitted' ? methods : [])
     })
   }
-  const read = await call('/api/functions/', 'missing', 'GET', { origin: 'https://other.invalid' })
-  assert.equal(read.status, 404)
-  assert.deepEqual(await read.json(), sessionFunctionNotFound)
+})
+
+test('function read origins and lookup refusals follow Envoy and Session', async t => {
+  const { gateway, seen } = await pageFunctionParity(t)
+  for (const [label, headers, known] of sessionFunctionReadOrigins(gateway.origin)) {
+    await t.test(label, async () => {
+      const before = seen.length
+      for (const method of ['GET', 'HEAD']) {
+        for (const [name, expected] of [['draft', known], ['missing', 'not-found']]) {
+          const answer = await fetch(gateway.origin + '/api/functions/' + name, { method, headers })
+          const marker = answer.headers.get('registry-session-answer')
+          const callId = answer.headers.get(functionCallHeaders.id)
+          if (name === 'draft') assert.match(callId ?? '', /^[0-9a-f]{32}$/u)
+          else assert.equal(callId, null)
+          if (expected === 'admitted') {
+            assert.deepEqual([answer.status, marker], [204, null])
+          } else {
+            const problem = expected === 'refused' ? sessionFunctionRefused : sessionFunctionNotFound
+            assert.deepEqual([answer.status, marker], [problem.status, '1'])
+            if (method === 'HEAD') {
+              assert.equal(answer.headers.get('content-type'), null)
+              assert.equal(await answer.text(), '')
+            } else {
+              assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+              assert.deepEqual(await answer.json(), problem)
+            }
+          }
+        }
+      }
+      assert.deepEqual(seen.slice(before).map(request => request.method), known === 'admitted' ? ['GET', 'HEAD'] : [])
+    })
+  }
 })
 
 test('the preview relays the function outcome header only on answers', async t => {
