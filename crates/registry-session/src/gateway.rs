@@ -26,7 +26,7 @@ use crate::{
     sender::shapes::{Shape, SHAPES},
     wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS, CALL_HEADER_PREFIX,
-        CHECK_REQUEST_HEADERS, SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
+        CALL_ID_HEADER, CHECK_REQUEST_HEADERS, SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
     },
 };
 
@@ -450,7 +450,7 @@ fn own_cookies() -> [&'static str; 4] {
 /// cannot hold one.
 const LUA_BODY: &str = r#"
 -- Removes the service's own cookies from the request and keeps the rest.
-function envoy_on_request(handle)
+local function strip_cookies(handle)
   local headers = handle:headers()
   local cookie = headers:get("cookie")
   if cookie == nil then
@@ -490,7 +490,7 @@ end
 
 -- Removes every set-cookie that names one of the service's cookies from the
 -- answer and keeps the rest, in order.
-function envoy_on_response(handle)
+local function strip_set_cookies(handle)
   local headers = handle:headers()
   local kept = {}
   local dropped = false
@@ -512,17 +512,62 @@ function envoy_on_response(handle)
 end
 "#;
 
-fn lua_source() -> String {
+/// The strip's entry points without functions.
+const LUA_ENTRY: &str = r#"
+function envoy_on_request(handle)
+  strip_cookies(handle)
+end
+
+function envoy_on_response(handle)
+  strip_set_cookies(handle)
+end
+"#;
+
+/// The strip's entry points with functions. The strip runs after the check,
+/// so the only call id the request holds is the one the check set: it is kept
+/// in the stream's metadata for the head filter to put on the answer.
+const LUA_CALL_ENTRY: &str = r#"
+function envoy_on_request(handle)
+  local id = handle:headers():get(call_id_header)
+  if id ~= nil then
+    handle:streamInfo():dynamicMetadata():set(call_namespace, "id", id)
+  end
+  strip_cookies(handle)
+end
+
+function envoy_on_response(handle)
+  strip_set_cookies(handle)
+end
+"#;
+
+/// The stream metadata namespace that holds a function call's id between the
+/// strip, after the check, and the head filter, which writes the answer last.
+pub(super) const CALL_NAMESPACE: &str = "registry-session.call";
+
+fn lua_source(functions: bool) -> String {
     let cookies = own_cookies()
         .iter()
         .map(|name| format!("  [{}] = true,\n", quoted(name)))
         .collect::<String>();
-    format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}")
+    if functions {
+        format!(
+            "local own_cookies = {{\n{cookies}}}\nlocal call_id_header = {}\n\
+             local call_namespace = {}\n{LUA_BODY}{LUA_CALL_ENTRY}",
+            quoted(CALL_ID_HEADER),
+            quoted(CALL_NAMESPACE)
+        )
+    } else {
+        format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}{LUA_ENTRY}")
+    }
 }
 
 /// The head filter's Lua with functions: it removes the source authorization
-/// and every call header, both ways, so only the check sets a call header and
-/// no answer carries one back.
+/// and every call header, both ways, so only the check sets a call header.
+/// An answer then leaves with one call id at most: the one the check gave the
+/// call, which the strip after the check kept in the stream's metadata, or
+/// the one on the service's own refusal. The service's answers are the only
+/// ones that still carry the marker here: every generated route removes it
+/// from an upstream's answer.
 const CALL_STRIP_LUA: &str = r#"-- Removes the source authorization and every call header.
 local function strip(headers)
   local found = {}
@@ -537,19 +582,38 @@ local function strip(headers)
   end
   headers:remove(source_header)
 end
+-- A call id as the service writes it: 43 base64url characters.
+local function well_formed(id)
+  return id ~= nil and #id == 43 and string.find(id, "^[%w_-]+$") ~= nil
+end
 function envoy_on_request(handle)
   strip(handle:headers())
 end
 function envoy_on_response(handle)
-  strip(handle:headers())
+  local headers = handle:headers()
+  local id = nil
+  local call = handle:streamInfo():dynamicMetadata():get(call_namespace)
+  if call ~= nil then
+    id = call["id"]
+  elseif headers:get(answer_marker) ~= nil then
+    id = headers:get(call_id_header)
+  end
+  strip(headers)
+  if well_formed(id) then
+    headers:add(call_id_header, id)
+  end
 end
 "#;
 
 fn call_strip_source() -> String {
     format!(
-        "local call_prefix = {}\nlocal source_header = {}\n{CALL_STRIP_LUA}",
+        "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
+         local answer_marker = {}\nlocal call_namespace = {}\n{CALL_STRIP_LUA}",
         quoted(CALL_HEADER_PREFIX),
-        quoted(SOURCE_AUTHORIZATION_HEADER)
+        quoted(SOURCE_AUTHORIZATION_HEADER),
+        quoted(CALL_ID_HEADER),
+        quoted(ANSWER_MARKER_HEADER),
+        quoted(CALL_NAMESPACE)
     )
 }
 
@@ -638,10 +702,13 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
         }
     }
     out.push_str("        allowed_client_headers:\n          patterns:\n");
+    // A refused function call carries its id to the browser.
+    let call_id = functions.then_some(CALL_ID_HEADER);
     for name in CHECK_CLIENT_HEADERS
         .iter()
         .copied()
         .chain([ANSWER_MARKER_HEADER])
+        .chain(call_id)
     {
         out.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
@@ -658,7 +725,7 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
          \x20     inline_string: |\n",
         quoted(STRIP_FILTER)
     ));
-    lua_lines(&mut out, &lua_source());
+    lua_lines(&mut out, &lua_source(functions));
     out
 }
 
@@ -2364,7 +2431,7 @@ mod tests {
             ),
             (";;  ;", None),
         ];
-        let mut script = lua_source();
+        let mut script = lua_source(false);
         script.push_str(LUA_BODY_DRIVER);
         for (index, (input, _)) in cases.iter().enumerate() {
             script.push_str(&format!("run({index}, {})\n", quoted(input)));
@@ -3024,13 +3091,115 @@ end
         );
     }
 
+    /// An answer leaves with one call id at most: the one the check gave the
+    /// call, kept by the strip after the check, or the one on the service's
+    /// own marked refusal. A host's or a product's own is removed.
+    #[test]
+    fn the_head_filter_puts_only_the_checks_call_id_on_an_answer_when_run() {
+        let Some(lua) = lua() else {
+            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
+            return;
+        };
+        let id = "A".repeat(43);
+        let other = "b".repeat(43);
+        let mut script = call_strip_source();
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(&format!(
+            "local id = '{id}'\nlocal other = '{other}'\nlocal call = {{['{CALL_NAMESPACE}'] = {{id = id}}}}\n\
+             run('response', {{{{'Registry-Call-Id', other}}, {{'registry-call-pass', 'rcp_x'}}, \
+             {{'content-type', 'text/html'}}}}, call)\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', other}}}})\n\
+             run('response', {{{{'registry-call-id', other}}, {{'content-type', 'text/html'}}}})\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', 'short'}}}})\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', id}}, \
+             {{'registry-call-id', other}}}})\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', id .. ' '}}}})\n"
+        ));
+        let lines = run_lua(&lua, &script);
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "response content-type=text/html; registry-call-id={id} | \
+                     {CALL_NAMESPACE}.id={id}"
+                ),
+                format!("response registry-call-id={other}; registry-session-answer=1"),
+                "response content-type=text/html".to_owned(),
+                "response registry-session-answer=1".to_owned(),
+                "response registry-session-answer=1".to_owned(),
+                "response registry-session-answer=1".to_owned(),
+            ]
+        );
+    }
+
+    /// With functions, the strip after the check keeps the call id the check
+    /// set, for the head filter to put on the answer.
+    #[test]
+    fn the_cookie_strip_keeps_the_checks_call_id_for_the_answer_when_run() {
+        let Some(lua) = lua() else {
+            println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
+            return;
+        };
+        let id = "A".repeat(43);
+        let mut script = lua_source(true);
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(&format!(
+            "run('request', {{{{'registry-call-id', '{id}'}}, \
+             {{'cookie', '__Host-registry-session=s; a=1'}}}})\n\
+             run('request', {{{{'cookie', 'a=1'}}}})\n\
+             run('response', {{{{'set-cookie', '__Host-registry-session=x'}}, {{'set-cookie', 'a=1'}}}})\n"
+        ));
+        assert_eq!(
+            run_lua(&lua, &script),
+            [
+                format!("request cookie=a=1; registry-call-id={id} | {CALL_NAMESPACE}.id={id}"),
+                "request cookie=a=1".to_owned(),
+                "response set-cookie=a=1".to_owned(),
+            ]
+        );
+        // Without functions the strip keeps nothing.
+        let mut script = lua_source(false);
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(&format!(
+            "run('request', {{{{'registry-call-id', '{id}'}}, {{'cookie', 'a=1'}}}})\n"
+        ));
+        assert_eq!(
+            run_lua(&lua, &script),
+            [format!("request cookie=a=1; registry-call-id={id}")]
+        );
+    }
+
+    #[test]
+    fn a_session_refusal_of_a_function_call_reaches_the_browser_with_its_call_id() {
+        let generated = files(&functions_fixture());
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let check = filters
+            .iter()
+            .find(|filter| text(filter, "name") == Some(CHECK_FILTER))
+            .expect("the check");
+        let client = check
+            .pointer(
+                "/typed_config/http_service/authorization_response/allowed_client_headers/patterns",
+            )
+            .expect("client headers");
+        assert!(client
+            .as_array()
+            .expect("patterns")
+            .contains(&json!({"exact": CALL_ID_HEADER})));
+        let generated = files(&fixture());
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        assert!(!serde_json::to_string(&filters)
+            .expect("json")
+            .contains(CALL_ID_HEADER));
+    }
+
     #[test]
     fn the_cookie_strip_removes_the_services_set_cookies_from_an_answer_when_run() {
         let Some(lua) = lua() else {
             println!("skipped: no Lua interpreter (luajit, lua5.1 or lua) on this host");
             return;
         };
-        let mut script = lua_source();
+        let mut script = lua_source(false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
             "run('response', {{'set-cookie', 'a=1; Path=/'}, \
@@ -3079,7 +3248,8 @@ end
     /// Runs a filter over a list of headers with a stand-in for Envoy's
     /// handle, printing what is left, sorted, after each phase.
     const HEADERS_DRIVER: &str = r#"
-function run(phase, list)
+function run(phase, list, metadata)
+  metadata = metadata or {}
   local entries = {}
   for _, pair in ipairs(list) do
     table.insert(entries, { pair[1], pair[2] })
@@ -3111,14 +3281,35 @@ function run(phase, list)
   function headers:add(name, value)
     table.insert(entries, { name, value })
   end
+  function headers:replace(name, value)
+    headers:remove(name)
+    headers:add(name, value)
+  end
+  -- Envoy joins repeated values with ",".
   function headers:get(name)
+    local values = {}
     for _, entry in ipairs(entries) do
       if string.lower(entry[1]) == string.lower(name) then
-        return entry[2]
+        table.insert(values, entry[2])
       end
     end
+    if #values > 0 then
+      return table.concat(values, ",")
+    end
   end
-  local handle = { headers = function(_) return headers end }
+  local dynamic = {}
+  function dynamic:get(namespace)
+    return metadata[namespace]
+  end
+  function dynamic:set(namespace, key, value)
+    metadata[namespace] = metadata[namespace] or {}
+    metadata[namespace][key] = value
+  end
+  local info = { dynamicMetadata = function(_) return dynamic end }
+  local handle = {
+    headers = function(_) return headers end,
+    streamInfo = function(_) return info end,
+  }
   if phase == "request" then
     envoy_on_request(handle)
   else
@@ -3129,7 +3320,18 @@ function run(phase, list)
     table.insert(left, string.lower(entry[1]) .. "=" .. entry[2])
   end
   table.sort(left)
-  print(phase .. " " .. table.concat(left, "; "))
+  local kept = {}
+  for namespace, values in pairs(metadata) do
+    for key, value in pairs(values) do
+      table.insert(kept, namespace .. "." .. key .. "=" .. value)
+    end
+  end
+  table.sort(kept)
+  local line = phase .. " " .. table.concat(left, "; ")
+  if #kept > 0 then
+    line = line .. " | " .. table.concat(kept, "; ")
+  end
+  print(line)
 end
 "#;
 

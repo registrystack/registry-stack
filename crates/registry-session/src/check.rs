@@ -66,6 +66,12 @@ pub enum Decision {
     Call(CallHeaders),
     /// 503 `session.busy`: no pass may be minted now.
     Busy,
+    /// Any other answer to a function call, with the id the call was given,
+    /// so a page can report it.
+    CallRefused {
+        call_id: String,
+        answer: Box<Decision>,
+    },
 }
 
 /// What the check tells a function's host about one call.
@@ -120,6 +126,14 @@ impl Decision {
                 return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
             }
             Self::Busy => return problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE),
+            Self::CallRefused { call_id, answer } => {
+                let mut response = answer.into_response();
+                response.headers_mut().insert(
+                    HeaderName::from_static(CALL_ID_HEADER),
+                    header_value(&call_id),
+                );
+                return response;
+            }
             Self::Call(call) => {
                 let mut response = Response::new(Body::empty());
                 let headers = response.headers_mut();
@@ -167,6 +181,7 @@ impl Decision {
             Self::Unavailable => "unavailable",
             Self::Call(_) => "call",
             Self::Busy => "busy",
+            Self::CallRefused { answer, .. } => answer.outcome(),
         }
     }
 }
@@ -272,6 +287,18 @@ impl<G: Grants> Checker<G> {
             Route::Page(_) => "page",
             Route::Function(function) => function.id.as_str(),
         };
+        // A function call has its id before anything is decided, so every
+        // answer to it, a refusal included, can carry it.
+        let call_id = match route {
+            Route::Function(_) => match random_token() {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    tracing::error!(%error, "the operating system random source failed");
+                    return Decision::Unavailable;
+                }
+            },
+            _ => None,
+        };
         // An operation the sender sends is never checked: the gateway routes
         // it to the sender, and a check reaching for one, as a HEAD on a
         // sender read or in any spelling Casework reads as the same
@@ -279,15 +306,28 @@ impl<G: Grants> Checker<G> {
         let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
             Decision::Refused
         } else {
-            self.decide_route(route, method, stripped, headers, deadline)
-                .await
+            self.decide_route(
+                route,
+                method,
+                stripped,
+                headers,
+                deadline,
+                call_id.as_deref(),
+            )
+            .await
         };
         tracing::info!(
             outcome = decision.outcome(),
             module = label,
             "session check"
         );
-        decision
+        match (call_id, decision) {
+            (_, decision @ Decision::Call(_)) | (None, decision) => decision,
+            (Some(call_id), answer) => Decision::CallRefused {
+                call_id,
+                answer: Box::new(answer),
+            },
+        }
     }
 
     async fn decide_route(
@@ -297,6 +337,7 @@ impl<G: Grants> Checker<G> {
         original: &str,
         headers: &HeaderMap,
         deadline: Instant,
+        call_id: Option<&str>,
     ) -> Decision {
         let config = &self.inner.config;
         let read = method == Method::GET || method == Method::HEAD;
@@ -344,9 +385,10 @@ impl<G: Grants> Checker<G> {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
             Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
-            Route::Function(function) if function.admits_page(&live.kind) => {
-                self.function_call(function, &key, &live).await
-            }
+            Route::Function(function) if function.admits_page(&live.kind) => match call_id {
+                Some(call_id) => self.function_call(function, &key, &live, call_id).await,
+                None => Decision::Unavailable,
+            },
             Route::Function(_) => Decision::Refused,
         }
     }
@@ -359,6 +401,7 @@ impl<G: Grants> Checker<G> {
         function: &FunctionConfig,
         key: &SessionKey,
         live: &Live,
+        call_id: &str,
     ) -> Decision {
         let inner = &self.inner;
         let Some(journal) = &inner.journal else {
@@ -372,13 +415,7 @@ impl<G: Grants> Checker<G> {
             tracing::error!("a function call was refused: no pseudonym could be derived");
             return Decision::Unavailable;
         };
-        let call_id = match random_token() {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::error!(%error, "the operating system random source failed");
-                return Decision::Unavailable;
-            }
-        };
+        let call_id = call_id.to_owned();
         let modules = function
             .modules
             .iter()
@@ -2590,6 +2627,90 @@ pub(crate) mod tests {
         );
         assert_eq!(reply.header("registry-call-pass"), None);
         assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    /// Every answer to a function call carries a call id a page can report:
+    /// the pass's on an allow, a fresh one on each refusal. Each refusal is
+    /// the service's own marked problem.
+    #[tokio::test]
+    async fn every_answer_to_a_function_call_carries_a_call_id() {
+        fn call_id(reply: &Reply) -> String {
+            let id = reply.header("registry-call-id").expect("a call id");
+            assert_eq!(id.len(), 43, "{id}");
+            assert!(id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+            id.to_owned()
+        }
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let mut seen = std::collections::BTreeSet::new();
+
+        let reply = harness
+            .function(&random_token().expect("random"), "POST")
+            .await;
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+        seen.insert(call_id(&reply));
+
+        let staff = harness.sign_in("staff");
+        let reply = harness.function(&staff, "POST").await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        seen.insert(call_id(&reply));
+
+        let citizen = harness.sign_in("citizen");
+        let session = harness.cookie_header(&citizen);
+        for extra in [
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let reply = harness
+                .call(
+                    "POST",
+                    "/check/api/functions/renew",
+                    &[
+                        ("cookie", session.as_str()),
+                        ("registry-client", "page"),
+                        extra,
+                    ],
+                )
+                .await;
+            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+            seen.insert(call_id(&reply));
+        }
+
+        for _ in 0..16 {
+            let reply = harness.function(&citizen, "POST").await;
+            assert_eq!(reply.status, StatusCode::OK);
+            let id = call_id(&reply);
+            let grant = harness
+                .checker
+                .passes()
+                .find(pass_of(&reply))
+                .expect("live");
+            assert_eq!(grant.call_id, id);
+            seen.insert(id);
+        }
+        let reply = harness.function(&citizen, "POST").await;
+        assert_problem(&reply, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+        seen.insert(call_id(&reply));
+
+        let other = harness.sign_in("citizen");
+        lines.fail();
+        let reply = harness.function(&other, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        seen.insert(call_id(&reply));
+        assert_eq!(seen.len(), 22, "every call has its own id");
+
+        // A module call is no function call: its answers carry none.
+        let reply = harness
+            .call("GET", "/check/api/registry/records", &[])
+            .await;
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+        assert_eq!(reply.header("registry-call-id"), None);
     }
 
     #[tokio::test]

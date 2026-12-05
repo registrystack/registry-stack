@@ -8,6 +8,9 @@
       inline_string: |
         local call_prefix = "registry-call-"
         local source_header = "registry-source-authorization"
+        local call_id_header = "registry-call-id"
+        local answer_marker = "registry-session-answer"
+        local call_namespace = "registry-session.call"
         -- Removes the source authorization and every call header.
         local function strip(headers)
           local found = {}
@@ -22,11 +25,26 @@
           end
           headers:remove(source_header)
         end
+        -- A call id as the service writes it: 43 base64url characters.
+        local function well_formed(id)
+          return id ~= nil and #id == 43 and string.find(id, "^[%w_-]+$") ~= nil
+        end
         function envoy_on_request(handle)
           strip(handle:headers())
         end
         function envoy_on_response(handle)
-          strip(handle:headers())
+          local headers = handle:headers()
+          local id = nil
+          local call = handle:streamInfo():dynamicMetadata():get(call_namespace)
+          if call ~= nil then
+            id = call["id"]
+          elseif headers:get(answer_marker) ~= nil then
+            id = headers:get(call_id_header)
+          end
+          strip(headers)
+          if well_formed(id) then
+            headers:add(call_id_header, id)
+          end
         end
 - name: "registry-session.csrf"
   disabled: true
@@ -64,6 +82,7 @@
             - exact: "cache-control"
             - exact: "location"
             - exact: "registry-session-answer"
+            - exact: "registry-call-id"
     allowed_headers:
       patterns:
         - exact: "cookie"
@@ -83,9 +102,11 @@
           ["__Host-registry-signin"] = true,
           ["registry-signin"] = true,
         }
+        local call_id_header = "registry-call-id"
+        local call_namespace = "registry-session.call"
 
         -- Removes the service's own cookies from the request and keeps the rest.
-        function envoy_on_request(handle)
+        local function strip_cookies(handle)
           local headers = handle:headers()
           local cookie = headers:get("cookie")
           if cookie == nil then
@@ -125,7 +146,7 @@
 
         -- Removes every set-cookie that names one of the service's cookies from the
         -- answer and keeps the rest, in order.
-        function envoy_on_response(handle)
+        local function strip_set_cookies(handle)
           local headers = handle:headers()
           local kept = {}
           local dropped = false
@@ -144,4 +165,16 @@
               headers:add("set-cookie", value)
             end
           end
+        end
+
+        function envoy_on_request(handle)
+          local id = handle:headers():get(call_id_header)
+          if id ~= nil then
+            handle:streamInfo():dynamicMetadata():set(call_namespace, "id", id)
+          end
+          strip_cookies(handle)
+        end
+
+        function envoy_on_response(handle)
+          strip_set_cookies(handle)
         end

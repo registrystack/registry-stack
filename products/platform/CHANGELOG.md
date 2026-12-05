@@ -152,6 +152,8 @@
   person's token to that one declared module while the session lives,
   recording each swap. A call or swap the audit journal cannot record is
   refused. `DELETE /registry-call-pass` gives a pass back early.
+  Every answer to a function call, the service's refusals included, carries
+  one `Registry-Call-Id`, and the gateway removes any the host writes.
 - `registry-session gateway envoy` writes `internal-listener.yaml` and a
   `registry-session-pass` cluster when the file declares functions, and a
   function route that adds `nosniff` and carries no bearer.

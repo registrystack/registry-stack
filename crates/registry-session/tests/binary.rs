@@ -747,6 +747,244 @@ fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
     );
 }
 
+/// A listener inside the gateway's Envoy that answers every path with a
+/// direct response, standing in for the service or an upstream.
+fn stub_listener(name: &str, port: u16, routes: serde_json::Value) -> serde_json::Value {
+    json!({
+        "name": name,
+        "address": {"socket_address": {"address": "127.0.0.1", "port_value": port}},
+        "filter_chains": [{"filters": [{
+            "name": "envoy.filters.network.http_connection_manager",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                "stat_prefix": name,
+                "route_config": {"name": name, "virtual_hosts": [
+                    {"name": name, "domains": ["*"], "routes": routes}
+                ]},
+                "http_filters": [{
+                    "name": "envoy.filters.http.router",
+                    "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}
+                }],
+            },
+        }]}],
+    })
+}
+
+fn stub_route(prefix: &str, status: u16, headers: &[(&str, &str)]) -> serde_json::Value {
+    json!({
+        "match": {"prefix": prefix},
+        "direct_response": {"status": status, "body": {"inline_string": "{}"}},
+        "response_headers_to_add": headers
+            .iter()
+            .map(|(key, value)| json!({
+                "header": {"key": key, "value": value},
+                "append_action": "APPEND_IF_EXISTS_OR_ADD",
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Stops the container when the test ends, passed or not.
+struct Container(String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let stopped = Command::new("docker")
+            .args(["stop", "--time", "1", &self.0])
+            .output();
+        if !matches!(&stopped, Ok(output) if output.status.success()) {
+            eprintln!("could not stop container {}: {stopped:?}", self.0);
+        }
+    }
+}
+
+/// The generated gateway, run in the pinned Envoy with the service and the
+/// upstreams stood in by direct responses: every answer to a function call
+/// carries the call id the check gave it, and no other.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
+    let ok_id = format!("ok{}", "o".repeat(41));
+    let refused_id = format!("no{}", "n".repeat(41));
+    let forged = format!("fx{}", "f".repeat(41));
+    let root = tempfile::tempdir().expect("directory");
+    let (config, mut document) = functions_standalone(root.path());
+    let listeners = document
+        .pointer_mut("/static_resources/listeners")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("listeners");
+    listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
+    let problem = [
+        ("content-type", "application/problem+json"),
+        ("cache-control", "no-store"),
+        ("registry-session-answer", "1"),
+    ];
+    let mut refusal = problem.to_vec();
+    refusal.push(("registry-call-id", refused_id.as_str()));
+    listeners.push(stub_listener(
+        "stub-check",
+        8121,
+        json!([
+            stub_route("/check/api/functions/renew/refuse", 401, &refusal),
+            stub_route(
+                "/check/api/functions/renew",
+                200,
+                &[
+                    ("registry-call-pass", "rcp_stub"),
+                    ("registry-call-id", &ok_id),
+                    ("registry-call-caller", "page"),
+                    ("registry-call-person", "e30"),
+                    ("registry-call-deadline", "1"),
+                    (
+                        "x-envoy-auth-headers-to-remove",
+                        "cookie,authorization,registry-source-authorization",
+                    ),
+                ],
+            ),
+            stub_route(
+                "/check/api/registry/",
+                200,
+                &[("authorization", "Bearer stub")]
+            ),
+        ]),
+    ));
+    let upstream = [
+        ("registry-call-id", forged.as_str()),
+        ("registry-call-pass", "rcp_back"),
+        ("registry-session-answer", "1"),
+        ("set-cookie", "__Host-registry-session=forged; Path=/"),
+        ("x-seen-pass", "%REQ(registry-call-pass)%"),
+        ("x-seen-call-id", "%REQ(registry-call-id)%"),
+        ("x-seen-authorization", "%REQ(authorization)%"),
+    ];
+    listeners.push(stub_listener(
+        "stub-functions",
+        8300,
+        json!([stub_route("/", 200, &upstream)]),
+    ));
+    listeners.push(stub_listener(
+        "stub-registry",
+        8100,
+        json!([stub_route("/", 200, &upstream)]),
+    ));
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+
+    let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+    let mount = format!(
+        "type=bind,source={},target=/envoy.json,readonly",
+        config.display()
+    );
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--detach",
+            "--rm",
+            "--pull=never",
+            "--publish",
+            "127.0.0.1::8080",
+            "--mount",
+            &mount,
+            "--entrypoint",
+            "/usr/local/bin/envoy",
+            image,
+            "--config-path",
+            "/envoy.json",
+            "--log-level",
+            "warn",
+        ])
+        .output()
+        .expect("start the pinned Envoy");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let container = Container(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    let port = Command::new("docker")
+        .args(["port", &container.0, "8080/tcp"])
+        .output()
+        .expect("published port");
+    let address = String::from_utf8_lossy(&port.stdout)
+        .lines()
+        .next()
+        .expect("an address")
+        .trim()
+        .to_owned();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+    let get = |path: &str| {
+        http.get(format!("http://{address}{path}"))
+            .header("host", "app.example")
+            .header("registry-client", "page")
+            .header("registry-call-pass", "rcp_browser")
+            .header("registry-call-id", forged.as_str())
+            .send()
+    };
+    let mut ready = false;
+    for _ in 0..100 {
+        if get("/api/registry/ready").await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(ready, "the gateway did not start");
+    let header = |response: &reqwest::Response, name: &str| {
+        let values: Vec<String> = response
+            .headers()
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().expect("ascii").to_owned())
+            .collect();
+        values
+    };
+
+    // The host's answer leaves with the check's call id only.
+    let answer = get("/api/functions/renew/step").await.expect("answer");
+    assert_eq!(answer.status(), 200);
+    assert_eq!(header(&answer, "registry-call-id"), [ok_id.as_str()]);
+    assert_eq!(header(&answer, "x-seen-call-id"), [ok_id.as_str()]);
+    assert_eq!(header(&answer, "x-seen-pass"), ["rcp_stub"]);
+    assert_eq!(
+        header(&answer, "x-seen-authorization"),
+        Vec::<String>::new()
+    );
+    for name in [
+        "registry-call-pass",
+        "registry-session-answer",
+        "set-cookie",
+    ] {
+        assert_eq!(header(&answer, name), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(header(&answer, "x-content-type-options"), ["nosniff"]);
+
+    // The service's refusal reaches the browser marked, with its call id.
+    let refused = get("/api/functions/renew/refuse").await.expect("answer");
+    assert_eq!(refused.status(), 401);
+    assert_eq!(header(&refused, "registry-call-id"), [refused_id]);
+    assert_eq!(header(&refused, "registry-session-answer"), ["1"]);
+    assert_eq!(
+        header(&refused, "content-type"),
+        ["application/problem+json"]
+    );
+
+    // A product's answer carries no call id.
+    let product = get("/api/registry/records").await.expect("answer");
+    assert_eq!(product.status(), 200);
+    assert_eq!(header(&product, "x-seen-authorization"), ["Bearer stub"]);
+    assert_eq!(header(&product, "x-seen-call-id"), Vec::<String>::new());
+    for name in [
+        "registry-call-id",
+        "registry-call-pass",
+        "registry-session-answer",
+    ] {
+        assert_eq!(header(&product, name), Vec::<String>::new(), "{name}");
+    }
+    drop(container);
+}
+
 fn validate_paired_standalone(text: &str) {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");

@@ -370,6 +370,15 @@ cookies from the upstream's answer, so neither a product nor a function's
 host can set, replace or clear them. A function route adds
 `X-Content-Type-Options: nosniff` to the host's answers.
 
+Every answer to a function call carries one `Registry-Call-Id` for the
+page to report: the host's answer carries the id the check gave the call,
+and each refusal of the service's own (`session.expired`,
+`session.refused`, `session.busy`, `session.unavailable`) carries a fresh
+one. The gateway removes any call id the host or a product writes. An
+answer the gateway gives before the service decides carries none: the
+`registry-session.csrf` filter's plain 403, and the 503
+`session.unavailable` when the service cannot be reached.
+
 Each admission and each swap writes a `call-admitted` or `call-swap` audit
 record that names the sign-in kind, the client and person pseudonyms, the
 function, the call id and, for a swap, the module id. It names no path,

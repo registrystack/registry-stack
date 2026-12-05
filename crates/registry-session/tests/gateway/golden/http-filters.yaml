@@ -64,7 +64,7 @@
         }
 
         -- Removes the service's own cookies from the request and keeps the rest.
-        function envoy_on_request(handle)
+        local function strip_cookies(handle)
           local headers = handle:headers()
           local cookie = headers:get("cookie")
           if cookie == nil then
@@ -104,7 +104,7 @@
 
         -- Removes every set-cookie that names one of the service's cookies from the
         -- answer and keeps the rest, in order.
-        function envoy_on_response(handle)
+        local function strip_set_cookies(handle)
           local headers = handle:headers()
           local kept = {}
           local dropped = false
@@ -123,4 +123,12 @@
               headers:add("set-cookie", value)
             end
           end
+        end
+
+        function envoy_on_request(handle)
+          strip_cookies(handle)
+        end
+
+        function envoy_on_response(handle)
+          strip_set_cookies(handle)
         end
