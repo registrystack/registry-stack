@@ -544,7 +544,7 @@ pub fn write_standalone<'a>(
     Ok(loaded.posture)
 }
 
-/// A standalone gateway's functions door follows the runtime's private
+/// A standalone gateway's internal doors follow the runtime's private
 /// listener policy. Every socket is distinct from the other listeners and
 /// upstreams. The function host remains on a Unix or numeric loopback socket.
 fn standalone_internal_listener(
@@ -561,13 +561,13 @@ fn standalone_internal_listener(
         .chain([listen])
         .chain(upstreams.values().copied())
         .collect();
-    for (address, member, functions) in [
+    for (address, member, private_door) in [
         (
             config.internal_door(),
             "gateway.internalDoors.functions",
             true,
         ),
-        (config.review_door(), "gateway.internalDoors.review", false),
+        (config.review_door(), "gateway.internalDoors.review", true),
         (
             config.function_host(),
             "gateway.functionHost.address",
@@ -578,7 +578,7 @@ fn standalone_internal_listener(
             continue;
         };
         let valid = |socket: SocketAddr| {
-            if functions {
+            if private_door {
                 config.private_door_socket(socket)
             } else {
                 loopback_socket(socket)
@@ -597,7 +597,7 @@ fn standalone_internal_listener(
                 taken.push(socket);
             }
             _ => {
-                let numeric = if functions {
+                let numeric = if private_door {
                     "private numeric"
                 } else {
                     "numeric loopback"

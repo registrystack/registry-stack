@@ -1000,6 +1000,77 @@ impl Drop for Container {
     }
 }
 
+fn review_standalone_runtime(address: &str) -> String {
+    functions_standalone_runtime()
+        .replace("passCheckListener: 127.0.0.1:8124\n",
+            "passCheckListener: 127.0.0.1:8124\nreviewCheckListener: 127.0.0.1:8125\n")
+        .replace("passCheckPort: 8124}", "passCheckPort: 8124, reviewCheckPort: 8125}")
+        .replace("functions: 127.0.0.1:8130}", &format!("functions: 127.0.0.1:8130, review: \"{address}\"}}"))
+        .replace("functions:\n",
+            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [citizen]\n    upstream: {cluster: pages, prefixRewrite: /}\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {citizen: reviewer}\n      upstream: registry\nfunctions:\n")
+}
+
+#[test]
+fn a_standalone_review_door_uses_the_runtime_bind_policy() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let config_path = root.path().join("envoy.json");
+    let verify = || {
+        run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--verify-assembled"])
+                .arg(&config_path),
+        )
+    };
+    for (address, container, diagnostic) in [
+        ("unix:/tmp/registry-review.sock", false, None),
+        ("10.0.0.9:8131", false, None),
+        ("0.0.0.0:8131", true, None),
+        ("127.0.0.1:8131", false, Some("review-door-loopback")),
+        ("0.0.0.0:8131", false, Some("review-door-private")),
+        ("192.0.2.3:8131", true, Some("review-door-private")),
+    ] {
+        let mut text = review_standalone_runtime(address);
+        if container {
+            text = text.replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            );
+        }
+        if let Some(code) = diagnostic {
+            std::fs::write(&runtime, &text).expect("runtime");
+            let (exit, _, stderr) = run_command(
+                runtime_command(&runtime)
+                    .args(["gateway", "envoy", "--standalone-out"])
+                    .arg(&config_path)
+                    .args([
+                        "--listen",
+                        "127.0.0.1:8080",
+                        "--upstream",
+                        "registry=127.0.0.1:8100",
+                        "--upstream",
+                        "pages=[::1]:8200",
+                    ]),
+            );
+            assert_eq!(exit, 1, "{address}: {stderr}");
+            assert!(stderr.contains(code), "{address}: {stderr}");
+            assert_eq!(verify().0, 1, "{address}");
+        } else {
+            let (_, document) = functions_standalone_from(root.path(), &text);
+            let expected = address.strip_prefix("unix:").map_or_else(
+                || json!({"socket_address": {"address": address.split(':').next(), "port_value": 8131}}),
+                |path| json!({"pipe": {"path": path}}),
+            );
+            assert_eq!(
+                document["static_resources"]["listeners"][2]["address"],
+                expected
+            );
+            let (exit, _, stderr) = verify();
+            assert_eq!(exit, 0, "{address}: {stderr}");
+        }
+    }
+}
+
 /// The generated gateway, run in the pinned Envoy with the service and the
 /// upstreams stood in by direct responses: every answer to a function call
 /// carries the call id the check gave it, and no other, and a host's call at
@@ -1015,13 +1086,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let pass_id = "0".repeat(31) + "c";
     let pass_traceparent = format!("00-{pass_id}-00f067aa0ba902b7-01");
     let root = tempfile::tempdir().expect("directory");
-    let runtime = functions_standalone_runtime()
-        .replace("passCheckListener: 127.0.0.1:8124\n",
-            "passCheckListener: 127.0.0.1:8124\nreviewCheckListener: 127.0.0.1:8125\n")
-        .replace("passCheckPort: 8124}", "passCheckPort: 8124, reviewCheckPort: 8125}")
-        .replace("functions: 127.0.0.1:8130}", "functions: 127.0.0.1:8130, review: 127.0.0.1:8131}")
-        .replace("functions:\n",
-            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [citizen]\n    upstream: {cluster: pages, prefixRewrite: /}\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {citizen: reviewer}\n      upstream: registry\nfunctions:\n");
+    let runtime = review_standalone_runtime("unix:/tmp/registry-review.sock");
     let (config, mut document) = functions_standalone_from(root.path(), &runtime);
     let listeners = document
         .pointer_mut("/static_resources/listeners")
@@ -1029,7 +1094,15 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         .expect("listeners");
     listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
     listeners[1]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}});
-    listeners[2]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8131}});
+    // Reach the actual Unix listener from a host that may run Docker in a VM.
+    listeners.push(stub_listener(
+        "test-review-relay",
+        8131,
+        json!([
+            {"match": {"prefix": "/"}, "route": {"cluster": "test-review-socket"}}
+        ]),
+    ));
+    listeners.last_mut().expect("relay")["address"]["socket_address"]["address"] = json!("0.0.0.0");
     let problem = [
         ("content-type", "application/problem+json"),
         ("cache-control", "no-store"),
@@ -1205,6 +1278,13 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         .find(|cluster| cluster["name"] == "registry-session-functions")
         .expect("the function host cluster")
         .clone();
+    let mut relay = host.clone();
+    relay["name"] = json!("test-review-socket");
+    relay["type"] = json!("STATIC");
+    relay["load_assignment"]["cluster_name"] = json!("test-review-socket");
+    relay["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] =
+        json!({"pipe": {"path": "/tmp/registry-review.sock"}});
+    clusters.push(relay);
     for (name, port, _) in down {
         let mut cluster = host.clone();
         cluster["name"] = json!(format!("stub-{name}"));

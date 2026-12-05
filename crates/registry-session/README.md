@@ -311,6 +311,7 @@ The module lists its `signIns` and configures one source profile per kind.
 Use a BReg module's cluster as `upstream` and its audience as
 `sourceAudience`. A Casework module chooses one of `sourcePair` and
 `sourceReads`.
+Run Casework in a network namespace separate from the gateway's.
 
 ```yaml
 sourceReads:

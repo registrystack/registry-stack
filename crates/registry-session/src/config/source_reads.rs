@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use registry_platform_config::PrivateListenerConfig;
 use registry_platform_yaml::LocalId;
 use serde::Deserialize;
 
@@ -225,15 +224,24 @@ fn listener_findings(
     }
     if let Some(door) = door.filter(|_| !defers(DOOR)) {
         let bind = door.socket_addr();
-        let private = door.unix_path().is_some()
-            || bind.is_some_and(|bind| {
-                !bind.ip().is_unspecified()
-                    && (PrivateListenerConfig {
-                        bind: registry_platform_config::ListenerBind(bind),
-                        ..config.listener
-                    })
-                    .is_valid()
-            });
+        if bind.is_some_and(|bind| bind.ip().to_canonical().is_loopback()) {
+            findings.push(Finding::new(
+                "platform.session-runtime.review-door-loopback",
+                DOOR,
+                "a loopback review door puts Casework in the review check's network namespace",
+                "Use a Unix socket or a private address Casework reaches from its own network namespace.",
+            ));
+        }
+        let private =
+            door.unix_path().is_some() || bind.is_some_and(|bind| config.private_door_socket(bind));
+        if private && bind.is_some_and(|bind| bind.ip().is_unspecified()) {
+            findings.push(Finding::warning(
+                "platform.session-runtime.review-door-unspecified",
+                DOOR,
+                "gateway.internalDoors.review binds the unspecified address in a private container network",
+                "Restrict this port to Casework with a network policy.",
+            ));
+        }
         let conflicts = [
             (Some(config.listener.bind), "/listener/bind"),
             (Some(config.check_listener), "/checkListener"),
@@ -263,6 +271,73 @@ fn listener_findings(
 #[cfg(test)]
 mod tests {
     use crate::config::tests::findings_of;
+
+    #[test]
+    fn a_review_door_cannot_share_the_review_checks_loopback_network() {
+        let valid = include_str!("../../tests/gateway/runtime-review.yaml");
+        for address in ["127.0.0.1:8131", "[::1]:8131"] {
+            let changed = valid.replace(
+                "review: unix:/run/registry/doors/review.sock",
+                &format!("review: \"{address}\""),
+            );
+            let findings = findings_of(&changed);
+            assert!(
+                findings
+                    .iter()
+                    .any(|(code, pointer)| code.ends_with("review-door-loopback")
+                        && pointer == "/gateway/internalDoors/review"),
+                "{address}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_door_uses_a_private_address_or_a_socket() {
+        let valid = include_str!("../../tests/gateway/runtime-review.yaml");
+        let at = |address, container| {
+            let text = valid.replace(
+                "review: unix:/run/registry/doors/review.sock",
+                &format!("review: \"{address}\""),
+            );
+            if container {
+                text.replace(
+                    "  tlsTermination:",
+                    "  networkExposure: container-private\n  tlsTermination:",
+                )
+            } else {
+                text
+            }
+        };
+        let codes = |text: &str| {
+            findings_of(text)
+                .into_iter()
+                .filter_map(|(code, pointer)| {
+                    (pointer == "/gateway/internalDoors/review").then_some(code)
+                })
+                .collect::<Vec<_>>()
+        };
+        for (address, container, expected) in [
+            ("unix:/run/registry/doors/review.sock", false, &[][..]),
+            ("10.0.0.9:8131", false, &[][..]),
+            (
+                "0.0.0.0:8131",
+                true,
+                &["platform.session-runtime.review-door-unspecified"][..],
+            ),
+            (
+                "0.0.0.0:8131",
+                false,
+                &["platform.session-runtime.review-door-private"][..],
+            ),
+            (
+                "192.0.2.3:8131",
+                true,
+                &["platform.session-runtime.review-door-private"][..],
+            ),
+        ] {
+            assert_eq!(codes(&at(address, container)), expected, "{address}");
+        }
+    }
 
     #[test]
     fn review_config_refuses_wrong_products_profiles_and_shared_listeners() {
