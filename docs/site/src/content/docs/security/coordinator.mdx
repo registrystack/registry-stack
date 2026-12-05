@@ -915,11 +915,13 @@ Enforcement:
   At startup the resolved keys are compared too, a JWK by its RFC 7638 thumbprint and any other key
   by its bytes, so the same key under another reference is refused.
   Other `service-function` connections are not compared.
-- The call is an external command in every other respect (COORDINATOR-INV-03).
-  The request id is frozen before the first send and sent as `Idempotency-Key`, redirects are never
-  followed, bodies and responses are bounded, an ambiguous exchange holds the run, and only the
-  pinned interpretation Transform turns the response into an accepted result or a declared refusal.
-  Nothing an operator reads carries the body, request id or credential.
+- Coordinator freezes the request id before the first send and sends it as `Idempotency-Key`.
+  It applies the external command bounds to request and response bodies (COORDINATOR-INV-03).
+  Coordinator reads `registry-function-outcome: unknown` before it interprets the status or body.
+  With that header, Coordinator retries the same command with the same key or holds the run for recovery when it cannot retry.
+  Coordinator holds redirects and other ambiguous exchanges for same-command recovery.
+  Only the pinned interpretation Transform can turn a function response into an accepted result or a declared refusal.
+  Coordinator omits the command body, request id and credential from operator views.
 
 These checks prove only that the credential differs from the ones this file declares.
 Whether a product elsewhere accepts the function host token is RES-28, and a function host bound as
@@ -933,7 +935,9 @@ Coordinator's audience, and task authority on a function connection.
 {/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references,
     normalised_resource, validate_workflow_effect_bindings;
     crates/registry-coordinator/src/adapters.rs distinct_function_keys;
-    crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
+    crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig, send_command;
+    crates/registry-coordinator/tests/service_function_postgres.rs
+    function_worker_retries_unknown_outcomes_and_holds_for_same_command_recovery;
     crates/registry-rstack-dev/src/products.rs coordinator_function_client;
     clients/typescript/preview/gateway.mjs startPreviewGateway;
     clients/typescript/preview/function-identity.mjs:9 machineTokenVerifier, coordinatorRun;

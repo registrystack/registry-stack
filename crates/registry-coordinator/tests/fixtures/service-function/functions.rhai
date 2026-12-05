@@ -11,7 +11,7 @@ fn draft_outcome(args) {
     if status == 200 && "draftId" in body {
         return #{state: "accepted", result: #{draftId: body.draftId}};
     }
-    if status == 422 && "reason" in body && body.reason == "not-eligible" {
+    if (status == 409 || status == 422) && "reason" in body && body.reason == "not-eligible" {
         return #{state: "refused", code: "not-eligible"};
     }
     #{state: "uncertain"}

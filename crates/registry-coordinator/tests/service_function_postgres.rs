@@ -67,6 +67,8 @@ struct Harness {
     definition: Definition,
     store: Arc<Store>,
     keys: Arc<Mutex<Vec<String>>>,
+    url: String,
+    namespace: String,
 }
 
 impl Harness {
@@ -88,6 +90,8 @@ impl Harness {
             definition,
             store,
             keys: Arc::default(),
+            url,
+            namespace,
         }
     }
 
@@ -114,9 +118,8 @@ impl Harness {
         Worker::new(self.store.clone(), adapters)
     }
 
-    async fn run(&self, base: &str) -> Value {
-        let run = self
-            .store
+    async fn admit(&self) -> Uuid {
+        self.store
             .admit(
                 &self.definition,
                 json!({"reference":REFERENCE}),
@@ -125,7 +128,25 @@ impl Harness {
                 BINDING,
             )
             .await
+            .unwrap()
+    }
+
+    async fn due_on_final_attempt(&self, run: Uuid) {
+        let (client, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
+            .await
             .unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        assert_eq!(
+            client.execute(
+                &format!("UPDATE {}.jobs SET next_attempt_at=clock_timestamp(), attempt=9 WHERE run_id=$1 AND state='pending'", self.namespace),
+                &[&run],
+            ).await.unwrap(),
+            1
+        );
+    }
+
+    async fn run(&self, base: &str) -> Value {
+        let run = self.admit().await;
         let worker = self.worker(base);
         let mut quiet = false;
         for _ in 0..8 {
@@ -193,25 +214,107 @@ async fn an_accepted_function_call_records_the_step_and_its_typed_result() {
 
 #[tokio::test]
 async fn a_declared_refusal_takes_the_workflow_refusal_route() {
-    let h = Harness::new().await;
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/functions/draft-notice"))
-        .respond_with(ResponseTemplate::new(422).set_body_json(json!({"reason":"not-eligible"})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let inspection = h.run(&server.uri()).await;
-    assert_eq!(inspection["run"]["outcome"], "not-drafted");
-    assert_eq!(
-        inspection["run"]["output"],
-        json!({"refusalCode":"not-eligible"})
-    );
-    assert_eq!(
-        inspection["effects"],
-        json!([]),
-        "a refusal claims no effect"
-    );
+    for status in [409, 422] {
+        let h = Harness::new().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/functions/draft-notice"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"reason":"not-eligible"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let inspection = h.run(&server.uri()).await;
+        assert_eq!(inspection["run"]["outcome"], "not-drafted");
+        assert_eq!(
+            inspection["run"]["output"],
+            json!({"refusalCode":"not-eligible"})
+        );
+        assert_eq!(
+            inspection["effects"],
+            json!([]),
+            "a refusal claims no effect"
+        );
+    }
+}
+
+#[tokio::test]
+async fn function_worker_retries_unknown_outcomes_and_holds_for_same_command_recovery() {
+    for (response, retry_code) in [
+        (
+            ResponseTemplate::new(422)
+                .insert_header("registry-function-outcome", "unknown")
+                .set_body_json(json!({"reason":"not-eligible"})),
+            "external-uncertain",
+        ),
+        (
+            ResponseTemplate::new(409)
+                .insert_header("registry-function-outcome", "unknown")
+                .set_body_json(json!({"reason":"not-eligible"})),
+            "external-uncertain",
+        ),
+        (ResponseTemplate::new(503), "external-unavailable"),
+    ] {
+        let h = Harness::new().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/functions/draft-notice"))
+            .and(body_json(json!({"reference":REFERENCE})))
+            .respond_with(response.insert_header("retry-after", "30"))
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/functions/draft-notice"))
+            .and(body_json(json!({"reference":REFERENCE})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"draftId":"draft-001"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let run = h.admit().await;
+        let worker = h.worker(&server.uri());
+        assert!(worker.tick().await.unwrap());
+        let retrying = serde_json::to_value(h.store.inspect(run, BINDING).await.unwrap()).unwrap();
+        assert_eq!(retrying["run"]["state"], "running");
+        assert_eq!(retrying["run"]["step"], "draft");
+        assert_eq!(retrying["run"]["uncertain"], true);
+        assert_eq!(retrying["run"]["failureCode"], retry_code);
+        assert_eq!(retrying["effects"][0]["state"], "unknown");
+        assert!(!worker.tick().await.unwrap(), "the retry waits");
+
+        h.due_on_final_attempt(run).await;
+        assert!(worker.tick().await.unwrap());
+        let held = serde_json::to_value(h.store.inspect(run, BINDING).await.unwrap()).unwrap();
+        assert_eq!(held["run"]["state"], "attention");
+        assert_eq!(held["run"]["step"], "draft");
+        assert_eq!(held["run"]["uncertain"], true);
+        assert_eq!(held["run"]["failureCode"], "external-uncertain");
+        assert_eq!(held["effects"][0]["state"], "unknown");
+        assert_eq!(held["recovery"]["retryAllowed"], true);
+        assert!(!worker.tick().await.unwrap(), "the final attempt holds");
+
+        h.store.retry_same(run, BINDING).await.unwrap();
+        assert!(worker.tick().await.unwrap());
+        assert!(worker.tick().await.unwrap());
+        let settled = serde_json::to_value(h.store.inspect(run, BINDING).await.unwrap()).unwrap();
+        assert_eq!(settled["run"]["state"], "finished");
+        assert_eq!(settled["run"]["outcome"], "drafted");
+        assert_eq!(settled["run"]["uncertain"], false);
+        assert_eq!(settled["effects"][0]["state"], "accepted");
+        assert_eq!(settled["run"]["output"], json!({"draftId":"draft-001"}));
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].headers["registry-run-attempt"], "10");
+        let keys = h.keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        for (key, request) in keys.iter().zip(&requests) {
+            assert_eq!(key, &keys[0], "each attempt uses the frozen request id");
+            assert_eq!(request.headers["idempotency-key"], key.as_str());
+        }
+    }
 }
 
 #[tokio::test]

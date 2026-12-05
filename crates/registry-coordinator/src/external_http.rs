@@ -244,6 +244,7 @@ pub struct ExternalHttpConnection {
     base: ServiceBaseUrl,
     response_schema: JSONSchema,
     tokens: Option<Arc<dyn TokenProvider>>,
+    is_service_function: bool,
 }
 
 #[derive(Deserialize)]
@@ -290,12 +291,12 @@ impl ExternalHttpConnection {
             })?,
             response_schema: crate::definition::compile_schema(&config.response_schema.0)?,
             tokens,
+            is_service_function: false,
         })
     }
 
-    /// The connection to one bound service function. Calls reach it only
-    /// through [`Self::command`], under the function host credential: the
-    /// OAuth client's tokens or the static host key.
+    /// The connection to one bound service function. Calls use the function
+    /// host credential: the OAuth client's tokens or the static host key.
     pub fn service_function(
         config: &ServiceFunctionConfig,
         tokens: Arc<dyn TokenProvider>,
@@ -307,6 +308,7 @@ impl ExternalHttpConnection {
             .then(|| Arc::clone(&tokens));
         let mut connection = Self::new(&transport, oauth)?;
         connection.tokens = Some(tokens);
+        connection.is_service_function = true;
         Ok(connection)
     }
 
@@ -359,12 +361,12 @@ impl ExternalHttpConnection {
     /// answer is uncertain, never a provider failure. A 429 is trusted to mean
     /// the command was not processed and is retried. A 503 before the final
     /// attempt is retried too, but stays uncertain until a later attempt
-    /// settles it, since it may follow an effect; the worker holds it as
-    /// unknown at once when that retry could not land before the run deadline,
-    /// so the same command can still be retried. A `Retry-After` either
-    /// answer carries that the command cannot use is ignored. Only a status
-    /// `command_status` classifies as interpreted reaches the operation's
-    /// pinned interpretation Transform, which receives the response.
+    /// settles it, since it may follow an effect. A function's explicit
+    /// unknown-outcome header takes precedence over status and body. The
+    /// worker holds either uncertain outcome when its retry cannot land
+    /// before the run deadline. An unusable `Retry-After` is ignored. Only a
+    /// status `command_status` classifies as interpreted reaches the
+    /// operation's pinned interpretation Transform, which receives the response.
     pub async fn command(
         &self,
         input: &Value,
@@ -467,29 +469,29 @@ impl ExternalHttpConnection {
             Err(error) if error.is_timeout() => return uncertain("attempt-timeout"),
             Err(_) => return uncertain("transport-uncertain"),
         };
+        let headers = response.headers();
+        let outcome_unknown = self.is_service_function
+            && headers
+                .get("registry-function-outcome")
+                .is_some_and(|value| value == "unknown");
         let status = response.status();
+        if outcome_unknown {
+            return retry_or_report_uncertain(status, headers, final_attempt);
+        }
         match command_status(status) {
             CommandStatus::Interpreted => {}
             // A redirect is never followed. It may answer an accepted command.
             CommandStatus::Redirect => return uncertain("external-redirect"),
-            // Only an explicit busy answer is retried; any other server failure
-            // may follow an effect, so the run holds for same-command recovery.
-            // A 503 may follow an effect too, so its retry keeps it unknown.
             CommandStatus::RateLimited => {
                 return CallOutcome::Retryable {
                     code: "external-rate-limited".into(),
-                    retry_after: command_retry_after(response.headers()),
+                    retry_after: command_retry_after(headers),
                 }
             }
-            CommandStatus::Unavailable if !final_attempt => {
-                return CallOutcome::UncertainRetryable {
-                    code: "external-unavailable".into(),
-                    retry_after: command_retry_after(response.headers()),
-                }
+            CommandStatus::Unavailable => {
+                return retry_or_report_uncertain(status, headers, final_attempt);
             }
-            CommandStatus::Unavailable | CommandStatus::ServerFailure => {
-                return uncertain("external-uncertain")
-            }
+            CommandStatus::ServerFailure => return uncertain("external-uncertain"),
         }
         let bytes = match read_bounded(response, self.config.maximum_response_bytes.get()).await {
             Ok(bytes) => bytes,
@@ -598,8 +600,8 @@ impl ExternalHttpConnection {
     }
 }
 
-/// What an `external.command/v1` attempt does with the provider's HTTP status
-/// before any body is read. Only [`CommandStatus::Interpreted`] reaches the
+/// What a command attempt does with the provider's HTTP status before any
+/// body is read. Only [`CommandStatus::Interpreted`] reaches the
 /// operation's interpretation Transform; scenario checks use the same
 /// classification, so a synthetic response reply cannot show the Transform
 /// reading a status the worker never hands it.
@@ -633,8 +635,8 @@ pub(crate) fn command_status(status: reqwest::StatusCode) -> CommandStatus {
     }
 }
 
-/// Interpret one provider response to an `external.command/v1` call with the
-/// project's pinned pure Transform. The response is held to its declared
+/// Interpret one provider response to a command with the project's pinned
+/// pure Transform. The response is held to its declared
 /// schema before the Transform reads it. Anything the Transform cannot turn into
 /// an accepted result or a declared refusal leaves the command uncertain,
 /// never failed: the provider may already have applied it. No code carries a
@@ -704,15 +706,33 @@ fn busy(code: &str, headers: &reqwest::header::HeaderMap) -> CallOutcome {
     }
 }
 
-/// The wait a command's busy answer names. The status alone is the busy
-/// answer, so a hint the command cannot use is ignored and the retry follows
-/// the ordinary backoff schedule.
+/// The wait a retryable command answer names. An unusable hint is ignored
+/// and the retry follows the ordinary backoff schedule.
 fn command_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     match RetryAfter::from_headers(headers) {
         RetryAfter::Seconds(seconds) if seconds <= MAXIMUM_RETRY_AFTER_SECONDS => {
             Some(Duration::from_secs(seconds))
         }
         _ => None,
+    }
+}
+
+fn retry_or_report_uncertain(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    final_attempt: bool,
+) -> CallOutcome {
+    if final_attempt {
+        return uncertain("external-uncertain");
+    }
+    let code = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        "external-unavailable"
+    } else {
+        "external-uncertain"
+    };
+    CallOutcome::UncertainRetryable {
+        code: code.into(),
+        retry_after: command_retry_after(headers),
     }
 }
 

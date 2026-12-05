@@ -200,7 +200,7 @@ pub(crate) fn availability_failure(code: &str) -> Option<&'static str> {
     }
 }
 
-/// A busy answer that may follow an effect keeps its automatic retry only
+/// An answer that may follow an effect keeps its automatic retry only
 /// when Dispatch is sure to schedule it. Dispatch expires a job whose retry
 /// would land at or after its expiry, and an expired job cannot be replayed,
 /// so such an answer holds the command as unknown instead: the operator can
