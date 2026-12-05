@@ -226,8 +226,10 @@ export async function startCallListener({ passes, port = 0, log: writeLog = mess
       refused(response)
       return
     }
+    // A function host holds no cookie and selects no source profile.
+    const forbiddenHeaders = headers.cookie !== undefined || headers['registry-source-profile'] !== undefined
     if (rawTarget === releasePath || rawTarget.startsWith(releasePath + '?')) {
-      if (request.method !== 'DELETE' || rawTarget !== releasePath) {
+      if (request.method !== 'DELETE' || rawTarget !== releasePath || forbiddenHeaders) {
         refused(response)
         return
       }
@@ -254,8 +256,7 @@ export async function startCallListener({ passes, port = 0, log: writeLog = mess
         + (prefix === 'products' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
       refused(response)
     }
-    // A function host holds no cookie and selects no source profile.
-    if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
+    if (forbiddenHeaders || empty !== ''
       || prefix !== 'products' || !product || rest.length === 0 || !rest.every(plainSegment)
       || allowed === undefined || (authority === 'service' && allowed.size === 0)) {
       return refuseCall()

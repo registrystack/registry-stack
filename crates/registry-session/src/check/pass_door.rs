@@ -1889,6 +1889,19 @@ mod tests {
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method}");
             assert_eq!(reply.code(), "session.refused", "{method}");
         }
+        let forbidden: Vec<(&str, &str)> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/pass-release-forbidden-headers.json"
+        ))
+        .unwrap();
+        for (header, value) in forbidden {
+            let reply = harness.release(&pass, &[(header, value)]).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{header}");
+            assert_eq!(reply.code(), "session.refused", "{header}");
+            assert_eq!(reply.header("registry-session-answer"), Some("1"));
+            assert_eq!(reply.header("cache-control"), Some("no-store"));
+            let swap = harness.swap(&pass, "/pass/products/permits/records").await;
+            assert_eq!(swap.status, StatusCode::OK, "{header}");
+        }
         // Any pass of the right shape is answered 204: live, given back,
         // unknown, or of another boot.
         let secret = "A".repeat(43);

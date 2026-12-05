@@ -677,6 +677,38 @@ test('function doors return the Session statuses, codes and headers', async t =>
 
 })
 
+test('the preview refuses the same pass release headers as Session and keeps the pass live', async t => {
+  const forbidden = JSON.parse(await readFile(
+    join(root, 'crates/registry-session/tests/fixtures/pass-release-forbidden-headers.json'), 'utf8'))
+  const passes = createCallPasses()
+  const door = await startCallListener({ passes, log() {} })
+  t.after(() => door.close())
+  const declarationDigest = 'd'.repeat(64)
+  const pass = passes.mint({
+    owner: 'actor', functionName: 'draft', callId: 'f'.repeat(32), products: ['records'],
+    declarationDigest, deadline: performance.now() + 10_000,
+    forward: async (_request, response) => { response.writeHead(204).end() },
+  })
+  const release = headers => fetch(door.origin + '/registry-call-pass', {
+    method: 'DELETE', headers: { authorization: 'Bearer ' + pass, ...headers },
+  })
+  const swap = () => fetch(door.origin + '/products/records/v1/records', {
+    headers: { authorization: 'Bearer ' + pass, 'registry-function-authority': 'caller',
+      'registry-declaration-digest': declarationDigest },
+  })
+  for (const [name, value] of forbidden) {
+    const answer = await release({ [name]: value })
+    assert.deepEqual([answer.status, answer.headers.get('registry-session-answer'),
+      answer.headers.get('cache-control')], [403, '1', 'no-store'], name)
+    assert.equal((await answer.json()).code, 'session.refused', name)
+    assert.equal((await swap()).status, 204, name)
+  }
+  assert.equal((await release({})).status, 204)
+  const ended = await swap()
+  assert.equal(ended.status, 403)
+  assert.equal((await ended.json()).code, 'session.call-ended')
+})
+
 test('the preview checks the declaration digest and one explicit authority like Session', async t => {
   const passes = createCallPasses()
   const door = await startCallListener({ passes, log() {} })
