@@ -14,14 +14,23 @@ NODE = shutil.which("node")
 NPM = shutil.which("npm")
 # The service function tests build a preview bundle with the client package's own preview
 # build, so they need it installed and built: `npm ci` and `npm run build` in clients/typescript.
-# REFERENCE_CLIENT_PACKAGE names another such package, and then the tests must run.
+# REFERENCE_CLIENT_PACKAGE names another such package, and then the tests must run: a missing
+# Node.js or npm fails them.
 REQUIRED = bool(os.environ.get("REFERENCE_CLIENT_PACKAGE"))
 CLIENT = Path(os.environ.get("REFERENCE_CLIENT_PACKAGE") or EXAMPLE.parents[2] / "clients" / "typescript")
 CLIENT_READY = (CLIENT / "node_modules" / "esbuild").is_dir() and (CLIENT / "dist" / "generate-project.js").is_file()
 
 
-@unittest.skipUnless(NODE and NPM, "Node.js and npm are needed to test the reference host")
 class ReferenceHost(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if NODE and NPM:
+            return
+        missing = "Node.js and npm are needed to test the reference host"
+        if REQUIRED:
+            raise AssertionError(missing + ", and REFERENCE_CLIENT_PACKAGE is set")
+        raise unittest.SkipTest(missing)
+
     def run_suite(self, script, env):
         # Install the locked dependencies in a scratch copy so the recipe stays unchanged.
         with tempfile.TemporaryDirectory(prefix="reference-host-") as scratch:
