@@ -2841,7 +2841,8 @@ fn random_secret() -> Result<zeroize::Zeroizing<String>> {
 
 /// Copies a project into the run. The copy is private to the owner whatever
 /// the caller's umask, because products refuse a secret directory that other
-/// users can read.
+/// users can read. Copied files are writable so provider pairing can update
+/// them in place.
 fn copy_project(source: &Path, target: &Path) -> Result<()> {
     fn copy_dir(
         source: &Path,
@@ -2880,7 +2881,7 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
                     "Casework project exceeds the copy size limit"
                 );
                 fs::copy(entry.path(), &destination)?;
-                let owner_only = info.permissions().mode() & 0o700;
+                let owner_only = 0o600 | (info.permissions().mode() & 0o100);
                 fs::set_permissions(&destination, fs::Permissions::from_mode(owner_only))?;
             }
         }
@@ -5113,11 +5114,11 @@ mod tests {
         fs::write(source.join("keys/signing.key"), "secret").unwrap();
         fs::set_permissions(
             source.join("keys/signing.key"),
-            fs::Permissions::from_mode(0o644),
+            fs::Permissions::from_mode(0o444),
         )
         .unwrap();
         fs::write(source.join("run.sh"), "#!/bin/sh\n").unwrap();
-        fs::set_permissions(source.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(source.join("run.sh"), fs::Permissions::from_mode(0o555)).unwrap();
         let target = scratch.path().join("copy");
         copy_project(&source, &target).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -5125,6 +5126,13 @@ mod tests {
         assert_eq!(mode(&target.join("keys")), 0o700);
         assert_eq!(mode(&target.join("keys/signing.key")), 0o600);
         assert_eq!(mode(&target.join("run.sh")), 0o700);
+        fs::write(target.join("keys/signing.key"), "replacement").unwrap();
+        assert_eq!(mode(&source.join("keys/signing.key")), 0o444);
+        assert_eq!(mode(&source.join("run.sh")), 0o555);
+        assert_eq!(
+            fs::read_to_string(source.join("keys/signing.key")).unwrap(),
+            "secret"
+        );
     }
 
     #[test]
