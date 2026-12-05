@@ -6,14 +6,13 @@ import { Client as Casework } from '../generated/casework.ts'
 import { caseworkCommands, type ReviewTask } from '../tasks/casework.ts'
 import { canonical, derivedKey } from '../tasks/shared.ts'
 
-// A small model of Casework's review task writes, to check the commands against its rules. The stored answer for
-// a key is looked up first: a key is scoped to its operation, a reused key with another request is refused, and an
-// expired answer gives 410. Only a request seen for the first time then meets the command's task-state checks, in
-// that command's order (review.rs):
-// - a draft save or deletion: the task must be held by the caller (409), then the revision must match (412), and a
-//   deletion needs a saved draft (404);
-// - a delegation: the revision must match (412), then the caller must hold the task (403);
-// - an assignment, which the page may make as a supervisor whether or not it holds the task: the revision (412).
+// A small stand-in for Casework's review task writes, to check the client against idempotent replay. It models one
+// task and one reviewer, and only these rules: a stored answer for a key is replayed before anything else, a key is
+// scoped to its operation, and a reused key with another request is refused. A request seen for the first time
+// meets a few task-state checks: a draft save or deletion needs the task held (409) and a current copy (412), and a
+// deletion needs a saved draft (404); a delegation needs a current copy (412) and the task held (403); an
+// assignment, which the page may make as a supervisor, needs a current copy (412). It does not model access,
+// sources, retention or any other Casework check.
 
 const fixture = <T>(name: string): T =>
   JSON.parse(readFileSync(new URL(`./fixtures/tasks/${name}.json`, import.meta.url), 'utf8'))
@@ -127,6 +126,7 @@ class Model {
     return this.answer(status, answered)
   }
 
+  /** Injects `idempotency.expired` for every stored key, to check how the client handles that answer. */
   expire() { for (const stored of this.stored.values()) stored.expired = true }
 }
 
@@ -281,7 +281,8 @@ test('a request seen for the first time meets its own command\'s checks, in that
   }
 })
 
-test('once Casework no longer keeps the first answer, a retry is refused as expired', async () => {
+test('an injected idempotency.expired answer to a retry reaches the page as a refusal, and nothing is committed again', async () => {
+  // An error injected into the stand-in to check the client's handling, not a model of Casework's retention.
   const h = harness()
   const save: Call = { id: 1, op: 'save', copy: h.model.task() }
   assert.ok(unresolved(await attempt(h, save, 'read-lost')))
