@@ -77,11 +77,11 @@ pub fn read(file: &str, bytes: &[u8]) -> Result<FunctionCaller, Report> {
             "Use the HTTPS token endpoint, or plain HTTP to numeric loopback.",
         );
     }
-    if !caller
+    if caller
         .audience
         .strip_prefix("urn:registry:service:")
         .and_then(|value| value.strip_suffix(":functions"))
-        .is_some_and(|service| LocalId::new(service).is_ok())
+        .is_none_or(|service| LocalId::new(service).is_err())
     {
         error(
             "/audience",
