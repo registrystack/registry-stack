@@ -1,0 +1,119 @@
+// The door probe reports each position and door answer as the network proof reads it, so a
+// probe that cannot tell a refusal from a connection, or that sends a request the door
+// should refuse in another shape, cannot pass the proof by mistake.
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import { addressOptions, answer, cookieLines, doorChecks, reach } from './door-probe.mjs'
+
+const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
+const digests = { declarationDigest: 'd'.repeat(64), bundleDigest: 'b'.repeat(64) }
+const readPath = '/v1/records/businesses/synthetic-record'
+
+async function listening(t, handler) {
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return server.address().port
+}
+
+// A stand-in door that answers as Session's pass door does, from the raw request.
+function standInDoor(seen) {
+  let released = false
+  const refused = (outgoing, status, code) => {
+    outgoing.writeHead(status, { 'registry-session-answer': '1', 'content-type': 'application/problem+json' })
+    outgoing.end(JSON.stringify({ code }))
+  }
+  return (incoming, outgoing) => {
+    const lines = incoming.rawHeaders.filter((_, index) => index % 2 === 0).map(name => name.toLowerCase())
+    seen.push({ method: incoming.method, url: incoming.url, lines, headers: incoming.headers })
+    const bearers = lines.filter(name => name === 'authorization').length
+    const bearer = incoming.headers.authorization
+    if (bearers !== 1 || bearer !== 'Bearer ' + pass) return refused(outgoing, 403, 'session.refused')
+    if (incoming.headers.cookie || incoming.headers['registry-source-profile']) return refused(outgoing, 403, 'session.refused')
+    if (incoming.url === '/registry-call-pass') {
+      if (incoming.method !== 'DELETE') return refused(outgoing, 403, 'session.refused')
+      released = true
+      outgoing.writeHead(204, { 'registry-session-answer': '1' })
+      return outgoing.end()
+    }
+    if (incoming.url.split('/').includes('..')) return refused(outgoing, 403, 'session.refused')
+    if (!incoming.url.startsWith('/products/businesses/')) return refused(outgoing, 403, 'session.refused')
+    if (released) return refused(outgoing, 403, 'session.call-ended')
+    outgoing.writeHead(200, { 'content-type': 'application/json' })
+    outgoing.end('{}')
+  }
+}
+
+test('a position reports a connection, a refusal and a name it cannot resolve apart', async t => {
+  const open = await listening(t, (_, outgoing) => outgoing.end())
+  const closed = await listening(t, (_, outgoing) => outgoing.end())
+  const server = createServer()
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const free = server.address().port
+  await new Promise(resolve => server.close(resolve))
+  assert.equal(await reach('127.0.0.1', open), 'connected')
+  assert.equal(await reach('127.0.0.1', free), 'refused')
+  assert.equal(await reach('door-probe-name.invalid', closed), 'unreachable')
+})
+
+test('the door checks send each request in the shape the door must judge, and report its answers', async t => {
+  const seen = []
+  const port = await listening(t, standInDoor(seen))
+  const found = await doorChecks({
+    door: '127.0.0.1:' + port, pass, declared: 'businesses', undeclared: 'casework', readPath, ...digests,
+    headers: { 'registry-access-profile': 'business-registrar' },
+  })
+  assert.deepEqual(found, {
+    declared: '200', undeclared: '403 session.refused', 'dot segment': '403 session.refused',
+    'not a pass': '403 session.refused', 'two bearers': '403 session.refused', cookie: '403 session.refused',
+    'source profile': '403 session.refused', release: '204', 'after release': '403 session.call-ended',
+  })
+  assert.equal(seen[2].url, '/products/businesses/../casework' + readPath)
+  assert.equal(seen[4].lines.filter(name => name === 'authorization').length, 2)
+  for (const request of seen) {
+    assert.equal(request.headers['registry-declaration-digest'], digests.declarationDigest)
+    assert.equal(request.headers['registry-bundle-digest'], digests.bundleDigest)
+    assert.equal(request.headers['registry-function-authority'], 'caller')
+    assert.equal(request.headers['registry-access-profile'], 'business-registrar')
+  }
+  assert.deepEqual(seen.at(-2), { ...seen.at(-2), method: 'DELETE', url: '/registry-call-pass' })
+  assert.equal(seen.at(-2).headers['registry-function-status'], '200')
+})
+
+test('a door that admits what it must refuse shows in the answers', async t => {
+  const port = await listening(t, (_, outgoing) => outgoing.end('{}'))
+  const found = await doorChecks({ door: '127.0.0.1:' + port, pass, declared: 'businesses', undeclared: 'casework', readPath, ...digests })
+  assert.ok(Object.values(found).every(value => value === '200'), JSON.stringify(found))
+})
+
+test('the probe answers with what it found and every cookie line, the pass from the call', async t => {
+  const seen = []
+  const port = await listening(t, standInDoor(seen))
+  const route = '/api/functions/register-business'
+  const request = new Request('http://probe' + route, {
+    method: 'POST', headers: { 'registry-call-pass': pass },
+    body: JSON.stringify({ readPath, accessProfile: 'business-registrar' }),
+  })
+  const server = createServer()
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const free = server.address().port
+  await new Promise(resolve => server.close(resolve))
+  const response = await answer(request, {
+    door: '127.0.0.1:' + port, route, declared: 'businesses', undeclared: 'casework', ...digests,
+    targets: [['127.0.0.1', free]],
+  })
+  assert.deepEqual(response.headers.getSetCookie(), cookieLines(route))
+  const found = await response.json()
+  assert.equal(found.door.declared, '200')
+  assert.equal(found.door['after release'], '403 session.call-ended')
+  assert.deepEqual(found.reach, { ['127.0.0.1:' + free]: 'refused' })
+})
+
+test('a door address is unix:<path> or <host>:<port>', () => {
+  assert.deepEqual(addressOptions('unix:/run/registry/doors/functions.sock'), { socketPath: '/run/registry/doors/functions.sock' })
+  assert.deepEqual(addressOptions('127.0.0.1:8130'), { host: '127.0.0.1', port: 8130 })
+  for (const broken of ['/run/registry/doors/functions.sock', 'http://127.0.0.1:8130', '127.0.0.1', ':8130', '127.0.0.1:0']) {
+    assert.throws(() => addressOptions(broken), /unix:<path> or <host>:<port>/u, broken)
+  }
+})

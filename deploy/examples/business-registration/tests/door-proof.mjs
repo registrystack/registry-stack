@@ -1,0 +1,95 @@
+// The network proof of the call pass on a running reference host. A registrar signs in and
+// registers a business through the real function. The door probe then takes the function
+// host's place in its namespace, and the registrar's next call reaches the probe with a
+// real pass. It proves:
+// - the function host's position reaches no Session check listener, no product and no
+//   name, and the functions door admits the pass only on its declared product;
+// - the products' position, where Casework runs, reaches no Session check listener;
+// - the gateway removes each Set-Cookie that names a Session cookie, in any letter case,
+//   and passes the function's own.
+// The function host comes back before the proof ends.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { cookieLines, forbidden } from './door-probe.mjs'
+import { json, referenceHost } from './reference-browser.mjs'
+
+const [config, passwords, bundle, bundleDigest, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
+const { Browser, compose } = referenceHost({ config, appPort, issuerPort, composeArgs })
+const route = '/api/functions/register-business'
+// The functions door as the function host's namespace reaches it in Compose.
+const productsUrl = '127.0.0.1:8130'
+const probe = fileURLToPath(new URL('door-probe.mjs', import.meta.url))
+const declarationDigest = JSON.parse(readFileSync(join(bundle, 'manifest.json'), 'utf8')).declarationDigest
+assert.match(declarationDigest, /^[0-9a-f]{64}$/u, 'The bundle manifest names no declaration digest.')
+
+function docker(...args) {
+  const result = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 1 << 20 })
+  if (result.status !== 0) throw new Error('docker ' + args[0] + ' failed.\n' + result.stderr.slice(-2000))
+  return result.stdout.trim()
+}
+
+// One container in a running service's namespace, in the function host's image and as its
+// user, read-only, with no capabilities and only the probe mounted.
+function inNamespace(service, detach, ...command) {
+  const owner = compose('ps', '-q', service).trim()
+  assert.match(owner, /^[0-9a-f]{12,64}$/u, `${service} is not running.`)
+  const application = JSON.parse(compose('config', '--format', 'json')).services.application
+  return docker('run', ...detach ? ['-d'] : [], '--rm', '--pull', 'never', '--network', `container:${owner}`,
+    '--user', application.user ?? 'node', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+    '-v', `${probe}:/run/reference/door-probe.mjs:ro`, '--entrypoint', 'node', application.image, ...command)
+}
+
+const reachScript = targets => `
+  const { reachAll } = await import('/run/reference/door-probe.mjs')
+  console.log(JSON.stringify(await reachAll(${JSON.stringify(targets)})))
+`
+
+const registrar = new Browser()
+await registrar.signIn('/apply/', 'reference-registrar', readFileSync(join(passwords, 'REGISTRAR_PASSWORD'), 'utf8').trim())
+const sessionCookie = registrar.cookies.get('__Host-registry-session')
+const registered = await registrar.app(route, {
+  method: 'POST', body: { legalName: 'Synthetic business for the door proof', registrationNumber: 'DOOR-' + randomUUID().slice(0, 8) },
+})
+assert.equal(registered.status, 200, 'The function did not register the business.')
+const { recordId } = json(registered)
+
+// Casework runs in the products' namespace, beside BReg.
+const productsTargets = [['127.0.0.1', 8121], ['127.0.0.1', 8124], ['edge', 8121], ['edge', 8124]]
+const products = JSON.parse(inNamespace('upstreams', false, '--input-type=module', '-e', reachScript(productsTargets)))
+assert.deepEqual(products, { '127.0.0.1:8121': 'refused', '127.0.0.1:8124': 'refused', 'edge:8121': 'refused', 'edge:8124': 'refused' })
+
+compose('stop', 'application')
+let stand
+try {
+  stand = inNamespace('function-relay', true, '/run/reference/door-probe.mjs', '127.0.0.1:8300', productsUrl,
+    'businesses', 'casework', declarationDigest, bundleDigest)
+  let proof
+  for (let attempt = 0; attempt < 50; attempt++) {
+    proof = await registrar.app(route, {
+      method: 'POST',
+      body: { readPath: '/v1/records/businesses/' + encodeURIComponent(recordId), accessProfile: 'business-registrar' },
+    })
+    if (proof.status === 200) break
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  assert.equal(proof.status, 200, 'The door probe did not answer in the function host\'s place.')
+  assert.deepEqual(json(proof), {
+    reach: Object.fromEntries(forbidden.map(([host, port]) => [`${host}:${port}`, host === '127.0.0.1' ? 'refused' : 'unreachable'])),
+    door: {
+      declared: '200', undeclared: '403 session.refused', 'dot segment': '403 session.refused',
+      'not a pass': '403 session.refused', 'two bearers': '403 session.refused', cookie: '403 session.refused',
+      'source profile': '403 session.refused', release: '204', 'after release': '403 session.call-ended',
+    },
+  })
+  assert.deepEqual(proof.headers['set-cookie'], [cookieLines(route).at(-1)])
+  assert.equal(registrar.cookies.get('__Host-registry-session'), sessionCookie)
+  assert.equal((await registrar.app('/session/me')).status, 200)
+} finally {
+  if (stand) docker('stop', stand)
+  compose('start', 'application')
+}
+console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length }))
