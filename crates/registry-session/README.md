@@ -649,7 +649,7 @@ unaffected.
 | `platform.session-runtime.internal-door-not-distinct` | `internalDoors.functions` is the address of one of the service's listeners, or of `functionHost.address`. |
 | `platform.session-runtime.internal-door-host-name` | `internalDoors.functions` names a host. The gateway binds this address, so write a numeric address or a Unix socket. |
 | `platform.session-runtime.internal-door-unspecified` | Warning: `internalDoors.functions` binds the unspecified address on a container network. Restrict the port to the function host. |
-| `platform.session-runtime.internal-door-loopback` | Warning: `internalDoors.functions` is a loopback address, so the function host runs in the gateway's network namespace, which the service shares, beside the loopback pass door. Use a Unix socket or a private address. |
+| `platform.session-runtime.internal-door-loopback` | `internalDoors.functions` cannot be a loopback address. Use a Unix socket or a private address the function host reaches from its own network namespace. |
 | `platform.session-runtime.function-host-missing` | The file declares functions, but the gateway block names no `functionHost`. |
 | `platform.session-runtime.function-host-without-function` | `functionHost` is named, but no function is declared. |
 
@@ -738,12 +738,11 @@ and once, as generated, and no other listener may bind its socket file or
 its address. No host cluster may point at either. The runtime file refuses
 an address the listener's exposure does not allow, a host name, which the
 gateway cannot bind, and an address or socket file another member of the
-file uses. It warns on the unspecified address on a container network, and
-on a loopback address: that puts the function host in the gateway's network
-namespace, which the service shares, beside the loopback pass door. A
-standalone or checked assembly takes a Unix socket for the internal door
-and for the function host, or a numeric loopback socket no other listener
-or upstream uses.
+file uses. It rejects a loopback door, which would put the function host
+beside Session's private check listener. An unspecified address requires
+`container-private` exposure and a network policy that restricts the port
+to the function host. Standalone generation uses the same door rules.
+Its function-host upstream can use a Unix or numeric loopback socket.
 
 The function host takes the call headers as the check set them. Only the
 generated function routes may name the `registry-session-functions`

@@ -819,22 +819,18 @@ fn validate_checked_transport(
         .map(|port| SocketAddr::from((host, port.get() as u16)));
     let review = config.review_check_listener.map(|bind| bind.0);
     let machine = config.machine_check_listener.map(|bind| bind.0);
-    // A Unix socket cannot collide with a TCP socket; a socket address is
-    // numeric loopback and distinct, as every other one here.
+    // The function host remains loopback or Unix in the checked transport.
+    // The two gateway-bound internal doors use the runtime's private policy.
     let mut function_sockets = Vec::new();
-    for address in [
-        config.internal_door(),
-        config.review_door(),
-        config.function_host(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|address| address.unix_path().is_none())
+    for address in config
+        .function_host()
+        .into_iter()
+        .filter(|address| address.unix_path().is_none())
     {
         function_sockets.push(address.socket_addr().ok_or_else(|| {
             standalone_refusal(
-                "Checked routes require Unix sockets or numeric IPv4 loopback sockets for the \
-                 internal door and the function host.",
+                "Checked routes require a Unix socket or a numeric IPv4 loopback socket for the \
+                 function host.",
             )
         })?);
     }
@@ -929,6 +925,7 @@ fn verify_checked_transport<'a>(
         .iter()
         .map(|(name, socket)| (name.as_str(), *socket))
         .collect();
+    standalone_internal_listener(config, ingress, &by_name)?;
     let wanted = standalone_document(&mut expected, ingress, by_name, Some(&tls))?;
     if document != &wanted {
         return Err(refusal());
@@ -3897,11 +3894,11 @@ end
         refuses(&document, "declares no function");
     }
 
-    /// The functions fixture with its internal door on a loopback socket.
+    /// The functions fixture with its internal door on a private TCP socket.
     fn socket_door() -> String {
         functions_fixture_text().replace(
             "    functions: unix:/run/registry/doors/functions.sock\n",
-            "    functions: 127.0.0.1:8130\n",
+            "    functions: 10.0.0.9:8130\n",
         )
     }
 
@@ -3923,7 +3920,7 @@ end
 
     #[test]
     fn no_other_listener_binds_the_internal_listeners_address() {
-        for address in ["127.0.0.1", "0.0.0.0"] {
+        for address in ["10.0.0.9", "0.0.0.0"] {
             let mut document = assembled_from(&socket_door());
             listeners(&mut document)[0]["address"] =
                 json!({"socket_address": {"address": address, "port_value": 8130}});
@@ -4124,7 +4121,7 @@ end
     #[test]
     fn no_other_address_of_a_listener_binds_the_internal_listener() {
         for extra in [
-            json!({"socket_address": {"address": "127.0.0.1", "port_value": 8130}}),
+            json!({"socket_address": {"address": "10.0.0.9", "port_value": 8130}}),
             json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}}),
         ] {
             let mut document = assembled_from(&socket_door());

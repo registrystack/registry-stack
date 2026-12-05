@@ -644,7 +644,7 @@ fn functions_standalone_runtime() -> String {
         .replace(
             "checkPort: 8121}\n",
             "checkPort: 8121, passCheckPort: 8124}\n  \
-             internalDoors: {functions: 127.0.0.1:8130}\n  \
+             internalDoors: {functions: 10.0.0.9:8130}\n  \
              functionHost: {address: 127.0.0.1:8300}\n",
         )
         .replace(
@@ -660,7 +660,7 @@ fn functions_standalone_runtime() -> String {
 fn functions_unix_standalone_runtime() -> String {
     functions_standalone_runtime()
         .replace(
-            "internalDoors: {functions: 127.0.0.1:8130}",
+            "internalDoors: {functions: 10.0.0.9:8130}",
             "internalDoors: {functions: \"unix:/tmp/registry/doors/functions.sock\"}",
         )
         .replace(
@@ -722,7 +722,7 @@ fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
     assert_eq!(names, ["registry-session", "registry-session.internal"]);
     assert_eq!(
         listeners[1]["address"],
-        json!({"socket_address": {"address": "127.0.0.1", "port_value": 8130}})
+        json!({"socket_address": {"address": "10.0.0.9", "port_value": 8130}})
     );
     let clusters = document
         .pointer("/static_resources/clusters")
@@ -775,7 +775,7 @@ fn a_standalone_functions_door_can_bind_in_a_private_container_network() {
                 &format!("  networkExposure: {exposure}\n  tlsTermination:"),
             )
             .replace(
-                "functions: 127.0.0.1:8130",
+                "functions: 10.0.0.9:8130",
                 &format!("functions: {address}:8130"),
             );
         let (config, document) = functions_standalone_from(root.path(), &text);
@@ -796,7 +796,7 @@ fn a_standalone_functions_door_can_bind_in_a_private_container_network() {
 fn a_standalone_internal_listener_is_private_and_its_own() {
     let door = |address: &str| {
         functions_standalone_runtime().replace(
-            "internalDoors: {functions: 127.0.0.1:8130}",
+            "internalDoors: {functions: 10.0.0.9:8130}",
             &format!("internalDoors: {{functions: \"{address}\"}}"),
         )
     };
@@ -807,6 +807,8 @@ fn a_standalone_internal_listener_is_private_and_its_own() {
         )
     };
     for (text, member) in [
+        (door("127.0.0.1:8130"), "internal-door-loopback"),
+        (door("[::1]:8130"), "internal-door-loopback"),
         (door("0.0.0.0:8130"), "internalDoors"),
         (
             door("0.0.0.0:8130").replace(
@@ -855,6 +857,26 @@ fn a_standalone_internal_listener_is_private_and_its_own() {
         assert_eq!(exit, 1, "{text}: {stderr}");
         assert!(stderr.contains(member), "{member}: {stderr}");
     }
+}
+
+#[test]
+fn assembly_verification_refuses_a_loopback_functions_door() {
+    let root = tempfile::tempdir().expect("directory");
+    let (config, _) = functions_standalone(root.path());
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(
+        &runtime,
+        functions_standalone_runtime()
+            .replace("functions: 10.0.0.9:8130", "functions: 127.0.0.1:8130"),
+    )
+    .expect("loopback runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(config),
+    );
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("internal-door-loopback"), "{stderr}");
 }
 
 #[test]
@@ -1005,7 +1027,7 @@ fn review_standalone_runtime(address: &str) -> String {
         .replace("passCheckListener: 127.0.0.1:8124\n",
             "passCheckListener: 127.0.0.1:8124\nreviewCheckListener: 127.0.0.1:8125\n")
         .replace("passCheckPort: 8124}", "passCheckPort: 8124, reviewCheckPort: 8125}")
-        .replace("functions: 127.0.0.1:8130}", &format!("functions: 127.0.0.1:8130, review: \"{address}\"}}"))
+        .replace("functions: 10.0.0.9:8130}", &format!("functions: 10.0.0.9:8130, review: \"{address}\"}}"))
         .replace("functions:\n",
             "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [citizen]\n    upstream: {cluster: pages, prefixRewrite: /}\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {citizen: reviewer}\n      upstream: registry\nfunctions:\n")
 }

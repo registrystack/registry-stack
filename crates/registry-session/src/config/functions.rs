@@ -438,11 +438,12 @@ impl RuntimeConfig {
     }
 
     pub(crate) fn private_door_socket(&self, socket: std::net::SocketAddr) -> bool {
-        (PrivateListenerConfig {
-            bind: ListenerBind(socket),
-            ..self.listener
-        })
-        .is_valid()
+        !socket.ip().to_canonical().is_loopback()
+            && (PrivateListenerConfig {
+                bind: ListenerBind(socket),
+                ..self.listener
+            })
+            .is_valid()
     }
 }
 
@@ -568,11 +569,18 @@ fn internal_door_findings(
         return;
     };
     let internal = ListenerBind(socket);
-    if !config.private_door_socket(socket) {
+    if socket.ip().to_canonical().is_loopback() {
+        findings.push(Finding::new(
+            "platform.session-runtime.internal-door-loopback",
+            POINTER,
+            "a loopback functions door puts the function host in the pass check's network namespace",
+            "Use a Unix socket or a private address the function host reaches from its own network namespace.",
+        ));
+    } else if !config.private_door_socket(socket) {
         findings.push(Finding::new(
             "platform.session-runtime.internal-door-public-bind",
             POINTER,
-            "gateway.internalDoors.functions is not a loopback or private address the \
+            "gateway.internalDoors.functions is not a private address the \
              listener's tlsTermination and networkExposure allow",
             "Bind a Unix socket, or a private address only the function host can reach.",
         ));
@@ -588,17 +596,6 @@ fn internal_door_findings(
              person's token",
             "Bind the address only the function host reaches, or restrict the port to it with \
              a network policy.",
-        ));
-    }
-    if socket.ip().is_loopback() {
-        findings.push(Finding::warning(
-            "platform.session-runtime.internal-door-loopback",
-            POINTER,
-            "gateway.internalDoors.functions is a loopback address, so the function host runs \
-             in the gateway's network namespace, which the service shares, beside the loopback \
-             pass door",
-            "Put the internal door on a Unix socket, or on a private address only the function \
-             host reaches from its own network namespace.",
         ));
     }
     let same = |other: ListenerBind| other == internal;
@@ -1372,7 +1369,7 @@ pub(crate) mod tests {
         for taken in ["10.0.0.5:8120", "10.0.0.5:8121"] {
             refused(&at(taken), &code("internal-door-not-distinct"), POINTER);
         }
-        // A loopback door taken by the pass door is also warned about.
+        // A loopback door can also conflict with the pass check listener.
         found(
             &at("127.0.0.1:8124"),
             &code("internal-door-not-distinct"),
@@ -1401,15 +1398,14 @@ pub(crate) mod tests {
             POINTER.to_owned(),
             registry_platform_yaml::Severity::Warning
         )));
-        // A loopback door puts the function host in the gateway's network
-        // namespace, beside the pass door: a warning.
+        // A loopback door would put the function host beside the pass check.
         for loopback in ["127.0.0.1:8130", "[::1]:8130"] {
             assert_eq!(
                 graded(&at(loopback)),
                 [(
                     code("internal-door-loopback"),
                     POINTER.to_owned(),
-                    registry_platform_yaml::Severity::Warning
+                    registry_platform_yaml::Severity::Error
                 )],
                 "{loopback}"
             );

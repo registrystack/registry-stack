@@ -224,7 +224,8 @@ fn listener_findings(
     }
     if let Some(door) = door.filter(|_| !defers(DOOR)) {
         let bind = door.socket_addr();
-        if bind.is_some_and(|bind| bind.ip().to_canonical().is_loopback()) {
+        let loopback = bind.is_some_and(|bind| bind.ip().to_canonical().is_loopback());
+        if loopback {
             findings.push(Finding::new(
                 "platform.session-runtime.review-door-loopback",
                 DOOR,
@@ -257,7 +258,7 @@ fn listener_findings(
         ]
         .iter()
         .any(|(other, pointer)| *other == Some(door) && !defers(pointer));
-        if !private || occupied {
+        if (!private && !loopback) || occupied {
             findings.push(Finding::new(
                 "platform.session-runtime.review-door-private",
                 DOOR,
