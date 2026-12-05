@@ -1435,7 +1435,7 @@ class FunctionHostDoors(unittest.TestCase):
             with self.subTest(composition=name):
                 session = c["session"]
                 self.assertIn("functionHost", session["gateway"])
-                prefixes = [entry["prefix"] for entry in session["functions"]["entries"]]
+                prefixes = [entry["prefix"] for entry in session["functions"]["entries"].values()]
                 self.assertIn("/api/functions/register-business", prefixes)
                 for module in session["modules"]:
                     self.assertFalse(module["prefix"].startswith("/api/functions/"), module["id"])
