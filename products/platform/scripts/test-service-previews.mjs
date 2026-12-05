@@ -154,7 +154,8 @@ async function renewal(page, url) {
   await page.getByText('MED-2026-001', { exact: true }).waitFor()
   await page.locator('time[datetime="2027-06-30"]').waitFor()
   await page.getByRole('button', { name: 'Renew licence' }).click()
-  await page.getByRole('alert').getByText('We could not tell whether your licence was renewed.').waitFor()
+  await page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor()
+  await page.getByRole('button', { name: 'Send as a new request' }).waitFor()
 
   assert.deepEqual(routeErrors, [])
   const committed = await licence()
@@ -163,13 +164,13 @@ async function renewal(page, url) {
   assert.equal(committed.domainData.expiresOn, '2028-06-30')
   assert.equal(committed.domainData.renewableUntil, '2031-06-30')
 
-  await page.getByRole('button', { name: 'Renew licence' }).click()
+  await page.getByRole('button', { name: 'Retry unchanged' }).click()
   await Promise.race([
-    page.getByRole('alert').getByText('We could not tell whether your licence was renewed.').waitFor(),
+    page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor(),
     page.waitForURL('**/confirmation.html'),
   ])
   assert.equal(new URL(page.url()).pathname, '/check.html', 'The refusal replaced the unresolved renewal.')
-  await page.getByRole('button', { name: 'Renew licence' }).click()
+  await page.getByRole('button', { name: 'Retry unchanged' }).click()
   await page.waitForURL('**/confirmation.html')
   await page.getByRole('heading', { name: 'Licence renewed' }).waitFor()
   await page.locator('time[datetime="2028-06-30"]').waitFor()
@@ -229,12 +230,20 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   await page.getByLabel('Business name').fill(legalName)
   await page.getByLabel('Registration number').fill(registrationNumber)
   const register = page.getByRole('button', { name: 'Register business' })
-  for (const count of [1, 3]) {
-    await register.click()
-    await page.getByRole('alert').getByText('We could not confirm the business registration.').waitFor()
-    assert.equal(calls.length, count)
-  }
   await register.click()
+  const uncertain = page.getByRole('alert').getByText('The earlier attempt may have gone through.')
+  await uncertain.waitFor()
+  await page.getByRole('button', { name: 'Send as a new request' }).waitFor()
+  assert.equal(calls.length, 1)
+  await page.getByLabel('Business name').fill('Edited Business Name')
+  await register.click()
+  await uncertain.waitFor()
+  assert.equal(calls.length, 1, 'The edited body must not be sent under the original key.')
+  const retryUnchanged = page.getByRole('button', { name: 'Retry unchanged' })
+  await retryUnchanged.click()
+  await uncertain.waitFor()
+  assert.equal(calls.length, 3)
+  await retryUnchanged.click()
   await page.getByRole('heading', { name: 'Business registered' }).waitFor()
   assert.equal(calls.length, 4)
   assert.ok(calls[0].key)

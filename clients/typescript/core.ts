@@ -1390,10 +1390,11 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         const identity = JSON.stringify([method, request.url.pathname + request.url.search])
         const bodyHash = request.body === undefined ? undefined : await functionBodyFingerprint(request, request.body)
         const previous = attempts.get(identity)
-        if (previous && (call.abandonUnresolved ? previous.active > 0 : previous.bodyHash !== bodyHash)) {
+        const abandon = call.abandonUnresolved === true
+        if (previous && (abandon ? previous.active > 0 : previous.bodyHash !== bodyHash)) {
           throw new UnresolvedFunctionAttemptError()
         }
-        const state = (call.abandonUnresolved ? undefined : previous) ?? {
+        const state = (abandon ? undefined : previous) ?? {
           key: crypto.randomUUID(), bodyHash, active: 0, unresolved: false, uncertain: false, succeeded: false,
         }
         attempts.set(identity, state)

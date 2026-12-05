@@ -151,6 +151,8 @@ test('a changed body cannot settle an unresolved request without an explicit aba
     await assert.rejects(renew(changed), error => error instanceof RegistryError
       && error.code === 'client.unresolved-function-attempt'
       && error.outcomeUnknown && /earlier attempt may have gone through/u.test(error.message))
+    await assert.rejects(renew({ ...changed, abandonUnresolved: 'false' as unknown as boolean }),
+      { code: 'client.unresolved-function-attempt' })
     assert.equal(seen.length, 1)
     assert.equal((await (abandon ? renew({ ...changed, abandonUnresolved: true }) : renew(original))).ok, true)
     const key = (index: number) => seen[index]!.headers.get('idempotency-key')

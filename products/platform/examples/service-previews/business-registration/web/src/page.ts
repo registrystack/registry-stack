@@ -21,24 +21,35 @@ const form = element<HTMLFormElement>('registration')
 const submit = element<HTMLButtonElement>('submit')
 const status = element('status')
 const alert = element('error')
+const retryChoices = element('retry-choices')
+const retryUnchanged = element<HTMLButtonElement>('retry-unchanged')
+const sendNew = element<HTMLButtonElement>('send-new')
+type Registration = { legalName: string; registrationNumber: string }
+let unresolved: Registration | undefined
 
-form.addEventListener('submit', async (event) => {
-  event.preventDefault()
+function enteredRegistration(): Registration | undefined {
   alert.textContent = ''
   const data = new FormData(form)
   const legalName = text(data.get('legalName'), 160)
   const registrationNumber = text(data.get('registrationNumber'), 32)
   if (!legalName || !registrationNumber) {
     alert.textContent = 'Enter a business name and registration number within the stated limits.'
-    return
+    return undefined
   }
+  return { legalName, registrationNumber }
+}
 
-  submit.disabled = true
+async function register(body: Registration, abandonUnresolved = false) {
+  if (submit.disabled) return
+  alert.textContent = ''
+  submit.disabled = retryUnchanged.disabled = sendNew.disabled = true
   status.textContent = 'Registering the business.'
   try {
     const answer = await registerBusiness({
-      body: { legalName, registrationNumber }, headers: { Accept: 'application/json' },
+      body, abandonUnresolved, headers: { Accept: 'application/json' },
     })
+    if (answer.outcomeUnknown) unresolved = body
+    else if (answer.ok || abandonUnresolved) unresolved = undefined
     if (!answer.ok) throw new Error('The registration could not be confirmed.')
     const result = answer.data
     const recordId = typeof result === 'object' && result !== null
@@ -57,8 +68,25 @@ form.addEventListener('submit', async (event) => {
     form.hidden = true
     status.textContent = ''
   } catch {
-    alert.textContent = 'We could not confirm the business registration. Check the register before trying again.'
+    alert.textContent = unresolved
+      ? 'The earlier attempt may have gone through. Retry unchanged or send a new request.'
+      : 'We could not confirm the business registration. Check the register before trying again.'
     status.textContent = ''
-    submit.disabled = false
+  } finally {
+    retryChoices.hidden = unresolved === undefined
+    submit.disabled = retryUnchanged.disabled = sendNew.disabled = false
   }
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault()
+  const body = enteredRegistration()
+  if (body) void register(body)
+})
+retryUnchanged.addEventListener('click', () => {
+  if (unresolved) void register(unresolved)
+})
+sendNew.addEventListener('click', () => {
+  const body = enteredRegistration()
+  if (body) void register(body, true)
 })
