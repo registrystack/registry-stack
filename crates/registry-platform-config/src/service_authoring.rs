@@ -183,8 +183,9 @@ pub fn inspect_review(
         if !has_review_authority(service, breg)? {
             continue;
         }
-        let (revision, facts) = breg_explanation(&run, breg)
+        let breg_facts = breg_explanation(&run, breg)
             .map_err(|failure| inspection_error(service, breg, failure))?;
+        let facts = &breg_facts.explanation;
         let actions = facts
             .actions
             .iter()
@@ -204,13 +205,7 @@ pub fn inspect_review(
                     .review_authorities
                     .iter()
                     .any(|entry| &entry.id == authority && entry.protocol == REVIEW_PROTOCOL)
-                    .then_some((
-                        &action.id,
-                        authority,
-                        source,
-                        policy,
-                        proposal.review_context.as_ref().map(|context| &context.id),
-                    ))
+                    .then_some((&action.id, authority, source, policy, proposal))
             })
             .collect::<Vec<_>>();
         if actions.is_empty() {
@@ -226,7 +221,7 @@ pub fn inspect_review(
             .as_ref()
             .expect("the Casework project was inspected");
         let mut contracts = None;
-        for &(action, authority, source, selection, context_id) in &actions {
+        for &(action, authority, source, selection, proposal) in &actions {
             let Some(policy_id) = cases
                 .review_policies
                 .iter()
@@ -235,13 +230,19 @@ pub fn inspect_review(
             else {
                 continue;
             };
-            let (provider, contract, strict_policy_producers) = casework_pair(cases, source, policy_id, selection).ok_or_else(|| {
-                problem(
+            let Some((policy, provider, contract, strict_policy_producers)) =
+                casework_pair(cases, source, policy_id, selection)
+            else {
+                return Err(problem(
                     service, "rstack.service.review-unresolved", casework.source_pointer(),
                     "The BReg review selection has no matching Casework approval policy and current-source provider for its source namespace.",
                     "Align the BReg Action's policy selection and source with the Casework policy and its context provider.",
-                )
-            })?;
+                ));
+            };
+            // Native pairing requires the BReg tool build to match Casework's.
+            if breg_facts.version != cases.version {
+                return Err(inspection_error(service, breg, ReviewToolFailure::Failed));
+            }
             // The local runner supplies one status-reader identity. Human
             // display uses the caller's own source credential.
             if provider.capabilities.iter().any(|capability| {
@@ -284,9 +285,10 @@ pub fn inspect_review(
                     "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
                 ));
             }
+            let context_id = proposal.review_context.as_ref().map(|context| &context.id);
             if context_id.is_some() && contracts.is_none() {
                 contracts = Some(
-                    breg_contracts(&run, breg, &revision)
+                    breg_contracts(&run, breg, &breg_facts.revision, &cases.version)
                         .map_err(|failure| inspection_error(service, breg, failure))?,
                 );
             }
@@ -315,6 +317,21 @@ pub fn inspect_review(
                     "Use a separate service for each review pair.",
                 ));
             }
+            if policy.stages.iter().any(|stage| stage.exclude_initiator)
+                && !proposal.permissions.iter().any(|permission| {
+                    matches!(permission.actor_kind, None | Some(ActorKind::Human))
+                        && permission
+                            .operations
+                            .iter()
+                            .any(|operation| operation == "submit")
+                })
+            {
+                return Err(problem(
+                    service, "rstack.service.review-human-submit-required", breg.source_pointer(),
+                    "A stage of the selected Casework policy excludes the initiator, but the BReg Action has no Proposal Submit permission that can admit a human.",
+                    "Select a policy without initiator exclusion or configure the intended human Submit permission for the BReg Action.",
+                ));
+            }
             wiring = Some(ReviewWiring {
                 breg_project: breg.id.clone(),
                 casework_project: casework.id.clone(),
@@ -339,6 +356,21 @@ pub fn inspect_review(
                     .map(|producer| producer.id.clone())
                     .collect(),
             });
+        }
+    }
+    if let (Some(cases), Some(pair)) = (&casework_facts, &wiring) {
+        // Pairing supplies only the selected description. Casework's production
+        // package check requires one for every provider in the project.
+        if cases
+            .context_providers
+            .iter()
+            .any(|provider| provider.id != pair.context_provider && provider.description.is_none())
+        {
+            return Err(problem(
+                service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
+                "A retained Casework context provider has no paired description required by the production package check.",
+                "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
+            ));
         }
     }
     Ok(wiring)
@@ -369,8 +401,8 @@ fn has_review_authority(service: &Document, product: &Product) -> Result<bool, R
 fn breg_explanation(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
-) -> Result<(Digest, BregExplanation), ReviewToolFailure> {
-    let mut report = owner_report(
+) -> Result<BregExplanationReport, ReviewToolFailure> {
+    let report = owner_report(
         run,
         product,
         &[
@@ -384,17 +416,14 @@ fn breg_explanation(
     {
         return Err(ReviewToolFailure::Failed);
     }
-    Ok((
-        serde_json::from_value(report["revision"].take()).map_err(|_| ReviewToolFailure::Failed)?,
-        serde_json::from_value(report["explanation"].take())
-            .map_err(|_| ReviewToolFailure::Failed)?,
-    ))
+    serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
 }
 
 fn breg_contracts(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
     revision: &Digest,
+    version: &str,
 ) -> Result<GeneratedContracts, ReviewToolFailure> {
     let scratch = tempfile::tempdir().map_err(|_| ReviewToolFailure::Failed)?;
     let scratch_root = File::open(scratch.path()).map_err(|_| ReviewToolFailure::Failed)?;
@@ -410,7 +439,7 @@ fn breg_contracts(
             output.as_os_str(),
         ],
     )?;
-    if report["revision"] != revision.as_str() {
+    if report["revision"] != revision.as_str() || report["version"] != version {
         return Err(ReviewToolFailure::Failed);
     }
     let root = openat(&scratch_root, "schemas", GENERATED_DIR_FLAGS, Mode::empty())
@@ -483,6 +512,7 @@ fn casework_pair<'a>(
     policy_id: &LocalId,
     selection: &PolicySelection,
 ) -> Option<(
+    &'a CaseworkPolicy,
     &'a ContextProvider,
     &'a ReviewContextContract,
     &'a [Producer],
@@ -511,7 +541,7 @@ fn casework_pair<'a>(
             .iter()
             .filter(|entry| &entry.id == provider && &entry.source_namespace == source),
     )?;
-    Some((provider, contract, strict_policy_producers))
+    Some((policy, provider, contract, strict_policy_producers))
 }
 
 fn exactly_one<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
@@ -534,7 +564,13 @@ fn owner_report(
         .and_then(|arg| arg.to_str())
         .ok_or(ReviewToolFailure::Failed)?;
     let ReviewToolOutput { exit, report } = run(product.product, args)?;
-    if report["apiVersion"] != api || report["kind"] != kind || report["command"] != command {
+    if report["apiVersion"] != api
+        || report["kind"] != kind
+        || report["command"] != command
+        || report["version"]
+            .as_str()
+            .is_none_or(|version| version.trim().is_empty())
+    {
         return Err(ReviewToolFailure::Failed);
     }
     match (exit, report["status"].as_str(), report["ok"].as_bool()) {
@@ -552,10 +588,7 @@ fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
     let Some(diagnostics) = report["diagnostics"].as_array() else {
         return false;
     };
-    report["version"]
-        .as_str()
-        .is_some_and(|version| !version.trim().is_empty())
-        && diagnostics.iter().any(|entry| entry["severity"] == "error")
+    diagnostics.iter().any(|entry| entry["severity"] == "error")
         && diagnostics
             .iter()
             .all(|entry| valid_owner_diagnostic(entry, breg))
@@ -599,7 +632,7 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
         ReviewToolFailure::Failed => (
             TOOL_FAILED,
             "The owning authoring tool did not complete with compatible review metadata.",
-            "Check that bregctl and caseworkctl match this rstack version, then run the owning tool's check on the referenced project.",
+            "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",
         ),
     };
     problem(service, code, product.source_pointer(), message, action)
@@ -607,6 +640,13 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
 
 fn problem(service: &Document, code: &str, path: &str, message: &str, next: &str) -> Report {
     service.report_with([service.diagnostic_at_value(Severity::Error, code, path, message, next)])
+}
+
+#[derive(Deserialize)]
+struct BregExplanationReport {
+    version: String,
+    revision: Digest,
+    explanation: BregExplanation,
 }
 
 #[derive(Deserialize)]
@@ -634,6 +674,22 @@ enum Execution {
 struct Proposal {
     review: Review,
     review_context: Option<BregReviewContext>,
+    permissions: Vec<ProposalPermission>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProposalPermission {
+    actor_kind: Option<ActorKind>,
+    operations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ActorKind {
+    Human,
+    Agent,
+    Service,
 }
 
 #[derive(Deserialize)]
@@ -752,6 +808,7 @@ impl GeneratedContracts {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CaseworkExplanation {
+    version: String,
     review_policies: Vec<CaseworkPolicy>,
     context_providers: Vec<ContextProvider>,
     trusted_producers: Vec<Producer>,
@@ -763,6 +820,13 @@ struct CaseworkPolicy {
     purpose: String,
     context: Context,
     dependencies: PolicyDependencies,
+    stages: Vec<CaseworkStage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkStage {
+    exclude_initiator: bool,
 }
 
 #[derive(Deserialize)]

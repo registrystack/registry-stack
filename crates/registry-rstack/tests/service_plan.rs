@@ -477,7 +477,7 @@ fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_poli
         .unwrap()
         .push(json!({
             "id": "withdraw-entry",
-            "execution": {"mode": "proposal", "proposal": {"review": {
+            "execution": {"mode": "proposal", "proposal": {"permissions": [], "review": {
                 "type": "required", "authority": "signoff", "source": "withdrawals",
                 "policy": {"id": "urn:synthetic:review:withdrawal-check"},
             }}},
@@ -497,7 +497,7 @@ fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_poli
 }
 
 #[test]
-fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
+fn plans_with_retained_paired_providers_with_distinct_local_bindings() {
     let fixture = ReviewFixture::new(
         "archive",
         "signoff",
@@ -521,6 +521,19 @@ fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
     providers.push(other);
     fixture.write_casework(report.clone());
 
+    let refusal = assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-retained-provider-unpaired",
+        "/products/casework/path",
+    );
+    assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+    assert!(!refusal.to_string().contains("withdrawal-details"));
+
+    let description = fixture.write_provider_description("withdraw-entry", "withdrawals");
+    for index in [1, 2] {
+        report["contextProviders"][index]["description"] = json!(description);
+    }
+    fixture.write_casework(report.clone());
     let output = fixture.run(&["--dev-config", "dev.yaml"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -1268,6 +1281,118 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
         "rstack.service.review-ambiguous",
         "/products",
     );
+}
+
+#[test]
+fn review_preflight_requires_the_same_build_in_all_owner_reports() {
+    let fixture = strict_review_fixture();
+    let build = "0.53.0-nightly.20990101.synthetic";
+    for file in [
+        "casework/explanation.json",
+        "registry/explanation.json",
+        "registry/generation.json",
+    ] {
+        let mut report = fixture.read_json(file);
+        report["version"] = json!(build);
+        fixture.write_json(file, &report);
+    }
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    for (file, pointer) in [
+        ("casework/explanation.json", "/products/casework/path"),
+        (
+            "registry/explanation.json",
+            "/products/breg/projects/workshop/path",
+        ),
+        (
+            "registry/generation.json",
+            "/products/breg/projects/workshop/path",
+        ),
+    ] {
+        let mut report = fixture.read_json(file);
+        report.as_object_mut().unwrap().remove("version");
+        fixture.write_json(file, &report);
+        assert_plan_error(
+            fixture.run(&[]),
+            3,
+            "rstack.service.review-inspection",
+            pointer,
+        );
+        report["version"] = json!(build);
+        fixture.write_json(file, &report);
+    }
+
+    for file in ["registry/explanation.json", "registry/generation.json"] {
+        let mut report = fixture.read_json(file);
+        let mismatched = "0.53.0-nightly.20990101.mismatched-canary";
+        report["version"] = json!(mismatched);
+        fixture.write_json(file, &report);
+        let failure = assert_plan_error(
+            fixture.run(&[]),
+            3,
+            "rstack.service.review-inspection",
+            "/products/breg/projects/workshop/path",
+        );
+        assert!(!failure.to_string().contains(build));
+        assert!(!failure.to_string().contains(mismatched));
+        let start = fixture.run_dev("start");
+        assert_eq!(start.status.code(), Some(3), "{start:?}");
+        assert!(!fixture.root().join("runs").exists());
+        report["version"] = json!(build);
+        fixture.write_json(file, &report);
+    }
+}
+
+#[test]
+fn review_preflight_requires_human_submit_for_an_initiator_excluding_stage() {
+    let fixture = strict_review_fixture();
+    let breg_facts = "registry/explanation.json";
+    let mut breg = fixture.read_json(breg_facts);
+    const PERMISSIONS: &str = "/explanation/actions/0/execution/proposal/permissions";
+    let grants = json!([
+        {"profileId": "machine-submitter", "actorKind": "service", "operations": ["submit"]},
+        {"profileId": "human-reader", "actorKind": "human", "operations": ["get"]},
+    ]);
+    *breg.pointer_mut(PERMISSIONS).unwrap() = grants;
+    fixture.write_json(breg_facts, &breg);
+
+    let mut casework = fixture.read_json("casework/explanation.json");
+    let mut other_policy = casework["reviewPolicies"][0].clone();
+    other_policy["binding"]["id"] = json!("separate-approval");
+    other_policy["stages"][0]["excludeInitiator"] = json!(true);
+    casework["reviewPolicies"]
+        .as_array_mut()
+        .unwrap()
+        .push(other_policy);
+    fixture.write_casework(casework.clone());
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    casework["reviewPolicies"][0]["stages"] = json!([
+        {"excludeInitiator": false}, {"excludeInitiator": true},
+    ]);
+    let producer = &mut casework["trustedProducers"][0];
+    producer["trustedInitiatorIssuer"] = producer["issuer"].clone();
+    producer["trustedInitiatorPrincipalClaim"] = json!("registry_principal");
+    fixture.write_casework(casework);
+
+    let refusal = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-human-submit-required",
+        "/products/breg/projects/workshop/path",
+    );
+    assert!(!refusal.to_string().contains("machine-submitter"));
+
+    for actor_kind in [json!("human"), Value::Null] {
+        breg.pointer_mut(PERMISSIONS).unwrap()[0]["actorKind"] = actor_kind;
+        fixture.write_json(breg_facts, &breg);
+        let output = fixture.run(&[]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
 }
 
 #[test]

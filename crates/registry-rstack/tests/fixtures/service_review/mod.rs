@@ -14,6 +14,7 @@ const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v
 kind: RStackService
 ";
 pub(super) const WORKFLOW_ISSUER: &str = "https://workflow-issuer.example.test";
+const TOOL_VERSION: &str = "0.53.0-dev";
 const CASEWORK_EXAMPLE: &str =
     include_str!("../../../../../products/casework/examples/canonical-review/casework.yaml");
 const CASEWORK_SCHEMA: &str =
@@ -104,7 +105,7 @@ impl ReviewFixture {
         let breg = json!({
             "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
             "kind": "BRegCtlReport", "ok": true, "status": "complete",
-            "command": "explain", "revision": Self::digest('a'),
+            "command": "explain", "version": TOOL_VERSION, "revision": Self::digest('a'),
             "explanation": {
                 "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v1",
                 "kind": "BRegActionsExplanation",
@@ -114,7 +115,8 @@ impl ReviewFixture {
         });
         let generated = json!({
             "apiVersion": breg["apiVersion"], "kind": breg["kind"],
-            "ok": true, "status": "complete", "command": "generate", "revision": breg["revision"],
+            "ok": true, "status": "complete", "command": "generate",
+            "version": TOOL_VERSION, "revision": breg["revision"],
         });
         let contract = fixture.write_context_schema(name, action, namespace);
         fixture.write_json("registry/explanation.json", &breg);
@@ -138,6 +140,7 @@ impl ReviewFixture {
         fixture.write_casework(json!({
             "apiVersion": "id.registrystack.org/formats/casework/report/v1",
             "kind": "CaseworkReport", "ok": true, "status": "complete", "command": "explain",
+            "version": TOOL_VERSION,
             "reviewPolicies": [policy_report],
             "contextProviders": [Self::provider(provider, namespace, "source-slot")],
             "trustedProducers": [producer],
@@ -222,6 +225,7 @@ impl ReviewFixture {
                     "binding": {"id": policy, "version": "1", "digest": Self::digest('7')},
                     "purpose": "answer",
                     "context": {"mode": "submitted"},
+                    "stages": [{"excludeInitiator": false}],
                 }));
             "workflow-items"
         };
@@ -286,6 +290,23 @@ impl ReviewFixture {
         let (bytes, contract) = Self::context_schema(name, action, namespace);
         self.replace_context_schema(action, &bytes, false);
         contract
+    }
+
+    pub(super) fn write_provider_description(&self, action: &str, namespace: &str) -> String {
+        let (bytes, contract) = Self::context_schema(namespace, action, namespace);
+        fs::create_dir_all(self.root().join("casework/context-providers")).unwrap();
+        let description = format!("context-providers/{action}.json");
+        self.write_json(
+            &format!("casework/{description}"),
+            &json!({
+                "apiVersion": "id.registrystack.org/formats/casework/breg-context-export/v1",
+                "kind": "CaseworkBregContextExport", "sourceNamespace": namespace,
+                "actionId": action, "contextId": "summary", "contract": contract,
+                "schema": serde_json::from_slice::<Value>(&bytes).unwrap(),
+                "schemaBytes": std::str::from_utf8(&bytes).unwrap(),
+            }),
+        );
+        description
     }
 
     pub(super) fn context_schema_bytes(&self, action: &str) -> Vec<u8> {
@@ -391,11 +412,11 @@ impl ReviewFixture {
         self.write_casework(casework);
     }
 
-    fn write_json(&self, file: &str, value: &Value) {
+    pub(super) fn write_json(&self, file: &str, value: &Value) {
         fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
     }
 
-    fn read_json(&self, file: &str) -> Value {
+    pub(super) fn read_json(&self, file: &str) -> Value {
         serde_json::from_slice(&fs::read(self.root().join(file)).unwrap()).unwrap()
     }
 
@@ -407,7 +428,6 @@ impl ReviewFixture {
         let submitted = project["reviewPolicies"]["decision"].clone();
         let mut current_source = project["reviewPolicies"]["facility-address-review"].clone();
         current_source["displaySchema"] = Self::display_schema();
-        current_source["stages"][0]["excludeInitiator"] = json!(false);
         project["reviewPolicies"] = json!({});
         project["contextProviders"] = Self::authored_entries(&report["contextProviders"]);
         project["trustedProducers"] = Self::authored_entries(&report["trustedProducers"]);
@@ -422,6 +442,23 @@ impl ReviewFixture {
             };
             authored["version"] = policy["binding"]["version"].clone();
             authored["context"] = policy["context"].clone();
+            let stage_template = authored["stages"][0].clone();
+            authored["stages"] = Value::Array(
+                policy["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, stage)| {
+                        let mut authored = stage_template.clone();
+                        if index != 0 {
+                            authored["id"] = json!(format!("stage-{index}"));
+                        }
+                        authored["excludeInitiator"] = stage["excludeInitiator"].clone();
+                        authored
+                    })
+                    .collect(),
+            );
             project["reviewPolicies"][id] = authored;
 
             let trusted: Vec<_> = producers
@@ -513,6 +550,7 @@ impl ReviewFixture {
             "execution": {"mode": "proposal", "proposal": {
                 "review": {"type": "required", "authority": authority, "source": source, "policy": {"id": policy}},
                 "reviewContext": {"id": "summary", "fields": {"summary": {"type": "input", "input": "summary"}}},
+                "permissions": [{"profileId": "submitter", "actorKind": "human", "operations": ["submit"]}],
             }},
         })
     }
@@ -538,6 +576,7 @@ impl ReviewFixture {
             "binding": {"id": id, "version": "1", "digest": Self::digest('9')},
             "purpose": "approval",
             "context": {"mode": "current-source", "provider": provider, "contract": contract},
+            "stages": [{"excludeInitiator": false}],
             "dependencies": {"trustedProducers": []},
         })
     }
