@@ -59,6 +59,4 @@ unreachedFormats:
   reason: syntax json; the corpus mutates YAML text
 inapplicableCases:
 - case: removed-key
-  reason: the format declares no removed key
-- case: retired-api-version
-  reason: the format declares no retired apiVersion; the format has no envelope
+  reason: a passive JSON report runs the baseline and integer boundary sweep; the format declares no removed key
