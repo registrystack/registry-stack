@@ -603,6 +603,31 @@ try {
 `, compiled, join(root, 'preview'))
 })
 
+test('the binding decodes every caller header emitted by Session', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  const fixture = fileURLToPath(new URL('../../../crates/registry-session/tests/fixtures/caller-headers.json', import.meta.url))
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const callers = JSON.parse(await readFile(process.argv[3], 'utf8'))
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const renew = defineFunction('renew', (_request, ctx) => Response.json(ctx.caller))
+for (const [name, { decoded, header }] of Object.entries(callers)) {
+  const request = new Request('http://127.0.0.1/api/functions/renew', {
+    headers: platformHeaders({ 'registry-call-caller': header }),
+  })
+  const answer = await renew.handle(request, hostCall())
+  assert.equal(answer.status, 200, name)
+  assert.deepEqual(await answer.json(), decoded, name)
+}
+`, compiled, fixture)
+})
+
 test('the handler receives valid future via values for person and service callers', async t => {
   const { generate, compile, generated } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')

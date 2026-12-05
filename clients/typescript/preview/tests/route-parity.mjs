@@ -434,6 +434,11 @@ test('route parity rejects a seeded extra module in a checked Session inventory'
 // The machine and pass door refusal table in Session's contract. Signed tokens
 // are generated independently of the gateway's verifier.
 test('function doors return the Session statuses, codes and headers', async t => {
+  const { person, machineNamed, machineDefault, coordinator: coordinatorFixture } = JSON.parse(await readFile(
+    new URL('../../../../crates/registry-session/tests/fixtures/caller-headers.json', import.meta.url), 'utf8'))
+  const named = machineNamed.decoded
+  const defaultCaller = machineDefault.decoded
+  const coordinatorCaller = coordinatorFixture.decoded
   const root = await mkdtemp(join(tmpdir(), 'registry-function-door-parity-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Preview</p>')
@@ -444,7 +449,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
   const jwt = (claims = {}, typ = 'at+jwt') => {
     const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
     const signed = encode({ alg: 'ES256', typ }) + '.' + encode({
-      iss: issuer, aud: audience, sub: 'machine-client', client_id: 'machine-client',
+      iss: issuer, aud: audience, sub: named.clientId, client_id: named.clientId,
       scope: 'function:draft', iat: now, exp: now + 300, registry_actor_kind: 'service', ...claims,
     })
     return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
@@ -460,13 +465,14 @@ test('function doors return the Session statuses, codes and headers', async t =>
   const passes = createCallPasses({ limit: 1 })
   const gateway = await startPreviewGateway({
     application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
-    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow'] }, origin: null, port: 0, passes,
+    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes,
     products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
-    person: { issuer, subject: 'person', signInKind: 'officer' },
+    person: { subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind },
     machine: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
       functions: {
-        draft: { 'machine-client': { kind: 'machine', role: 'scheduler' }, 'clock-client': { kind: 'machine', role: 'scheduler' } },
-        workflow: { 'coordinator-client': { kind: 'coordinator', role: null } },
+        draft: { [named.clientId]: { kind: named.via, role: named.role }, 'clock-client': { kind: named.via, role: named.role } },
+        'default-only': { [defaultCaller.clientId]: { kind: defaultCaller.via, role: defaultCaller.role } },
+        workflow: { [coordinatorCaller.clientId]: { kind: coordinatorCaller.via, role: coordinatorCaller.role } },
       } },
   })
   t.after(() => gateway.close())
@@ -487,7 +493,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
     jwt({ act: {} }), jwt({ may_act: {} }), jwt({ registry_grant_other: true }),
     jwt({ exp: now + 331 }), jwt({ iss: 'https://another.example' }), jwt({ iat: now - 60, exp: now - 31 }),
     jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
-    jwt({ nbf: now + 100 }), jwt({ client_id: 'coordinator-client' }), 'bad.signature.parts',
+    jwt({ nbf: now + 100 }), jwt({ client_id: coordinatorCaller.clientId }), 'bad.signature.parts',
   ]) await problem('draft', invalid, unauthorized)
   await problem('missing', jwt(), [404, 'session.not-found', '1', 'no-store', null, null])
   const missingKey = await call('draft', jwt(), {}, false)
@@ -511,9 +517,9 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.equal(incoming['registry-run-id'], undefined)
   assert.equal(incoming['registry-call-run-id'], undefined)
   assert.deepEqual(JSON.parse(Buffer.from(incoming[functionCallHeaders.caller], 'base64url').toString()),
-    { kind: 'service', via: 'machine', role: 'scheduler', clientId: 'machine-client' })
+    named)
   await problem('draft', jwt(), [429, 'session.rate-limited', '1', 'no-store', null, '1'])
-  const coordinator = jwt({ client_id: 'coordinator-client', scope: 'function:workflow function:draft' })
+  const coordinator = jwt({ client_id: coordinatorCaller.clientId, scope: 'function:workflow function:draft' })
   await problem('draft', coordinator, unauthorized)
   await problem('workflow', coordinator, unauthorized)
   const expiredRun = await call('workflow', coordinator, {
@@ -531,7 +537,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.ok(Number(seen[1][functionCallHeaders.timeout]) <= 600)
   assert.equal(seen[1]['registry-run-id'], undefined)
   assert.deepEqual(JSON.parse(Buffer.from(seen[1][functionCallHeaders.caller], 'base64url').toString()),
-    { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator-client' })
+    coordinatorCaller)
 
   const pageAnswer = await fetch(gateway.origin + '/api/functions/draft', {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page',
@@ -541,6 +547,11 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.equal(seen[2].cookie, 'prefs=a,b')
   const clock = await call('draft', jwt({ client_id: 'clock-client', nbf: now + 10 }))
   assert.equal(clock.status, 204)
+  assert.deepEqual(JSON.parse(Buffer.from(seen[2][functionCallHeaders.caller], 'base64url').toString()),
+    { ...person.decoded, person: { ...person.decoded.person, claims: {} } })
+  const defaultAnswer = await call('default-only', jwt({ client_id: defaultCaller.clientId, scope: 'function:default-only' }))
+  assert.equal(defaultAnswer.status, 204)
+  assert.deepEqual(JSON.parse(Buffer.from(seen[4][functionCallHeaders.caller], 'base64url').toString()), defaultCaller)
 
 })
 
