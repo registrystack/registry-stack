@@ -205,12 +205,15 @@ impl<G: Grants> Checker<G> {
         let label = match route {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
+            Route::Function(function) => function.id.as_str(),
         };
         // An operation the sender sends is never checked: the gateway routes
         // it to the sender, and a check reaching for one, as a HEAD on a
         // sender read or in any spelling Casework reads as the same
         // operation, means a route out of place.
-        let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
+        let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path)
+            || matches!(route, Route::Function(_))
+        {
             Decision::Refused
         } else {
             self.decide_route(route, method, stripped, headers, deadline)
@@ -258,6 +261,7 @@ impl<G: Grants> Checker<G> {
         let allowed = match route {
             Route::Page(_) => read,
             Route::Module(_) => read || same_origin_page_call(headers, &config.origin()),
+            Route::Function(_) => false,
         };
         if !allowed {
             return Decision::Refused;
@@ -266,7 +270,7 @@ impl<G: Grants> Checker<G> {
         let live = key.and_then(|key| self.inner.store.live(&key).map(|live| (key, live)));
         let Some((key, live)) = live else {
             return match route {
-                Route::Module(_) => Decision::Expired,
+                Route::Module(_) | Route::Function(_) => Decision::Expired,
                 Route::Page(_) => sign_in(original),
             };
         };
@@ -274,6 +278,7 @@ impl<G: Grants> Checker<G> {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
             Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
+            Route::Function(_) => Decision::Refused,
         }
     }
 

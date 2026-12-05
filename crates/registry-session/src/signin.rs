@@ -72,7 +72,7 @@ fn return_target<G>(app: &App<G>, query: Option<&str>) -> Option<(String, String
     }
     match app.config.route(path)? {
         Route::Page(page) => Some((value.clone(), page.sign_in.as_str().to_owned())),
-        Route::Module(_) => None,
+        Route::Module(_) | Route::Function(_) => None,
     }
 }
 

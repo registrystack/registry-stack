@@ -165,6 +165,16 @@ pub struct RuntimeConfig {
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
     pub sender_listener: Option<ListenerBind>,
+    /// The address the gateway's internal listener checks a function's call
+    /// pass at. Required when the file declares a function, refused
+    /// otherwise. It follows `checkListener`'s rules and differs from every
+    /// other listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub pass_listener: Option<ListenerBind>,
     /// The browser-facing origin of the gateway, such as
     /// `https://app.example`: an https URL with no path, query, or fragment;
     /// plain http is accepted only on a loopback host under
@@ -184,6 +194,20 @@ pub struct RuntimeConfig {
     pub modules: UniqueIdList<ModuleConfig>,
     /// The page routes that need a session of one kind.
     pub pages: Vec<PageConfig>,
+    /// The service functions, keyed by id. A call to one gets a call pass,
+    /// never a product token.
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<FunctionConfig>")
+    )]
+    pub functions: Vec<FunctionConfig>,
+    /// How many call passes may be live at once.
+    #[serde(default)]
+    pub call_passes: CallPassesConfig,
     /// One confidential client per kind of sign-in, keyed by kind.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
     #[cfg_attr(
@@ -436,6 +460,15 @@ pub struct GatewayConfig {
     /// keeps one.
     #[serde(default)]
     pub host_filters: UniqueList<FilterName>,
+    /// The address the gateway listens on for a function host's product
+    /// calls, each made with a call pass. Required when the file declares a
+    /// function, refused otherwise. Only the function host may reach it.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub internal_listener: Option<ListenerBind>,
 }
 
 /// The service's address as the gateway reaches it.
@@ -457,6 +490,14 @@ pub struct GatewayServiceConfig {
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
     pub sender_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the service's pass listener. Required when the file
+    /// declares a function, refused otherwise.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub pass_port: Option<BoundedU32<1, 65535>>,
 }
 
 /// Where the gateway forwards the calls of one module or page route.
@@ -928,7 +969,14 @@ checked_text!(
     )
 );
 
+mod functions;
 mod source_pair;
+#[cfg(test)]
+pub(crate) use functions::tests as functions_tests;
+pub use functions::{
+    CallPassesConfig, FunctionCallersConfig, FunctionConfig, FunctionUpstreamConfig,
+    PageCallerConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
+};
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;
 pub use source_pair::{PeerTransport, SourcePairConfig, SourceProfile};
@@ -1021,6 +1069,8 @@ pub enum Route<'a> {
     Module(&'a ModuleConfig),
     /// A page: the service only requires a session of the page's kind.
     Page(&'a PageConfig),
+    /// A service function: the service attaches a call pass, never a token.
+    Function(&'a FunctionConfig),
 }
 
 /// The generated gateway route name, shared by validation and generation.
@@ -1028,6 +1078,7 @@ pub(crate) fn gateway_route_name(route: Route<'_>) -> String {
     match route {
         Route::Module(module) => format!("module-{}", module.id.as_str()),
         Route::Page(page) => format!("page-{}", page.prefix.trim_matches('/').replace('/', "-")),
+        Route::Function(function) => format!("function-{}", function.id.as_str()),
     }
 }
 
@@ -1165,6 +1216,15 @@ impl RuntimeConfig {
     /// query.
     #[must_use]
     pub fn route(&self, path: &str) -> Option<Route<'_>> {
+        // No module or page may sit under the functions' prefix, so a
+        // function's own path is never anyone else's.
+        if let Some(function) = self
+            .functions
+            .iter()
+            .find(|function| prefix_holds(&function.prefix(), path))
+        {
+            return Some(Route::Function(function));
+        }
         let module = self
             .modules
             .iter()
@@ -1399,6 +1459,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
     source_pair::source_pair_findings(config, defers, &mut findings);
+    functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
     let check_timeout = config
         .gateway
@@ -1872,13 +1933,18 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             || config
                 .pages
                 .iter()
-                .any(|page| page.sign_in.as_str() == kind);
+                .any(|page| page.sign_in.as_str() == kind)
+            || config
+                .functions
+                .iter()
+                .any(|function| function.admits_page(kind));
         if !reaches {
             findings.push(Finding::new(
                 "platform.session-runtime.unreachable-sign-in-kind",
                 &pointer,
-                "no module and no page uses the sign-in kind",
-                "Name the kind in a module's signIns or a page's signIn, or remove it.",
+                "no module, page or function uses the sign-in kind",
+                "Name the kind in a module's signIns, a page's signIn or a function's page \
+                 caller, or remove it.",
             ));
         }
         if config.audience_set(kind).len() > MAXIMUM_AUDIENCES_PER_KIND {
@@ -3115,7 +3181,7 @@ audit:
             findings_of(&fixture.replace("prefixRewrite: /functions/v1/\n", "prefixRewrite: /\n")),
             []
         );
-        // /api/functions/renew/x would become //x.
+        // /api/extension/renew/x would become //x.
         refused(
             &fixture.replace("prefixRewrite: /functions/v1/renew\n", "prefixRewrite: /\n"),
             &code("prefix-rewrite-slash-mismatch"),
@@ -3353,28 +3419,28 @@ audit:
     #[test]
     fn a_prefix_without_a_slash_holds_its_path_and_the_paths_below_it() {
         let text = document()
-            .replace("/api/documents/", "/api/functions/renew")
-            .replace("/apply/", "/api/functions/renew/form");
+            .replace("/api/documents/", "/api/extension/renew")
+            .replace("/apply/", "/api/extension/renew/form");
         let config = load(&text).expect("valid document");
         let module = |path: &str| match config.route(path) {
             Some(Route::Module(module)) => module.id.as_str().to_owned(),
             other => panic!("{path}: {other:?}"),
         };
-        assert_eq!(module("/api/functions/renew"), "documents");
-        assert_eq!(module("/api/functions/renew/"), "documents");
-        assert_eq!(module("/api/functions/renew/x"), "documents");
+        assert_eq!(module("/api/extension/renew"), "documents");
+        assert_eq!(module("/api/extension/renew/"), "documents");
+        assert_eq!(module("/api/extension/renew/x"), "documents");
         assert!(matches!(
-            config.route("/api/functions/renew/form"),
+            config.route("/api/extension/renew/form"),
             Some(Route::Page(_))
         ));
         assert!(matches!(
-            config.route("/api/functions/renew/form/step"),
+            config.route("/api/extension/renew/form/step"),
             Some(Route::Page(_))
         ));
-        assert_eq!(module("/api/functions/renew/formal"), "documents");
-        assert!(config.route("/api/functions/renewal").is_none());
-        assert!(config.route("/api/functions/rene").is_none());
-        assert!(config.route("/api/functions/").is_none());
+        assert_eq!(module("/api/extension/renew/formal"), "documents");
+        assert!(config.route("/api/extension/renewal").is_none());
+        assert!(config.route("/api/extension/rene").is_none());
+        assert!(config.route("/api/extension/").is_none());
         assert_eq!(module("/api/registry/x"), "breg");
         assert!(config.route("/api/registry").is_none());
         assert!(config.route("/api/registryx/").is_none());

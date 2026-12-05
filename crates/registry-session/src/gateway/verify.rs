@@ -4179,20 +4179,20 @@ mod tests {
     fn an_exact_path_module_passes_and_host_routes_beside_it_are_judged_by_segment() {
         assert!(serde_json::to_string(&assembled())
             .expect("json")
-            .contains("\"path_separated_prefix\":\"/api/functions/renew\""));
-        assert!(lies_under("/api/functions/renew", "/api/functions/renew"));
-        assert!(lies_under("/API/functions/renew/x", "/api/functions/renew"));
+            .contains("\"path_separated_prefix\":\"/api/extension/renew\""));
+        assert!(lies_under("/api/extension/renew", "/api/extension/renew"));
+        assert!(lies_under("/API/extension/renew/x", "/api/extension/renew"));
         assert!(!lies_under(
-            "/api/functions/renewal",
-            "/api/functions/renew"
+            "/api/extension/renewal",
+            "/api/extension/renew"
         ));
-        assert!(lies_under("/api/functions/renewal", "/api/functions/"));
-        assert!(!lies_under("/api/functions", "/api/functions/"));
+        assert!(lies_under("/api/extension/renewal", "/api/extension/"));
+        assert!(!lies_under("/api/extension", "/api/extension/"));
         for matcher in [
-            json!({ "path": "/api/functions/renew" }),
-            json!({ "path": "/API/functions/renew" }),
-            json!({ "prefix": "/api/functions/renew/x" }),
-            json!({ "path_separated_prefix": "/api/functions/renew" }),
+            json!({ "path": "/api/extension/renew" }),
+            json!({ "path": "/API/extension/renew" }),
+            json!({ "prefix": "/api/extension/renew/x" }),
+            json!({ "path_separated_prefix": "/api/extension/renew" }),
         ] {
             let mut document = assembled();
             host_routes(&mut document).push(marker_removing_route("late", matcher.clone()));
@@ -4202,15 +4202,15 @@ mod tests {
 
     #[test]
     fn a_host_prefix_that_reaches_an_exact_path_module_through_its_query_fails() {
-        // Envoy's `prefix` match reads the query too, so `/API/functions/renew?`
-        // matches `/API/functions/renew?x`, the exact path in another case.
+        // Envoy's `prefix` match reads the query too, so `/API/extension/renew?`
+        // matches `/API/extension/renew?x`, the exact path in another case.
         let mut document = assembled();
         host_routes(&mut document).push(marker_removing_route(
             "late",
-            json!({ "prefix": "/API/functions/renew?" }),
+            json!({ "prefix": "/API/extension/renew?" }),
         ));
         refuses(&document, "matches a path under the generated prefix");
-        assert!(lies_under("/API/functions/renew?", "/api/functions/renew"));
+        assert!(lies_under("/API/extension/renew?", "/api/extension/renew"));
         assert!(!lies_under("/api/documents?", "/api/documents/"));
     }
 

@@ -278,8 +278,16 @@ fn load_gateway_config(
     };
     require("/publicOrigin", file.defers("/publicOrigin"));
     require("/gateway", file.defers_within("/gateway"));
+    // The internal listener's routes and the function routes are written
+    // from the functions block.
+    require("/functions", file.defers_within("/functions"));
     if checked_routes || listeners {
-        for pointer in ["/listener", "/checkListener", "/senderListener"] {
+        for pointer in [
+            "/listener",
+            "/checkListener",
+            "/senderListener",
+            "/passListener",
+        ] {
             require(pointer, file.defers_within(pointer));
         }
     }
@@ -1705,7 +1713,7 @@ mod tests {
             .find(|block| block.starts_with("- name: \"module-renew\""))
             .expect("the renew route");
         assert!(
-            renew.contains("  match:\n    path_separated_prefix: \"/api/functions/renew\"\n"),
+            renew.contains("  match:\n    path_separated_prefix: \"/api/extension/renew\"\n"),
             "{renew}"
         );
         assert!(renew.contains("    prefix_rewrite: \"/functions/v1/renew\"\n"));
@@ -1713,7 +1721,7 @@ mod tests {
             .into_iter()
             .find(|block| block.starts_with("- name: \"module-functions\""))
             .expect("the functions route");
-        assert!(functions.contains("  match:\n    prefix: \"/api/functions/\"\n"));
+        assert!(functions.contains("  match:\n    prefix: \"/api/extension/\"\n"));
     }
 
     #[test]

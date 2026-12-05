@@ -185,7 +185,7 @@
       disabled: true
 - name: "module-renew"
   match:
-    path_separated_prefix: "/api/functions/renew"
+    path_separated_prefix: "/api/extension/renew"
   route:
     cluster: "functions"
     prefix_rewrite: "/functions/v1/renew"
@@ -249,7 +249,7 @@
       disabled: true
 - name: "module-functions"
   match:
-    prefix: "/api/functions/"
+    prefix: "/api/extension/"
   route:
     cluster: "functions"
     prefix_rewrite: "/functions/v1/"

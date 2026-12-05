@@ -333,7 +333,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         )
         .replace(
             "pages:\n",
-            "  - id: functions\n    product: breg\n    prefix: /api/functions/\n    audience: person\n    upstream: {cluster: functions, prefixRewrite: /functions/}\npages:\n",
+            "  - id: functions\n    product: breg\n    prefix: /api/extension/\n    audience: person\n    upstream: {cluster: functions, prefixRewrite: /functions/}\npages:\n",
         );
     std::fs::write(&runtime, &runtime_source).expect("runtime");
     let assembly = root.path().join("envoy.json");
@@ -422,7 +422,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         json!([
             {"id": "breg", "product": "breg", "prefix": "/api/registry/",
              "prefixRewrite": "/", "signIns": ["citizen", "reviewer"]},
-            {"id": "functions", "product": "breg", "prefix": "/api/functions/",
+            {"id": "functions", "product": "breg", "prefix": "/api/extension/",
              "prefixRewrite": "/functions/", "signIns": ["citizen", "reviewer"]}
         ])
     );
@@ -457,8 +457,8 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(changed["pages"][0]["signIn"], "reviewer");
 
     let restricted_function = runtime_source.replace(
-        "    prefix: /api/functions/\n    audience: person",
-        "    prefix: /api/functions/\n    audience: person\n    signIns: [reviewer]",
+        "    prefix: /api/extension/\n    audience: person",
+        "    prefix: /api/extension/\n    audience: person\n    signIns: [reviewer]",
     );
     assert_ne!(restricted_function, runtime_source);
     std::fs::write(&runtime, restricted_function).expect("changed function admission");
@@ -565,7 +565,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         ("page", runtime_source.replace("/apply/", "/apply;/")),
         (
             "module",
-            runtime_source.replace("/api/functions/", "/api/functions;/"),
+            runtime_source.replace("/api/extension/", "/api/extension;/"),
         ),
     ] {
         assert_ne!(changed, runtime_source);

@@ -117,6 +117,29 @@
       "pattern": "^[a-z0-9._:\\[\\]-]+$",
       "type": "string"
     },
+    "CallPassesConfig": {
+      "additionalProperties": false,
+      "description": "How many call passes may be live at once. A call over either bound is\nrefused busy at once and mints nothing.",
+      "properties": {
+        "maximumLive": {
+          "default": 4096,
+          "description": "The most live passes across every session. Default: 4096.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumPerSession": {
+          "default": 16,
+          "description": "The most live passes one session holds. Default: 16.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ClaimName": {
       "maxLength": 64,
       "minLength": 1,
@@ -169,6 +192,43 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
+    "FunctionCallersConfig": {
+      "additionalProperties": false,
+      "description": "The callers a function admits. Each kind of caller is named once.",
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/PageCallerConfig",
+          "description": "A page of the service, with the person's session cookie."
+        }
+      },
+      "type": "object"
+    },
+    "FunctionUpstreamConfig": {
+      "additionalProperties": false,
+      "description": "Where the gateway forwards a function's calls. The route's timeout is the\nfunction's `timeoutSeconds`.",
+      "properties": {
+        "cluster": {
+          "$ref": "#/$defs/ClusterName",
+          "description": "The host's cluster name."
+        },
+        "keepHostFilters": {
+          "description": "Names from `gateway.hostFilters` that stay on for this route.",
+          "items": {
+            "$ref": "#/$defs/FilterName"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "prefixRewrite": {
+          "$ref": "#/$defs/RewritePrefix",
+          "description": "The prefix the gateway puts in place of `/api/functions/<id>`. It\nends without `/`, as the function's own path does."
+        }
+      },
+      "required": [
+        "cluster"
+      ],
+      "type": "object"
+    },
     "GatewayConfig": {
       "additionalProperties": false,
       "description": "The gateway's view of the service and of the host it sits in front of.",
@@ -192,6 +252,10 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "internalListener": {
+          "$ref": "#/$defs/ListenerBind",
+          "description": "The address the gateway listens on for a function host's product\ncalls, each made with a call pass. Required when the file declares a\nfunction, refused otherwise. Only the function host may reach it."
         },
         "service": {
           "$ref": "#/$defs/GatewayServiceConfig",
@@ -217,6 +281,13 @@
         "host": {
           "$ref": "#/$defs/HostName",
           "description": "The service's host name or address."
+        },
+        "passPort": {
+          "description": "The port of the service's pass listener. Required when the file\ndeclares a function, refused otherwise.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
         },
         "publicPort": {
           "description": "The port of the service's public listener.",
@@ -465,6 +536,24 @@
         "scheduling"
       ],
       "type": "string"
+    },
+    "PageCallerConfig": {
+      "additionalProperties": false,
+      "description": "A page caller: the sign-in kinds that may call the function.",
+      "properties": {
+        "signIns": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "signIns"
+      ],
+      "type": "object"
     },
     "PageConfig": {
       "additionalProperties": false,
@@ -873,28 +962,61 @@
   "$id": "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The operator runtime configuration document.",
-  "else": {
-    "not": {
-      "required": [
-        "senderListener"
-      ]
-    }
-  },
-  "if": {
-    "properties": {
-      "modules": {
-        "contains": {
+  "allOf": [
+    {
+      "else": {
+        "not": {
           "required": [
-            "sourcePair"
+            "senderListener"
           ]
         }
+      },
+      "if": {
+        "properties": {
+          "modules": {
+            "contains": {
+              "required": [
+                "sourcePair"
+              ]
+            }
+          }
+        },
+        "required": [
+          "modules"
+        ]
+      },
+      "then": {
+        "required": [
+          "senderListener"
+        ]
       }
     },
-    "required": [
-      "modules"
-    ]
-  },
+    {
+      "else": {
+        "not": {
+          "required": [
+            "passListener"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "functions": {
+            "minProperties": 1
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "required": [
+          "passListener"
+        ]
+      }
+    }
+  ],
+  "description": "The operator runtime configuration document.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/session-runtime/v1alpha1",
@@ -903,9 +1025,56 @@
     "audit": {
       "$ref": "#/$defs/AuditConfig"
     },
+    "callPasses": {
+      "$ref": "#/$defs/CallPassesConfig",
+      "description": "How many call passes may be live at once."
+    },
     "checkListener": {
       "$ref": "#/$defs/ListenerBind",
       "description": "The address the gateway's authorization check calls. It takes the\npublic listener's `tlsTermination` and `networkExposure` and must\ndiffer from `listener.bind`."
+    },
+    "functions": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One service function, keyed by its id.",
+        "properties": {
+          "callers": {
+            "$ref": "#/$defs/FunctionCallersConfig",
+            "description": "Who may call the function."
+          },
+          "modules": {
+            "default": [],
+            "description": "The modules whose products the function reaches as the person who\ncalled it, by module id. Each has a product, and no two share one.\nDeclaring a module never widens what the person may do: a call reaches\nit only when the module admits the caller's sign-in kind.",
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "timeoutSeconds": {
+            "default": 10,
+            "description": "How long one call may last: the route's timeout and the pass's\ndeadline. Default: 10.",
+            "format": "uint32",
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "upstream": {
+            "$ref": "#/$defs/FunctionUpstreamConfig",
+            "description": "The host's cluster the gateway forwards the function's calls to.\nRequired when the file has a `gateway` block."
+          }
+        },
+        "required": [
+          "callers"
+        ],
+        "type": "object"
+      },
+      "description": "The service functions, keyed by id. A call to one gets a call pass,\nnever a product token.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId",
+        "description": "The function's id, the key it is written under. It is reached at\n`/api/functions/<id>` and below."
+      },
+      "type": "object"
     },
     "gateway": {
       "$ref": "#/$defs/GatewayConfig",
@@ -943,6 +1112,10 @@
         "$ref": "#/$defs/PageConfig"
       },
       "type": "array"
+    },
+    "passListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "The address the gateway's internal listener checks a function's call\npass at. Required when the file declares a function, refused\notherwise. It follows `checkListener`'s rules and differs from every\nother listener."
     },
     "personAudience": {
       "$ref": "#/$defs/ResourceUri",
@@ -1021,11 +1194,6 @@
     "signIns",
     "audit"
   ],
-  "then": {
-    "required": [
-      "senderListener"
-    ]
-  },
   "title": "Registry Stack session service runtime configuration",
   "type": "object"
 }

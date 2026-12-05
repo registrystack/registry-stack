@@ -57,14 +57,28 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }
         }
     ]);
-    // A module with a source pair needs the sender listener; without one the
-    // listener is refused.
-    runtime["if"] = json!({
-        "required": ["modules"],
-        "properties": {"modules": {"contains": {"required": ["sourcePair"]}}}
-    });
-    runtime["then"] = json!({"required": ["senderListener"]});
-    runtime["else"] = json!({"not": {"required": ["senderListener"]}});
+    runtime["allOf"] = json!([
+        // A module with a source pair needs the sender listener; without one
+        // the listener is refused.
+        {
+            "if": {
+                "required": ["modules"],
+                "properties": {"modules": {"contains": {"required": ["sourcePair"]}}}
+            },
+            "then": {"required": ["senderListener"]},
+            "else": {"not": {"required": ["senderListener"]}}
+        },
+        // A function needs the pass listener; without one the listener is
+        // refused.
+        {
+            "if": {
+                "required": ["functions"],
+                "properties": {"functions": {"minProperties": 1}}
+            },
+            "then": {"required": ["passListener"]},
+            "else": {"not": {"required": ["passListener"]}}
+        }
+    ]);
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
@@ -493,6 +507,65 @@ mod tests {
         let lone = document().replacen(
             "checkListener: 10.0.0.5:8121\n",
             "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
+            1,
+        );
+        assert!(!reader_accepts(&lone));
+        assert!(!validator.is_valid(&as_json(&lone)));
+    }
+
+    #[test]
+    fn a_function_is_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let declared = crate::config::functions_tests::with_function();
+        assert!(reader_accepts(&declared));
+        assert!(validator.is_valid(&as_json(&declared)));
+        for (from, to, accepted) in [
+            ("passListener: 10.0.0.5:8123\n", "", false),
+            (
+                "        signIns: [citizen]\n",
+                "        signIns: [citizen]\n    timeoutSeconds: 60\n",
+                true,
+            ),
+            (
+                "        signIns: [citizen]\n",
+                "        signIns: [citizen]\n    timeoutSeconds: 61\n",
+                false,
+            ),
+            (
+                "        signIns: [citizen]\n",
+                "        signIns: [citizen]\n    prefix: /x\n",
+                false,
+            ),
+            (
+                "        signIns: [citizen]\n",
+                "        signIns: []\n",
+                false,
+            ),
+            ("  renew:\n", "  Renew:\n", false),
+            ("modules: [breg, documents]", "modules: [breg, breg]", false),
+            (
+                "pages:\n",
+                "callPasses:\n  maximumPerSession: 64\npages:\n",
+                true,
+            ),
+            (
+                "pages:\n",
+                "callPasses:\n  maximumPerSession: 65\npages:\n",
+                false,
+            ),
+        ] {
+            let text = declared.replacen(from, to, 1);
+            assert_ne!(text, declared, "{to}");
+            assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {to}"
+            );
+        }
+        let lone = document().replacen(
+            "checkListener: 10.0.0.5:8121\n",
+            "checkListener: 10.0.0.5:8121\npassListener: 10.0.0.5:8123\n",
             1,
         );
         assert!(!reader_accepts(&lone));
