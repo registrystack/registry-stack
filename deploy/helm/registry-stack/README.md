@@ -409,7 +409,7 @@ chart's copy and its gateway with the `registry-session` executable from the
 commit or release that carries the chart's Session and gateway templates,
 together with the chart's copies of the Compose BReg runtime file and identity
 deployment. Use the `bregctl` and `rstack` of that same commit or release with
-them: v0.52.0's refuse these `v1` BReg and identity files.
+them: v0.52.0's BReg tools refuse this `v1` BReg runtime file.
 
 ```bash
 python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
