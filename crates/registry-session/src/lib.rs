@@ -16,6 +16,7 @@ pub mod issuer;
 pub mod journal;
 pub mod offline;
 pub mod pages;
+pub mod pass;
 mod public;
 pub mod revoker;
 pub mod runtime;
