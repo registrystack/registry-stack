@@ -8,6 +8,7 @@ import { request as httpRequest } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { bundleDigest, startHost } from '../host.mjs'
 
 const route = '/api/functions/register-business'
@@ -117,33 +118,28 @@ async function assertProblem(response, status, code, message) {
   assert.equal((await response.json()).code, code, message)
 }
 
-test('the host CLI only reads the Registry Functions bundle and digest names', async t => {
+test('the host CLI rejects either legacy bundle variable even with the current names set', async t => {
   const bundle = await fixture(t)
   const cli = fileURLToPath(new URL('../host.mjs', import.meta.url))
   const env = {
     TMPDIR: tmpdir(),
-    BUSINESS_BUNDLE: bundle,
-    BUSINESS_BUNDLE_SHA256: 'invalid',
+    REGISTRY_FUNCTIONS_BUNDLE: bundle,
+    REGISTRY_FUNCTIONS_BUNDLE_SHA256: 'invalid',
     REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: publicOrigin,
     REGISTRY_FUNCTIONS_PRODUCTS_URL: productsUrl,
   }
   const run = values => spawnSync(process.execPath, [cli], {
     env: { ...env, ...values }, encoding: 'utf8', timeout: 3_000,
   })
-  const legacyOnly = run({})
-  assert.equal(legacyOnly.status, 1, legacyOnly.error)
-  assert.match(legacyOnly.stderr, /absolute preview bundle directory/u)
-  const legacyDigest = run({
-    REGISTRY_FUNCTIONS_BUNDLE: bundle,
-    BUSINESS_BUNDLE_SHA256: await bundleDigest(bundle),
-  })
-  assert.equal(legacyDigest.status, 1, legacyDigest.error)
-  assert.match(legacyDigest.stderr, /digest differs from the deployment pin/u)
-  const currentNames = run({
-    BUSINESS_BUNDLE: 'ignored',
-    REGISTRY_FUNCTIONS_BUNDLE: bundle,
-    REGISTRY_FUNCTIONS_BUNDLE_SHA256: 'invalid',
-  })
+  for (const legacy of ['BUSINESS_BUNDLE', 'BUSINESS_BUNDLE_SHA256']) {
+    for (const value of ['legacy-value', '']) {
+      const result = run({ [legacy]: value })
+      assert.equal(result.status, 1, result.error)
+      assert.match(result.stderr, new RegExp(legacy + '.*REGISTRY_FUNCTIONS_' + legacy.slice('BUSINESS_'.length), 'u'))
+      assert.doesNotMatch(result.stderr, /legacy-value/u)
+    }
+  }
+  const currentNames = run({})
   assert.equal(currentNames.status, 1, currentNames.error)
   assert.match(currentNames.stderr, /digest differs from the deployment pin/u)
 })
@@ -272,6 +268,45 @@ test('each binding receives its manifest limits and bodies up to its byte limit'
     limits: { timeoutSeconds: 19, bodyBytes: 8 * 1024 * 1024 }, length: 8 * 1024 * 1024,
   })
   await assertProblem(await post(host.functionsOrigin, { body: 'ééé' }), 413, 'function.body-too-large')
+})
+
+test('the host frees the function slots after a refused body and a handler error', async t => {
+  const manifest = manifestFor(['register-business'])
+  Object.assign(manifest.functions[0], { bodyBytes: 4, concurrency: { perCaller: 1, total: 1 } })
+  const { host } = await start(t, await fixture(t, { manifest }))
+  await assertProblem(await post(host.functionsOrigin, { body: 'ééé' }), 413, 'function.body-too-large')
+  assert.equal((await post(host.functionsOrigin, { body: '{}' })).status, 200)
+  await assertProblem(await post(host.functionsOrigin, { body: 'fail' }), 500, 'function.failed')
+  assert.equal((await post(host.functionsOrigin, { body: '{}' })).status, 200)
+})
+
+test('the host frees the function slots when the client aborts a partial request body', { timeout: 5_000 }, async t => {
+  const manifest = manifestFor(['register-business'])
+  manifest.functions[0].concurrency = { perCaller: 1, total: 1 }
+  const { host } = await start(t, await fixture(t, { manifest }))
+  const faults = t.mock.method(console, 'error', () => {})
+  const request = httpRequest(host.functionsOrigin + route, { method: 'POST', headers: { 'content-length': '2' } })
+  t.after(() => request.destroy())
+  request.on('error', error => assert.equal(error.code, 'ECONNRESET'))
+  request.write('{')
+
+  // Confirm the partial body holds the slot before breaking the connection.
+  async function until(status) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const response = await post(host.functionsOrigin, { body: '{}' })
+      await response.body?.cancel()
+      if (response.status === status) return
+      await delay(10)
+    }
+    assert.fail('The function did not answer ' + status)
+  }
+  await until(503)
+  const closed = new Promise(resolve => request.once('close', resolve))
+  request.destroy()
+  await closed
+  await until(200)
+  assert.ok(faults.mock.calls.every(({ arguments: args }) =>
+    args[0] === 'The reference host could not answer a request.'))
 })
 
 // A function that answers with as many bytes as the page asks for.

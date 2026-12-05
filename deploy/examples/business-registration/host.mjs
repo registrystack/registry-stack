@@ -906,6 +906,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
       process.umask(0o077)
+      for (const [legacy, current] of [
+        ['BUSINESS_BUNDLE', 'REGISTRY_FUNCTIONS_BUNDLE'],
+        ['BUSINESS_BUNDLE_SHA256', 'REGISTRY_FUNCTIONS_BUNDLE_SHA256'],
+      ]) {
+        if (Object.hasOwn(process.env, legacy)) throw new HostError(`Remove ${legacy} and set ${current}.`)
+      }
       const host = await startHost(process.env.REGISTRY_FUNCTIONS_BUNDLE, process.env.REGISTRY_FUNCTIONS_BUNDLE_SHA256, {
         hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
         publicOrigin: process.env.REGISTRY_FUNCTIONS_PUBLIC_ORIGIN,
