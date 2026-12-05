@@ -13,6 +13,17 @@ DOCKER = shutil.which("docker")
 SESSION_DIGEST = "sha256:" + "a" * 64
 
 
+class HostImageContext(unittest.TestCase):
+    def test_host_image_context_includes_every_copy_input(self):
+        ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
+        dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()
+        for line in dockerfile:
+            if line.startswith("COPY "):
+                for source in line.split()[1:-1]:
+                    with self.subTest(source=source):
+                        self.assertIn("!" + source, ignore)
+
+
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
 class ComposeReference(unittest.TestCase):
     @classmethod
