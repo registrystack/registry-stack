@@ -17,7 +17,7 @@ import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeade
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] ...] --output service.ts'
+  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -177,6 +177,7 @@ function generateProject(): void {
     preview: { type: 'boolean' },
     'preview-function': { type: 'string', multiple: true },
     'preview-machine-function': { type: 'string', multiple: true },
+    'preview-service-function': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -215,8 +216,9 @@ function generateProject(): void {
   const output = resolve(values.output)
   const pageFunctions = values['preview-function'] ?? []
   const machineOnlyFunctions = values['preview-machine-function'] ?? []
-  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length > 0) {
-    throw new Error('--preview-function and --preview-machine-function require --preview.')
+  const serviceFunctions = values['preview-service-function'] ?? []
+  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length > 0) {
+    throw new Error('Preview function options require --preview.')
   }
   const [previewMember, previewRegister] = [...requested][0]!
   const routedRegisters = Object.fromEntries([...requested].flatMap(([member, register]) => {
@@ -227,14 +229,7 @@ function generateProject(): void {
   if (values.preview && (!previewProduct || basename(output) !== 'service.ts')) {
     throw new Error('Preview generation requires a primary BReg register, a distinct /registry/<id> prefix per register and a service.ts output.')
   }
-  // A function a page calls names the products it acts on as its caller: `id=product:kind,...`.
-  // A function only machines call acts on none.
-  const previewFunctions: Record<string, PreviewFunction> = Object.create(null)
-  for (const [value, page] of [...pageFunctions.map(value => [value, true] as const),
-    ...machineOnlyFunctions.map(value => [value, false] as const)]) {
-    const [id = '', declared] = value.split(/=(.*)/su)
-    if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id) || (!page && declared !== undefined)) throw new Error('Invalid preview function ID.')
-    if (Object.hasOwn(previewFunctions, id)) throw new Error('Duplicate preview function ID: ' + id)
+  const parseProducts = (id: string, declared: string | undefined) => {
     const products: Record<string, string> = Object.create(null)
     for (const pair of declared === undefined || declared === '' ? [] : declared.split(',')) {
       const [reference = '', kind = '', ...rest] = pair.split(':')
@@ -243,7 +238,23 @@ function generateProject(): void {
       }
       products[reference] = kind
     }
-    previewFunctions[id] = { page, products: { ...products } }
+    return products
+  }
+  const previewFunctions: Record<string, PreviewFunction> = Object.create(null)
+  for (const [value, page] of [...pageFunctions.map(value => [value, true] as const),
+    ...machineOnlyFunctions.map(value => [value, false] as const)]) {
+    const [id = '', declared] = value.split(/=(.*)/su)
+    if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id) || (!page && declared !== undefined)) throw new Error('Invalid preview function ID.')
+    if (Object.hasOwn(previewFunctions, id)) throw new Error('Duplicate preview function ID: ' + id)
+    previewFunctions[id] = { page, products: parseProducts(id, declared) }
+  }
+  for (const value of serviceFunctions) {
+    const [id = '', declared] = value.split(/=(.*)/su)
+    const entry = previewFunctions[id]
+    if (!entry || entry.serviceProducts !== undefined || !declared) {
+      throw new Error('A service product list must name one preview function and at least one product.')
+    }
+    entry.serviceProducts = parseProducts(id, declared)
   }
   const previewServer = join(dirname(output), 'server.ts')
   const previewRoutes = join(dirname(output), 'routes.ts')

@@ -154,6 +154,10 @@ pub(super) struct BuildPlan {
     pub preview: Value,
     /// Served functions a Coordinator machine client may call.
     machine_functions: BTreeSet<LocalId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) machine_callers: BTreeMap<LocalId, BTreeMap<String, MachineCaller>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) function_service_products: BTreeMap<LocalId, FunctionServiceProducts>,
     /// The secret names each served function declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
@@ -215,7 +219,56 @@ pub(super) struct PreviewProduct {
     pub profile: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct MachineCaller {
+    pub(super) kind: String,
+    pub(super) role: Option<LocalId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct FunctionServiceProducts {
+    pub(super) role: LocalId,
+    pub(super) products: Vec<LocalId>,
+}
+
+pub(super) fn coordinator_client(project: &str) -> String {
+    format!("coordinator-{project}")
+}
+
 impl BuildPlan {
+    pub(super) fn service_id(&self) -> Option<&LocalId> {
+        self.service_id.as_ref()
+    }
+
+    pub(super) fn product_for_reference<'a>(
+        &self,
+        reference: &LocalId,
+        native: &'a plan::Plan,
+    ) -> Option<&'a plan::ProductPlan> {
+        if reference == &self.product.id {
+            Some(native.product(Product::Breg))
+        } else {
+            self.route_products
+                .iter()
+                .find(|route| route.function_reference.as_ref().unwrap_or(&route.id) == reference)
+                .and_then(|route| route.entry_in(native))
+        }
+    }
+
+    pub(super) fn functions_audience(&self) -> Option<String> {
+        self.service_id
+            .as_ref()
+            .map(registry_thunderid_tooling::function_caller::audience)
+    }
+
+    pub(super) fn functions_scopes(&self, client: &str) -> BTreeSet<String> {
+        self.machine_callers
+            .iter()
+            .filter(|(_, callers)| callers.contains_key(client))
+            .map(|(name, _)| registry_thunderid_tooling::function_caller::scope(name))
+            .collect()
+    }
+
     /// Whether the preview serves any function, and so runs its host.
     pub(super) fn serves_functions(&self) -> bool {
         !self.functions.is_empty()
@@ -274,6 +327,7 @@ struct ServedFunctions {
     machine: BTreeSet<LocalId>,
     actors: BTreeMap<LocalId, Vec<String>>,
     products: BTreeMap<LocalId, Vec<LocalId>>,
+    service_products: BTreeMap<LocalId, FunctionServiceProducts>,
     secrets: BTreeMap<LocalId, Vec<LocalId>>,
     manifest: Vec<ManifestFunction>,
 }
@@ -307,6 +361,7 @@ fn serve_functions(
         machine: BTreeSet::new(),
         actors: BTreeMap::new(),
         products: BTreeMap::new(),
+        service_products: BTreeMap::new(),
         secrets: BTreeMap::new(),
         manifest: Vec::new(),
     };
@@ -314,14 +369,28 @@ fn serve_functions(
         let id = &function.id;
         let name = id.as_str();
         let at = format!("/functions/{name}");
-        if function.as_service.is_some() {
-            findings.push(finding(
-                &format!("{at}/asService"),
-                "rstack.dev.preview-function-as-service",
-                "rstack dev does not serve a function that acts as a service yet.",
-                "Remove asService to preview the function as the person who calls it.",
-            ));
-            continue;
+        if let Some(identity) = &function.as_service {
+            for (index, product) in identity.products.iter().enumerate() {
+                if !multi && product.kind != ProductKind::Breg {
+                    findings.push(finding(
+                        &format!("{at}/asService/products/{index}"),
+                        "rstack.dev.preview-function-product",
+                        &format!("Function {name} reaches {}, a product the preview routes only for actors.", product.name),
+                        "Use preview.actors in dev.yaml to reach products beside the primary BReg.",
+                    ));
+                }
+            }
+            served.service_products.insert(
+                id.clone(),
+                FunctionServiceProducts {
+                    role: identity.role.clone(),
+                    products: identity
+                        .products
+                        .iter()
+                        .map(|product| product.name.clone())
+                        .collect(),
+                },
+            );
         }
         for (index, product) in function.as_caller.iter().enumerate() {
             let product_id = product.name.as_str();
@@ -742,6 +811,90 @@ impl Preview {
             json!(served.coordinator_only),
         );
         policy.insert("functionActors".into(), json!(served.actors));
+        let mut machine_callers = BTreeMap::new();
+        if let Some(id) = &service_id {
+            let roles = registry_platform_config::service_roles::decode_role_document(
+                "service.yaml",
+                &declaration,
+            )?;
+            let named = roles
+                .roles
+                .iter()
+                .filter(|(_, role)| role.actor_kind.as_str() == "service")
+                .map(|(role, _)| role.as_str())
+                .collect::<Vec<_>>();
+            for function in &service.compiled_functions {
+                let mut callers = BTreeMap::new();
+                if let Some(machine) = &function.callers.machine {
+                    if machine.roles.is_empty() {
+                        callers.insert(
+                            format!("{id}-functions-caller"),
+                            MachineCaller {
+                                kind: "machine".to_owned(),
+                                role: None,
+                            },
+                        );
+                    }
+                    for role in named.iter().filter(|role| {
+                        machine.roles.is_empty()
+                            || machine
+                                .roles
+                                .iter()
+                                .any(|allowed| allowed.as_str() == **role)
+                    }) {
+                        callers.insert(
+                            format!("{id}-functions-caller-{role}"),
+                            MachineCaller {
+                                kind: "machine".to_owned(),
+                                role: Some(LocalId::new(*role).expect("checked service role")),
+                            },
+                        );
+                    }
+                }
+                if function.callers.coordinator {
+                    for product in service
+                        .products
+                        .iter()
+                        .filter(|product| product.product == "coordinator")
+                    {
+                        callers.insert(
+                            coordinator_client(product.id.as_str()),
+                            MachineCaller {
+                                kind: "coordinator".to_owned(),
+                                role: None,
+                            },
+                        );
+                    }
+                }
+                if !callers.is_empty() {
+                    machine_callers.insert(function.id.clone(), callers);
+                }
+            }
+        }
+        if !machine_callers.is_empty() {
+            let id = service_id
+                .as_ref()
+                .expect("machine functions name a service");
+            let audience = registry_thunderid_tooling::function_caller::audience(id);
+            if native
+                .products
+                .iter()
+                .any(|entry| entry.audience == audience)
+                || machine_callers
+                    .values()
+                    .flat_map(BTreeMap::keys)
+                    .any(|client| {
+                        native
+                            .people
+                            .values()
+                            .chain(native.function_identities.values())
+                            .any(|person| &person.client == client)
+                    })
+            {
+                return plan::refuse("/preview", "The functions audience or machine client overlaps a product audience or caller.",
+                    "Use distinct development product audiences and client identifiers.").map_err(Into::into);
+            }
+        }
         Ok(BuildPlan {
             file: service.file,
             workspace_root: service.workspace_root,
@@ -750,6 +903,8 @@ impl Preview {
             function_products: served.products,
             preview: gateway,
             machine_functions: served.machine,
+            machine_callers,
+            function_service_products: served.service_products,
             declared_secrets: served.secrets,
             product: PreviewProduct {
                 id: primary.id.clone(),
@@ -858,6 +1013,7 @@ fn check_actors(
 pub(super) struct PreviewAuthorization {
     pub single: Option<PathBuf>,
     pub actors: BTreeMap<String, BTreeMap<String, PathBuf>>,
+    pub services: BTreeMap<String, BTreeMap<String, PathBuf>>,
 }
 
 fn valid_page(path: &str) -> bool {
@@ -926,6 +1082,7 @@ pub(super) fn authorization(
     let mut written = PreviewAuthorization {
         single: None,
         actors: BTreeMap::new(),
+        services: BTreeMap::new(),
     };
     if let Some(actor) = &preview.actor {
         let person = input
@@ -991,6 +1148,31 @@ pub(super) fn authorization(
             }
         }
         written.actors.insert(name.as_str().to_owned(), files);
+    }
+    if let Some(build) = &input.preview {
+        for (role, person) in &input.plan.function_identities {
+            let mut files = BTreeMap::new();
+            for product in build
+                .plan
+                .function_service_products
+                .values()
+                .filter(|identity| identity.role.as_str() == role)
+                .flat_map(|identity| &identity.products)
+                .collect::<BTreeSet<_>>()
+            {
+                let entry = build
+                    .plan
+                    .product_for_reference(product, &input.plan)
+                    .context("missing preview service product")?;
+                let file = root.join(format!(
+                    "{AUTHORIZATION_FILE}-service-{}-{role}-{}",
+                    role.len(),
+                    entry.key()
+                ));
+                files.insert(product.as_str().to_owned(), write(file, person, entry)?);
+            }
+            written.services.insert(role.clone(), files);
+        }
     }
     Ok(written)
 }
@@ -1507,8 +1689,8 @@ functions:
     }
 
     #[test]
-    fn the_preview_refuses_in_service_yaml_every_function_it_cannot_serve() {
-        let (report, found) = service_findings(build_with(actors(), |root| {
+    fn the_preview_binds_page_and_machine_functions_to_their_service_roles() {
+        let build = build_with(actors(), |root| {
             declare(
                 root,
                 "",
@@ -1522,24 +1704,13 @@ functions:
 ",
                 &["fee-paid", "apply-for-permit"],
             );
-        }));
-        assert_eq!(
-            found,
-            findings(&[
-                (
-                    "rstack.dev.preview-function-as-service",
-                    "/functions/apply-for-permit/asService"
-                ),
-                (
-                    "rstack.dev.preview-function-as-service",
-                    "/functions/fee-paid/asService"
-                ),
-            ])
-        );
-        assert_eq!(
-            message(&report, "/functions/apply-for-permit/asService"),
-            "rstack dev does not serve a function that acts as a service yet."
-        );
+        })
+        .unwrap();
+        for name in ["fee-paid", "apply-for-permit"] {
+            let identity = &build.function_service_products[&LocalId::new(name).unwrap()];
+            assert_eq!(identity.role.as_str(), "flow");
+            assert_eq!(identity.products, [LocalId::new("permits").unwrap()]);
+        }
     }
 
     #[test]
@@ -1630,6 +1801,36 @@ functions:
             "urn:render"
         );
         assert!(!files.actors["applicant"].contains_key(Product::Render.name()));
+    }
+
+    #[test]
+    fn machine_roles_bound_default_named_and_coordinator_clients() {
+        let built = build_with(actors(), |root| {
+            declare(root, "", "functions:\n  common:\n    callers: {machine: {}}\n  restricted:\n    callers: {machine: {roles: [flow]}}\n  workflow:\n    callers: {coordinator: {}}\n",
+                &["common", "restricted", "workflow"]);
+        }).unwrap();
+        let service = built.service_id().unwrap();
+        assert_eq!(
+            built.functions_scopes(&format!("{service}-functions-caller")),
+            ["function:common".to_owned()].into_iter().collect()
+        );
+        assert_eq!(
+            built.functions_scopes(&format!("{service}-functions-caller-flow")),
+            [
+                "function:common".to_owned(),
+                "function:restricted".to_owned()
+            ]
+            .into_iter()
+            .collect()
+        );
+        let caller = built.machine_callers[&LocalId::new("workflow").unwrap()]
+            .keys()
+            .next()
+            .unwrap();
+        assert_eq!(
+            built.functions_scopes(caller),
+            ["function:workflow".to_owned()].into_iter().collect()
+        );
     }
 
     #[test]
@@ -1891,18 +2092,11 @@ functions:
             served
         ))
         .starts_with("dev.yaml /preview/secrets/smskey: "));
-        // A function the preview cannot serve is refused before its secrets.
-        let (_, found) = service_findings(build_with(
+        assert!(refusal(build_with(
             with_secrets(json!({"smskey": "secret:file/smskey"})),
-            notify,
-        ));
-        assert_eq!(
-            found,
-            findings(&[(
-                "rstack.dev.preview-function-as-service",
-                "/functions/unserved/asService"
-            )])
-        );
+            notify
+        ))
+        .contains("Function unserved declares secret hookkey, which has no development value."));
     }
 
     #[test]
@@ -2174,6 +2368,7 @@ functions:
         let file = |name: &str| PathBuf::from(format!("/run/{name}"));
         let authorization = PreviewAuthorization {
             single: None,
+            services: BTreeMap::new(),
             actors: BTreeMap::from([
                 (
                     "applicant".to_owned(),

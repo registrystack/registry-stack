@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Hosted function operations for the plain Registry Stack launcher.
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use registry_platform_httputil::{select::select_credential_destination, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
-use registry_thunderid_tooling::function_caller::{invoke, Call, CallError};
+use registry_thunderid_tooling::function_caller::{invoke, Answer, Call, CallError};
 use registry_thunderid_tooling::identity_generate::{
     generate_on_host, FunctionKeyChange, FunctionKeyOptions,
 };
 use registry_thunderid_tooling::ToolingError;
+use reqwest::{header, Method, Request, Url};
 
 #[derive(clap::Args, Debug)]
 pub(super) struct FunctionCall {
     #[arg(long)]
-    caller: PathBuf,
+    caller: Option<PathBuf>,
+    #[arg(long = "as", conflicts_with = "caller")]
+    role: Option<LocalId>,
     #[arg(long)]
     path: Option<String>,
     #[arg(long, default_value = "POST")]
@@ -56,6 +60,7 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
     let outcome = (|| {
         let function = LocalId::new(args.function)
             .map_err(|_| CallError::Usage("function must be a local identifier"))?;
+        let generated = args.key.is_none();
         let key = match args.key {
             Some(key) => key,
             None => {
@@ -67,16 +72,43 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
                 format!("{function}-{minute}")
             }
         };
-        let answer = invoke(
-            &args.caller,
-            &Call {
-                function: &function,
-                subpath: args.path.as_deref(),
-                method: &args.method,
-                body_file: args.body.as_deref(),
-                key: &key,
-            },
-        )?;
+        let request = Call {
+            function: &function,
+            subpath: args.path.as_deref(),
+            method: &args.method,
+            body_file: args.body.as_deref(),
+            key: &key,
+        };
+        let preview = if args.caller.is_none() {
+            let project = std::env::current_dir()
+                .and_then(|path| path.canonicalize())
+                .map_err(|_| CallError::Operational("cannot read the current project directory"))?;
+            Some(find_preview(&project)?)
+        } else {
+            None
+        };
+        if generated {
+            writeln!(stderr, "Idempotency-Key: {key}").map_err(|_| {
+                CallError::Operational("cannot write the generated idempotency key")
+            })?;
+        }
+        let answer = if let Some(caller) = &args.caller {
+            invoke(caller, &request)?
+        } else {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        invoke_preview(
+                            preview.expect("callerless call selects a preview"),
+                            args.role.as_ref(),
+                            &request,
+                        )
+                    })
+                    .map_err(|_| CallError::Operational("cannot start the function call thread"))?
+                    .join()
+                    .map_err(|_| CallError::Operational("the function call thread failed"))?
+            })?
+        };
         stdout
             .write_all(&answer.body)
             .and_then(|()| stdout.flush())
@@ -97,6 +129,187 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
             diagnostic(stderr, &error, code)
         }
     }
+}
+
+const NO_CALLER: CallError =
+    CallError::Usage("give a caller file with --caller or RSTACK_FUNCTION_CALLER");
+
+fn find_preview(
+    project: &Path,
+) -> Result<(PathBuf, super::RunInput, serde_json::Value), CallError> {
+    let base = super::state_dir().map_err(|_| NO_CALLER)?;
+    let mut found = None;
+    for id in super::live_run_ids(&base) {
+        let root = base.join(&id);
+        let Ok(input) = super::captured_input(&root) else {
+            continue;
+        };
+        if input.preview.is_none() || !project.starts_with(&input.project) {
+            continue;
+        }
+        let Ok(report) = super::status(&id) else {
+            continue;
+        };
+        if report["status"] != "ready" || report["application"].as_str().is_none() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(CallError::Usage(
+                "more than one preview is running for this directory; stop the other run",
+            ));
+        }
+        found = Some((root, input, report));
+    }
+    found.ok_or(NO_CALLER)
+}
+
+fn invoke_preview(
+    (root, input, report): (PathBuf, super::RunInput, serde_json::Value),
+    role: Option<&LocalId>,
+    call: &Call<'_>,
+) -> Result<Answer, CallError> {
+    let preview = &input
+        .preview
+        .as_ref()
+        .expect("find_preview returns a preview")
+        .plan;
+    let service_id = preview
+        .service_id()
+        .ok_or(CallError::Usage("the preview has no service identity"))?;
+    let client = role.map_or_else(
+        || format!("{service_id}-functions-caller"),
+        |role| format!("{service_id}-functions-caller-{role}"),
+    );
+    let scopes = preview.functions_scopes(&client);
+    if scopes.is_empty() {
+        return Err(CallError::Usage(
+            "this preview has no function admitting that machine caller",
+        ));
+    }
+    let issuer = super::Issuer::load(&root)
+        .map_err(|_| CallError::Operational("cannot load the preview issuer"))?;
+    let token = issuer
+        .functions_token(
+            &input.plan.issuer,
+            &preview
+                .functions_audience()
+                .expect("service ID was checked"),
+            &client,
+            &scopes,
+            report["expires_at"].as_u64().unwrap_or(0),
+        )
+        .map_err(|_| {
+            CallError::Operational("the preview issuer could not issue a function token")
+        })?;
+    let mut origin = Url::parse(
+        report["application"]
+            .as_str()
+            .expect("find_preview returns an application"),
+    )
+    .map_err(|_| CallError::Operational("the preview did not report a valid origin"))?;
+    if origin.scheme() != "http"
+        || origin.host_str() != Some("127.0.0.1")
+        || origin.port().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err(CallError::Operational(
+            "the preview did not report a numeric loopback origin",
+        ));
+    }
+    {
+        let mut segments = origin
+            .path_segments_mut()
+            .map_err(|_| CallError::Operational("invalid preview origin"))?;
+        segments
+            .clear()
+            .extend(["api", "machine", "functions", call.function.as_str()]);
+        if let Some(path) = call.subpath {
+            for segment in path.strip_prefix('/').unwrap_or(path).split('/') {
+                if segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || segment.contains(['\\', '?', '#', '%'])
+                    || segment.chars().any(char::is_control)
+                {
+                    return Err(CallError::Usage(
+                        "--path must contain non-empty, unescaped path segments",
+                    ));
+                }
+                segments.push(segment);
+            }
+        }
+    }
+    let method = Method::from_bytes(call.method.as_bytes())
+        .map_err(|_| CallError::Usage("--method must name an HTTP method"))?;
+    let key = header::HeaderValue::from_str(call.key)
+        .ok()
+        .filter(|_| !call.key.trim().is_empty() && call.key.len() <= 256)
+        .ok_or(CallError::Usage(
+            "--key must be a non-empty HTTP header value of at most 256 bytes",
+        ))?;
+    let mut request = Request::new(method, origin.clone());
+    request.headers_mut().insert("idempotency-key", key);
+    let mut authorization = header::HeaderValue::from_str(&format!("Bearer {}", &*token))
+        .map_err(|_| CallError::Operational("the preview issuer returned an invalid credential"))?;
+    authorization.set_sensitive(true);
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, authorization);
+    if let Some(path) = call.body_file {
+        let mut bytes = Vec::new();
+        const BOUND: u64 = 8 * 1024 * 1024;
+        std::fs::File::open(path)
+            .and_then(|file| file.take(BOUND + 1).read_to_end(&mut bytes))
+            .map_err(|_| {
+                CallError::Operational("cannot read --body within the 8 MiB request bound")
+            })?;
+        if bytes.len() as u64 > BOUND {
+            return Err(CallError::Operational(
+                "cannot read --body within the 8 MiB request bound",
+            ));
+        }
+        request.headers_mut().insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        *request.body_mut() = Some(bytes.into());
+    }
+    let destination = select_credential_destination(&origin, None, &[])
+        .map_err(|_| CallError::Operational("cannot select the machine door"))?;
+    let client = OutboundClientBuilder::new()
+        .timeout(Duration::from_secs(902))
+        .destination(&destination)
+        .try_build()
+        .map_err(|_| CallError::Operational("cannot configure the machine door HTTP client"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| CallError::Operational("cannot start the HTTP client"))?;
+    runtime.block_on(async {
+        let response = client
+            .execute(request)
+            .await
+            .map_err(|_| CallError::Operational("the machine door did not answer"))?;
+        let status = response.status().as_u16();
+        let body = registry_platform_httputil::read_bounded(response, 4 * 1024 * 1024)
+            .await
+            .map_err(|_| {
+                CallError::Operational(
+                    "the function answer could not be read within the 4 MiB response bound",
+                )
+            })?;
+        if body
+            .windows(token.len())
+            .any(|window| window == token.as_bytes())
+        {
+            return Err(CallError::Operational(
+                "the function answer contained the caller credential",
+            ));
+        }
+        Ok(Answer { status, body })
+    })
 }
 
 pub(super) fn identity(

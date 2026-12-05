@@ -425,6 +425,10 @@ pub(super) struct Plan<Person = TestPerson> {
         schemars(schema_with = "keyed_schema::<LocalId, Person>")
     )]
     pub people: BTreeMap<String, Person>,
+    /// Checked private service identities projected from function declarations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function_identities: BTreeMap<String, TestPerson>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
@@ -1298,6 +1302,17 @@ fn decode_authored_plan(
                 "Declare the project under products in service.yaml and its audience under audiences in dev.yaml.",
             )]).into());
         }
+    }
+    if document.span_of("/functionIdentities").is_some() {
+        return Err(document
+            .report_with([document.diagnostic_at_key(
+                Severity::Error,
+                "rstack.dev.invalid-role-assignment",
+                "/functionIdentities",
+                "Function service identities come from service.yaml.",
+                "Declare the function's service role and products under asService.",
+            )])
+            .into());
     }
     let bytes = serde_json::to_vec(&projection.native)?;
     let mut decoded = Reader::new(&name)

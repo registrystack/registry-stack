@@ -3,29 +3,27 @@
 // The business modules come from deploy/examples/business-registration/session.yaml.
 // The medical-renewal and permit-review modules are test layouts that mirror the
 // development /registry/<projectId>/ and /api/functions/ mount convention.
-// Only Coordinator calls the permit-review functions, so that layout mounts no
-// /api/functions/ module.
+// The function table and the product module inventory have separate routes.
 export const deployments = {
   'business-registration': {
     selected: 'businesses',
     reference: true,
+    functions: { 'register-business': { method: 'POST', module: 'businesses' } },
     upstreams: {
       businesses: { GET: ['/v1/records/businesses', '/v1/records/businesses/{recordId}'] },
-      functions: { POST: ['/functions/register-business'] },
     },
   },
   'medical-renewal': {
     selected: 'licences',
+    functions: { renew: { method: 'POST', module: 'licences' } },
     modules: [
       { id: 'licences', product: 'breg', prefix: '/registry/licences/', rewrite: '/' },
-      { id: 'functions', product: 'breg', prefix: '/api/functions/', rewrite: '/functions/' },
     ],
     upstreams: {
       licences: {
         GET: ['/v1/records/licences', '/v1/records/licences/{recordId}'],
         POST: ['/v1/actions/renew/target-conditions'],
       },
-      functions: { POST: ['/functions/renew'] },
     },
   },
   'permit-review': {

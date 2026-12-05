@@ -61,6 +61,34 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
     })
 }
 
+/// Digest the same manifest, function modules and static files the export writes.
+pub(super) fn bundle_digest(built: &Path) -> Result<String> {
+    let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
+    let (_, mut paths) = bundle_paths(built, &manifest)?;
+    paths.sort();
+    let pairs = paths
+        .into_iter()
+        .map(|path| {
+            let mut digest = Sha256::new();
+            if path == MANIFEST {
+                digest.update(&manifest);
+            } else {
+                let mut file = open_file(&built.join(&path))?;
+                let mut buffer = [0; 64 * 1024];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    digest.update(&buffer[..count]);
+                }
+            }
+            Ok((path, hex(&digest.finalize())))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(hex(&Sha256::digest(serde_json::to_vec(&pairs)?)))
+}
+
 /// Refuses an output path that already exists, as a file, a directory or a
 /// link, or whose parent directory does not exist, before anything is built.
 pub(super) fn require_new_output(output: &Path) -> Result<()> {

@@ -53,7 +53,7 @@ async function fixture(t, reference = 'outpost') {
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
   const run = (...args) => exec(rstack, ['dev', ...args, '--format', 'json'], { env, timeout: 240_000 })
-  return { project, run }
+  return { project, run, env }
 }
 
 test('a function can write and read separate BReg projects through their authored references', { skip }, async t => {
@@ -108,4 +108,78 @@ test('a function declaration refuses the BReg kind when the service declares nam
     assert.match(error.stdout, /outpost/u)
     return true
   })
+})
+
+
+test('rstack calls a preview with no caller file and service clients reach both declared audiences', { skip }, async t => {
+  const { project, run, env } = await fixture(t)
+  const service = join(project, 'service.yaml')
+  const declaration = (await readFile(service, 'utf8'))
+    .replace('    asCaller: [businesses, outpost]', '    asService: {role: reader, products: [businesses, outpost]}')
+    .replace('    callers:\n      page:\n        roles: [registrar]', '    callers: {machine: {roles: [reader]}}')
+    .replace('roles:\n  registrar:', '  diagnostic:\n    callers: {machine: {}}\nroles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [business-reader]}\n  registrar:')
+  await writeFile(service, declaration)
+  for (const directory of ['project', 'outpost']) {
+    const file = join(project, directory, 'registry.yaml')
+    const registry = await readFile(file, 'utf8')
+    await writeFile(file, registry.replace('accessProfiles:\n', [
+      'accessProfiles:',
+      '  business-reader:',
+      '    actorKind: service',
+      '    requesterClients: [register-business-functions-reader]',
+      '    display: {label: Business reader, description: Reads registered businesses.}',
+      '    principalClaim: sub',
+      '    requiredScopes: ["registry:business:read"]',
+      '    permissions:',
+      '      records:',
+      '        - recordType: business',
+      '          operations: [get, list]',
+      '          readableFields: [legal-name, registration-number, registering-office, status]',
+      '          rowBoundaries: unrestricted',
+      '',
+    ].join('\n')))
+  }
+  await stagePreviewClient(project, await previewClientArchive(tarball), { pin: true })
+  await exec('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
+  await writeFile(join(project, 'web/src/page.ts'), 'document.title = "Machine-only preview"\n')
+  await mkdir(join(project, 'functions/diagnostic'))
+  await writeFile(join(project, 'functions/diagnostic/index.ts'), [
+    "import { defineFunction } from '../../generated/server.js'",
+    "export default defineFunction('diagnostic', (_request, ctx) => Response.json(ctx.caller))",
+  ].join('\n'))
+  await writeFile(join(project, 'functions/register-business/index.ts'), [
+    "import { defineFunction } from '../../generated/server.js'",
+    "export default defineFunction('register-business', async (request, ctx) => {",
+    "  const opts = { accessProfile: 'business-reader' } as const",
+    "  const first = await ctx.asService.businesses.list('business', opts)",
+    "  const second = await ctx.asService.outpost.list('business', opts)",
+    "  return Response.json({ caller: ctx.caller, counts: [first.items.length, second.items.length], key: request.headers.get('idempotency-key') })",
+    "})",
+  ].join('\n'))
+  delete env.RSTACK_FUNCTION_CALLER
+  let started
+  try {
+    started = JSON.parse((await run('start', project, '--ttl', '5m')).stdout)
+  } catch (error) {
+    const report = error.stdout || String(error)
+    const logs = /logs kept at ([^"]+)/u.exec(report)?.[1]
+    const buildLog = logs && await readFile(join(logs, 'application-preview-build.log'), 'utf8')
+      .catch(error => { if (error.code !== 'ENOENT') throw error })
+    assert.fail(buildLog ? report + buildLog : report)
+  }
+  try {
+    const call = (...args) => exec(rstack, ['function', 'call', ...args], { cwd: project, env, timeout: 20_000 })
+    const open = await call('diagnostic')
+    assert.deepEqual(JSON.parse(open.stdout), { kind: 'service', via: 'machine', role: null, clientId: 'register-business-functions-caller' })
+    assert.match(open.stderr, /^Idempotency-Key: diagnostic-[0-9]+\n$/u)
+    await assert.rejects(call('register-business'), error => error.code === 1 && JSON.parse(error.stdout).code === 'session.refused')
+    const named = await call('register-business', '--as', 'reader')
+    const answer = JSON.parse(named.stdout)
+    assert.deepEqual(answer.caller, { kind: 'service', via: 'machine', role: 'reader', clientId: 'register-business-functions-caller-reader' })
+    assert.equal(answer.counts.length, 2)
+    assert.equal(named.stderr, 'Idempotency-Key: ' + answer.key + '\n')
+  } finally {
+    const stopped = JSON.parse((await run('stop', started.run_id, '--clean')).stdout)
+    assert.equal(stopped.cleaned, true)
+  }
 })

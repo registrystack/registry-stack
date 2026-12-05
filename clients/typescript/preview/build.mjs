@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
 import {
-  artifactDirectory, digest, functionProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
+  artifactDirectory, digest, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
 
@@ -51,7 +51,9 @@ export function generatorArguments(plan, staged) {
   const project = plan.sourceProject ?? plan.product.project
   const kinds = productKinds(plan)
   const declared = functionProducts(plan)
-  const used = new Set(Object.values(declared).flat().map(product => kinds.get(product)))
+  const service = functionServiceProducts(plan)
+  const used = new Set([...Object.values(declared).flat(), ...Object.values(service).flatMap(entry => entry.products)]
+    .map(product => kinds.get(product)))
   const products = [...used].filter(kind => kind !== 'breg' && kind !== 'adapter').sort()
   for (const name of plan.preview.coordinatorFunctions ?? []) {
     if (declared[name].length > 0) {
@@ -71,6 +73,8 @@ export function generatorArguments(plan, staged) {
     ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
     ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
+    ...Object.entries(service).flatMap(([name, entry]) => ['--preview-service-function',
+      name + '=' + entry.products.map(product => product + ':' + kinds.get(product)).join(',')]),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
 }
@@ -215,6 +219,7 @@ export function previewManifest(plan, functions, staticOutput) {
     preview: plan.preview,
     functions: items,
     functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
+    ...(plan.functionServiceProducts && { functionServiceProducts: functionServiceProducts(plan) }),
     machineFunctions: machineFunctions(plan),
     staticOutput,
   }) + '\n'

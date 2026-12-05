@@ -390,6 +390,8 @@ export interface PreviewFunction {
   page: boolean
   /** The products the function acts on as its caller: each product reference, with its kind. */
   products: Readonly<Record<string, string>>
+  /** Products the function reaches under its declared service identity. */
+  serviceProducts?: Readonly<Record<string, string>>
 }
 
 export interface PreviewBindingSettings {
@@ -418,7 +420,8 @@ type FutureCallerVia = string & Record<never, never>
 /** Who called: a person or a service. Each kind can gain more ways to call. */
 export type Caller =
   | { readonly kind: "person"; readonly via: "page" | FutureCallerVia; readonly person: FunctionPerson }
-  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | FutureCallerVia; readonly role: string | null }
+  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | FutureCallerVia;
+      readonly role: string | null; readonly clientId: string }
 export type FunctionLog = (message: string) => void
 type CallContext = {
   /** Who called. */
@@ -441,6 +444,8 @@ type CallContext = {
   readonly basePath: string
   /** The first 12 characters of the bundle digest, or empty when the host names none. */
   readonly version: string
+  /** The attempt that made an admitted Coordinator call. */
+  readonly run?: { readonly id: string; readonly step: string; readonly attempt: number }
 }
 /**
  * What a handler gets beside the request. A function a person's page calls also gets
@@ -448,6 +453,7 @@ type CallContext = {
  */
 export type FunctionContext<N extends FunctionName> = CallContext
   & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
+  & (keyof Declared<N>["serviceProducts"] extends never ? Record<never, never> : { readonly asService: ServiceClients<N> })
 
 /** What the host gives the binding for each call. */
 export type HostCall = {
@@ -522,8 +528,9 @@ function readCaller(value: string | null): Caller | undefined {
       subject: person.subject, issuer: person.issuer, signInKind: person.signInKind, claims: person.claims,
     } })
   }
-  if (caller.kind === "service" && exactly(caller, ["kind", "via", "role"]) && (caller.role === null || isFact(caller.role))) {
-    return Object.freeze({ kind: "service", via: caller.via, role: caller.role })
+  if (caller.kind === "service" && exactly(caller, ["kind", "via", "role", "clientId"])
+    && (caller.role === null || isFact(caller.role)) && isFact(caller.clientId)) {
+    return Object.freeze({ kind: "service", via: caller.via, role: caller.role, clientId: caller.clientId })
   }
   return undefined
 }
@@ -590,9 +597,42 @@ type NodeHttp = {
     answer: (answer: NodeAnswer) => void): { on(event: "error", listener: (error: Error) => void): unknown; end(body?: Uint8Array): unknown }
 }
 
+type Dispatch = { writes: number }
+type DispatchContext = {
+  getStore(): Dispatch | undefined
+  run<T>(dispatch: Dispatch, invoke: () => T): T
+  exit<T>(invoke: () => T): T
+}
+
+// Attribute outbound fetches to the calling handler, including concurrent handlers in one host.
+// Product clients use the same fetch infrastructure but track dispatch at the product door.
+const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
+const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
+  { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
+const dispatchContext = AsyncLocalStorage === undefined ? undefined : new AsyncLocalStorage()
+let watchedFetch: typeof fetch | undefined
+
+function fetchMethod(input: RequestInfo | URL, init?: RequestInit): string {
+  return (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+}
+
+function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
+  if (dispatchContext === undefined) return invoke()
+  if (globalThis.fetch !== watchedFetch) {
+    const fetch = globalThis.fetch
+    watchedFetch = (input, init) => {
+      const current = dispatchContext.getStore()
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+      if (current !== undefined && fetchMethod(input, init) !== "GET" && !signal?.aborted) current.writes++
+      return fetch(input, init)
+    }
+    globalThis.fetch = watchedFetch
+  }
+  return dispatchContext.run(dispatch, invoke)
+}
+
 // A fetch over a Unix socket, which Node.js's own fetch cannot reach.
 function socketFetch(socketPath: string): typeof fetch {
-  const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
   const http = node?.getBuiltinModule?.("node:http") as NodeHttp | undefined
   if (http === undefined) throw new TypeError("A unix: productsUrl needs Node.js 22.3 or later.")
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -757,29 +797,71 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     Math.max(0, timeLeft - margin))]
   const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, timeLeft, "ended")) })
   const signal = early.signal
-  const doorFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const dispatch = { writes: 0 }
+  let rateLimit: string | undefined
+  const rateLimited = (retryAfter: string) => problem(dispatch.writes ? 503 : 429, "rate-limited", "Function rate limited",
+    "The limit for service calls has been reached. Try again later.", callId, dispatch.writes > 0, { "retry-after": retryAfter })
+  const doorFetch = (authority: "caller" | "service") => (async (input: RequestInfo | URL, init?: RequestInit,
+    operation?: { readonly mutating?: boolean }) => {
     const headers = new Headers(init?.headers)
-    headers.set(functionDoorHeaders.authority, "caller")
+    headers.set(functionDoorHeaders.authority, authority)
     headers.set(functionDoorHeaders.declarationDigest, host.declarationDigest)
     headers.set(functionDoorHeaders.bundleDigest, host.bundleDigest)
-    return door.fetch(input, { ...init, headers, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
-  }) as typeof fetch
-  const asCaller: Record<string, unknown> = {}
-  for (const [product, { member, client, kind }] of Object.entries(declared.products)) {
-    if (pass === null) {
-      Object.defineProperty(asCaller, member, {
-        enumerable: true,
-        get() { throw new TypeError("A " + caller.via + " call has no person for asCaller to act as.") },
-      })
-    } else {
-      const baseUrl = door.base + "/products/" + product
-      asCaller[member] = callerClient(kind, client, new Transport({ baseUrl, token: () => pass, fetch: doorFetch }), baseUrl)
+    const requestSignal = init?.signal ? AbortSignal.any([init.signal, signal]) : signal
+    requestSignal.throwIfAborted()
+    const write = operation?.mutating === true && headers.has("idempotency-key")
+    if (write) dispatch.writes++
+    const send = () => door.fetch(input, { ...init, headers, signal: requestSignal })
+    const response = await (dispatchContext === undefined ? send() : dispatchContext.exit(send))
+    if (response.headers.get("registry-session-answer") === "1") {
+      if (write) dispatch.writes--
+      if (authority === "service" && caller.kind === "person" && response.status === 429 && response.body !== null) {
+        const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
+        if (typeof body !== "string") {
+          const refusal: unknown = JSON.parse(await body.text())
+          if (refusal !== null && typeof refusal === "object" && "code" in refusal && refusal.code === "session.rate-limited") {
+            rateLimit = response.headers.get("retry-after") ?? "1"
+          }
+        }
+      }
     }
+    return response
+  })
+  const makeClients = (products: DeclaredFunction["products"], authority: "caller" | "service") => {
+    const clients: Record<string, unknown> = {}
+    for (const [product, { member, client, kind }] of Object.entries(products)) {
+      if (pass === null || (authority === "caller" && caller.kind !== "person")) {
+        Object.defineProperty(clients, member, {
+          enumerable: true,
+          get() {
+            throw new TypeError(authority === "caller"
+              ? "A " + caller.via + " call has no person for asCaller to act as."
+              : "This call has no credential for asService.")
+          },
+        })
+      } else {
+        const baseUrl = door.base + "/products/" + product
+        clients[member] = callerClient(kind, client, new Transport({ baseUrl, token: () => pass, fetch: doorFetch(authority) }), baseUrl)
+      }
+    }
+    return Object.freeze(clients)
   }
+  const asCaller = makeClients(declared.products, "caller")
+  const asService = makeClients(declared.serviceProducts, "service")
+  const runId = read("registry-call-run-id")
+  const runStep = read("registry-call-run-step")
+  const runAttempt = read("registry-call-run-attempt")
+  const run = caller.kind === "service" && caller.via === "coordinator" &&
+    runId !== null && /^[a-zA-Z0-9_-]{1,128}$/u.test(runId)
+    && runStep !== null && /^[a-zA-Z0-9_-]{1,128}$/u.test(runStep)
+    && runAttempt !== null && /^[1-9][0-9]{0,9}$/u.test(runAttempt) && Number(runAttempt) <= 0xffffffff
+    ? Object.freeze({ id: runId, step: runStep, attempt: Number(runAttempt) }) : undefined
   const work: Promise<unknown>[] = []
   const digest = /^(?:sha256:)?([0-9a-f]{64})$/u.exec(host.bundleDigest)?.[1]
   const ctx = Object.freeze({
-    ...(declared.page ? { asCaller: Object.freeze(asCaller) } : {}),
+    ...(declared.page ? { asCaller } : {}),
+    ...(Object.keys(asService).length ? { asService } : {}),
+    ...(run ? { run } : {}),
     caller,
     secrets: Object.freeze({ ...host.secrets }),
     signal,
@@ -808,7 +890,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         method: request.method, headers: handlerHeaders(request.headers), body: body?.stream(), duplex: "half", signal: request.signal,
       } as RequestInit)
       started = true
-      return handler(copy, ctx)
+      return runHandler(dispatch, () => handler(copy, ctx))
     }
     const result = await Promise.race([invoke(), ended])
     if (result === "ended") {
@@ -818,6 +900,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       answer = abandoned()
     } else if (result === "body-too-large") {
       answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
+    } else if (rateLimit !== undefined) {
+      if (result instanceof Response) void result.body?.cancel().catch(() => undefined)
+      answer = rateLimited(rateLimit)
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       const length = result.headers.get("content-length")
@@ -833,6 +918,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   } catch (error) {
     if (!started && request.signal.aborted) {
       answer = abandoned()
+    } else if (rateLimit !== undefined) {
+      answer = rateLimited(rateLimit)
     } else {
       log.error("The function failed: " + failureText(error))
       const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
@@ -906,43 +993,47 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   }
   const functions = Object.entries(settings.functions ?? {})
   const fixedReferences = new Map<string, string>()
-  const table = functions.map(([name, { page, products: declared }]) => {
+  const table = functions.map(([name, { page, products: declared, serviceProducts = {} }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
     }
-    const members = new Set<string>()
-    const clients = entries.map(([reference, kind]) => {
-      if (!functionIdPattern.test(reference)) throw new Error('Invalid product reference ' + JSON.stringify(reference) + '.')
-      const register = Object.hasOwn(settings.registers, reference) ? settings.registers[reference] : undefined
-      let member: string
-      let client: string
-      if (kind === 'breg' || kind === 'adapter') {
-        if (register?.kind !== kind) throw new Error('Function ' + name + ' names an unknown ' + kind + ' project: ' + reference + '.')
-        client = register.member
-        member = kind === 'adapter' ? 'adapter' : client
-      } else {
-        if (!products.includes(kind) || register !== undefined) {
-          throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
-        }
-        client = productField(kind)
-        if (kind === 'coordinator' || kind === 'evidence') {
-          member = reference.replace(/-+([a-z0-9_])/gu, (_, letter: string) => letter.toUpperCase()).replace(/-+$/u, '')
+    const clientsFor = (projects: Array<[string, string]>) => {
+      const members = new Set<string>()
+      return Object.fromEntries(projects.map(([reference, kind]) => {
+        if (!functionIdPattern.test(reference)) throw new Error('Invalid product reference ' + JSON.stringify(reference) + '.')
+        const register = Object.hasOwn(settings.registers, reference) ? settings.registers[reference] : undefined
+        let member: string
+        let client: string
+        if (kind === 'breg' || kind === 'adapter') {
+          if (register?.kind !== kind) throw new Error('Function ' + name + ' names an unknown ' + kind + ' project: ' + reference + '.')
+          client = register.member
+          member = kind === 'adapter' ? 'adapter' : client
         } else {
-          const previous = fixedReferences.get(kind)
-          if (previous !== undefined && previous !== reference) {
-            throw new Error('The preview binding serves one ' + kind + ' product, ' + previous + ', not ' + reference + '.')
+          if (!products.includes(kind) || register !== undefined) {
+            throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
           }
-          fixedReferences.set(kind, reference)
-          member = client
+          client = productField(kind)
+          if (kind === 'coordinator' || kind === 'evidence') {
+            member = reference.replace(/-+([a-z0-9_])/gu, (_, letter: string) => letter.toUpperCase()).replace(/-+$/u, '')
+          } else {
+            const previous = fixedReferences.get(kind)
+            if (previous !== undefined && previous !== reference) {
+              throw new Error('The preview binding serves one ' + kind + ' product, ' + previous + ', not ' + reference + '.')
+            }
+            fixedReferences.set(kind, reference)
+            member = client
+          }
         }
-      }
-      if (members.has(member)) throw new Error('Function ' + name + ' uses the member ' + member + ' more than once.')
-      members.add(member)
-      return [reference, { kind, member, client }] as const
-    })
-    return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({ page, products: Object.fromEntries(clients) }) + ','
+        if (members.has(member)) throw new Error('Function ' + name + ' uses the member ' + member + ' more than once.')
+        members.add(member)
+        return [reference, { kind, member, client }] as const
+      }))
+    }
+    return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({
+      page, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)),
+    }) + ','
   })
   return [
     'import { functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
@@ -952,7 +1043,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     ...table,
     '} as const',
     'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
-    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>> }',
+    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>> }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
     'type ClientOf<P> = P extends Product ? RegistryServerClient[P["client"]] : never',
@@ -960,6 +1051,10 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     '/** One client per product the function declares, acting as the person who called. */',
     'export type CallerClients<N extends FunctionName> = {',
     '  readonly [P in keyof Declared<N>["products"] as MemberOf<Declared<N>["products"][P]>]: ClientOf<Declared<N>["products"][P]>',
+    '}',
+    '/** One client per product the function reaches under its service identity. */',
+    'export type ServiceClients<N extends FunctionName> = {',
+    '  readonly [P in keyof Declared<N>["serviceProducts"] as MemberOf<Declared<N>["serviceProducts"][P]>]: ClientOf<Declared<N>["serviceProducts"][P]>',
     '}',
     '',
     'function callerClient(kind: string, client: keyof RegistryServerClient, transport: Transport, baseUrl: string): unknown {',

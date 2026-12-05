@@ -790,7 +790,11 @@ pub(super) fn coordinator_project_profiles(
 ) -> Result<Value> {
     let authored = coordinator_access_profiles(runtime)?;
     let mut profiles = serde_json::Map::<String, Value>::new();
-    for person in plan.people.values() {
+    for person in plan
+        .people
+        .values()
+        .chain(plan.function_identities.values())
+    {
         let Some(grant) = person.grant_for(project) else {
             continue;
         };

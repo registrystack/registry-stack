@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
+import { createCallPasses, startCallListener, functionCallHeaders } from '../call-pass.mjs'
 import { deployments } from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -160,6 +161,17 @@ async function deployedRoutes(scratch, deployment) {
       audience: product === 'breg' ? 'person' : 'urn:example:' + id,
       upstream: { cluster: id, prefixRewrite: rewrite },
     }))
+    if (deployment.functions) {
+      runtime.functions.entries = Object.fromEntries(Object.entries(deployment.functions).map(([id, { module }]) =>
+        [id, { prefix: '/api/functions/' + id, callers: { page: { signIns: ['registrar'] } },
+          asCaller: [{ module, product: module }] }]))
+    } else {
+      delete runtime.functions
+      delete runtime.passCheckListener
+      delete runtime.gateway.service.passCheckPort
+      delete runtime.gateway.functionHost
+      delete runtime.gateway.internalDoors
+    }
     if (deployment.sourcePair) pairModule(runtime, deployment.sourcePair)
     runtimePath = join(scratch, 'session.json')
     await writeFile(runtimePath, JSON.stringify(runtime))
@@ -202,6 +214,13 @@ async function deployedRoutes(scratch, deployment) {
       }
     }
   }
+  const functions = checked.functions ?? []
+  assert.deepEqual(functions.map(entry => entry.id).sort(), Object.keys(deployment.functions ?? {}).sort())
+  for (const entry of functions) {
+    const { method, module } = deployment.functions[entry.id]
+    assert.ok(entry.modules.includes(module))
+    routes.push(route(method, entry.prefix))
+  }
   const senderRoutes = (checked.senderRoutes ?? []).map(sent => {
     assert.equal(sent.module, deployment.sourcePair, 'A sender route belongs to another module.')
     return sent.method + ' ' + sent.path
@@ -211,15 +230,13 @@ async function deployedRoutes(scratch, deployment) {
 
 // The functions a preview serves, as rstack dev reads them from service.yaml:
 // a function with a page caller, or with no callers, is the page's, and one
-// with a machine or Coordinator caller and no page caller is Coordinator's
-// alone. rstack dev refuses a function with asService.
+// with a machine or Coordinator caller and no page caller has no page route.
 function servedFunctions(service) {
   const declared = service.functions ?? {}
   assert.ok(typeof declared === 'object' && !Array.isArray(declared), 'Expected service.yaml functions as a mapping.')
   const functions = []
   const coordinatorFunctions = []
-  for (const [id, { callers, asService } = {}] of Object.entries(declared)) {
-    assert.equal(asService, undefined, 'rstack dev does not serve a function with asService: ' + id)
+  for (const [id, { callers } = {}] of Object.entries(declared)) {
     if (callers === undefined || callers.page !== undefined) functions.push(id)
     else if (callers.machine !== undefined || callers.coordinator !== undefined) coordinatorFunctions.push(id)
     else assert.fail('Expected a page, machine or coordinator caller: ' + id)
@@ -405,10 +422,160 @@ test('route parity rejects a seeded extra module in a checked Session inventory'
   try {
     await assert.rejects(deployedRoutes(scratch, deployment), {
       message: /Checked Session modules differ/u,
-      actual: ['extra', 'functions', 'licences'],
-      expected: ['functions', 'licences'],
+      actual: ['extra', 'licences'],
+      expected: ['licences'],
     })
   } finally {
     await rm(scratch, { recursive: true })
   }
+})
+
+
+// The machine and pass door refusal table in Session's contract. Signed tokens
+// are generated independently of the gateway's verifier.
+test('function doors return the Session statuses, codes and headers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-function-door-parity-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Preview</p>')
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const issuer = 'https://preview-issuer.example'
+  const audience = 'urn:registry:service:parity:functions'
+  const now = Math.floor(Date.now() / 1000)
+  const jwt = (claims = {}, typ = 'at+jwt') => {
+    const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+    const signed = encode({ alg: 'ES256', typ }) + '.' + encode({
+      iss: issuer, aud: audience, sub: 'machine-client', client_id: 'machine-client',
+      scope: 'function:draft', iat: now, exp: now + 300, registry_actor_kind: 'service', ...claims,
+    })
+    return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+  }
+  const seen = []
+  const peer = createServer((request, response) => {
+    seen.push(request.headers)
+    response.writeHead(204).end()
+  })
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  t.after(() => new Promise(resolve => peer.close(resolve)))
+  const passes = createCallPasses({ limit: 1 })
+  const gateway = await startPreviewGateway({
+    application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
+    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow'] }, origin: null, port: 0, passes,
+    products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
+    person: { issuer, subject: 'person', signInKind: 'officer' },
+    machine: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
+      functions: {
+        draft: { 'machine-client': { kind: 'machine', role: 'scheduler' }, 'clock-client': { kind: 'machine', role: 'scheduler' } },
+        workflow: { 'coordinator-client': { kind: 'coordinator', role: null } },
+      } },
+  })
+  t.after(() => gateway.close())
+  const call = (name, token, headers = {}, keyed = true) => fetch(gateway.origin + '/api/machine/functions/' + name, {
+    method: 'POST', headers: { ...(keyed && { 'idempotency-key': 'test-call-key' }),
+      ...(token && { authorization: 'Bearer ' + token }), ...headers },
+  })
+  const problem = async (name, token, expected) => {
+    const answer = await call(name, token)
+    assert.deepEqual([answer.status, (await answer.json()).code, answer.headers.get('registry-session-answer'),
+      answer.headers.get('cache-control'), answer.headers.get('www-authenticate'), answer.headers.get('retry-after')], expected)
+    assert.equal(answer.headers.has('registry-call-id'), answer.status === 429)
+  }
+  const unauthorized = [401, 'session.refused', '1', 'no-store', 'Bearer', null]
+  for (const invalid of [
+    undefined, jwt({}, 'JWT'), jwt({ aud: [audience, 'urn:other'] }), jwt({ aud: 'urn:other' }),
+    jwt({ azp: 'different' }), jwt({ registry_actor_kind: 'person' }), jwt({ scope: 'function:other' }),
+    jwt({ act: {} }), jwt({ may_act: {} }), jwt({ registry_grant_other: true }),
+    jwt({ exp: now + 331 }), jwt({ iss: 'https://another.example' }), jwt({ iat: now - 60, exp: now - 31 }),
+    jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
+    jwt({ nbf: now + 100 }), jwt({ client_id: 'coordinator-client' }), 'bad.signature.parts',
+  ]) await problem('draft', invalid, unauthorized)
+  await problem('missing', jwt(), [404, 'session.not-found', '1', 'no-store', null, null])
+  const missingKey = await call('draft', jwt(), {}, false)
+  assert.deepEqual([missingKey.status, missingKey.headers.get('registry-session-answer'), missingKey.headers.get('cache-control')],
+    [400, '1', 'no-store'])
+  assert.equal(missingKey.headers.get('registry-call-id'), null)
+  const keyProblem = await missingKey.json()
+  assert.deepEqual([keyProblem.title, keyProblem.code, keyProblem.detail], [
+    'Forbidden', 'session.refused', 'Machine requests other than GET or HEAD require one idempotency-key header.',
+  ])
+  assert.equal(seen.length, 0)
+  const admitted = await call('draft', jwt(), {
+    cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; theme=dark; ReGiStRy-SiGnIn=synthetic',
+    'registry-run-id': 'unverified', 'registry-call-run-id': 'forged',
+  })
+  assert.equal(admitted.status, 204)
+  assert.match(admitted.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+  const incoming = seen[0]
+  assert.equal(incoming.authorization, undefined)
+  assert.equal(incoming.cookie, undefined)
+  assert.equal(incoming['registry-run-id'], undefined)
+  assert.equal(incoming['registry-call-run-id'], undefined)
+  assert.deepEqual(JSON.parse(Buffer.from(incoming[functionCallHeaders.caller], 'base64url').toString()),
+    { kind: 'service', via: 'machine', role: 'scheduler', clientId: 'machine-client' })
+  await problem('draft', jwt(), [429, 'session.rate-limited', '1', 'no-store', null, '1'])
+  const coordinator = jwt({ client_id: 'coordinator-client', scope: 'function:workflow function:draft' })
+  await problem('draft', coordinator, unauthorized)
+  await problem('workflow', coordinator, unauthorized)
+  const expiredRun = await call('workflow', coordinator, {
+    'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '200',
+  })
+  assert.deepEqual([expiredRun.status, expiredRun.headers.get('www-authenticate'), expiredRun.headers.get('registry-call-id')],
+    [401, 'Bearer', null])
+  const workflow = await call('workflow', coordinator, {
+    'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '800',
+    'registry-call-run-attempt': '99',
+  })
+  assert.equal(workflow.status, 204)
+  assert.deepEqual([seen[1]['registry-call-run-id'], seen[1]['registry-call-run-step'], seen[1]['registry-call-run-attempt']],
+    [sampleId, 'digest', '2'])
+  assert.ok(Number(seen[1][functionCallHeaders.timeout]) <= 600)
+  assert.equal(seen[1]['registry-run-id'], undefined)
+  assert.deepEqual(JSON.parse(Buffer.from(seen[1][functionCallHeaders.caller], 'base64url').toString()),
+    { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator-client' })
+
+  const pageAnswer = await fetch(gateway.origin + '/api/functions/draft', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page',
+      cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; theme=dark; ReGiStRy-SiGnIn=synthetic' },
+  })
+  assert.equal(pageAnswer.status, 204)
+  assert.equal(seen[2].cookie, 'theme=dark')
+  const clock = await call('draft', jwt({ client_id: 'clock-client', nbf: now + 10 }))
+  assert.equal(clock.status, 204)
+
+})
+
+test('the preview pass door charges the person once, on the first service swap', async t => {
+  const calls = []
+  const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
+  const door = await startCallListener({ passes, log() {} })
+  t.after(() => door.close())
+  const declarationDigest = 'd'.repeat(64)
+  const mint = person => passes.mint({
+    owner: person ?? 'machine', person, functionName: 'draft', callId: 'f'.repeat(32), deadline: performance.now() + 3000,
+    products: ['caller-registry'], serviceProducts: ['records'], declarationDigest,
+    forward: (_request, response, product, _path, _query, authority) => {
+      calls.push([product, authority])
+      response.writeHead(204).end()
+      return Promise.resolve()
+    },
+  })
+  const swap = (pass, product, authority = 'service', digest = declarationDigest) => fetch(door.origin + '/products/' + product + '/v1/records', {
+    headers: { authorization: 'Bearer ' + pass, 'registry-function-authority': authority,
+      'registry-declaration-digest': digest, 'registry-bundle-digest': 'b'.repeat(64) },
+  })
+  const first = mint('person')
+  const second = mint('person')
+  assert.equal((await swap(first, 'wrong')).status, 403)
+  assert.equal((await swap(first, 'records', 'service', 'e'.repeat(64))).status, 409)
+  assert.equal((await swap(first, 'caller-registry', 'caller')).status, 204)
+  assert.equal((await swap(first, 'records')).status, 204)
+  assert.equal((await swap(first, 'records')).status, 204)
+  const limited = await swap(second, 'records')
+  assert.deepEqual([limited.status, (await limited.json()).code, limited.headers.get('retry-after'),
+    limited.headers.get('registry-session-answer'), limited.headers.get('cache-control')],
+  [429, 'session.rate-limited', '60', '1', 'no-store'])
+  assert.equal((await swap(mint('another-person'), 'records')).status, 204)
+  assert.equal((await swap(mint(undefined), 'records')).status, 204)
+  assert.deepEqual(calls, [['caller-registry', 'caller'], ['records', 'service'], ['records', 'service'],
+    ['records', 'service'], ['records', 'service']])
 })

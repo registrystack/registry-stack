@@ -265,7 +265,7 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
     person: pagePerson,
   })
   t.after(() => gateway.close())
-  const headers = { origin: gateway.origin, 'registry-client': 'page', authorization: 'Bearer browser.value', cookie: 'browser=value' }
+  const headers = { origin: gateway.origin, 'registry-client': 'page', authorization: 'Bearer browser.value', cookie: 'Registry-Session=browser' }
   const endpoint = gateway.origin + '/api/functions/renew'
   assert.equal((await fetch(gateway.origin + '/_rstack/ready')).status, 204)
   assert.equal(await (await fetch(gateway.origin)).text(), '<p>Real page</p>')
@@ -678,7 +678,7 @@ test('a run gives each function only its own secrets and the products it declare
       assert.equal(answer.status, 200, name)
       const { caller, productsUrl, ...rest } = await answer.json()
       assert.match(productsUrl, /^127\.0\.0\.1:[0-9]+$/u)
-      assert.deepEqual(decode(caller), { kind: 'service', via: 'coordinator', role: null })
+      assert.deepEqual(decode(caller), { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator' })
       return rest
     }
     const host = (name, seconds) => ({
@@ -781,6 +781,41 @@ test('each named Coordinator has its own function host credential and caller slo
     await entered.promise
     assert.equal((await call(keys.east)).status, 503)
     assert.equal((await call(keys.west)).status, 204)
+  } finally {
+    pending.resolve()
+    assert.equal((await held).status, 204)
+  }
+})
+
+test('the function host gives verified machine client IDs distinct caller slots', async t => {
+  const gatewayKey = 'synthetic-gateway-key-0123456789abcdef'
+  const pending = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const host = await startFunctionHost(new Map([['renew', {
+    async handle(request) {
+      if (request.headers.get('x-hold') === '1') {
+        entered.resolve()
+        await pending.promise
+      }
+      return new Response(null, { status: 204 })
+    },
+    notStarted: () => new Response(null, { status: 503 }),
+  }]]), {
+    authorize: functionHostAuthorizer(gatewayKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+    functionLimits: { renew: { timeoutSeconds: 10, bodyBytes: 4, concurrency: { perCaller: 1, total: 2 } } },
+  })
+  t.after(() => host.close())
+  const call = (clientId, hold = false, pageKey = 'irrelevant') => fetch(host.origin + '/functions/renew', {
+    headers: { 'x-registry-preview-function': gatewayKey, 'x-registry-preview-machine': '1',
+      'x-registry-preview-caller': pageKey, 'registry-call-caller': Buffer.from(JSON.stringify({
+        kind: 'service', via: 'machine', role: 'writer', clientId,
+      })).toString('base64url'), ...(hold && { 'x-hold': '1' }) },
+  })
+  const held = call('worker-a', true)
+  try {
+    await entered.promise
+    assert.equal((await call('worker-a', false, 'another-page-key')).status, 503)
+    assert.equal((await call('worker-b')).status, 204)
   } finally {
     pending.resolve()
     assert.equal((await held).status, 204)

@@ -20,6 +20,15 @@
   Regenerate older receipts for services with functions to include their
   caller bindings. `rstack identity check` now validates identity receipts.
 
+- A running service preview issues functions-audience tokens for CLI and
+  Coordinator callers and gives functions their declared `asService` clients.
+  The machine door applies the declared caller roles and requires an
+  idempotency key for writes. `rstack function call` prints the key it
+  generates when `--key` is omitted.
+- TypeScript functions receive the verified machine `clientId`. The binding
+  carries `Retry-After` on a service identity rate limit and reports whether
+  an earlier write may have landed.
+
 - Session can use `sourceReads` on a Casework module. A private gateway
   listener checks the person's Casework bearer against live sessions, then
   forwards an allow-listed review read to the configured BReg cluster.

@@ -150,6 +150,14 @@ struct FunctionHost {
     key_ref: String,
     key_file: PathBuf,
     coordinator_key_files: BTreeMap<LocalId, PathBuf>,
+    coordinator_machine: Option<CoordinatorMachine>,
+}
+
+struct CoordinatorMachine {
+    gateway: RefCell<Option<TcpListener>>,
+    origin: String,
+    issuer: super::bindings::TokenServer,
+    keys: BTreeMap<String, (String, String)>,
 }
 
 pub(super) struct PreparedApplication {
@@ -996,7 +1004,12 @@ impl<'a> ProductRunner<'a> {
         let prepare = application_file(root, &plan.prepare)?;
         let checker = application_file(root, &plan.checker)?;
         let deployment = application_file(&self.input.project, &plan.deployment)?;
-        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let reservation = self
+            .function_host
+            .as_ref()
+            .and_then(|host| host.coordinator_machine.as_ref())
+            .and_then(|machine| machine.gateway.borrow_mut().take())
+            .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
             .context("reserve application loopback listener")
             .map_err(operational)?;
         let address = reservation.local_addr()?;
@@ -1016,6 +1029,51 @@ impl<'a> ProductRunner<'a> {
                 "declarationDigest": build.declaration_digest,
             });
             self.add_preview_function_host(&mut run_preview)?;
+            if build.serves_functions() {
+                run_preview["bundleDigest"] = json!(super::preview_export::bundle_digest(root)?);
+            }
+            if !build.machine_callers.is_empty() {
+                let issuer = self.issuer.as_ref().context("missing preview issuer")?;
+                run_preview["machine"] = json!({
+                    "issuer": self.input.plan.issuer,
+                    "audience": build.functions_audience(),
+                    "jwk": issuer.public_key(),
+                    "functions": build.machine_callers,
+                });
+            }
+            if !authorization.services.is_empty() {
+                let mut credentials = serde_json::Map::new();
+                for (role, files) in &authorization.services {
+                    let person = &self.input.plan.function_identities[role];
+                    let mut products = serde_json::Map::new();
+                    for (reference, file) in files {
+                        let id = LocalId::new(reference.as_str())?;
+                        let entry = build
+                            .product_for_reference(&id, &self.input.plan)
+                            .context("missing preview service product")?;
+                        let grant = person
+                            .grant_for(entry)
+                            .context("missing preview service grant")?;
+                        let profile = if matches!(
+                            entry.product,
+                            Product::Coordinator
+                                | Product::Evidence
+                                | Product::Adapter
+                                | Product::Render
+                        ) {
+                            None
+                        } else {
+                            Some(&grant.profile)
+                        };
+                        products.insert(reference.clone(), json!({
+                            "origin": urls[entry.key()], "kind": entry.product.name(), "profile": profile, "authorizationFile": file,
+                            "sourcePair": entry.product == Product::Casework && self.input.plan.bindings.casework_context_provider.is_some(),
+                        }));
+                    }
+                    credentials.insert(role.clone(), Value::Object(products));
+                }
+                run_preview["functionServiceCredentials"] = Value::Object(credentials);
+            }
             self.add_preview_function_secrets(&mut run_preview)?;
             self.add_preview_people(&mut run_preview)?;
             if let Some(file) = &authorization.single {
@@ -1943,15 +2001,17 @@ impl<'a> ProductRunner<'a> {
                     for (id, connection) in connections {
                         registry_platform_yaml::LocalId::new(id.as_str())
                             .context("invalid Coordinator connection identifier")?;
+                        let preview_function = connection["type"] == "service-function"
+                            && self.coordinator_function_client(entry).is_some();
                         for field in ["authorization", "observationAuthorization"] {
+                            if self.input.plan.jwks_uri().is_some() || preview_function {
+                                continue;
+                            }
                             let Some(authorization) =
                                 connection.get_mut(field).and_then(Value::as_object_mut)
                             else {
                                 continue;
                             };
-                            if self.input.plan.jwks_uri().is_some() {
-                                continue;
-                            }
                             let origin = self
                                 .coordinator_issuers
                                 .get(entry.key())
@@ -2268,8 +2328,15 @@ impl<'a> ProductRunner<'a> {
         )?;
         let port = listener.local_addr()?.port();
         let key_ref = self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
+        let coordinator_machine = self.prepare_coordinator_machine()?;
         let mut coordinator_key_files = BTreeMap::new();
-        for entry in &self.input.plan.products {
+        for entry in self
+            .input
+            .plan
+            .products
+            .iter()
+            .filter(|_| coordinator_machine.is_none())
+        {
             if let Some(id) = entry
                 .id
                 .as_ref()
@@ -2286,14 +2353,81 @@ impl<'a> ProductRunner<'a> {
             key_ref,
             key_file: self.root.join(FUNCTION_HOST_KEY),
             coordinator_key_files,
+            coordinator_machine,
         });
         Ok(())
     }
 
-    /// Bind each `service-function` connection to the preview function host
-    /// and its per-run key. The function must be one the preview serves to
-    /// Coordinator: `service.yaml` declares it with a Coordinator or machine
-    /// caller.
+    fn prepare_coordinator_machine(&self) -> Result<Option<CoordinatorMachine>> {
+        let Some(build) = self.input.preview.as_ref().map(|preview| &preview.plan) else {
+            return Ok(None);
+        };
+        let mut clients = Vec::new();
+        let mut keys = BTreeMap::new();
+        for product in &build.route_products {
+            let Some(entry) = product
+                .entry_in(&self.input.plan)
+                .filter(|entry| entry.product == Product::Coordinator)
+            else {
+                continue;
+            };
+            let client_id = super::preview::coordinator_client(product.id.as_str());
+            let scopes = build.functions_scopes(&client_id);
+            if scopes.is_empty() {
+                continue;
+            }
+            let key = registry_platform_crypto::generate_private_jwk(
+                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+            )?;
+            let public_key = key.public();
+            let key_ref = self.secret(
+                &format!("{}-function-client-key", entry.resource_name()),
+                &super::bindings::encode_private_jwk(&key)?,
+            )?;
+            keys.insert(entry.key().to_owned(), (client_id.clone(), key_ref));
+            clients.push(super::bindings::PreviewCoordinatorClient {
+                client_id,
+                public_key,
+                scopes,
+            });
+        }
+        if clients.is_empty() {
+            return Ok(None);
+        }
+        let state = self.product_state("coordinator");
+        let gateway = retained_loopback_listener(
+            state.as_deref(),
+            "preview-function-gateway-port",
+            "the preview's public function gateway",
+        )?;
+        let origin = format!("http://{}", gateway.local_addr()?);
+        let issuer = super::bindings::start_preview_coordinator_issuer(
+            self.issuer.as_ref().context("missing preview issuer")?,
+            &self.input.plan.issuer,
+            build
+                .functions_audience()
+                .context("missing functions audience")?,
+            clients,
+        )?;
+        Ok(Some(CoordinatorMachine {
+            gateway: RefCell::new(Some(gateway)),
+            origin,
+            issuer,
+            keys,
+        }))
+    }
+
+    fn coordinator_function_client(&self, entry: &plan::ProductPlan) -> Option<&(String, String)> {
+        self.function_host
+            .as_ref()?
+            .coordinator_machine
+            .as_ref()?
+            .keys
+            .get(entry.key())
+    }
+
+    /// Bind each `service-function` connection to the preview machine door.
+    /// Its run-scoped OAuth client has scopes only for declared Coordinator callers.
     fn bind_service_functions(
         &self,
         entry: &plan::ProductPlan,
@@ -2312,11 +2446,22 @@ impl<'a> ProductRunner<'a> {
             let function = connection["function"]
                 .as_str()
                 .with_context(|| format!("Coordinator connection {id} names no function"))?;
-            let callable = self
+            let preview = &self
                 .input
                 .preview
                 .as_ref()
-                .is_some_and(|preview| preview.plan.machine_callable(function));
+                .context("missing preview function policy")?
+                .plan;
+            let machine = host.coordinator_machine.as_ref();
+            let client = self.coordinator_function_client(entry);
+            let scope = format!("function:{function}");
+            let callable = if preview.machine_callers.is_empty() {
+                preview.machine_callable(function)
+            } else {
+                client.is_some_and(|(client_id, _)| {
+                    preview.functions_scopes(client_id).contains(&scope)
+                })
+            };
             ensure!(
                 callable,
                 "Coordinator connection {id} binds function {function}, which the preview does not serve to Coordinator. Declare it in service.yaml functions with callers.coordinator."
@@ -2324,6 +2469,19 @@ impl<'a> ProductRunner<'a> {
             let object = connection
                 .as_object_mut()
                 .context("a Coordinator connection must be a mapping")?;
+            if let (Some(machine), Some((client_id, key_ref))) = (machine, client) {
+                object.remove("hostKeyRef");
+                object.insert(
+                    "baseUrl".into(),
+                    json!(format!("{}/api/machine/", machine.origin)),
+                );
+                object.insert("authorization".into(), json!({
+                    "tokenEndpoint": machine.issuer.endpoint, "clientAssertionAudience": self.input.plan.issuer,
+                    "clientId": client_id, "signingKeyRef": key_ref,
+                    "resource": preview.functions_audience(), "scopes": [scope],
+                }));
+                continue;
+            }
             object.remove("authorization");
             object.insert(
                 "baseUrl".into(),
@@ -2759,14 +2917,15 @@ fn run_logged_tool(
 ) -> Result<()> {
     let name = format!("{product}-{stage}");
     let mut output = tempfile::tempfile_in(root)?;
-    let mut child = spawn_guarded_tool(
-        binary,
-        args,
-        root,
-        (product, stage),
-        output.try_clone()?.into(),
-        open_log(root, &name)?.into(),
-    )?;
+    let mut command =
+        guard::Command::new(root, &format!("tool-{name}"), binary).map_err(operational)?;
+    let mut child = command
+        .args(args)
+        .stdout(output.try_clone()?)
+        .stderr(open_log(root, &name)?)
+        .spawn()
+        .with_context(|| format!("cannot start {product} {stage}"))
+        .map_err(operational)?;
     let status = wait_for_guarded_tool(&mut child, active)?;
     if stage == "apply" && !status.success() {
         let unchanged = match product {
@@ -3033,6 +3192,7 @@ fn shared_project_config(
     let clients: BTreeSet<_> = plan
         .people
         .values()
+        .chain(plan.function_identities.values())
         .filter(|person| person.grant_for(entry).is_some())
         .map(|person| person.client.as_str())
         .chain(
@@ -3848,7 +4008,7 @@ fn casework_principals_from_facts(
     facts: &CaseworkFacts,
 ) -> plan::SemanticResult<BTreeMap<String, String>> {
     let mut principals = BTreeMap::new();
-    for (name, person) in &plan.people {
+    for (name, person) in plan.people.iter().chain(&plan.function_identities) {
         let Some(grant) = person.grants.get(&Product::Casework) else {
             continue;
         };

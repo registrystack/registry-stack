@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, localId, manifestFunctionLimits,
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
@@ -52,11 +52,11 @@ async function run() {
       for (const { id: name, timeoutSeconds, bodyBytes } of artifact.functions) {
         // What a host gives the binding: the internal listener, the function's
         // own secrets and limits, the digests the build names and the service
-        // ID its manifest names. A preview build has no bundle digest.
+        // ID its manifest names.
         const hostCall = Object.freeze({
           productsUrl: new URL(internal.origin).host,
           secrets: Object.freeze(await readFunctionSecrets(config.preview, name)),
-          bundleDigest: '',
+          bundleDigest: config.preview.bundleDigest ?? '',
           declarationDigest: artifact.declarationDigest,
           serviceId: artifact.serviceId,
           limits: Object.freeze({ timeoutSeconds, bodyBytes }),
@@ -84,7 +84,7 @@ async function run() {
       ))
       const timeouts = Object.fromEntries(Object.entries(functionLimits).map(([name, limits]) => [name, limits.timeoutSeconds * 1000]))
       const privateHost = await startFunctionHost(handlers, {
-        authorize: functionHostAuthorizer(functionKey, coordinatorKeys),
+        authorize: functionHostAuthorizer(functionKey, config.preview.machine ? {} : coordinatorKeys),
         coordinatorOnly: coordinatorFunctions,
         machineFunctions: new Set(machineFunctions(artifact)),
         port: host.port,
@@ -98,6 +98,12 @@ async function run() {
       shared.functionKey = functionKey
       shared.passes = passes
       shared.functionProducts = declared
+      shared.functionServiceProducts = functionServiceProducts(artifact)
+      shared.declarationDigest = config.preview.bundleDigest === undefined ? undefined : artifact.declarationDigest
+      shared.machine = config.preview.machine
+      shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
+        .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
+          [id, { ...product, authorization: () => readAuthorization(product.authorizationFile) }]))]))
       shared.functionLimits = functionLimits
       shared.functionTimeouts = timeouts
     }

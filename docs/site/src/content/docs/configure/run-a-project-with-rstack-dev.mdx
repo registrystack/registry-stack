@@ -236,13 +236,13 @@ export default defineFunction('renew', async (request, ctx) => {
 The handler receives `(request, ctx)`:
 
 - `request`: the call at its public URL under `/api/functions/NAME`, with any method, query and a
-  body up to 1 MiB. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
+  body up to the function's `limits.bodyBytes`. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
   `Registry-*`, `X-Envoy-*` and connection headers. Every other header reaches it.
 - `ctx.asCaller`: for a function a page calls, a typed client for each product it declares, acting
   as the person who called. A Coordinator call has no person, so using one throws.
 - `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a page call, or
-  `{ kind: 'service', via: 'coordinator', role: null }`. Later releases add callers, so treat
-  both lists of values as open.
+  `{ kind: 'service', via, role, clientId }` for a machine or Coordinator call. `clientId` names
+  the verified machine caller. Treat the `via` values as an open set.
 - `ctx.secrets`: the function's own secrets by name, and no other function's.
 - `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
 - `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
@@ -250,8 +250,7 @@ The handler receives `(request, ctx)`:
 - `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
   deadline passes.
 - `ctx.callId` and `ctx.basePath`: the call ID, and `/api/functions/NAME`.
-- `ctx.version`: the first 12 characters of the bundle digest. It is empty under `rstack dev`,
-  which builds no bundle digest.
+- `ctx.version`: the first 12 characters of the bundle digest.
 - `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
   error, with its level, the function name and the call ID.
 
@@ -280,17 +279,6 @@ Every answer to a page's function call carries the call's `Registry-Call-Id`, th
 the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
 An answer the gateway gives before it routes the call to a function carries none. Examples are a
 refused entry check or an unknown function.
-
-A Coordinator `service-function` connection calls a preview function directly. Coordinator plays
-every machine and Coordinator caller, so it may call only a function with a `machine` or
-`coordinator` caller.
-The run reserves a loopback port and writes an owner-only host key.
-Coordinator presents that key as its bearer. The host checks it and removes it from the Web
-Request headers. It then sets the call headers itself: the Coordinator caller, a new call ID with
-its `traceparent`, and the function's timeout. A Coordinator call gets no pass, so `ctx.asCaller`
-has nobody to act as and the call has no registry authority.
-These protections apply to the binding. A custom handler that bypasses `defineFunction` receives
-the call headers, the pass included, and the raw Node request can still contain the run host key.
 
 ### Declare who may call a function
 
@@ -327,8 +315,9 @@ functions:
   without scheme, port or path. It records the function's reach. Nothing enforces it yet.
 - `callers.page`: people may call the function from a page. With `roles`, only people who hold
   one of those human roles may. Without `roles`, any signed-in person of the service may.
-- `callers.machine`: machine clients may call the function. `roles` names the service roles
-  that may call it. Omit roles to admit the service's generated caller client.
+- `callers.machine`: machine clients may call the function. If `roles` lists service roles, each
+  machine caller must hold one. With no roles listed, the service's generated caller client is also
+  admitted.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
 - `limits`: the bounds of one call, in the table below.
 
@@ -402,15 +391,36 @@ The warning `rstack.service.function-any-signed-in-person` names a function that
 person may call from a page. `rstack service check` prints it and still passes. With
 `--deny-warnings`, the check fails on it.
 
-The preview serves every function with a page, machine or Coordinator caller. The gateway routes
-only functions with a page caller from the page, and only for the actors who hold one of their
-page roles. The function host refuses a gateway handoff for any other function. The preview's
-Coordinator plays every machine and Coordinator caller. `rstack dev` refuses a function with
-`asService` with `rstack.dev.preview-function-as-service`, because it does not serve a function
-that acts as a service yet. It refuses the removed `dev.yaml` key `preview.functions` and names
-`functions.<id>.callers` in `service.yaml` instead. It refuses the removed
-`preview.coordinatorFunctions` too, and names `coordinator: {}` with no page caller under those
-callers instead.
+The preview serves page, machine and Coordinator calls on the same origin. A page call still
+requires an admitted synthetic actor. A machine call reaches `/api/machine/functions/<id>` with
+a functions-audience bearer token and an `Idempotency-Key` for methods other than GET and HEAD.
+A Coordinator project reaches only functions that declare `callers.coordinator: {}`. The handler
+receives the run ID, step and attempt in `ctx.run` for a verified Coordinator call.
+Preview creates an owner-only signing key for each admitted Coordinator project in the run state
+directory and removes it when the run ends. Developers have no key to configure.
+
+From a running preview's project directory, call a function without a caller file:
+
+```bash
+rstack function call register-business --as reader --body request.json
+```
+
+Omit `--as` to use the default machine caller for a function whose machine caller names no
+roles. Use a service role named by the function to call it with `--as`. Roles can also call
+functions whose machine caller names no roles. The command prints its generated idempotency
+key to stderr when you omit `--key`. Pass that key with `--key` to repeat the same call.
+The response body is written to stdout.
+
+A function with `asService` gets typed clients on `ctx.asService`. The internal listener swaps
+the call pass for a development token for the declared service role and the addressed product's
+audience. For a page caller, the first service swap counts one call against that person's limit
+of 120 calls per minute with a burst of 30. Further swaps within the same call share that slot.
+If the first swap is refused at the limit, the function answers `function.rate-limited` with
+`Retry-After`. The status is 429 before any write was dispatched, and 503 with
+`outcomeUnknown: true` once a write was dispatched.
+
+The removed `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions` are refused.
+Declare those callers under `functions.<id>.callers` in `service.yaml`.
 
 Use `preview.actors` when a function needs a product other than the primary BReg. Give
 the actor a role with a grant for that product. The function uses the name it declared in

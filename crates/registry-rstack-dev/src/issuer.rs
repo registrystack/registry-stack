@@ -81,6 +81,49 @@ impl Issuer {
         self.public_jwks.clone()
     }
 
+    pub(super) fn functions_token(
+        &self,
+        issuer: &str,
+        audience: &str,
+        client: &str,
+        scopes: &std::collections::BTreeSet<String>,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.runtime.block_on(self.sign_functions_access(
+            issuer,
+            audience,
+            client,
+            scopes,
+            run_expires,
+        ))
+    }
+
+    pub(super) async fn sign_functions_access(
+        &self,
+        issuer: &str,
+        audience: &str,
+        client: &str,
+        scopes: &std::collections::BTreeSet<String>,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let now = clock()?;
+        let exp = run_expires.min(now.saturating_add(300));
+        ensure!(exp > now, "the development run has expired");
+        let claims = json!({
+            "iss": issuer, "aud": audience, "sub": client, "client_id": client,
+            "scope": scopes.iter().map(String::as_str).collect::<Vec<_>>().join(" "),
+            "registry_actor_kind": "service", "registry_posture": registry_platform_config::DEVELOPMENT,
+            "iat": now, "exp": exp, "jti": uuid::Uuid::new_v4(),
+        });
+        let token = sign_compact_jws(
+            serde_json::Map::from_iter([("typ".into(), json!("at+jwt"))]),
+            &serde_json::to_vec(&claims)?,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
+    }
+
     pub(super) fn token(
         &self,
         input: &RunInput,
@@ -861,5 +904,43 @@ mod tests {
         assert_eq!(payload(&casework_token)["aud"], json!("urn:dev:casework"));
         assert_eq!(payload(&breg_token)["scope"], json!("registry.read"));
         assert_eq!(payload(&casework_token)["scope"], json!("casework:staff"));
+    }
+}
+
+#[cfg(test)]
+mod function_identity_tests {
+    use super::*;
+    use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+    use registry_platform_crypto::SigningAlgorithm;
+
+    #[test]
+    fn functions_tokens_use_the_run_signer_and_one_functions_audience() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = Issuer::create(root.path()).unwrap();
+        let now = clock().unwrap();
+        let token = signer
+            .functions_token(
+                "https://issuer.example",
+                "urn:registry:service:permits:functions",
+                "permits-functions-caller",
+                &std::collections::BTreeSet::from(["function:notify".to_owned()]),
+                now + 3600,
+            )
+            .unwrap();
+        let jws = parse_compact_jws(&token, &JwsLimits::default()).unwrap();
+        assert_eq!(jws.header()["typ"], "at+jwt");
+        let data = jws
+            .verify(signer.public_key(), &[SigningAlgorithm::Es256])
+            .unwrap();
+        let claims: Value = serde_json::from_slice(data).unwrap();
+        assert_eq!(claims["aud"], "urn:registry:service:permits:functions");
+        assert_eq!(claims["iss"], "https://issuer.example");
+        assert_eq!(claims["client_id"], "permits-functions-caller");
+        assert_eq!(claims["registry_actor_kind"], "service");
+        assert_eq!(claims["scope"], "function:notify");
+        assert_eq!(
+            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+            300
+        );
     }
 }

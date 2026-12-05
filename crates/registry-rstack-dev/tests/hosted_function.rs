@@ -117,11 +117,12 @@ fn reply(mut socket: std::net::TcpStream, status: &str, body: &str) {
 
 #[test]
 fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer() {
-    for (status, expected, reflected) in [
-        ("200 OK", 0, false),
-        ("403 Forbidden", 1, false),
-        ("503 Service Unavailable", 3, false),
-        ("200 OK", 3, true),
+    for (status, expected, reflected, generated_key) in [
+        ("200 OK", 0, false, false),
+        ("200 OK", 0, false, true),
+        ("403 Forbidden", 1, false, false),
+        ("503 Service Unavailable", 3, false, false),
+        ("200 OK", 3, true, false),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -170,7 +171,17 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             assert!(headers
                 .starts_with("PATCH /api/machine/functions/draft-notice/suffix HTTP/1.1\r\n"));
             assert!(headers.contains(&format!("authorization: Bearer {BEARER}\r\n")));
-            assert!(headers.contains("idempotency-key: nightly-2026-01-01\r\n"));
+            let key = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("idempotency-key: "))
+                .unwrap();
+            if generated_key {
+                assert!(key
+                    .strip_prefix("draft-notice-")
+                    .is_some_and(|minute| minute.parse::<u64>().is_ok()));
+            } else {
+                assert_eq!(key, "nightly-2026-01-01");
+            }
             assert_eq!(body, br#"{"reference":"example"}"#);
             reply(
                 socket,
@@ -181,8 +192,9 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
                     r#"{"answer":"ready"}"#
                 },
             );
+            key.to_owned()
         });
-        let host = Host::parse_from([
+        let mut args = vec![
             "host",
             "hosted-function-call",
             "draft-notice",
@@ -192,11 +204,13 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             "/suffix",
             "--method",
             "PATCH",
-            "--key",
-            "nightly-2026-01-01",
             "--body",
             input.to_str().unwrap(),
-        ]);
+        ];
+        if !generated_key {
+            args.extend(["--key", "nightly-2026-01-01"]);
+        }
+        let host = Host::parse_from(args);
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         // The Coordinator tool runs the shared host from an active runtime.
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -217,6 +231,9 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             assert_eq!(stdout, br#"{"answer":"ready"}"#);
         }
         assert!(!String::from_utf8_lossy(&stderr).contains(BEARER));
-        server.join().unwrap();
+        let sent_key = server.join().unwrap();
+        if generated_key {
+            assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n").as_bytes());
+        }
     }
 }

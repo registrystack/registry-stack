@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
@@ -796,7 +796,7 @@ async function main() {
     let privateOrigin
     let result
     try {
-      await onReady?.()
+      await onReady?.(report)
       assert.equal(report.status, 'ready')
       assert.equal(report.database.mode, 'managed')
       const status = await dev('status', report.run_id)
@@ -893,8 +893,22 @@ async function main() {
           '',
         ].join('\n'))
       }
-      permit = await runProject(permitProject, 'assess-permit', null, undefined,
+      let coordinatorKey
+      permit = await runProject(permitProject, 'assess-permit', null, !managed ? async report => {
+        const runRoot = dirname(report.logs)
+        const runtimeName = (await readdir(runRoot)).find(name =>
+          ['coordinator-runtime.yaml', 'project-permit-flow-runtime.yaml'].includes(name))
+        assert.ok(runtimeName, 'The permit Coordinator has no generated runtime configuration.')
+        const runtime = await readFile(join(runRoot, runtimeName), 'utf8')
+        const signingKey = runtime.match(/signingKeyRef: ['"]?secret:file\/([a-z0-9-]+-function-client-key)['"]?/u)
+        assert.ok(signingKey, 'The preview Coordinator has no run-scoped function signing key.')
+        coordinatorKey = join(runRoot, signingKey[1])
+        const key = await lstat(coordinatorKey)
+        assert.ok(key.isFile())
+        assert.equal(key.mode & 0o777, 0o600)
+      } : undefined,
         (browser, url, _journey, report) => permitReview(browser, url, report, !managed))
+      if (coordinatorKey) await assert.rejects(lstat(coordinatorKey), { code: 'ENOENT' })
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
     }
 

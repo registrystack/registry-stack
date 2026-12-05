@@ -9,7 +9,8 @@ import {
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
-import { previewCallerHeader, previewNotStartedHeader } from './host.mjs'
+import { coordinatorHeaders, coordinatorRun, machineCaller } from './function-identity.mjs'
+import { previewCallerHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { sourcePairShapes } from './source-pair.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
@@ -299,11 +300,11 @@ function undecodable(error) {
     && cause.syscall === undefined
 }
 
-function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}) {
+function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}, detail) {
   response.writeHead(status, {
     ...sourcePairSecurity, ...headers, connection: 'close', 'content-type': 'application/problem+json', 'registry-session-answer': '1',
   })
-  response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
+  response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind, ...(detail && { detail }) }))
 }
 
 /** `application/json`, with no parameter or only `charset=utf-8`, in any case, spaces around the parts allowed. */
@@ -475,7 +476,7 @@ function decodedJsonEscapes(text) {
 // the call headers, which only the gateway sets.
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
-  'x-registry-preview-function', 'x-registry-preview-origin', ...sourceHeaders])
+  'x-registry-preview-function', 'x-registry-preview-origin', previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
 // A function's answer passes on its own headers and cookies, except the
 // connection's own headers, the encoding the relay already undid, the session
 // service's answer marker and the call headers, which only the gateway may
@@ -495,13 +496,23 @@ function functionAnswerHeaders(headers, callId) {
   return result
 }
 
-function functionRequestHeaders(request) {
+function functionRequestHeaders(request, machineCall) {
   const headers = new Headers()
   const raw = request.rawHeaders
+  const cookies = []
   for (let index = 0; index < raw.length; index += 2) {
     const name = raw[index].toLowerCase()
-    if (!unrelayedHeaders.has(name) && !isCallHeader(name)) headers.append(name, raw[index + 1])
+    const value = raw[index + 1]
+    if (name === 'cookie') {
+      if (machineCall) continue
+      for (const pair of value.split(/[;,]/u)) {
+        if (pair.trim() && !sessionCookies.has(cookieName(pair))) cookies.push(pair.trim())
+      }
+    } else if (!unrelayedHeaders.has(name) && !isCallHeader(name)) {
+      headers.append(name, value)
+    }
   }
+  if (cookies.length) headers.set('cookie', cookies.join('; '))
   return headers
 }
 
@@ -542,6 +553,10 @@ export async function startPreviewGateway({
   passes = createCallPasses(),
   // The product IDs each function declares, by function name.
   functionProducts = {},
+  functionServiceProducts = {},
+  serviceProducts = {},
+  declarationDigest,
+  machine,
   functionProductAliases = new Map(),
   // Each function's timeout in milliseconds, by function name.
   functionTimeouts,
@@ -553,6 +568,7 @@ export async function startPreviewGateway({
   log = message => console.error(message),
 }) {
   const timeoutFor = functionTimeoutFor(functionTimeouts)
+  const verifyMachine = machine === undefined ? undefined : machineCaller(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
   const signedIn = actor ?? preview.actor ?? null
@@ -716,8 +732,8 @@ export async function startPreviewGateway({
   // declares. The pass lives until its deadline or until the function host
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does.
-  async function relayFunction(request, response, name, callId, below, query) {
-    const timeout = timeoutFor(name)
+  async function relayFunction(request, response, name, callId, below, query, machineCall, run) {
+    const timeout = Math.min(timeoutFor(name), run?.timeout ?? Infinity)
     const deadline = performance.now() + timeout
     const signal = AbortSignal.timeout(timeout)
     const checkDeadline = () => {
@@ -746,24 +762,37 @@ export async function startPreviewGateway({
     } finally {
       if (abortUpload) signal.removeEventListener('abort', abortUpload)
     }
+    const service = Object.hasOwn(functionServiceProducts, name) ? functionServiceProducts[name] : undefined
     const pass = passes.mint({
-      owner: passOwner, functionName: name, callId, deadline,
-      products: Object.hasOwn(functionProducts, name) ? functionProducts[name] : [],
-      forward: (...call) => forwardProductCall(name, callId, deadline, ...call),
+      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline, declarationDigest,
+      person: machineCall ? undefined : callerKey,
+      products: machineCall || !Object.hasOwn(functionProducts, name) ? [] : functionProducts[name],
+      serviceProducts: service?.products,
+      forward: (request, response, id, path, query, authority) =>
+        forwardProductCall(name, callId, deadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
     })
     if (pass === undefined) {
-      sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
+      if (machineCall) sendSessionProblem(response, 429, ['rate-limited', 'Too many requests'], { 'retry-after': '1' })
+      else sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
       return
     }
-    const headers = functionRequestHeaders(request)
+    const headers = functionRequestHeaders(request, machineCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
     headers.set('x-registry-preview-origin', origin)
-    headers.set(previewCallerHeader, callerKey)
+    if (machineCall) headers.set(previewMachineHeader, '1')
+    if (!machineCall) headers.set(previewCallerHeader, callerKey)
     headers.set(functionCallHeaders.pass, pass)
     headers.set(functionCallHeaders.id, callId)
     headers.set('traceparent', callTraceparent(callId))
     headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
-    headers.set(functionCallHeaders.caller, caller)
+    headers.set(functionCallHeaders.caller, machineCall
+      ? callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client })
+      : caller)
+    if (run) {
+      headers.set('registry-call-run-id', run.id)
+      headers.set('registry-call-run-step', run.step)
+      headers.set('registry-call-run-attempt', run.attempt)
+    }
     let upstream
     let answer
     try {
@@ -803,14 +832,16 @@ export async function startPreviewGateway({
   // service's sender sends with both of the reviewer's credentials, and every
   // other spelling of them, are refused. Each call carries the call's trace
   // context, in place of the function's. Refusals are marked, with no detail.
-  async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery) {
+  async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery, role) {
     const plain = status => sendSessionProblem(response, status)
     const refuse = () => {
       log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
       plain(403)
     }
     const runtimeId = functionProductAliases.get(id) ?? id
-    const product = products.get(runtimeId)
+    const roleProducts = role !== undefined && Object.hasOwn(serviceProducts, role) ? serviceProducts[role] : undefined
+    const product = role === undefined ? products.get(runtimeId)
+      : roleProducts && Object.hasOwn(roleProducts, id) ? roleProducts[id] : undefined
     // The pass listener already checked each product path segment.
     if (!product || path.length + rawQuery.length > 8192
       || (product.sourcePair && (sourcePairShape(request.method, path) !== undefined
@@ -830,7 +861,17 @@ export async function startPreviewGateway({
           url.searchParams.set('accessProfile', product.profile)
         }
       }
-      await relay(request, response, product.origin + path + url.search, product.authorization, {
+      let credential = product.authorization
+      if (role !== undefined) {
+        try {
+          const bearer = await product.authorization()
+          credential = () => bearer
+        } catch {
+          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+          return
+        }
+      }
+      await relay(request, response, product.origin + path + url.search, credential, {
         bodyLimit: defaultFunctionBodyBytes, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
         traceparent: callTraceparent(callId),
       })
@@ -902,6 +943,27 @@ export async function startPreviewGateway({
       throw new RequestError(404, 'Unknown preview route')
     }
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
+    if (rawPath === '/api/machine/functions' || rawPath.startsWith('/api/machine/functions/')) {
+      const [, , , , name, ...below] = rawPath.split('/')
+      if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))) {
+        sendSessionProblem(response, 404, ['not-found', 'Not found'])
+        return
+      }
+      const machineCall = verifyMachine?.(name, request.headersDistinct.authorization)
+      const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
+      if (!machineCall) return refuse()
+      const keys = request.headersDistinct['idempotency-key']
+      if (method !== 'GET' && method !== 'HEAD' && (keys?.length !== 1 || !keys[0].trim())) {
+        sendSessionProblem(response, 400, ['refused', 'Forbidden'], {}, 'Machine requests other than GET or HEAD require one idempotency-key header.')
+        return
+      }
+      const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
+      if (machineCall.kind === 'coordinator' && run === undefined) return refuse()
+      const callId = newCallId()
+      response.setHeader(functionCallHeaders.id, callId)
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)
+      return
+    }
 
     const isApi = ['/api', '/registry', '/_rstack'].some(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!isApi && method === 'GET') {

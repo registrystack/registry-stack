@@ -136,7 +136,7 @@ test('a function declaring two products calls both through its pass', async t =>
   })
   const sentAt = Date.now()
   const answer = await page('/api/functions/list-queue', {
-    headers: { cookie: 'session=browser', authorization: 'Bearer browser.value', traceparent: '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01' },
+    headers: { cookie: 'Registry-Session=browser', authorization: 'Bearer browser.value', traceparent: '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01' },
   })
   const receivedAt = Date.now()
   assert.equal(answer.status, 200)
@@ -869,7 +869,7 @@ test('a Coordinator call to the function host carries no pass and names its own 
   assert.equal(headers.authorization, undefined)
   assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-')).sort(),
     [functionCallHeaders.caller, functionCallHeaders.id, functionCallHeaders.timeout].sort())
-  assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), { kind: 'service', via: 'coordinator', role: null })
+  assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator' })
   assert.match(headers[functionCallHeaders.id], callIdShape)
   assert.match(headers.traceparent, new RegExp('^00-' + headers[functionCallHeaders.id] + '-[0-9a-f]{16}-01$', 'u'))
   assert.equal(headers[functionCallHeaders.timeout], '10000')

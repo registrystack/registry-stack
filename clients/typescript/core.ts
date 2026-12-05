@@ -59,7 +59,8 @@ export interface ClientOptions {
   refuseDevelopmentPeer?: boolean
   timeoutMs?: number
   maxResponseBytes?: number
-  fetch?: typeof fetch
+  /** Custom transport, also given the operation's mutation classification. */
+  fetch?: (input: RequestInfo | URL, init?: RequestInit, operation?: Readonly<Pick<Operation, 'mutating'>>) => Promise<Response>
 }
 
 export interface CallOptions {
@@ -870,7 +871,7 @@ export class Transport {
       } else {
         const fetched = await abortable(fetcher(url, {
           method: operation.method, headers, body, redirect: 'manual', credentials: pageMode ? 'same-origin' : 'omit', signal,
-        }), signal)
+        }, operation), signal)
         try {
           receive(fetched)
         } catch (error) {

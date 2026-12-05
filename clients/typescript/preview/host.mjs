@@ -6,6 +6,7 @@ import {
 } from './call-pass.mjs'
 
 export const maxRequestBodySize = defaultFunctionBodyBytes
+export const previewMachineHeader = 'x-registry-preview-machine'
 export const previewCallerHeader = 'x-registry-preview-caller'
 export const previewNotStartedHeader = 'registry-call-preview-not-started'
 
@@ -66,6 +67,18 @@ async function answerInTime(answer, timeoutMs, onLate) {
 function publicOrigin(value) {
   const url = value === null ? null : URL.parse(value)
   return url !== null && ['http:', 'https:'].includes(url.protocol) && url.origin === value ? value : undefined
+}
+
+function serviceCallerKey(value) {
+  if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
+  try {
+    const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+    if (caller?.kind === 'service' && typeof caller.clientId === 'string' && caller.clientId.length > 0
+      && caller.clientId.length <= 1024 && !/[\u0000-\u001f\u007f-\u009f]/u.test(caller.clientId)) return 'service:' + caller.clientId
+  } catch {
+    return undefined
+  }
+  return undefined
 }
 
 // The gateway reaches every function but those in `coordinatorOnly`, which no
@@ -139,14 +152,16 @@ export async function startFunctionHost(handlers, {
       if (!coordinator && caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
-      if (caller === 'gateway' ? coordinatorOnly.has(name) : !machineFunctions.has(name)) {
+      const machine = coordinator || request.headers.get(previewMachineHeader) === '1'
+      if (machine ? !machineFunctions.has(name) : coordinatorOnly.has(name)) {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request
       const origin = caller === 'gateway' ? publicOrigin(headers.get('x-registry-preview-origin')) : undefined
       headers.delete('x-registry-preview-function')
       headers.delete('x-registry-preview-origin')
-      const callerKey = coordinator ? caller : headers.get(previewCallerHeader)
+      headers.delete(previewMachineHeader)
+      let callerKey = headers.get(previewCallerHeader)
       headers.delete(previewCallerHeader)
       headers.delete('authorization')
       // Coordinator reaches the host directly with the run key, not through a
@@ -154,10 +169,14 @@ export async function startFunctionHost(handlers, {
       if (coordinator) {
         for (const header of [...headers.keys()]) if (isCallHeader(header)) headers.delete(header)
         const id = newCallId()
-        headers.set(functionCallHeaders.caller, callerHeader(coordinatorCaller))
+        headers.set(functionCallHeaders.caller, callerHeader({ ...coordinatorCaller, clientId: caller }))
         headers.set(functionCallHeaders.id, id)
         headers.set('traceparent', callTraceparent(id))
         headers.set(functionCallHeaders.timeout, String(timeoutFor(name)))
+      }
+      if (machine) {
+        callerKey = serviceCallerKey(headers.get(functionCallHeaders.caller))
+        if (callerKey === undefined) return new Response('Caller required', { status: 401 })
       }
       // The handler sees the call's public URL: the page's origin, when the
       // gateway names it, and the function's public path.

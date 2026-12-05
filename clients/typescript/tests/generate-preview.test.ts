@@ -66,7 +66,7 @@ const encode = value => Buffer.from(typeof value === 'string' ? value : JSON.str
 const person = { kind: 'person', via: 'page', person: {
   subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: { locale: 'en' },
 } }
-const coordinator = { kind: 'service', via: 'coordinator', role: null }
+const coordinator = { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator-permits' }
 const logs = []
 const hostCall = (overrides = {}) => ({
   productsUrl: '127.0.0.1:54321', secrets: {}, bundleDigest: 'b'.repeat(64), declarationDigest: 'd'.repeat(64),
@@ -364,6 +364,167 @@ await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
 })
 
+test('a machine function has only its declared service clients and the Coordinator run context', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-machine-function', 'digest',
+    '--preview-service-function', 'digest=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const calls = []
+globalThis.fetch = async (url, init) => {
+  if (init.method === 'DELETE') return new Response(null, { status: 204 })
+  calls.push([String(url), new Headers(init.headers).get('registry-function-authority')])
+  return Response.json({ items: [], pageInfo: { nextCursor: null } })
+}
+const digest = defineFunction('digest', async (_request, ctx) => {
+  assert.ok(!('asCaller' in ctx))
+  await ctx.asService.licences.list('licence', { accessProfile: 'licence-officer' })
+  return Response.json(ctx.run)
+})
+const id = '00000000-0000-4000-8000-000000000001'
+const answer = await digest.handle(new Request('http://127.0.0.1:8080/api/functions/digest', {
+  headers: platformHeaders({ 'registry-call-caller': encode(coordinator), 'registry-call-run-id': id,
+    'registry-call-run-step': 'notify', 'registry-call-run-attempt': '2' }),
+}), hostCall())
+assert.equal(answer.status, 200)
+assert.deepEqual(await answer.json(), { id, step: 'notify', attempt: 2 })
+assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authority]),
+  [['/products/licence-registry/v1/records/licences', 'service']])
+`, compiled)
+})
+
+test('a marked service swap rate limit becomes a function problem based on dispatched writes', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
+const nativeFetch = globalThis.fetch
+let marked = true
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (url.pathname === '/registry-call-pass' || url.hostname === 'outbound.example') {
+    return new Response(null, { status: 204 })
+  }
+  const headers = new Headers(init.headers)
+  if (headers.get('registry-function-authority') === 'caller') {
+    assert.equal(init.method, 'POST')
+    assert.ok(headers.has('idempotency-key'))
+    return Response.json(receipt, { status: url.pathname.endsWith('/receipt') ? 200 : 202 })
+  }
+  assert.equal(init.method, 'POST')
+  assert.ok(headers.has('idempotency-key'))
+  return Response.json({ status: 429, code: 'session.rate-limited' }, { status: 429, headers: {
+    'content-type': 'application/problem+json', 'retry-after': '13', ...(marked ? { 'registry-session-answer': '1' } : {}),
+  } })
+}
+const message = { idempotencyKey: 'test-key', body: {
+  senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Application received' },
+} }
+const submit = client => client.call('submitMessage', message)
+const module = defineFunction('renew', async (request, ctx) => {
+  const kind = new URL(request.url).searchParams.get('write')
+  if (kind === 'keyed') await submit(ctx.asCaller.messaging)
+  if (kind === 'receipt') await ctx.asCaller.messaging.call('readMessageReceipt', message)
+  if (kind === 'outbound') await fetch(new Request('https://outbound.example/', { method: 'POST' }))
+  if (kind === 'read') await fetch('https://outbound.example/')
+  // Even an author who catches the transport's error gets the binding's answer.
+  await assert.rejects(submit(ctx.asService.messaging))
+  return new Response(null, { status: 204 })
+})
+const call = write => module.handle(new Request('http://127.0.0.1:8080/api/functions/renew?write=' + write, {
+  headers: platformHeaders(),
+}), hostCall())
+for (const [write, status, outcomeUnknown] of [['none', 429, false], ['read', 429, false], ['receipt', 429, false],
+  ['keyed', 503, true], ['outbound', 503, true]]) {
+  const answer = await call(write)
+  if (answer.status === 500) assert.fail(JSON.stringify(logs))
+  assert.equal(answer.status, status, write)
+  assert.deepEqual([answer.headers.get('retry-after'), answer.headers.get('registry-call-id'),
+    answer.headers.get('content-type'), answer.headers.get('cache-control'), answer.headers.get('registry-session-answer')],
+  ['13', callId, 'application/problem+json', 'private, no-store', null])
+  const body = await answer.json()
+  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['function.rate-limited', callId, outcomeUnknown])
+}
+marked = false
+assert.equal((await call('none')).status, 204)
+
+globalThis.fetch = nativeFetch
+const preview = pathToFileURL(process.argv[3] + '/')
+const { createCallPasses, startCallListener } = await import(new URL('call-pass.mjs', preview))
+const { startPreviewGateway } = await import(new URL('gateway.mjs', preview))
+const { startFunctionHost, functionHostAuthorizer } = await import(new URL('host.mjs', preview))
+await writeFile(new URL('index.html', pathToFileURL(process.argv[2] + '/')), '<p>Preview</p>')
+const reached = []
+const product = createServer(async (request, answer) => {
+  for await (const _chunk of request) { /* Drain the request before answering. */ }
+  reached.push([request.method, request.headers.authorization])
+  answer.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify(receipt))
+})
+product.listen(0, '127.0.0.1')
+await once(product, 'listening')
+const origin = 'http://127.0.0.1:' + product.address().port
+const localProduct = { origin, profile: null, allows: () => true, authorization: () => 'Bearer synthetic-page' }
+const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
+const listener = await startCallListener({ passes, log() {} })
+const functionKey = 'synthetic-rate-fixture-key-0123456789'
+const seed = defineFunction('renew', async (_request, ctx) => {
+  await submit(ctx.asService.messaging)
+  return new Response(null, { status: 204 })
+})
+let handler = seed
+const host = await startFunctionHost(new Map([['renew', request => handler.handle(request, hostCall({
+  productsUrl: new URL(listener.origin).host,
+}))]]), {
+  authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(),
+})
+const gateway = await startPreviewGateway({
+  origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
+  preview: { page: '/', functions: ['renew'], breg: {} },
+  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
+  products: { notifications: localProduct }, passes, functionKey, declarationDigest: 'd'.repeat(64),
+  functionProducts: { renew: ['notifications'] }, functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
+  serviceProducts: { writer: { notifications: { ...localProduct, authorization: () => 'Bearer synthetic-service' } } },
+})
+try {
+  const page = query => fetch(gateway.origin + '/api/functions/renew?' + query, {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
+  })
+  assert.equal((await page('')).status, 204)
+  handler = module
+  for (const [write, status, unknown] of [['none', 429, false], ['keyed', 503, true]]) {
+    const answer = await page('write=' + write)
+    const { code, traceId, outcomeUnknown } = await answer.json()
+    assert.equal(answer.status, status)
+    assert.deepEqual([code, outcomeUnknown], ['function.rate-limited', unknown])
+    assert.match(traceId, /^[0-9a-f]{32}$/u)
+    assert.equal(answer.headers.get('registry-call-id'), traceId)
+    assert.equal(answer.headers.get('retry-after'), '60')
+    assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+    assert.equal(answer.headers.get('registry-session-answer'), null)
+  }
+  assert.deepEqual(reached, [['POST', 'Bearer synthetic-service'], ['POST', 'Bearer synthetic-page']])
+} finally {
+  await gateway.close()
+  await host.close()
+  await listener.close()
+  await new Promise(resolve => product.close(resolve))
+}
+`, compiled, join(root, 'preview'))
+})
+
 test('the handler receives valid future via values for person and service callers', async t => {
   const { generate, compile, generated } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
@@ -373,7 +534,7 @@ test('the handler receives valid future via values for person and service caller
     "import type { Caller } from './server.js'",
     'export function disposition(caller: Caller) {',
     "  if (caller.kind === 'person') return caller.via === 'webhook' ? caller.person.subject : caller.via",
-    "  if (caller.via === 'coordinator') return caller.role",
+    "  if (caller.via === 'coordinator') return caller.clientId",
     "  return caller.via === 'robot' || caller.via === 'schedule' ? caller.via : null",
     '}',
   ].join('\n'))
@@ -404,6 +565,8 @@ for (const caller of [
 for (const caller of [
   { ...coordinator, kind: undefined },
   { ...coordinator, kind: 'SERVICE' },
+  { ...coordinator, clientId: undefined },
+  { ...coordinator, clientId: 7 },
   { ...person, via: '' },
   { ...coordinator, via: 'some_robot' },
   { ...person, via: 'Webhook' },

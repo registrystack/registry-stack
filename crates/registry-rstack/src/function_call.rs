@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use clap::Subcommand;
 use registry_platform_yaml::LocalId;
@@ -11,6 +13,7 @@ use super::{
 };
 
 const CALLER_ENV: &str = "RSTACK_FUNCTION_CALLER";
+const CALLER_USAGE: &str = "give a caller file with --caller or RSTACK_FUNCTION_CALLER";
 
 #[derive(Subcommand)]
 pub(super) enum FunctionCommand {
@@ -33,7 +36,7 @@ pub(super) enum FunctionCommand {
         /// Generated caller file. Defaults to RSTACK_FUNCTION_CALLER.
         #[arg(long)]
         caller: Option<PathBuf>,
-        /// Role supplied by the preview issuer in a future rstack dev release step.
+        /// Service role to call as in the running development preview.
         #[arg(long = "as", value_name = "ROLE")]
         role: Option<String>,
     },
@@ -50,27 +53,37 @@ impl FunctionCommand {
             caller,
             role,
         } = self;
-        if role.is_some() {
-            return Err(CliFailure::from(
-                "--as requires the later rstack dev preview issuer release step",
-            ));
-        }
         let caller = caller
             .clone()
-            .or_else(|| std::env::var_os(CALLER_ENV).map(PathBuf::from))
-            .filter(|path| !path.as_os_str().is_empty())
-            .ok_or_else(|| {
-                CliFailure::from("give a caller file with --caller or RSTACK_FUNCTION_CALLER")
-            })?;
+            .or_else(|| {
+                role.is_none()
+                    .then(|| std::env::var_os(CALLER_ENV).map(PathBuf::from))
+                    .flatten()
+            })
+            .filter(|path| !path.as_os_str().is_empty());
+        if role.is_some() && caller.is_some() {
+            return Err(CliFailure::from(
+                "--as selects a role in a running development preview and takes no caller file",
+            ));
+        }
         let function = LocalId::new(function.as_str())
             .map_err(|_| CliFailure::from("function must be a local identifier"))?;
-        let (mut command, lease) = resolve_dev_host(cli, &DevNeeds::any_host())?;
-        command
-            .args([DEV_RUNNER_COMMAND, "hosted-function-call"])
-            .arg("--caller")
-            .arg(caller)
-            .arg("--method")
-            .arg(method);
+        let (mut command, lease) =
+            resolve_dev_host(cli, &DevNeeds::any_host()).map_err(|error| {
+                if caller.is_some() {
+                    error
+                } else {
+                    CliFailure::from(CALLER_USAGE)
+                }
+            })?;
+        command.args([DEV_RUNNER_COMMAND, "hosted-function-call"]);
+        if let Some(caller) = &caller {
+            command.arg("--caller").arg(caller);
+        }
+        if let Some(role) = role {
+            command.arg("--as").arg(role);
+        }
+        command.arg("--method").arg(method);
         if let Some(path) = path {
             command.arg("--path").arg(path);
         }
@@ -83,9 +96,42 @@ impl FunctionCommand {
         if let Some(lease) = &lease {
             inherit_invocation_lease(lease)?;
         }
-        let error = command.arg("--").arg(function.as_str()).exec();
+        command.arg("--").arg(function.as_str());
+        if caller.is_none() {
+            return call_without_file(&mut command);
+        }
+        let error = command.exec();
         Err(CliFailure::operational(format!(
             "cannot launch the function caller host: {error}"
         )))
+    }
+}
+
+fn call_without_file(command: &mut Command) -> Result<(), CliFailure> {
+    fn call(command: &mut Command) -> io::Result<(bool, i32)> {
+        let mut child = command.stderr(Stdio::piped()).spawn()?;
+        let mut diagnostic = BufReader::new(child.stderr.take().expect("piped stderr"));
+        let mut first = Vec::new();
+        diagnostic.read_until(b'\n', &mut first)?;
+        // Older hosts have no preview function entry. Preserve the usage
+        // message, while relaying current hosts' generated keys immediately.
+        let unsupported = first.starts_with(b"error: unrecognized subcommand");
+        if unsupported {
+            io::copy(&mut diagnostic, &mut io::sink())?;
+        } else {
+            let mut stderr = io::stderr().lock();
+            stderr.write_all(&first)?;
+            stderr.flush()?;
+            io::copy(&mut diagnostic, &mut stderr)?;
+        }
+        Ok((unsupported, child.wait()?.code().unwrap_or(3)))
+    }
+    match call(command) {
+        Ok((true, 2)) => Err(CALLER_USAGE.into()),
+        Ok((_, 0)) => Ok(()),
+        Ok((_, code)) => Err(CliFailure::reported(code)),
+        Err(error) => Err(CliFailure::operational(format!(
+            "cannot launch the function caller host: {error}"
+        ))),
     }
 }

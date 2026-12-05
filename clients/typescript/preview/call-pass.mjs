@@ -105,10 +105,28 @@ export const livePassLimit = 16
 // made with it and owns the pass. A pass lives until its deadline or until
 // the function host releases it, so work the function does after answering
 // can still use it.
-export function createCallPasses({ limit = livePassLimit } = {}) {
+export function createCallPasses({ limit = livePassLimit, perFunction = 64, total = 1024,
+  serviceCallsPerPerson = { requestsPerMinute: 120, burst: 30 },
+} = {}) {
   const bootId = newBootId()
   const passPrefix = 'rsp1_' + bootId + '_'
   const live = new Map()
+  const chargedPeople = new Map()
+  const { requestsPerMinute, burst } = serviceCallsPerPerson
+  const chargePerson = person => {
+    const now = performance.now()
+    const tokensPerMs = requestsPerMinute / 60_000
+    for (const [id, bucket] of chargedPeople) {
+      if (bucket.tokens + (now - bucket.at) * tokensPerMs >= burst) chargedPeople.delete(id)
+    }
+    const bucket = chargedPeople.get(person) ?? { tokens: burst, at: now }
+    bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) * tokensPerMs)
+    bucket.at = now
+    chargedPeople.set(person, bucket)
+    if (bucket.tokens < 1) return Math.max(1, Math.ceil((1 - bucket.tokens) / tokensPerMs / 1000))
+    bucket.tokens -= 1
+    return undefined
+  }
   const forgetExpired = () => {
     const now = performance.now()
     for (const [key, entry] of live) if (now >= entry.deadline) live.delete(key)
@@ -117,14 +135,26 @@ export function createCallPasses({ limit = livePassLimit } = {}) {
     // The boot ID every pass of this run carries.
     bootId,
     // A new pass, or undefined when its owner already holds its limit.
-    mint({ owner, functionName, callId, products, deadline, forward }) {
+    mint({ owner, person, functionName, callId, products, serviceProducts = [], declarationDigest, deadline, forward }) {
       if (typeof forward !== 'function') throw new TypeError('A call pass needs the gateway that forwards its calls.')
       forgetExpired()
       let held = 0
-      for (const entry of live.values()) if (entry.owner === owner) held += 1
-      if (held >= limit) return undefined
+      let byFunction = 0
+      for (const entry of live.values()) {
+        if (entry.owner === owner) held += 1
+        if (entry.functionName === functionName) byFunction += 1
+      }
+      if (held >= limit || byFunction >= perFunction || live.size >= total) return undefined
+      let charged = false
+      const chargeService = () => {
+        if (person === undefined || charged) return undefined
+        const retry = chargePerson(person)
+        charged = retry === undefined
+        return retry
+      }
       const pass = passPrefix + randomBytes(32).toString('base64url')
-      live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products), deadline, forward }))
+      live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products),
+        serviceProducts: new Set(serviceProducts), declarationDigest, deadline, forward, chargeService }))
       return pass
     },
     // The call a pass belongs to, while it lives and before its deadline.
@@ -214,15 +244,37 @@ export async function startCallListener({ passes, port = 0, log = message => con
     }
     const [rawPath, ...search] = rawTarget.split('?')
     const [empty, prefix, product, ...rest] = rawPath.split('/')
+    const authorityHeader = headersDistinct[functionDoorHeaders.authority]
+    const authority = authorityHeader?.length === 1 ? authorityHeader[0]
+      : authorityHeader === undefined && call.declarationDigest === undefined ? 'caller' : undefined
+    const allowed = authority === 'caller' ? call.products : authority === 'service' ? call.serviceProducts : undefined
     // A function host holds no cookie and selects no source profile.
     if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
-      || prefix !== 'products' || !call.products.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
+      || prefix !== 'products' || !allowed?.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call'
         + (prefix === 'products' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
       refused(response)
       return
     }
-    call.forward(request, response, product, '/' + rest.join('/'), search.join('?')).catch(() => {
+    if (call.declarationDigest !== undefined) {
+      const declarations = headersDistinct[functionDoorHeaders.declarationDigest]
+      const bundles = headersDistinct[functionDoorHeaders.bundleDigest]
+      const digestShape = /^[0-9a-f]{64}$/u
+      if (declarations?.length !== 1 || bundles?.length !== 1 || !digestShape.test(declarations[0]) || !digestShape.test(bundles[0])) {
+        refused(response)
+        return
+      }
+      if (declarations[0] !== call.declarationDigest) {
+        refuse(response, 409, 'declaration-mismatch', 'Declaration mismatch')
+        return
+      }
+    }
+    const retry = authority === 'service' ? call.chargeService() : undefined
+    if (retry !== undefined) {
+      refuse(response, 429, 'rate-limited', 'Too many requests', { 'retry-after': String(retry) })
+      return
+    }
+    call.forward(request, response, product, '/' + rest.join('/'), search.join('?'), authority).catch(() => {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call to ' + product + ' could not complete.')
       if (!response.headersSent) refuse(response, 502, 'upstream-unavailable', 'Upstream unavailable')
       else response.destroy()

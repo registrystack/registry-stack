@@ -5,8 +5,19 @@ use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
 fn missing_caller_file_names_the_flag_and_environment_variable() {
+    let scratch = tempfile::tempdir().unwrap();
+    let host = scratch.path().join("bregctl");
+    fs::write(
+        &host,
+        "#!/usr/bin/env bash\nprintf 'error: unrecognized subcommand\\n' >&2\nexit 2\n",
+    )
+    .unwrap();
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .arg("--install-root")
+        .arg(scratch.path().join("no-installation"))
         .args(["function", "call", "draft-notice"])
+        .env("RSTACK_BREGCTL_BIN", host)
         .env_remove("RSTACK_FUNCTION_CALLER")
         .output()
         .unwrap();
@@ -17,14 +28,37 @@ fn missing_caller_file_names_the_flag_and_environment_variable() {
 }
 
 #[test]
-fn preview_role_has_an_explicit_release_boundary() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .args(["function", "call", "draft-notice", "--as", "scheduler"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("preview issuer"), "{error}");
+fn callerless_requests_allow_the_host_to_find_a_preview_and_forward_the_role() {
+    let scratch = tempfile::tempdir().unwrap();
+    let host = scratch.path().join("bregctl");
+    fs::write(
+        &host,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == rstack-dev && "$2" == hosted-function-call ]]
+if [[ "$3" == --as ]]; then
+    [[ "$4" == scheduler ]]
+    shift 2
+fi
+[[ "$3" == --method && "$4" == POST && "$5" == -- && "$6" == draft-notice ]]
+printf '%s' '{"answer":"preview"}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+    for args in [vec![], vec!["--as", "scheduler"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .arg("--install-root")
+            .arg(scratch.path().join("no-installation"))
+            .args(["function", "call", "draft-notice"])
+            .args(args)
+            .env_remove("RSTACK_FUNCTION_CALLER")
+            .env("RSTACK_BREGCTL_BIN", &host)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, br#"{"answer":"preview"}"#);
+    }
 }
 
 #[test]

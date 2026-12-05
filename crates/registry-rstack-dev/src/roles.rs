@@ -174,6 +174,7 @@ pub(super) fn resolve(
         products,
         person_audience,
         people,
+        function_identities: _,
         journey_file,
         bindings,
         automatic_review,
@@ -181,8 +182,8 @@ pub(super) fn resolve(
         application,
         preview,
     } = authored;
-    let (service_roles, service_digest) = if people.is_empty() {
-        (None, None)
+    let (service_roles, service_digest, compiled) = if people.is_empty() && preview.is_none() {
+        (None, None, None)
     } else {
         let service = super::plan::resolve_file_inside(
             root,
@@ -203,9 +204,22 @@ pub(super) fn resolve(
             )
         })?;
         let roles = decode_role_document(&service.to_string_lossy(), &bytes)?;
+        let compiled = preview
+            .as_ref()
+            .map(|_| {
+                registry_platform_config::service_compiler::plan(
+                    &service,
+                    registry_platform_config::service_compiler::Options {
+                        workspace_root: Some(root),
+                        ..Default::default()
+                    },
+                )
+            })
+            .transpose()?;
         (
             Some(roles),
             Some(registry_platform_config::sha256_uri(&bytes)),
+            compiled,
         )
     };
     let empty_roles = ServiceRoles::new();
@@ -221,7 +235,61 @@ pub(super) fn resolve(
             )
         })?;
     }
-    let facts = if people.is_empty() {
+    let mut served_identities: BTreeMap<
+        String,
+        registry_platform_config::service_roles::ServiceRole,
+    > = BTreeMap::new();
+    if let Some(service) = &compiled {
+        for identity in service
+            .compiled_functions
+            .iter()
+            .filter_map(|function| function.as_service.as_ref())
+        {
+            let role_id = identity.role.as_str();
+            let Some(role) = roles.get(role_id) else {
+                continue;
+            };
+            let selected = served_identities
+                .entry(role_id.to_owned())
+                .or_insert_with(|| {
+                    let mut selected = role.clone();
+                    selected.access_profiles.clear();
+                    selected
+                });
+            for reference in &identity.products {
+                let kind = reference.kind.as_str();
+                let entry = products.iter().find(|entry| {
+                    entry.product.name() == kind && entry.id.as_ref().is_none_or(|id| Some(id) == reference.project.as_ref())
+                }).ok_or_else(|| refusal(document, "/preview", "A function's service identity names a product absent from the development plan."))?;
+                let profiles = role.access_profiles.get(entry.key()).or_else(|| role.access_profiles.get(kind))
+                    .ok_or_else(|| refusal(document, "/preview", "A function's service identity is missing the addressed project's role profile."))?;
+                selected
+                    .access_profiles
+                    .insert(entry.key().to_owned(), profiles.clone());
+            }
+        }
+    }
+    let mut clients: BTreeSet<String> = people
+        .values()
+        .map(|person| person.client.clone())
+        .collect();
+    let service_id = compiled.as_ref().and_then(|service| service.service_id());
+    for role in served_identities.keys() {
+        let client = format!(
+            "{}-functions-{role}",
+            service_id.expect("functions name a service")
+        );
+        if registry_platform_yaml::LocalId::new(client.as_str()).is_err() || !clients.insert(client)
+        {
+            return Err(refusal(
+                document,
+                "/preview",
+                "The function service role's generated client ID is too long or already in use.",
+            )
+            .into());
+        }
+    }
+    let facts = if people.is_empty() && served_identities.is_empty() {
         BTreeMap::new()
     } else {
         super::dev_facts::load(
@@ -229,10 +297,7 @@ pub(super) fn resolve(
             &issuer,
             external_jwks_uri.as_deref(),
             &products,
-            &people
-                .values()
-                .map(|person| person.client.clone())
-                .collect(),
+            &clients,
             bindings
                 .coordinator_review_producer
                 .as_ref()
@@ -268,6 +333,39 @@ pub(super) fn resolve(
         .map_err(|message| refusal(document, &field, &message))?;
         resolved.insert(name, person);
     }
+    let function_identities = served_identities
+        .into_iter()
+        .map(|(id, role)| {
+            let client = format!(
+                "{}-functions-{id}",
+                service_id.expect("functions name a service")
+            );
+            let person = AuthoredPerson {
+                subject: client.clone(),
+                client,
+                display_name: None,
+                roles: vec![id.clone()],
+                claims: BTreeMap::new(),
+                purposes: BTreeMap::new(),
+                token_fixtures: BTreeMap::new(),
+            };
+            let identity = resolve_person(
+                person,
+                &BTreeMap::from([(id.clone(), role)]),
+                &facts,
+                &products,
+                true,
+            )
+            .map_err(|message| {
+                refusal(
+                    document,
+                    "/preview",
+                    &format!("Function service role {id}: {message}"),
+                )
+            })?;
+            Ok::<_, Report>((id, identity))
+        })
+        .collect::<Result<_, _>>()?;
     let plan = Plan {
         issuer,
         external_jwks_uri,
@@ -276,6 +374,7 @@ pub(super) fn resolve(
         products,
         person_audience,
         people: resolved,
+        function_identities,
         journey_file,
         bindings,
         automatic_review,

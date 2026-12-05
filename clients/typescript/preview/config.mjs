@@ -129,6 +129,20 @@ export function functionProducts(plan) {
   return Object.fromEntries(served.map(name => [name, [...declared[name]]]))
 }
 
+export function functionServiceProducts(plan) {
+  const kinds = productKinds(plan)
+  const served = new Set(servedFunctions(plan.preview))
+  const entries = Object.entries(plan.functionServiceProducts ?? {})
+  for (const [name, entry] of entries) {
+    if (!served.has(name) || !plainObject(entry) || !localId.test(entry.role)
+      || !Array.isArray(entry.products) || !entry.products.length || new Set(entry.products).size !== entry.products.length
+      || entry.products.some(id => !kinds.has(id))) {
+      throw new Error('A preview function needs a service role and declared service products.')
+    }
+  }
+  return Object.fromEntries(entries)
+}
+
 export function loopbackOrigin(value) {
   const url = typeof value === 'string' ? URL.parse(value) : null
   if (url?.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value) {
@@ -165,6 +179,9 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     checkActors(artifact, run, actors)
   }
   if (servedFunctions(artifact.preview).length > 0) {
+    if (run.preview.bundleDigest !== undefined && !/^[0-9a-f]{64}$/u.test(run.preview.bundleDigest)) {
+      throw new Error('Expected the preview bundle digest.')
+    }
     const functionPort = functionHost?.port
     if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
       || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
@@ -172,7 +189,7 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
       throw new Error('The preview needs the reserved function host port and owner-only host key file.')
     }
     const ids = (artifact.routeProducts ?? []).filter(product => product.kind === 'coordinator').map(product => product.id)
-    if (ids.length > 1 || functionHost.coordinatorKeyFiles !== undefined) {
+    if ((ids.length > 1 && run.preview.machine === undefined) || functionHost.coordinatorKeyFiles !== undefined) {
       const keys = functionHost.coordinatorKeyFiles
       const files = keys !== null && typeof keys === 'object' && !Array.isArray(keys) ? Object.entries(keys) : []
       if (ids.length < 2 || files.length !== ids.length || files.some(([id, file]) =>
@@ -325,6 +342,22 @@ export async function configure({ artifact, deployment, runFile }) {
     for (const actor of config.preview.actors) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
+  }
+  const declarations = functionServiceProducts(artifact)
+  const expected = Object.entries(declarations).flatMap(([, entry]) => entry.products.map(id => [entry.role, id]))
+  const credentials = config.preview.functionServiceCredentials ?? {}
+  const actual = Object.entries(credentials).flatMap(([role, products]) => Object.keys(products).map(id => [role, id]))
+  if (new Set(expected.map(pair => JSON.stringify(pair))).size !== actual.length || actual.some(([role, id]) =>
+    !expected.some(([expectedRole, expectedId]) => role === expectedRole && id === expectedId))) {
+    throw new Error('The preview needs a credential for each declared service role and product.')
+  }
+  for (const [role, id] of actual) {
+    const product = credentials[role][id]
+    loopbackOrigin(product.origin)
+    if (product.profile !== null && !localId.test(product.profile)) {
+      throw new Error('Expected a product profile for a function service identity.')
+    }
+    await checkCredentialPath(product.authorizationFile, runFile)
   }
   if (config.preview.functionHost) {
     await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
