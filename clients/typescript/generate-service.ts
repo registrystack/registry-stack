@@ -1065,7 +1065,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       return failureAnswer(503, "busy", "Function busy", "A product is busy. Try again later.", String(retryAfterSeconds ?? 1))
     }
     if (status === 412) return failureAnswer(412, "precondition-failed", "Product precondition failed", "The product refused a precondition.", undefined, { product })
-    if (status !== undefined && [403, 404, 409, 422].includes(status)) {
+    if (status !== undefined && [403, 404, 409, 413, 422].includes(status)) {
       return failureAnswer(status, "product-refused", "Product refused", "The product refused the request.", undefined,
         { product, ...(code && { productCode: code }) })
     }

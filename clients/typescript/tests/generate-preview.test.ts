@@ -1296,7 +1296,7 @@ for (const [failure, status, code, productRef, retryAfter] of [
   [product(429, '7'), 503, 'busy', undefined, '7'],
   [product(503, '9'), 503, 'busy', undefined, '9'],
   [product(412), 412, 'precondition-failed', 'notifications'],
-  ...[403, 404, 409, 422].map(status => [product(status), status, 'product-refused', 'notifications']),
+  ...[403, 404, 409, 413, 422].map(status => [product(status), status, 'product-refused', 'notifications']),
   [product(500), 502, 'upstream-failed', 'notifications'],
   [product(504), 504, 'upstream-failed', 'notifications'],
   [() => { throw new TypeError('network') }, 502, 'upstream-failed', 'notifications'],
@@ -1305,6 +1305,13 @@ for (const [failure, status, code, productRef, retryAfter] of [
   const answer = await assertProblem(call(get), status, code, false, productRef, retryAfter)
   if (code === 'product-refused' && status === 403) assert.equal(answer.productCode, 'profile.not-authorized')
 }
+reply = product(413)
+await assertProblem(call(async (_request, ctx) => {
+  await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+  } })
+  return new Response(null, { status: 204 })
+}), 413, 'product-refused', true, 'notifications')
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)
