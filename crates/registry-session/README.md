@@ -299,8 +299,11 @@ gateway:
     publicPort: 8120
     checkPort: 8121
     passCheckPort: 8124
-  # On a network only the gateway and the function host share.
-  internalListener: 10.0.9.2:8130
+  internalDoors:
+    # A socket file only the function host's container mounts.
+    functions: unix:/run/registry/doors/functions.sock
+  functionHost:
+    address: unix:/run/registry/functions/host.sock
 functions:
   serviceId: permits
   passes:
@@ -315,14 +318,13 @@ functions:
         page:
           signIns: [citizen, staff]
       timeoutSeconds: 20
-      upstream:
-        cluster: function-host
-        prefixRewrite: /run/renew
 ```
 
 The service and the gateway share one network namespace, so the gateway
 reaches `passCheckListener` on loopback. The function host runs outside
-it, and reaches the gateway only at `internalListener`.
+it, and reaches the gateway only at `internalDoors.functions`. The gateway
+forwards every function's calls to `functionHost.address`, at the
+function's public path.
 
 `tests/gateway/runtime-functions.yaml` is a complete runtime file with this
 block, and `tests/gateway/golden-functions/` holds what it generates.
@@ -335,11 +337,18 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
 | `modules` | The modules the function reaches as the caller, by id. Each declares a `product`, and no two share one. A call reaches a declared module only when that module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
-| `timeoutSeconds` | The route's timeout and the pass's lifetime, 1 to 60. Default 10. |
-| `upstream` | The host's cluster, an optional `prefixRewrite` without a closing `/`, and `keepHostFilters`. Required with a `gateway` block. |
+| `timeoutSeconds` | The pass's lifetime, 1 to 60. Default 10. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
 | `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
-| `gateway.internalListener` | The address of the gateway's internal listener, which the function's host calls products through. Required with a function and refused without one. |
+| `gateway.internalDoors.functions` | The address of the gateway's internal door, which the function host calls products through: `unix:<absolute path>`, or a numeric `<address>:<port>`. Required with a function and refused without one. |
+| `gateway.functionHost.address` | The function host's address: `unix:<absolute path>`, or `<host>:<port>` with an address or a host name, resolved as `gateway.service.host` is. Required with a function and refused without one. |
+
+An address is `unix:` followed by an absolute path of at most 100 visible
+ASCII characters, without an empty, `.` or `..` segment, or a host and a
+port: an IPv4 address, an IPv6 address in brackets, or a host name, and a
+port from 1 to 65535. A bare path is refused. Every function route goes to
+the generated `registry-session-functions` cluster, keeps its public path,
+and switches every host filter off.
 
 A page calls the function with `Registry-Client: page`, and with `Origin`
 and `Sec-Fetch-Site`, when the browser sends them, equal to the public
@@ -363,8 +372,8 @@ no token, and sets these request headers for the host:
 | `registry-call-caller` | base64url, without padding, of the JSON `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind", "claims"}}`, with the person's allow-listed claims. |
 | `traceparent` | `00-<call id>-<16 hex>-01`, in place of any the browser sent. |
 
-The host calls a product through the internal listener with
-`Authorization: Bearer <pass>`. The internal listener has one route per
+The host calls a product through the internal door with
+`Authorization: Bearer <pass>`. The internal door has one route per
 module some function reaches, matched as the public route matches it, and
 asks the pass door, on `passCheckListener` under `/pass/`, before each call. The
 door reads only that one bearer. It refuses a request with a cookie or
@@ -384,7 +393,7 @@ the door (`registry-function-authority`, `registry-declaration-digest`,
 gives the pass back early. It answers 204 for any bearer of the pass's
 shape, live, ended or unknown, since release is best effort and the
 deadline is the guarantee, and 403 `session.refused` otherwise. The internal
-listener answers 404 to every other path.
+door answers 404 to every other path.
 
 With a function declared, the gateway removes every `registry-call-*`
 header from requests before the check and from every answer, on both
@@ -424,11 +433,15 @@ value-free line per call.
 | `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
 | `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
 | `platform.session-runtime.gateway-pass-check-port-without-function` | `passCheckPort` is named, but no function is declared. |
-| `platform.session-runtime.internal-listener-missing` | The file declares functions, but the gateway block names no `internalListener`. |
-| `platform.session-runtime.internal-listener-without-function` | `internalListener` is named, but no function is declared. |
-| `platform.session-runtime.internal-listener-public-bind` | `internalListener` is not an address the listener's exposure allows. |
-| `platform.session-runtime.internal-listener-not-distinct` | `internalListener` is the address of one of the service's listeners. |
-| `platform.session-runtime.internal-listener-unspecified` | Warning: `internalListener` binds the unspecified address on a container network. Restrict the port to the function hosts. |
+| `platform.session-runtime.internal-door-missing` | The file declares functions, but the gateway block names no `internalDoors.functions`. |
+| `platform.session-runtime.internal-door-without-function` | `internalDoors.functions` is named, but no function is declared. |
+| `platform.session-runtime.internal-door-public-bind` | `internalDoors.functions` is not an address the listener's exposure allows. |
+| `platform.session-runtime.internal-door-not-distinct` | `internalDoors.functions` is the address of one of the service's listeners, or of `functionHost.address`. |
+| `platform.session-runtime.internal-door-host-name` | `internalDoors.functions` names a host. The gateway binds this address, so write a numeric address or a Unix socket. |
+| `platform.session-runtime.internal-door-unspecified` | Warning: `internalDoors.functions` binds the unspecified address on a container network. Restrict the port to the function host. |
+| `platform.session-runtime.internal-door-loopback` | Warning: `internalDoors.functions` is a loopback address, so the function host runs in the gateway's network namespace, which the service shares, beside the loopback pass door. Use a Unix socket or a private address. |
+| `platform.session-runtime.function-host-missing` | The file declares functions, but the gateway block names no `functionHost`. |
+| `platform.session-runtime.function-host-without-function` | `functionHost` is named, but no function is declared. |
 
 ## Build and test
 
@@ -488,7 +501,7 @@ session store, the renewal permits and the runtime with the check.
 
 The pass door answers a live call pass with a person's token for a module
 the pass may reach. It has no authentication of its own beyond the pass,
-and trusts the gateway's internal listener to have removed every other
+and trusts the gateway's internal door to have removed every other
 credential. A function host that reached it directly could swap its pass
 there and keep the token it got back: that token works at the module until
 the token's own expiry, which can be an hour, where a pass works for at
@@ -504,19 +517,28 @@ be the pass listener.
 
 ### The internal listener must be reachable only by function hosts
 
-The internal listener swaps a pass for the person's token on every call
-that carries one. Only the function hosts may reach its address: a pass
-read by anyone else acts for the person until its deadline. The assembled
-file must hold `internal-listener.yaml` whole and once, as generated, and no
-other listener may bind its address. No host cluster may point at it. The
-runtime file refuses an `internalListener` the listener's exposure does not
-allow or that one of the service's listeners uses, and warns on the
-unspecified address on a container network. It does not require loopback:
-a loopback internal listener would put the function host in the gateway's
-namespace, beside the pass door. Bind it on a network only the gateway and
-the function hosts share. A standalone or checked
-assembly requires a numeric loopback socket no other listener or upstream
-uses.
+The internal listener, at `internalDoors.functions`, swaps a pass for the
+person's token on every call that carries one. Only the function host may
+reach it: a pass read by anyone else acts for the person until its
+deadline. Prefer a Unix socket in a directory that only the gateway and the
+function host mount. On a port, bind it on a network only the gateway and
+the function host share, and restrict the port to the function host with a
+network policy. The assembled file must hold `internal-listener.yaml` whole
+and once, as generated, and no other listener may bind its socket file or
+its address. No host cluster may point at either. The runtime file refuses
+an address the listener's exposure does not allow, a host name, which the
+gateway cannot bind, and an address or socket file another member of the
+file uses. It warns on the unspecified address on a container network, and
+on a loopback address: that puts the function host in the gateway's network
+namespace, which the service shares, beside the loopback pass door. A
+standalone or checked assembly takes a Unix socket for the internal door
+and for the function host, or a numeric loopback socket no other listener
+or upstream uses.
+
+The function host takes the call headers as the check set them. Only the
+generated function routes may name the `registry-session-functions`
+cluster: `--verify-assembled` refuses any other route, and any connection
+manager that cannot serve the public authority, that names it.
 
 ### A function host acts as the person until the deadline
 
@@ -990,7 +1012,7 @@ it does not try to model the rest of Envoy.
   host's own filters in the chain except the router; a filter in the chain it does
   not list is refused. It may not name the service's filters or the router. Every
   generated route switches every listed filter off, except a module or page route
-  that keeps one with `keepHostFilters`. A kept filter runs after the check and sees
+  that keeps one with `keepHostFilters`. A function route keeps none. A kept filter runs after the check and sees
   the person's bearer token in `Authorization`, so keep only filters that neither
   rewrite the path nor clear the route cache, and never one that reads or changes
   `authorization` (the check refuses a kept filter that names it). No host filter

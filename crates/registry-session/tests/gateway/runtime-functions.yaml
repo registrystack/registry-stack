@@ -28,7 +28,10 @@ gateway:
     - envoy.filters.http.cors
     - envoy.filters.http.basic_auth
     - envoy.filters.http.rbac
-  internalListener: 127.0.0.1:8130
+  internalDoors:
+    functions: unix:/run/registry/doors/functions.sock
+  functionHost:
+    address: unix:/run/registry/functions/host.sock
 modules:
   - id: registry
     product: breg
@@ -92,9 +95,6 @@ functions:
         page:
           signIns: [citizen, staff]
       timeoutSeconds: 20
-      upstream:
-        cluster: function-host
-        prefixRewrite: /run/renew
 pages:
   - prefix: /apply/
     signIn: citizen

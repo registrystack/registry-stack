@@ -633,7 +633,8 @@ fn envoy_validates_the_generated_standalone_configuration_with_a_source_pair() {
 }
 
 /// [`standalone_runtime`] with a function the citizen may call from a page,
-/// reaching BReg, its pass listener and the gateway's internal listener.
+/// reaching BReg, its pass listener, the gateway's internal door and the
+/// function host, both on loopback.
 fn functions_standalone_runtime() -> String {
     standalone_runtime()
         .replace(
@@ -642,21 +643,45 @@ fn functions_standalone_runtime() -> String {
         )
         .replace(
             "checkPort: 8121}\n",
-            "checkPort: 8121, passCheckPort: 8124}\n  internalListener: 127.0.0.1:8130\n",
+            "checkPort: 8121, passCheckPort: 8124}\n  \
+             internalDoors: {functions: 127.0.0.1:8130}\n  \
+             functionHost: {address: 127.0.0.1:8300}\n",
         )
         .replace(
             "pages:\n",
             "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
-             modules: [breg]\n      callers: {page: {signIns: [citizen]}}\n      \
-             upstream: {cluster: functions}\npages:\n",
+             modules: [breg]\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+        )
+}
+
+/// [`functions_standalone_runtime`] with the internal door and the function
+/// host on Unix sockets.
+fn functions_unix_standalone_runtime() -> String {
+    functions_standalone_runtime()
+        .replace(
+            "internalDoors: {functions: 127.0.0.1:8130}",
+            "internalDoors: {functions: \"unix:/tmp/registry/doors/functions.sock\"}",
+        )
+        .replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            "functionHost: {address: \"unix:/tmp/registry/functions/host.sock\"}",
         )
 }
 
 /// Write the standalone configuration for [`functions_standalone_runtime`]
 /// and return it, parsed.
 fn functions_standalone(root: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
+    functions_standalone_from(root, &functions_standalone_runtime())
+}
+
+/// Write the standalone configuration for `runtime_text` and return it,
+/// parsed.
+fn functions_standalone_from(
+    root: &std::path::Path,
+    runtime_text: &str,
+) -> (std::path::PathBuf, serde_json::Value) {
     let runtime = root.join("runtime.yaml");
-    std::fs::write(&runtime, functions_standalone_runtime()).expect("runtime");
+    std::fs::write(&runtime, runtime_text).expect("runtime");
     let config = root.join("envoy.json");
     let output = runtime_command(&runtime)
         .args(["gateway", "envoy", "--standalone-out"])
@@ -668,8 +693,6 @@ fn functions_standalone(root: &std::path::Path) -> (std::path::PathBuf, serde_js
             "registry=127.0.0.1:8100",
             "--upstream",
             "pages=[::1]:8200",
-            "--upstream",
-            "functions=127.0.0.1:8300",
         ])
         .output()
         .expect("write complete Envoy configuration");
@@ -707,28 +730,63 @@ fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
     assert!(clusters
         .iter()
         .any(|cluster| cluster["name"] == "registry-session-pass"));
-    assert!(clusters
+    let host = clusters
         .iter()
-        .any(|cluster| cluster["name"] == "functions"));
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster");
+    assert_eq!(
+        host.pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address"),
+        Some(&json!({"socket_address": {"address": "127.0.0.1", "port_value": 8300}}))
+    );
+
+    // Unix sockets for both, which no TCP socket can take.
+    let root = tempfile::tempdir().expect("directory");
+    let (_, document) =
+        functions_standalone_from(root.path(), &functions_unix_standalone_runtime());
+    assert_eq!(
+        document.pointer("/static_resources/listeners/1/address"),
+        Some(&json!({"pipe": {"path": "/tmp/registry/doors/functions.sock"}}))
+    );
+    let host = document
+        .pointer("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array)
+        .expect("clusters")
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster")
+        .clone();
+    assert_eq!(
+        host.pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address"),
+        Some(&json!({"pipe": {"path": "/tmp/registry/functions/host.sock"}}))
+    );
 }
 
 #[test]
 fn a_standalone_internal_listener_is_loopback_and_its_own() {
-    for (internal, upstream) in [
-        ("10.0.0.9:8130", "127.0.0.1:8300"),
-        ("127.0.0.1:8080", "127.0.0.1:8300"),
-        ("127.0.0.1:8300", "127.0.0.1:8300"),
+    let door = |address: &str| {
+        functions_standalone_runtime().replace(
+            "internalDoors: {functions: 127.0.0.1:8130}",
+            &format!("internalDoors: {{functions: \"{address}\"}}"),
+        )
+    };
+    let host = |address: &str| {
+        functions_standalone_runtime().replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            &format!("functionHost: {{address: \"{address}\"}}"),
+        )
+    };
+    for (text, member) in [
+        (door("10.0.0.9:8130"), "internalDoors"),
+        (door("127.0.0.1:8080"), "internalDoors"),
+        (door("127.0.0.1:8100"), "internalDoors"),
+        (host("10.0.0.9:8300"), "functionHost"),
+        (host("function-host:8300"), "functionHost"),
+        (host("127.0.0.1:8080"), "functionHost"),
+        (host("127.0.0.1:8100"), "functionHost"),
     ] {
         let root = tempfile::tempdir().expect("directory");
         let runtime = root.path().join("runtime.yaml");
-        std::fs::write(
-            &runtime,
-            functions_standalone_runtime().replace(
-                "internalListener: 127.0.0.1:8130",
-                &format!("internalListener: {internal}"),
-            ),
-        )
-        .expect("runtime");
+        std::fs::write(&runtime, &text).expect("runtime");
         let (exit, _, stderr) = run_command(
             runtime_command(&runtime)
                 .args(["gateway", "envoy", "--standalone-out"])
@@ -740,12 +798,10 @@ fn a_standalone_internal_listener_is_loopback_and_its_own() {
                     "registry=127.0.0.1:8100",
                     "--upstream",
                     "pages=127.0.0.1:8200",
-                    "--upstream",
-                    &format!("functions={upstream}"),
                 ]),
         );
-        assert_eq!(exit, 1, "{internal}: {stderr}");
-        assert!(stderr.contains("internalListener"), "{internal}: {stderr}");
+        assert_eq!(exit, 1, "{text}: {stderr}");
+        assert!(stderr.contains(member), "{member}: {stderr}");
     }
 }
 
@@ -774,8 +830,6 @@ fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
                 "registry=127.0.0.1:8100",
                 "--upstream",
                 "pages=127.0.0.1:8200",
-                "--upstream",
-                "functions=127.0.0.1:8300",
             ])
             .arg("--tls-certificate")
             .arg(&certificate)
@@ -789,8 +843,19 @@ fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
 #[test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
+    for runtime_text in [
+        functions_standalone_runtime(),
+        functions_unix_standalone_runtime(),
+    ] {
+        validate_functions_standalone(&runtime_text);
+    }
+}
+
+/// Validate the standalone configuration for `runtime_text` in the pinned
+/// Envoy.
+fn validate_functions_standalone(runtime_text: &str) {
     let root = tempfile::tempdir().expect("directory");
-    let (config, _) = functions_standalone(root.path());
+    let (config, _) = functions_standalone_from(root.path(), runtime_text);
     let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
     let mount = format!(
         "type=bind,source={},target=/envoy.json,readonly",
@@ -1227,8 +1292,6 @@ fn gateway_inventory_lists_the_function_routes_apart() {
                 "registry=127.0.0.1:8100",
                 "--upstream",
                 "pages=127.0.0.1:8200",
-                "--upstream",
-                "functions=127.0.0.1:8300",
             ])
             .arg("--tls-certificate")
             .arg(&certificate)
@@ -1312,6 +1375,61 @@ fn gateway_inventory_lists_the_function_routes_apart() {
     assert_eq!(without["modules"], inventory["modules"]);
     assert_eq!(without["pages"], inventory["pages"]);
     assert_ne!(without["signInDigest"], inventory["signInDigest"]);
+}
+
+/// A checked assembly takes the internal door and the function host on Unix
+/// sockets, and refuses a function host it cannot pin to loopback.
+#[test]
+fn a_checked_assembly_takes_unix_sockets_for_the_function_members() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let assembly = root.path().join("envoy.json");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let checked = |text: String| text.replace("https://app.example", "https://127.0.0.1:8080");
+    let assemble = || {
+        run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--standalone-out"])
+                .arg(&assembly)
+                .args([
+                    "--listen",
+                    "127.0.0.1:8080",
+                    "--upstream",
+                    "registry=127.0.0.1:8100",
+                    "--upstream",
+                    "pages=127.0.0.1:8200",
+                ])
+                .arg("--tls-certificate")
+                .arg(&certificate)
+                .arg("--tls-key")
+                .arg(&key),
+        )
+    };
+    std::fs::write(&runtime, checked(functions_unix_standalone_runtime())).expect("runtime");
+    let (exit, _, stderr) = assemble();
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(root.path().join("routes.json"))
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    std::fs::write(
+        &runtime,
+        checked(functions_standalone_runtime()).replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            "functionHost: {address: 127.0.0.1:8200}",
+        ),
+    )
+    .expect("runtime");
+    let (exit, _, stderr) = assemble();
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("functionHost"), "{stderr}");
 }
 
 #[test]

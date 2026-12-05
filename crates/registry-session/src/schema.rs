@@ -13,9 +13,9 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde_json::{json, Value};
 
 use crate::config::{
-    Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ModuleProduct,
-    ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile, RUNTIME_API_VERSION,
-    RUNTIME_KIND,
+    Authority, ClaimName, ClusterName, FilterName, GatewayAddress, HostName, ModuleAudience,
+    ModuleProduct, ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile,
+    RUNTIME_API_VERSION, RUNTIME_KIND,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -82,35 +82,31 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                 "properties": {"prefix": {"not": {"pattern": "^/api/?$"}}}
             }}}}
         },
-        // With a gateway block, a function needs the pass port, the internal
-        // listener and an upstream each; without a function the gateway
-        // names neither. Without a gateway block no function names an
-        // upstream.
+        // With a gateway block, a function needs the pass port, the
+        // internal door and the function host; without a function the
+        // gateway names none of them.
         {
-            "if": {"required": ["gateway"]},
+            "if": {"required": ["functions"]},
             "then": {
-                "if": {"required": ["functions"]},
-                "then": {
-                    "properties": {
-                        "gateway": {
-                            "required": ["internalListener"],
-                            "properties": {"service": {"required": ["passCheckPort"]}}
-                        },
-                        "functions": {"properties": {"entries": {"items": {"required": ["upstream"]}}}}
-                    }
-                },
-                "else": {
-                    "properties": {
-                        "gateway": {
-                            "not": {"required": ["internalListener"]},
-                            "properties": {"service": {"not": {"required": ["passCheckPort"]}}}
+                "properties": {
+                    "gateway": {
+                        "required": ["internalDoors", "functionHost"],
+                        "properties": {
+                            "service": {"required": ["passCheckPort"]},
+                            "internalDoors": {"required": ["functions"]}
                         }
                     }
                 }
             },
             "else": {
                 "properties": {
-                    "functions": {"properties": {"entries": {"items": {"not": {"required": ["upstream"]}}}}}
+                    "gateway": {
+                        "not": {"required": ["functionHost"]},
+                        "properties": {
+                            "service": {"not": {"required": ["passCheckPort"]}},
+                            "internalDoors": {"not": {"required": ["functions"]}}
+                        }
+                    }
                 }
             }
         }
@@ -122,9 +118,6 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         "maxLength": 256,
         "pattern": "^/api/functions/[^/]+$"
     });
-    // A function's path has no closing /, so neither has its rewrite.
-    runtime["$defs"]["FunctionUpstreamConfig"]["properties"]["prefixRewrite"]["pattern"] =
-        json!("[^/]$");
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
@@ -314,6 +307,49 @@ text_schema!(ClusterName, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(FilterName, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(SourceProfile, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(RewritePrefix, 256, "^/(?!.*[%\\\\?#])[!-~]*$");
+
+/// `unix:` and an absolute path of at most 100 visible ASCII characters with
+/// no empty, `.` or `..` segment, or a host and a port: an IPv4 address or
+/// a host name, or an IPv6 address in brackets as RFC 3986 writes it, and a
+/// decimal port from 1 to 65535 without a leading zero. A host name may hold
+/// what reads as an IPv4 address.
+fn gateway_address_pattern() -> String {
+    let h16 = "[0-9A-Fa-f]{1,4}";
+    let octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+    let ls32 = format!("(?:{h16}:{h16}|{octet}(?:\\.{octet}){{3}})");
+    let ipv6 = [
+        format!("(?:{h16}:){{6}}{ls32}"),
+        format!("::(?:{h16}:){{5}}{ls32}"),
+        format!("(?:{h16})?::(?:{h16}:){{4}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,1}}{h16})?::(?:{h16}:){{3}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,2}}{h16})?::(?:{h16}:){{2}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,3}}{h16})?::{h16}:{ls32}"),
+        format!("(?:(?:{h16}:){{0,4}}{h16})?::{ls32}"),
+        format!("(?:(?:{h16}:){{0,5}}{h16})?::{h16}"),
+        format!("(?:(?:{h16}:){{0,6}}{h16})?::"),
+    ]
+    .join("|");
+    let port =
+        "(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+    let unix = "unix:(?=/[!-~]{1,99}$)(?:/(?!\\.\\.?(?:/|$))[!-.0-~]+)+";
+    format!("^(?:{unix}|(?!unix:)(?:\\[(?:{ipv6})\\]|[A-Za-z0-9._-]{{1,253}}):{port})$")
+}
+
+impl JsonSchema for GatewayAddress {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("GatewayAddress")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "unix: followed by an absolute path, or host:port with an IPv4 address, an IPv6 address in brackets or a host name.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 259,
+            "pattern": gateway_address_pattern(),
+        })
+    }
+}
 
 impl JsonSchema for ModuleAudience {
     fn schema_name() -> Cow<'static, str> {
@@ -682,39 +718,112 @@ mod tests {
         alike(&text, true, "/api/ without a function");
 
         let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
+        const DOORS: &str =
+            "  internalDoors:\n    functions: unix:/run/registry/doors/functions.sock\n";
+        const HOST: &str = "  functionHost:\n    address: unix:/run/registry/functions/host.sock\n";
         alike(gateway, true, "the gateway fixture");
         for (from, to) in [
             ("    passCheckPort: 8124\n", ""),
-            ("  internalListener: 127.0.0.1:8130\n", ""),
+            (DOORS, ""),
+            (DOORS, "  internalDoors: {}\n"),
+            (HOST, ""),
+            (HOST, "  functionHost: {}\n"),
             (
-                "      upstream:\n        cluster: function-host\n        prefixRewrite: /run/renew\n",
-                "",
+                "    address: unix:/run/registry/functions/host.sock\n",
+                "    address: unix:/run/registry/functions/host.sock\n    timeoutSeconds: 20\n",
             ),
-            ("prefixRewrite: /run/renew", "prefixRewrite: /run/renew/"),
+            (DOORS, "  internalListener: 10.0.0.7:8130\n"),
+            (
+                "      timeoutSeconds: 20\n",
+                "      timeoutSeconds: 20\n      upstream: {cluster: function-host}\n",
+            ),
         ] {
             let text = gateway.replacen(from, to, 1);
             assert_ne!(text, gateway, "{from}");
-            alike(&text, false, from);
+            alike(&text, false, to);
         }
-        let start = gateway.find("functions:\n").expect("functions");
+        let start = gateway.find("functions:\n  serviceId").expect("functions");
         let end = gateway.find("pages:\n").expect("pages");
         let without = format!("{}{}", &gateway[..start], &gateway[end..]).replacen(
             "passCheckListener: 127.0.0.1:8124\n",
             "",
             1,
         );
-        // Without a function, the gateway names neither function member.
-        for (removed, kept) in [
-            ("", "both"),
-            ("    passCheckPort: 8124\n", "internalListener"),
-            ("  internalListener: 127.0.0.1:8130\n", "passCheckPort"),
-        ] {
-            alike(&without.replacen(removed, "", 1), false, kept);
+        // Without a function, the gateway names no function member.
+        let members = ["    passCheckPort: 8124\n", DOORS, HOST];
+        for kept in members {
+            let text = members
+                .iter()
+                .filter(|member| **member != kept)
+                .fold(without.clone(), |text, member| text.replacen(member, "", 1));
+            alike(&text, false, kept);
         }
-        let bare = without
-            .replacen("    passCheckPort: 8124\n", "", 1)
-            .replacen("  internalListener: 127.0.0.1:8130\n", "", 1);
+        let bare = members
+            .iter()
+            .fold(without.clone(), |text, member| text.replacen(member, "", 1));
         alike(&bare, true, "no function and no function members");
+    }
+
+    /// An address is judged alike by the schema and the reader.
+    #[test]
+    fn a_gateway_address_is_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
+        let host = "    address: unix:/run/registry/functions/host.sock\n";
+        let long_host = format!("{}:80", "a".repeat(253));
+        let long_name = format!("{}:80", "a".repeat(254));
+        let long_path = format!("unix:/{}", "a".repeat(99));
+        let longer_path = format!("unix:/{}", "a".repeat(100));
+        let cases: Vec<(&str, bool)> = vec![
+            ("unix:/run/registry/functions/host.sock", true),
+            ("unix:/run/registry/functions/./host.sock", false),
+            ("unix:/run/registry/functions/../host.sock", false),
+            ("unix:/run/registry//host.sock", false),
+            ("unix:/run/registry/", false),
+            ("unix:/", false),
+            ("unix:run/host.sock", false),
+            ("unix:80", false),
+            ("unix:/run/ho st.sock", false),
+            ("/run/registry/functions/host.sock", false),
+            (&long_path, true),
+            (&longer_path, false),
+            ("127.0.0.1:8080", true),
+            ("10.0.0.7:65535", true),
+            ("10.0.0.7:65536", false),
+            ("10.0.0.7:0", false),
+            ("10.0.0.7:08080", false),
+            ("10.0.0.7", false),
+            ("function-host:8080", true),
+            ("function_host.internal:8080", true),
+            ("127.000.0.1:8080", true),
+            ("[::1]:8080", true),
+            ("[2001:db8::7]:8080", true),
+            ("[::ffff:10.0.0.7]:8080", true),
+            ("[1:2:3:4:5:6:7:8]:8080", true),
+            ("[1:2:3:4:5:6:7::]:8080", true),
+            ("[::2:3:4:5:6:7:8]:8080", true),
+            ("[1:2:3:4:5:6:7:8:9]:8080", false),
+            ("[1::2::3]:8080", false),
+            ("[:::1]:8080", false),
+            ("[12345::1]:8080", false),
+            ("[::ffff:10.0.0.07]:8080", false),
+            ("[1.2.3.4::]:8080", false),
+            ("[fe80::1%eth0]:8080", false),
+            ("::1:8080", false),
+            ("[::1]", false),
+            (&long_host, true),
+            (&long_name, false),
+        ];
+        for (address, accepted) in cases {
+            let text = gateway.replacen(host, &format!("    address: \"{address}\"\n"), 1);
+            assert_ne!(text, gateway, "{address}");
+            assert_eq!(reader_accepts(&text), accepted, "reader: {address}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {address}"
+            );
+        }
     }
 
     #[test]

@@ -19,8 +19,8 @@ use serde_json::Value;
 use crate::{
     check::{CHECK_PREFIX, PASS_CHECK_PREFIX},
     config::{
-        clean_prefix, gateway_route_name, read_runtime_file, Route, RuntimeConfig,
-        RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RELEASE_PATH, RUNTIME_KIND,
+        clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress, Route,
+        RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE, RELEASE_PATH, RUNTIME_KIND,
         SESSION_COOKIE, SESSION_PREFIX,
     },
     sender::shapes::{Shape, SHAPES},
@@ -126,6 +126,11 @@ pub(crate) const SENDER_CLUSTER: &str = "registry-session-sender";
 /// function. It answers a live call pass with a person's token, so only the
 /// generated internal listener may name it.
 pub(crate) const PASS_CLUSTER: &str = "registry-session-pass";
+
+/// The cluster that reaches the function host, generated only with a
+/// function. The host takes the call headers as the check set them, so only
+/// the generated function routes may name it.
+pub(crate) const FUNCTIONS_CLUSTER: &str = "registry-session-functions";
 
 /// The name of the generated internal listener, its route configuration and
 /// its virtual host, and the prefix of its routes' names.
@@ -813,25 +818,17 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             false,
         ))
     });
-    let functions = config.functions().iter().filter_map(|function| {
-        let upstream = function.upstream.as_ref()?;
-        Some(GuardedRoute {
-            name: gateway_route_name(Route::Function(function)),
-            prefix: function.prefix(),
-            kind: Guarded::Function,
-            cluster: upstream.cluster.as_str(),
-            prefix_rewrite: upstream
-                .prefix_rewrite
-                .as_ref()
-                .map(|rewrite| rewrite.as_str()),
-            timeout_seconds: function.timeout_seconds.get(),
-            keep_host_filters: upstream
-                .keep_host_filters
-                .iter()
-                .map(|filter| filter.as_str())
-                .collect(),
-            source_pair: false,
-        })
+    // Every function reaches the one function host at its public path, with
+    // every host filter off.
+    let functions = config.functions().iter().map(|function| GuardedRoute {
+        name: gateway_route_name(Route::Function(function)),
+        prefix: function.prefix(),
+        kind: Guarded::Function,
+        cluster: FUNCTIONS_CLUSTER,
+        prefix_rewrite: None,
+        timeout_seconds: function.timeout_seconds.get(),
+        keep_host_filters: Vec::new(),
+        source_pair: false,
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).chain(functions).collect();
     routes.sort_by(|left, right| {
@@ -1160,12 +1157,12 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
             out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
         }
         if route.kind == Guarded::Function {
-            // A second past the host's own deadline, so the host's timeout
+            // Two seconds past the host's own deadline, so the host's timeout
             // answer is the one the page reads. A function call may act, so
             // it is never sent twice.
             out.push_str(&format!(
                 "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
-                route.timeout_seconds + 1
+                route.timeout_seconds + 2
             ));
         } else {
             out.push_str(&format!("    timeout: {}s\n", route.timeout_seconds));
@@ -1211,6 +1208,33 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
         }
     }
     out
+}
+
+/// A cluster that reaches `address`: a Unix socket by its path, or a host and
+/// port resolved as the service's own clusters are.
+fn address_cluster(out: &mut String, name: &str, address: &GatewayAddress) {
+    let path = match address.form() {
+        AddressForm::Socket(host, port) => {
+            cluster(out, name, host, u32::from(port));
+            return;
+        }
+        AddressForm::Unix(path) => path,
+    };
+    out.push_str(&format!(
+        "- name: {name}\n\
+         \x20 type: STATIC\n\
+         \x20 connect_timeout: 1s\n\
+         \x20 load_assignment:\n\
+         \x20   cluster_name: {name}\n\
+         \x20   endpoints:\n\
+         \x20     - lb_endpoints:\n\
+         \x20         - endpoint:\n\
+         \x20             address:\n\
+         \x20               pipe:\n\
+         \x20                 path: {path}\n",
+        name = quoted(name),
+        path = quoted(path),
+    ));
 }
 
 fn cluster(out: &mut String, name: &str, host: &str, port: u32) {
@@ -1286,6 +1310,7 @@ fn clusters(
                  \x20       max_requests: {cap}\n\
                  \x20       max_retries: 0\n"
             ));
+            address_cluster(&mut out, FUNCTIONS_CLUSTER, internal.function_host);
         }
     }
     out
@@ -1295,7 +1320,9 @@ fn clusters(
 /// function's host calls products through, with its pass.
 pub(crate) struct Internal<'a> {
     /// The address the internal listener binds.
-    bind: std::net::SocketAddr,
+    bind: &'a GatewayAddress,
+    /// The address the gateway reaches the function host at.
+    function_host: &'a GatewayAddress,
     /// The port of the pass listener on the service's host.
     pass_check_port: u32,
     /// One route per module some function reaches, longest prefix first.
@@ -1320,10 +1347,16 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
             "the file declares functions, but gateway.service names no passCheckPort".to_owned(),
         );
     }
-    if gateway.internal_listener.is_none() {
+    if config.internal_door().is_none() {
         findings.push(
-            "the file declares functions, but the gateway block names no internalListener"
+            "the file declares functions, but the gateway block names no \
+             internalDoors.functions"
                 .to_owned(),
+        );
+    }
+    if config.function_host().is_none() {
+        findings.push(
+            "the file declares functions, but the gateway block names no functionHost".to_owned(),
         );
     }
     let mut routes = Vec::new();
@@ -1350,9 +1383,10 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
             false,
         ));
     }
-    let (Some(pass_check_port), Some(bind), true) = (
+    let (Some(pass_check_port), Some(bind), Some(function_host), true) = (
         pass_check_port,
-        gateway.internal_listener,
+        config.internal_door(),
+        config.function_host(),
         findings.is_empty(),
     ) else {
         return Err(GatewayError::Refused(findings));
@@ -1365,7 +1399,8 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
             .then_with(|| left.prefix.cmp(&right.prefix))
     });
     Ok(Some(Internal {
-        bind: bind.socket_addr(),
+        bind,
+        function_host,
         pass_check_port,
         routes,
     }))
@@ -1382,13 +1417,18 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
         "internal listener, to add as a whole to the host's listeners: only the function hosts \
          may reach its address",
     );
-    out.push_str(&format!(
-        "name: {name}\n\
-         address:\n\
-         \x20 socket_address:\n\
-         \x20   address: {address}\n\
-         \x20   port_value: {port}\n\
-         filter_chains:\n\
+    out.push_str(&format!("name: {}\naddress:\n", quoted(INTERNAL_LISTENER)));
+    match internal.bind.form() {
+        AddressForm::Unix(path) => {
+            out.push_str(&format!("  pipe:\n    path: {}\n", quoted(path)));
+        }
+        AddressForm::Socket(host, port) => out.push_str(&format!(
+            "  socket_address:\n    address: {}\n    port_value: {port}\n",
+            quoted(host)
+        )),
+    }
+    out.push_str(
+        "filter_chains:\n\
          \x20 - filters:\n\
          \x20     - name: \"envoy.filters.network.http_connection_manager\"\n\
          \x20       typed_config:\n\
@@ -1397,10 +1437,7 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
          \x20         normalize_path: false\n\
          \x20         merge_slashes: false\n\
          \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n",
-        name = quoted(INTERNAL_LISTENER),
-        address = quoted(&internal.bind.ip().to_string()),
-        port = internal.bind.port(),
-    ));
+    );
     // A pass door the gateway cannot reach is the service's marked
     // `session.unavailable`, which a host tells apart from a product's 503.
     let mut reply = "local_reply_config:\n  mappers:\n".to_owned();
@@ -2922,6 +2959,7 @@ end
             .iter()
             .all(|file| file.name != "internal-listener.yaml"));
         assert!(!file(&generated, "clusters.yaml").contains(PASS_CLUSTER));
+        assert!(!file(&generated, "clusters.yaml").contains(FUNCTIONS_CLUSTER));
         assert!(!file(&generated, "http-filters.yaml").contains("registry-call-"));
     }
 
@@ -2960,11 +2998,12 @@ end
             route["match"],
             json!({"path_separated_prefix": "/api/functions/renew"})
         );
-        // One second past the host's own deadline, so the host's timeout
-        // answer is the one the page reads, and never a retry.
+        // To the one function host, at the public path. Two seconds past
+        // the host's own deadline, so the host's timeout answer is the one
+        // the page reads, and never a retry.
         assert_eq!(
             route["route"],
-            json!({"cluster": "function-host", "prefix_rewrite": "/run/renew", "timeout": "21s",
+            json!({"cluster": FUNCTIONS_CLUSTER, "timeout": "22s",
                    "retry_policy": {"num_retries": 0}})
         );
         assert_eq!(
@@ -3017,7 +3056,7 @@ end
         assert_eq!(listener["name"], json!(INTERNAL_LISTENER));
         assert_eq!(
             listener["address"],
-            json!({"socket_address": {"address": "127.0.0.1", "port_value": 8130}})
+            json!({"pipe": {"path": "/run/registry/doors/functions.sock"}})
         );
         let chains = listener["filter_chains"].as_array().expect("chains");
         assert_eq!(chains.len(), 1);
@@ -3176,6 +3215,88 @@ end
                 .expect("client headers")
                 .contains(&json!({"exact": "retry-after"})));
         }
+    }
+
+    /// The cluster that reaches the function host, from the generated
+    /// clusters of `config`.
+    fn function_host_cluster(config: &RuntimeConfig) -> Value {
+        sequence(fragment_of(&files(config), "clusters.yaml"))
+            .into_iter()
+            .find(|cluster| cluster["name"] == FUNCTIONS_CLUSTER)
+            .expect("the function host cluster")
+    }
+
+    #[test]
+    fn every_function_reaches_the_one_function_host() {
+        let cluster = function_host_cluster(&functions_fixture());
+        assert_eq!(
+            cluster,
+            json!({
+                "name": FUNCTIONS_CLUSTER,
+                "type": "STATIC",
+                "connect_timeout": "1s",
+                "load_assignment": {
+                    "cluster_name": FUNCTIONS_CLUSTER,
+                    "endpoints": [{"lb_endpoints": [{"endpoint": {"address": {
+                        "pipe": {"path": "/run/registry/functions/host.sock"}
+                    }}}]}],
+                },
+            })
+        );
+        // A socket address is resolved as the service's own clusters are.
+        for (address, host, port) in [
+            ("function-host:8080", "function-host", 8080),
+            ("10.0.0.7:8080", "10.0.0.7", 8080),
+            ("\"[::1]:8080\"", "::1", 8080),
+        ] {
+            let text = functions_fixture_text().replace(
+                "    address: unix:/run/registry/functions/host.sock\n",
+                &format!("    address: {address}\n"),
+            );
+            let cluster = function_host_cluster(&crate::config::tests::load(&text).expect("loads"));
+            assert_eq!(cluster["type"], json!("STRICT_DNS"), "{address}");
+            assert_eq!(
+                cluster.pointer(
+                    "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"
+                ),
+                Some(&json!({"address": host, "port_value": port})),
+                "{address}"
+            );
+        }
+        // Two functions share the cluster, each at its own public path.
+        let two = functions_fixture_text().replace(
+            "pages:\n",
+            "    - id: status\n      prefix: /api/functions/status\n      callers:\n        \
+             page:\n          signIns: [citizen]\npages:\n",
+        );
+        let generated = files(&crate::config::tests::load(&two).expect("loads"));
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        for name in ["function-renew", "function-status"] {
+            let route = routes
+                .iter()
+                .find(|route| text(route, "name") == Some(name))
+                .expect("the function route");
+            assert_eq!(
+                route["route"]["cluster"],
+                json!(FUNCTIONS_CLUSTER),
+                "{name}"
+            );
+            assert!(route["route"].get("prefix_rewrite").is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_socket_internal_door_binds_its_socket_address() {
+        let text = functions_fixture_text().replace(
+            "    functions: unix:/run/registry/doors/functions.sock\n",
+            "    functions: 10.0.0.7:8130\n",
+        );
+        let generated = files(&crate::config::tests::load(&text).expect("loads"));
+        let listener = fragment_of(&generated, "internal-listener.yaml");
+        assert_eq!(
+            listener["address"],
+            json!({"socket_address": {"address": "10.0.0.7", "port_value": 8130}})
+        );
     }
 
     #[test]

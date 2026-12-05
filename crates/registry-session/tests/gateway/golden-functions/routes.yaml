@@ -219,9 +219,8 @@
   match:
     path_separated_prefix: "/api/functions/renew"
   route:
-    cluster: "function-host"
-    prefix_rewrite: "/run/renew"
-    timeout: 21s
+    cluster: "registry-session-functions"
+    timeout: 22s
     retry_policy:
       num_retries: 0
   request_headers_to_remove:

@@ -7,26 +7,24 @@
 //! `/api/functions/<id>`. A call to it gets no product token. The check gives
 //! it a call pass instead: an opaque handle bound to the person's session, the
 //! function, the modules it declares and a deadline. The function's product
-//! calls come back through the gateway's internal listener with the pass, and
+//! calls come back through the gateway's internal door with the pass, and
 //! the pass door, on its own listener, swaps it for the person's token for one
 //! declared module. This block says which modules each function reaches, who
-//! may call it and how long a call may last.
+//! may call it and how long a call may last. The gateway block says where the
+//! function host is and where its internal door listens.
 
 use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
 use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueIdList, UniqueList};
 use serde::Deserialize;
 
-use super::{
-    clean_prefix, prefix_holds, ClusterName, FilterName, Finding, RewritePrefix, RuntimeConfig,
-    SESSION_PREFIX,
-};
+use super::{clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig, SESSION_PREFIX};
 
 /// The path every function is reached under: `/api/functions/<id>`, the
 /// function's own path and the paths below it.
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
 
-/// The path on the internal listener at which a function host gives back a
-/// pass before its deadline.
+/// The path on the internal door at which a function host gives back a pass
+/// before its deadline.
 pub const RELEASE_PATH: &str = "/registry-call-pass";
 
 /// The longest a function call may last, in seconds: a pass never lives
@@ -125,21 +123,10 @@ pub struct FunctionConfig {
     pub modules: UniqueList<LocalId>,
     /// Who may call the function.
     pub callers: FunctionCallersConfig,
-    /// How long one call may last: the route's timeout and the pass's
-    /// deadline. Default: 10.
+    /// How long one call may last: the pass's deadline. The gateway's route
+    /// waits two seconds more. Default: 10.
     #[serde(default = "default_function_seconds")]
     pub timeout_seconds: BoundedU32<1, MAXIMUM_FUNCTION_SECONDS>,
-    /// The host's cluster the gateway forwards the function's calls to.
-    /// Required when the file has a `gateway` block.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "FunctionUpstreamConfig",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub upstream: Option<FunctionUpstreamConfig>,
 }
 
 impl Identified for FunctionConfig {
@@ -195,25 +182,33 @@ pub struct PageCallerConfig {
     pub sign_ins: UniqueList<LocalId>,
 }
 
-/// Where the gateway forwards a function's calls. The route's timeout is the
-/// function's `timeoutSeconds`.
+/// The gateway's internal doors: listeners the gateway binds for one kind of
+/// caller each.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FunctionUpstreamConfig {
-    /// The host's cluster name.
-    pub cluster: ClusterName,
-    /// The prefix the gateway puts in place of `/api/functions/<id>`. It
-    /// ends without `/`, as the function's own path does.
+pub struct InternalDoorsConfig {
+    /// The address the gateway listens on for the function host's product
+    /// calls, each made with a call pass: `unix:<absolute path>` or a numeric
+    /// `<address>:<port>`. Required when the file declares a function,
+    /// refused otherwise. Only the function host may reach it.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "RewritePrefix", skip_serializing_if = "Option::is_none")
+        schemars(with = "GatewayAddress", skip_serializing_if = "Option::is_none")
     )]
-    pub prefix_rewrite: Option<RewritePrefix>,
-    /// Names from `gateway.hostFilters` that stay on for this route.
-    #[serde(default)]
-    pub keep_host_filters: UniqueList<FilterName>,
+    pub functions: Option<GatewayAddress>,
+}
+
+/// Where the gateway reaches the function host, which serves every function
+/// at its public path.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FunctionHostConfig {
+    /// The function host's address: `unix:<absolute path>` or
+    /// `<host>:<port>`.
+    pub address: GatewayAddress,
 }
 
 impl RuntimeConfig {
@@ -241,13 +236,34 @@ impl RuntimeConfig {
             .find(|function| function.id.as_str() == id)
     }
 
-    /// Whether any function names the module `id`, so the internal listener
+    /// Whether any function names the module `id`, so the internal door
     /// routes to it.
     #[must_use]
     pub fn function_reaches(&self, module: &str) -> bool {
         self.functions()
             .iter()
             .any(|function| function.modules.iter().any(|id| id.as_str() == module))
+    }
+
+    /// The address of the gateway's internal door for function hosts.
+    #[must_use]
+    pub fn internal_door(&self) -> Option<&GatewayAddress> {
+        self.gateway
+            .as_ref()?
+            .internal_doors
+            .as_ref()?
+            .functions
+            .as_ref()
+    }
+
+    /// The address the gateway reaches the function host at.
+    #[must_use]
+    pub fn function_host(&self) -> Option<&GatewayAddress> {
+        self.gateway
+            .as_ref()?
+            .function_host
+            .as_ref()
+            .map(|host| &host.address)
     }
 }
 
@@ -290,51 +306,79 @@ pub(super) fn function_findings(
     }
     pass_check_listener_findings(config, any, defers, findings);
     gateway_findings(config, any, findings);
-    internal_listener_findings(config, defers, findings);
+    internal_door_findings(config, defers, findings);
 }
 
-/// `gateway.internalListener` follows the listener's exposure rules and
-/// differs from every listener of the service: only the function hosts may
-/// reach it.
-fn internal_listener_findings(
+/// `gateway.internalDoors.functions` differs from every other address in the
+/// file: only the function host may reach it. The gateway binds it, so a
+/// socket address is numeric and follows the listener's exposure rules.
+fn internal_door_findings(
     config: &RuntimeConfig,
     defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
-    const POINTER: &str = "/gateway/internalListener";
-    let Some(internal) = config
-        .gateway
-        .as_ref()
-        .and_then(|gateway| gateway.internal_listener)
-    else {
+    const POINTER: &str = "/gateway/internalDoors/functions";
+    let Some(door) = config.internal_door() else {
         return;
     };
     if defers(POINTER) {
         return;
     }
+    let host = config
+        .function_host()
+        .filter(|_| !defers("/gateway/functionHost/address"));
+    if let Some(path) = door.unix_path() {
+        if host.and_then(GatewayAddress::unix_path) == Some(path) {
+            findings.push(not_distinct());
+        }
+        return;
+    }
+    let Some(socket) = door.socket_addr() else {
+        findings.push(Finding::new(
+            "platform.session-runtime.internal-door-host-name",
+            POINTER,
+            "gateway.internalDoors.functions names a host, but the gateway binds this address, \
+             so it needs a numeric address",
+            "Write a numeric address and port, or unix: followed by an absolute path.",
+        ));
+        return;
+    };
+    let internal = ListenerBind(socket);
     let listener = PrivateListenerConfig {
         bind: internal,
         ..config.listener
     };
     if !listener.is_valid() {
         findings.push(Finding::new(
-            "platform.session-runtime.internal-listener-public-bind",
+            "platform.session-runtime.internal-door-public-bind",
             POINTER,
-            "gateway.internalListener is not a loopback or private address the listener's \
-             tlsTermination and networkExposure allow",
-            "Bind a loopback address, or a private address only the function hosts can reach.",
+            "gateway.internalDoors.functions is not a loopback or private address the \
+             listener's tlsTermination and networkExposure allow",
+            "Bind a Unix socket, or a private address only the function host can reach.",
         ));
     }
     if config.listener.network_exposure == ListenerNetworkExposure::ContainerPrivate
-        && internal.ip().is_unspecified()
+        && socket.ip().is_unspecified()
     {
         findings.push(Finding::warning(
-            "platform.session-runtime.internal-listener-unspecified",
+            "platform.session-runtime.internal-door-unspecified",
             POINTER,
-            "gateway.internalListener binds the unspecified address in a container network, so \
-             every peer on that network can swap a call pass it holds for a person's token",
-            "Bind the address only the function hosts reach, or restrict the port to them with \
+            "gateway.internalDoors.functions binds the unspecified address in a container \
+             network, so every peer on that network can swap a call pass it holds for a \
+             person's token",
+            "Bind the address only the function host reaches, or restrict the port to it with \
              a network policy.",
+        ));
+    }
+    if socket.ip().is_loopback() {
+        findings.push(Finding::warning(
+            "platform.session-runtime.internal-door-loopback",
+            POINTER,
+            "gateway.internalDoors.functions is a loopback address, so the function host runs \
+             in the gateway's network namespace, which the service shares, beside the loopback \
+             pass door",
+            "Put the internal door on a Unix socket, or on a private address only the function \
+             host reaches from its own network namespace.",
         ));
     }
     let same = |other: ListenerBind| other == internal;
@@ -342,15 +386,21 @@ fn internal_listener_findings(
         || (same(config.check_listener) && !defers("/checkListener"))
         || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
         || (config.pass_check_listener.is_some_and(same) && !defers("/passCheckListener"))
+        || host.and_then(GatewayAddress::socket_addr) == Some(socket)
     {
-        findings.push(Finding::new(
-            "platform.session-runtime.internal-listener-not-distinct",
-            POINTER,
-            "gateway.internalListener is the same address as listener.bind, checkListener, \
-             senderListener or passCheckListener",
-            "Give the internal listener its own address, reachable only by the function hosts.",
-        ));
+        findings.push(not_distinct());
     }
+}
+
+/// The internal door shares an address with another member of the file.
+fn not_distinct() -> Finding {
+    Finding::new(
+        "platform.session-runtime.internal-door-not-distinct",
+        "/gateway/internalDoors/functions",
+        "gateway.internalDoors.functions is the same address as listener.bind, checkListener, \
+         senderListener, passCheckListener or gateway.functionHost.address",
+        "Give the internal door its own address, reachable only by the function host.",
+    )
 }
 
 /// A module or page may not sit at or under `/api/functions/`, or hold the
@@ -520,21 +570,10 @@ fn pass_check_listener_findings(
     }
 }
 
-/// With a gateway block, functions need the pass port, the internal listener
-/// and an upstream each; without functions, neither port nor listener is
-/// accepted. Without a gateway block no function upstream is.
+/// With a gateway block, functions need the pass port, the internal door and
+/// the function host; without functions, none of them is accepted.
 fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Finding>) {
     let Some(gateway) = &config.gateway else {
-        for (index, function) in config.functions().iter().enumerate() {
-            if function.upstream.is_some() {
-                findings.push(Finding::new(
-                    "platform.session-runtime.upstream-without-gateway",
-                    &format!("{}/upstream", entry_pointer(index)),
-                    "the function names an upstream, but the file has no gateway block",
-                    "Add the gateway block, or remove the upstream.",
-                ));
-            }
-        }
         return;
     };
     let service = &gateway.service;
@@ -569,62 +608,49 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
         }
         _ => {}
     }
-    match (gateway.internal_listener, any) {
+    let doors = gateway.internal_doors.as_ref();
+    match (doors.and_then(|doors| doors.functions.as_ref()), any) {
         (None, true) => findings.push(Finding::new(
-            "platform.session-runtime.internal-listener-missing",
-            "/gateway",
-            "the file declares functions, but the gateway block names no internalListener",
-            "Name the address the gateway listens on for function hosts' product calls under \
-             gateway.internalListener.",
+            "platform.session-runtime.internal-door-missing",
+            if doors.is_some() {
+                "/gateway/internalDoors"
+            } else {
+                "/gateway"
+            },
+            "the file declares functions, but the gateway block names no \
+             internalDoors.functions",
+            "Name the address the gateway listens on for the function host's product calls \
+             under gateway.internalDoors.functions.",
         )),
         (Some(_), false) => findings.push(Finding::new(
-            "platform.session-runtime.internal-listener-without-function",
-            "/gateway/internalListener",
-            "gateway.internalListener is named, but the file declares no function",
-            "Remove internalListener, or declare a function.",
+            "platform.session-runtime.internal-door-without-function",
+            "/gateway/internalDoors/functions",
+            "gateway.internalDoors.functions is named, but the file declares no function",
+            "Remove internalDoors.functions, or declare a function.",
         )),
         _ => {}
     }
-    for (index, function) in config.functions().iter().enumerate() {
-        let pointer = entry_pointer(index);
-        let Some(upstream) = &function.upstream else {
-            findings.push(Finding::new(
-                "platform.session-runtime.upstream-missing",
-                &pointer,
-                "the function has no upstream, which the gateway block needs to forward it",
-                "Name the host's cluster under upstream.cluster.",
-            ));
-            continue;
-        };
-        if upstream
-            .prefix_rewrite
-            .as_ref()
-            .is_some_and(|rewrite| rewrite.as_str().ends_with('/'))
-        {
-            findings.push(Finding::new(
-                "platform.session-runtime.prefix-rewrite-slash-mismatch",
-                &format!("{pointer}/upstream/prefixRewrite"),
-                "a function's path has no closing /, so a prefixRewrite that ends with / would \
-                 write paths such as /v1//x",
-                "Write the rewrite without the closing /.",
-            ));
-        }
-        for (position, kept) in upstream.keep_host_filters.iter().enumerate() {
-            if !gateway.host_filters.iter().any(|filter| filter == kept) {
-                findings.push(Finding::new(
-                    "platform.session-runtime.unknown-host-filter",
-                    &format!("{pointer}/upstream/keepHostFilters/{position}"),
-                    "the upstream keeps a host filter that gateway.hostFilters does not list",
-                    "List the filter under gateway.hostFilters, or remove it here.",
-                ));
-            }
-        }
+    match (&gateway.function_host, any) {
+        (None, true) => findings.push(Finding::new(
+            "platform.session-runtime.function-host-missing",
+            "/gateway",
+            "the file declares functions, but the gateway block names no functionHost",
+            "Name the address the gateway forwards function calls to under \
+             gateway.functionHost.address.",
+        )),
+        (Some(_), false) => findings.push(Finding::new(
+            "platform.session-runtime.function-host-without-function",
+            "/gateway/functionHost",
+            "gateway.functionHost is named, but the file declares no function",
+            "Remove functionHost, or declare a function.",
+        )),
+        _ => {}
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::config::tests::{code, document, findings_of, load, refused};
+    use crate::config::tests::{code, document, findings_of, found, load, refused};
 
     /// [`document`] with one function the citizen may call from a page,
     /// reaching the BReg and Documents modules, with its pass check
@@ -769,37 +795,192 @@ pub(crate) mod tests {
 
     const GATEWAY_FUNCTIONS: &str = include_str!("../../tests/gateway/runtime-functions.yaml");
 
+    /// The internal door and the function host in the fixture.
+    const DOOR: &str = "    functions: unix:/run/registry/doors/functions.sock\n";
+    const HOST: &str = "    address: unix:/run/registry/functions/host.sock\n";
+
+    /// The diagnostics of `text` with their severity, development loopback
+    /// aside.
+    fn graded(text: &str) -> Vec<(String, String, registry_platform_yaml::Severity)> {
+        let (_directory, path) = crate::config::tests::written(text);
+        crate::config::check_runtime(&path, true, crate::config::tests::TEST_DEVELOPMENT)
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.code != crate::config::DEVELOPMENT_LOOPBACK.code)
+            .map(|diagnostic| (diagnostic.code, diagnostic.path, diagnostic.severity))
+            .collect()
+    }
+
+    /// [`GATEWAY_FUNCTIONS`] without its functions block or the pass check
+    /// listener.
+    fn without_functions() -> String {
+        let start = GATEWAY_FUNCTIONS
+            .find("functions:\n  serviceId")
+            .expect("functions");
+        let end = GATEWAY_FUNCTIONS.find("pages:\n").expect("pages");
+        format!(
+            "{}{}",
+            &GATEWAY_FUNCTIONS[..start],
+            &GATEWAY_FUNCTIONS[end..]
+        )
+        .replacen("passCheckListener: 127.0.0.1:8124\n", "", 1)
+        .replacen("    passCheckPort: 8124\n", "", 1)
+    }
+
     #[test]
-    fn the_internal_listener_is_private_and_its_own() {
-        let at = |bind: &str| {
-            GATEWAY_FUNCTIONS.replace(
-                "internalListener: 127.0.0.1:8130",
-                &format!("internalListener: {bind}"),
-            )
+    fn the_internal_door_is_private_and_its_own() {
+        const POINTER: &str = "/gateway/internalDoors/functions";
+        let at = |address: &str| {
+            GATEWAY_FUNCTIONS.replace(DOOR, &format!("    functions: \"{address}\"\n"))
         };
+        assert_eq!(
+            findings_of(GATEWAY_FUNCTIONS),
+            Vec::<(String, String)>::new()
+        );
         refused(
             &at("203.0.113.9:8130"),
-            &code("internal-listener-public-bind"),
-            "/gateway/internalListener",
+            &code("internal-door-public-bind"),
+            POINTER,
         );
-        for taken in ["10.0.0.5:8120", "10.0.0.5:8121", "127.0.0.1:8124"] {
-            refused(
-                &at(taken),
-                &code("internal-listener-not-distinct"),
-                "/gateway/internalListener",
-            );
+        for taken in ["10.0.0.5:8120", "10.0.0.5:8121"] {
+            refused(&at(taken), &code("internal-door-not-distinct"), POINTER);
         }
+        // A loopback door taken by the pass door is also warned about.
+        found(
+            &at("127.0.0.1:8124"),
+            &code("internal-door-not-distinct"),
+            POINTER,
+        );
+        // The function host's own socket file, or its own address.
+        refused(
+            &at("unix:/run/registry/functions/host.sock"),
+            &code("internal-door-not-distinct"),
+            POINTER,
+        );
+        let both = at("10.0.0.7:8130").replace(HOST, "    address: 10.0.0.7:8130\n");
+        refused(&both, &code("internal-door-not-distinct"), POINTER);
+        // The gateway binds the door, so its host is an address.
+        refused(
+            &at("function-door:8130"),
+            &code("internal-door-host-name"),
+            POINTER,
+        );
         let wildcard = at("0.0.0.0:8130").replace(
             "  tlsTermination: operator-controlled-upstream\n",
             "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
         );
-        assert!(findings_of(&wildcard).contains(&(
-            code("internal-listener-unspecified"),
-            "/gateway/internalListener".to_owned()
+        assert!(graded(&wildcard).contains(&(
+            code("internal-door-unspecified"),
+            POINTER.to_owned(),
+            registry_platform_yaml::Severity::Warning
         )));
+        // A loopback door puts the function host in the gateway's network
+        // namespace, beside the pass door: a warning.
+        for loopback in ["127.0.0.1:8130", "[::1]:8130"] {
+            assert_eq!(
+                graded(&at(loopback)),
+                [(
+                    code("internal-door-loopback"),
+                    POINTER.to_owned(),
+                    registry_platform_yaml::Severity::Warning
+                )],
+                "{loopback}"
+            );
+        }
+        for private in ["10.0.0.7:8130", "unix:/tmp/doors/functions.sock"] {
+            assert_eq!(
+                findings_of(&at(private)),
+                Vec::<(String, String)>::new(),
+                "{private}"
+            );
+        }
+        refused(
+            &at("/run/registry/doors/functions.sock"),
+            "config.invalid-value",
+            POINTER,
+        );
+        refused(
+            &GATEWAY_FUNCTIONS.replace(
+                "  internalDoors:\n",
+                "  internalListener: 10.0.0.7:8130\n  internalDoors:\n",
+            ),
+            "config.unknown-key",
+            "/gateway/internalListener",
+        );
+    }
+
+    #[test]
+    fn a_function_needs_the_internal_door_and_the_function_host() {
+        refused(
+            &GATEWAY_FUNCTIONS.replace(&format!("  internalDoors:\n{DOOR}"), ""),
+            &code("internal-door-missing"),
+            "/gateway",
+        );
+        refused(
+            &GATEWAY_FUNCTIONS.replace(
+                &format!("  internalDoors:\n{DOOR}"),
+                "  internalDoors: {}\n",
+            ),
+            &code("internal-door-missing"),
+            "/gateway/internalDoors",
+        );
+        refused(
+            &GATEWAY_FUNCTIONS.replace(&format!("  functionHost:\n{HOST}"), ""),
+            &code("function-host-missing"),
+            "/gateway",
+        );
+        let without = without_functions();
         assert_eq!(
-            findings_of(GATEWAY_FUNCTIONS),
-            Vec::<(String, String)>::new()
+            findings_of(&without),
+            [
+                (
+                    code("internal-door-without-function"),
+                    "/gateway/internalDoors/functions".to_owned()
+                ),
+                (
+                    code("function-host-without-function"),
+                    "/gateway/functionHost".to_owned()
+                ),
+            ]
+        );
+        let bare = without
+            .replace(&format!("  internalDoors:\n{DOOR}"), "")
+            .replace(&format!("  functionHost:\n{HOST}"), "");
+        assert_eq!(findings_of(&bare), Vec::<(String, String)>::new());
+    }
+
+    /// The function host is one block, and a function entry names no
+    /// upstream of its own.
+    #[test]
+    fn the_function_host_is_one_address_for_every_function() {
+        let config = load(GATEWAY_FUNCTIONS).expect("loads");
+        assert_eq!(
+            config.function_host().and_then(|host| host.unix_path()),
+            Some("/run/registry/functions/host.sock")
+        );
+        assert_eq!(
+            config.internal_door().and_then(|door| door.unix_path()),
+            Some("/run/registry/doors/functions.sock")
+        );
+        let socket = GATEWAY_FUNCTIONS.replace(HOST, "    address: function-host:8080\n");
+        assert_eq!(findings_of(&socket), Vec::<(String, String)>::new());
+        refused(
+            &GATEWAY_FUNCTIONS.replace(HOST, &format!("{HOST}    timeoutSeconds: 20\n")),
+            "config.unknown-key",
+            "/gateway/functionHost/timeoutSeconds",
+        );
+        refused(
+            &GATEWAY_FUNCTIONS.replace(HOST, "    address: /run/registry/functions/host.sock\n"),
+            "config.invalid-value",
+            "/gateway/functionHost/address",
+        );
+        refused(
+            &GATEWAY_FUNCTIONS.replace(
+                "      timeoutSeconds: 20\n",
+                "      timeoutSeconds: 20\n      upstream:\n        cluster: function-host\n",
+            ),
+            "config.unknown-key",
+            "/functions/entries/0/upstream",
         );
     }
 

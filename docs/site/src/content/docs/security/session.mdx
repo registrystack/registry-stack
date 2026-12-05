@@ -246,12 +246,13 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
 13. With functions, run the session service and the gateway in one network namespace, and run the function hosts outside it.
     The runtime file refuses a `passCheckListener` that is not loopback.
     A function host that reached the pass door directly could keep the person's token it swapped for, until that token's own expiry, instead of using it for at most 60 seconds through the gateway.
-    Bind the internal listener on a network only the gateway and the function hosts share, not on loopback beside the pass door.
+    Put the internal listener, `gateway.internalDoors.functions`, on a Unix socket only the gateway and the function host mount, or on a network only they share, not on loopback beside the pass door.
+    The runtime file warns on a loopback internal door.
     Add the generated `internal-listener.yaml` whole.
-    The assembled verifier requires it exactly as generated and once, and refuses another listener at its address.
+    The assembled verifier requires it exactly as generated and once, and refuses another listener at its address or socket file.
     It refuses anything else that names the `registry-session-pass` cluster.
-    By the same rules as for the check listener, it refuses a host cluster endpoint that could be the pass listener or the internal listener.
-    It cannot see the network: who else can reach either address stays your duty.
+    By the same rules as for the check listener, it refuses a host cluster endpoint that could be the pass listener or the internal listener, or that names the internal listener's socket file.
+    It cannot see the network or the file system: who else can reach either address stays your duty.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;

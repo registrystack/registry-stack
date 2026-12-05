@@ -209,15 +209,11 @@
         },
         "timeoutSeconds": {
           "default": 10,
-          "description": "How long one call may last: the route's timeout and the pass's\ndeadline. Default: 10.",
+          "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 1,
           "type": "integer"
-        },
-        "upstream": {
-          "$ref": "#/$defs/FunctionUpstreamConfig",
-          "description": "The host's cluster the gateway forwards the function's calls to.\nRequired when the file has a `gateway` block."
         }
       },
       "required": [
@@ -227,30 +223,17 @@
       ],
       "type": "object"
     },
-    "FunctionUpstreamConfig": {
+    "FunctionHostConfig": {
       "additionalProperties": false,
-      "description": "Where the gateway forwards a function's calls. The route's timeout is the\nfunction's `timeoutSeconds`.",
+      "description": "Where the gateway reaches the function host, which serves every function\nat its public path.",
       "properties": {
-        "cluster": {
-          "$ref": "#/$defs/ClusterName",
-          "description": "The host's cluster name."
-        },
-        "keepHostFilters": {
-          "description": "Names from `gateway.hostFilters` that stay on for this route.",
-          "items": {
-            "$ref": "#/$defs/FilterName"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "prefixRewrite": {
-          "$ref": "#/$defs/RewritePrefix",
-          "description": "The prefix the gateway puts in place of `/api/functions/<id>`. It\nends without `/`, as the function's own path does.",
-          "pattern": "[^/]$"
+        "address": {
+          "$ref": "#/$defs/GatewayAddress",
+          "description": "The function host's address: `unix:<absolute path>` or\n`<host>:<port>`."
         }
       },
       "required": [
-        "cluster"
+        "address"
       ],
       "type": "object"
     },
@@ -280,6 +263,13 @@
       ],
       "type": "object"
     },
+    "GatewayAddress": {
+      "description": "unix: followed by an absolute path, or host:port with an IPv4 address, an IPv6 address in brackets or a host name.",
+      "maxLength": 259,
+      "minLength": 1,
+      "pattern": "^(?:unix:(?=/[!-~]{1,99}$)(?:/(?!\\.\\.?(?:/|$))[!-.0-~]+)+|(?!unix:)(?:\\[(?:(?:[0-9A-Fa-f]{1,4}:){6}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::(?:[0-9A-Fa-f]{1,4}:){5}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){4}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,1}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){3}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){2}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}:(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(?:(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?::)\\]|[A-Za-z0-9._-]{1,253}):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))$",
+      "type": "string"
+    },
     "GatewayConfig": {
       "additionalProperties": false,
       "description": "The gateway's view of the service and of the host it sits in front of.",
@@ -296,6 +286,10 @@
           "minimum": 500,
           "type": "integer"
         },
+        "functionHost": {
+          "$ref": "#/$defs/FunctionHostConfig",
+          "description": "Where the gateway forwards every function's calls. Required when the\nfile declares a function, refused otherwise."
+        },
         "hostFilters": {
           "description": "The host's own HTTP filters, by the name the host's chain gives them.\nEvery signed-in route switches them off, except where its upstream\nkeeps one.",
           "items": {
@@ -304,9 +298,9 @@
           "type": "array",
           "uniqueItems": true
         },
-        "internalListener": {
-          "$ref": "#/$defs/ListenerBind",
-          "description": "The address the gateway listens on for a function host's product\ncalls, each made with a call pass. Required when the file declares a\nfunction, refused otherwise. Only the function host may reach it."
+        "internalDoors": {
+          "$ref": "#/$defs/InternalDoorsConfig",
+          "description": "The gateway's internal doors: listeners that only one kind of caller\nreaches. Required, with its `functions` door, when the file declares a\nfunction."
         },
         "service": {
           "$ref": "#/$defs/GatewayServiceConfig",
@@ -367,6 +361,17 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._-]+$",
       "type": "string"
+    },
+    "InternalDoorsConfig": {
+      "additionalProperties": false,
+      "description": "The gateway's internal doors: listeners the gateway binds for one kind of\ncaller each.",
+      "properties": {
+        "functions": {
+          "$ref": "#/$defs/GatewayAddress",
+          "description": "The address the gateway listens on for the function host's product\ncalls, each made with a call pass: `unix:<absolute path>` or a numeric\n`<address>:<port>`. Required when the file declares a function,\nrefused otherwise. Only the function host may reach it."
+        }
+      },
+      "type": "object"
     },
     "IssuerConfig": {
       "additionalProperties": false,
@@ -1117,15 +1122,25 @@
     {
       "else": {
         "properties": {
-          "functions": {
+          "gateway": {
+            "not": {
+              "required": [
+                "functionHost"
+              ]
+            },
             "properties": {
-              "entries": {
-                "items": {
-                  "not": {
-                    "required": [
-                      "upstream"
-                    ]
-                  }
+              "internalDoors": {
+                "not": {
+                  "required": [
+                    "functions"
+                  ]
+                }
+              },
+              "service": {
+                "not": {
+                  "required": [
+                    "passCheckPort"
+                  ]
                 }
               }
             }
@@ -1134,60 +1149,28 @@
       },
       "if": {
         "required": [
-          "gateway"
+          "functions"
         ]
       },
       "then": {
-        "else": {
-          "properties": {
-            "gateway": {
-              "not": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "internalDoors": {
                 "required": [
-                  "internalListener"
+                  "functions"
                 ]
               },
-              "properties": {
-                "service": {
-                  "not": {
-                    "required": [
-                      "passCheckPort"
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "if": {
-          "required": [
-            "functions"
-          ]
-        },
-        "then": {
-          "properties": {
-            "functions": {
-              "properties": {
-                "entries": {
-                  "items": {
-                    "required": [
-                      "upstream"
-                    ]
-                  }
-                }
+              "service": {
+                "required": [
+                  "passCheckPort"
+                ]
               }
             },
-            "gateway": {
-              "properties": {
-                "service": {
-                  "required": [
-                    "passCheckPort"
-                  ]
-                }
-              },
-              "required": [
-                "internalListener"
-              ]
-            }
+            "required": [
+              "internalDoors",
+              "functionHost"
+            ]
           }
         }
       }

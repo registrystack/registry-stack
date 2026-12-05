@@ -43,3 +43,14 @@
         max_pending_requests: 1024
         max_requests: 1024
         max_retries: 0
+- name: "registry-session-functions"
+  type: STATIC
+  connect_timeout: 1s
+  load_assignment:
+    cluster_name: "registry-session-functions"
+    endpoints:
+      - lb_endpoints:
+          - endpoint:
+              address:
+                pipe:
+                  path: "/run/registry/functions/host.sock"

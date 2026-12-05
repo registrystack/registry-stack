@@ -454,15 +454,23 @@ pub struct GatewayConfig {
     /// keeps one.
     #[serde(default)]
     pub host_filters: UniqueList<FilterName>,
-    /// The address the gateway listens on for a function host's product
-    /// calls, each made with a call pass. Required when the file declares a
-    /// function, refused otherwise. Only the function host may reach it.
+    /// The gateway's internal doors: listeners that only one kind of caller
+    /// reaches. Required, with its `functions` door, when the file declares a
+    /// function.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+        schemars(with = "InternalDoorsConfig", skip_serializing_if = "Option::is_none")
     )]
-    pub internal_listener: Option<ListenerBind>,
+    pub internal_doors: Option<InternalDoorsConfig>,
+    /// Where the gateway forwards every function's calls. Required when the
+    /// file declares a function, refused otherwise.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "FunctionHostConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub function_host: Option<FunctionHostConfig>,
 }
 
 /// The service's address as the gateway reaches it.
@@ -963,13 +971,15 @@ checked_text!(
     )
 );
 
+mod address;
 mod functions;
 mod source_pair;
+pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
 pub use functions::{
-    FunctionCallersConfig, FunctionConfig, FunctionUpstreamConfig, FunctionsConfig,
-    PageCallerConfig, PassesConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
+    FunctionCallersConfig, FunctionConfig, FunctionHostConfig, FunctionsConfig,
+    InternalDoorsConfig, PageCallerConfig, PassesConfig, FUNCTIONS_PREFIX, RELEASE_PATH,
 };
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;
@@ -2059,7 +2069,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/checkListener" => "127.0.0.1:8081",
         "/senderListener" => "127.0.0.1:8082",
         "/passCheckListener" => "127.0.0.1:8083",
-        "/gateway/internalListener" => "127.0.0.1:8084",
+        "/gateway/internalDoors/functions" => "127.0.0.1:8084",
+        "/gateway/functionHost/address" => "127.0.0.1:8085",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/publicOrigin" => "https://deferred.invalid",
@@ -2087,9 +2098,6 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "/"
         }
         other if other.starts_with("/pages/") && other.ends_with("/prefix") => "/deferred/",
-        other if other.starts_with("/functions/") && other.ends_with("/upstream/prefixRewrite") => {
-            "/deferred"
-        }
         _ => registry_platform_config::DEFAULT_STAND_IN,
     }
 }
@@ -2704,12 +2712,12 @@ audit:
                 "passCheckListener: ${SESSION_TEST_UNSET_PASS}",
             )
             .replace(
-                "internalListener: 127.0.0.1:8130",
-                "internalListener: ${SESSION_TEST_UNSET_INTERNAL}",
+                "functions: unix:/run/registry/doors/functions.sock",
+                "functions: ${SESSION_TEST_UNSET_INTERNAL}",
             )
             .replace(
-                "prefixRewrite: /run/renew",
-                "prefixRewrite: ${SESSION_TEST_UNSET_REWRITE}",
+                "address: unix:/run/registry/functions/host.sock",
+                "address: ${SESSION_TEST_UNSET_HOST}",
             );
         assert_eq!(text.matches("SESSION_TEST_UNSET").count(), 3);
         let (_directory, path) = written(&text);
