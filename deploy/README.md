@@ -51,14 +51,93 @@ Point the application DNS names at the ingress address. Permit inbound 80 and 44
 
 ### Prepare and start BReg
 
-Do this step on a build workstation, not the server. Install `bregctl` v0.52.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime). Then run the same-release `bregctl check --production`, `test`, and `package` on your project. Follow the [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package). Copy the sealed `package/` root, its digest and the runtime config into a private directory on the server.
+Do this step on a build workstation, not the server. Install `bregctl` v0.52.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime), and Docker, `jq`, `yq` (v4) and OpenSSL. The [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package) explain each command. Work in a private directory that holds your serving `runtime.yaml`, and set `PROJECT` to the absolute path of the registry project.
 
-`bregctl test` needs two things this server does not have yet:
+```bash
+umask 077
+PROJECT=/absolute/path/to/project
+bregctl check "$PROJECT" --runtime-config "$PWD/runtime.yaml" --posture production --require-package-closure
+```
 
-- A PostgreSQL 17 database you delete afterwards. A container on the workstation is enough. Do not point it at the installation's database.
-- Tokens for the journey's authorisation bindings. No issuer is running yet, so make a test copy of `runtime.yaml` whose issuer uses a static JWKS (`jwksSource: {type: static, documentRef: ...}`) for a synthetic signing key, and sign the test tokens with that key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) does exactly this. Keep the synthetic key off the server.
+`bregctl test` needs two things this server does not have yet: a PostgreSQL 17 database you delete afterwards, and tokens for the journey's authorisation bindings. No issuer is running yet, so the test uses a copy of `runtime.yaml` whose issuer reads a static JWKS for a synthetic signing key. Keep that key, the copy and the database off the server, and never point them at the installation's database.
 
-`bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package, for example with `jq -r .packageDigest package-report.json > package-digest`.
+Start a disposable PostgreSQL on the workstation's loopback, with the image the chart's PostgreSQL uses:
+
+```bash
+T="$PWD/schema-test"
+install -d -m 0700 "$T" "$T/secrets" "$T/package"
+PG_PASSWORD=$(openssl rand -hex 24)
+docker run --detach --rm --name breg-schema-test -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+  docker.io/library/postgres@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+until docker exec breg-schema-test pg_isready -U postgres -h 127.0.0.1; do sleep 1; done
+DB=127.0.0.1:55432
+RUNTIME_ROLE=$(yq '.database.roles.runtime // "registry_runtime"' runtime.yaml)
+MIGRATION_ROLE=$(yq '.database.roles.migration // "registry_migration"' runtime.yaml)
+printf 'postgresql://postgres:%s@%s/postgres' "$PG_PASSWORD" "$DB" > "$T/admin-database-url"
+printf 'postgresql://%s:%s@%s/registry_breg_test' "$RUNTIME_ROLE" "$(openssl rand -hex 24)" "$DB" > "$T/secrets/runtime-database-url"
+printf 'postgresql://%s:%s@%s/registry_breg_test' "$MIGRATION_ROLE" "$(openssl rand -hex 24)" "$DB" > "$T/secrets/migration-database-url"
+openssl rand -hex 32 | tr -d '\n' > "$T/secrets/audit-key"
+openssl rand -hex 32 | tr -d '\n' > "$T/secrets/cursor-key"
+unset PG_PASSWORD
+```
+
+The two URLs use the role names `database.roles` in `runtime.yaml` sets, or the guide's `registry_runtime` and `registry_migration`. Copy into `$T/secrets` any other secret file `runtime.yaml` references, with a test value where you can. Make the test copy of the runtime file. It keeps everything else from the serving file, so the test checks the same issuer, audience and clients:
+
+```bash
+T="$T" yq '.identity.databaseId = "directory-schema-test"
+  | .listener.bind = "127.0.0.1:0"
+  | .database.transport = "loopback-plaintext" | del(.database.caBundleRef)
+  | .secretProviders.file.root = strenv(T) + "/secrets"
+  | .package.root = strenv(T) + "/package"
+  | .audit.path = strenv(T) + "/audit.jsonl"
+  | .authentication.oidc.issuers[].jwksSource = {"type": "static", "documentRef": "secret:file/oidc-jwks"}' \
+  runtime.yaml > "$T/runtime.yaml"
+```
+
+Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The values below are examples. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
+
+```bash
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$T/signing.key"
+N=$(openssl rsa -in "$T/signing.key" -noout -modulus | cut -d= -f2 | xxd -r -p | b64url)
+printf '{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"schema-test","n":"%s","e":"AQAB"}]}' "$N" \
+  > "$T/secrets/oidc-jwks"
+NOW=$(date +%s)
+HEADER=$(printf '{"alg":"RS256","kid":"schema-test","typ":"at+jwt"}' | b64url)
+CLAIMS=$(jq -cn --argjson now "$NOW" '{
+  iss: "https://identity.example.org", aud: "urn:example:directory",
+  sub: "00000000-0000-4000-8000-000000000001", client_id: "directory-registrar",
+  azp: "directory-registrar", scope: "registry:directory:write",
+  iat: $now, exp: ($now + 1800), jti: "schema-test-1"}' | b64url)
+SIGNATURE=$(printf '%s.%s' "$HEADER" "$CLAIMS" | openssl dgst -sha256 -sign "$T/signing.key" -binary | b64url)
+printf '%s.%s.%s' "$HEADER" "$CLAIMS" "$SIGNATURE" > "$T/secrets/test-token"
+```
+
+Bind every journey step to that token. When journeys act as different people, make one token per principal and bind each step to its own:
+
+```bash
+yq -o=json "$PROJECT/tests/journeys.yaml" | jq '{
+  apiVersion: "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+  kind: "BRegSchemaTestCredentials",
+  bindings: [.journeys[] as $journey | $journey.steps[] | {journeyId: $journey.id, stepId: .id,
+    credential: {type: "bearer", tokenRef: "secret:file/test-token"}}]}' > "$T/credentials.yaml"
+```
+
+Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`:
+
+```bash
+bregctl provision --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
+bregctl test "$PROJECT" --posture production --runtime-config "$T/runtime.yaml" \
+  --credentials "$T/credentials.yaml" --output "$T/receipt.json"
+bregctl package "$PROJECT" --posture production --test-receipt "$T/receipt.json" \
+  --output "$PWD/build" --format json > package-report.json
+cp -R build/package package
+jq -er '.packageDigest' package-report.json > package-digest
+docker stop breg-schema-test
+```
+
+`test` refuses a database it already used. To run it again, start a new container. Stopping the container deletes the database, because it ran with `--rm`. Delete `schema-test/` once the package is built: it holds the synthetic key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) prepares the same test inputs for the reference project. Copy the sealed `package/` root, its digest and the serving `runtime.yaml` to the server.
 
 A plain `tar` on macOS adds `._*` files and extended attributes to the archive. Make the archive without them, then copy it to the server.
 
