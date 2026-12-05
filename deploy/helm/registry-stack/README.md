@@ -532,7 +532,11 @@ normal DNS for production endpoint changes.
 ## Render one BReg operation
 
 No Job is rendered by a normal release. Render one named operation with the
-same deployment values and apply it only after operator review:
+same deployment values and apply it only after operator review. The
+`session.serve` and `application.serve` overrides are required when those
+values serve Session and the page and function host, because the chart refuses
+a serving front whose upstream product does not serve. The Casework and
+Evidence commands below need them for the same reason:
 
 ```bash
 helm template operation ./deploy/helm/registry-stack \
@@ -541,6 +545,8 @@ helm template operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set breg.operation.enabled=true \
   --set-string breg.operation.name=activate-001 \
   --set-string breg.operation.kind=apply-initial \
@@ -615,6 +621,8 @@ helm template casework-operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set casework.operation.enabled=true \
   --set-string casework.operation.name=apply-001 \
   --set-string casework.operation.kind=apply \
@@ -669,6 +677,8 @@ helm template evidence-operation ./deploy/helm/registry-stack \
   --set breg.serve=false \
   --set appKit.serve=false \
   --set casework.serve=false \
+  --set session.serve=false \
+  --set application.serve=false \
   --set evidence.serve=false \
   --set evidence.operation.enabled=true \
   --set-string evidence.operation.name=activate-001 \
