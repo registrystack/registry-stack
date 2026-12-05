@@ -535,10 +535,10 @@ test('function doors return the Session statuses, codes and headers', async t =>
 
   const pageAnswer = await fetch(gateway.origin + '/api/functions/draft', {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page',
-      cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; theme=dark; ReGiStRy-SiGnIn=synthetic' },
+      cookie: '__Host-ReGiStRy-SeSsIoN=synthetic; prefs=a,b; ReGiStRy-SiGnIn=synthetic' },
   })
   assert.equal(pageAnswer.status, 204)
-  assert.equal(seen[2].cookie, 'theme=dark')
+  assert.equal(seen[2].cookie, 'prefs=a,b')
   const clock = await call('draft', jwt({ client_id: 'clock-client', nbf: now + 10 }))
   assert.equal(clock.status, 204)
 

@@ -505,7 +505,7 @@ function functionRequestHeaders(request, machineCall) {
     const value = raw[index + 1]
     if (name === 'cookie') {
       if (machineCall) continue
-      for (const pair of value.split(/[;,]/u)) {
+      for (const pair of value.split(';')) {
         if (pair.trim() && !sessionCookies.has(cookieName(pair))) cookies.push(pair.trim())
       }
     } else if (!unrelayedHeaders.has(name) && !isCallHeader(name)) {
