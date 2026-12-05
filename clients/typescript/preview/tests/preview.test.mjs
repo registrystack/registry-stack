@@ -494,10 +494,13 @@ test('a run gives each function only its own secrets and the products it declare
     functions[name] = join(directory, 'index.ts')
     // Each function answers with what the run's host gives it, the call's caller and time left, the
     // path it sees, and the scheme of its own module URL: the run loads each function from its file.
+    // Read the upload before answering, as the generated binding does. An unread upload can
+    // stall the next request on the host's HTTP connection.
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
       + ' bundleDigest: string; serviceId: string; dev?: object }) => {'
+      + ' const received = (await request.arrayBuffer()).byteLength;'
       + ' if (request.headers.get("x-fixture-hold") === "1") {'
       + ' const moduleName = "node:fs/promises";'
       + ' const { access, writeFile } = await import(moduleName as string);'
@@ -508,7 +511,7 @@ test('a run gives each function only its own secrets and the products it declare
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
-      + ' module: new URL(import.meta.url).protocol }) } }')
+      + ' module: new URL(import.meta.url).protocol }, { headers: { "x-fixture-request-bytes": String(received) } }) } }')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -703,6 +706,7 @@ test('a run gives each function only its own secrets and the products it declare
     })
     const maximum = await call('a'.repeat(2 * 1024 * 1024))
     assert.equal(maximum.status, 200)
+    assert.equal(maximum.headers.get('x-fixture-request-bytes'), String(2 * 1024 * 1024))
     await maximum.arrayBuffer()
     const oversized = await call('a'.repeat(2 * 1024 * 1024 + 1))
     assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
