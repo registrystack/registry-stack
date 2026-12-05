@@ -488,13 +488,18 @@ sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-c
 ```
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
-path, the same `REFERENCE_UID`, and this recipe from the same source. Set
+path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the same source. Set
 `RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ARTIFACTS`, `REFERENCE_ENV` and the
 `compose` array as above. Stop any other copy of the instance first, and keep
 the audit files of an instance you replace. Do not run the setup jobs: the
-restored databases are already provisioned and activated.
+restored databases are already provisioned and activated. The restore first
+makes any missing parent directory of the two inputs, owned by `REFERENCE_UID`
+and private, so `sudo tar` does not create it owned by root.
 
 ```bash
+for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+  [[ -d "$dir" ]] || sudo install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
 "${compose[@]}" create

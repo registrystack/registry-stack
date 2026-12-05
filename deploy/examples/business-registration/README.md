@@ -712,21 +712,29 @@ sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-c
 ```
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
-path, the same `REFERENCE_UID`, this recipe from the same release, and the
-preview source as `PREVIEW` with its `npm ci` done. Set `RECIPE`,
-`REFERENCE_CONFIG`, `REFERENCE_ENV` and the four input paths as before, and
-the `compose` array as in the manual steps. Stop any other copy of the
-instance first, so two copies never serve the same databases. Keep the audit
-files of an instance you replace: they can hold entries newer than the backup.
+path, the same `REFERENCE_UID` and `REFERENCE_GID`, this recipe from the same
+release, and the preview source as `PREVIEW` with its `npm ci` done. Set
+`RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ENV` and the four input paths as
+before, and the `compose` array as in the manual steps. Stop any other copy of
+the instance first, so two copies never serve the same databases. Keep the
+audit files of an instance you replace: they can hold entries newer than the
+backup.
 
-The restore puts the inputs back at their paths, checks the host client again
-and rebuilds the application image: removing the instance deletes that image,
-and a new host never had it. `docker compose create --build` makes the empty
-project volumes and builds the image without starting a service. Do not run
-the setup jobs: the restored databases are already provisioned and activated,
-and PostgreSQL skips its initialization scripts on a restored data directory.
+The restore first makes any missing parent directory of the four inputs, owned
+by `REFERENCE_UID` and private, and leaves an existing one as it is. Otherwise
+`sudo tar` would create it owned by root, and with the caller's umask on hosts
+where `sudo` keeps it. It then puts the inputs back at their paths, checks the
+host client again and rebuilds the application image: removing the instance
+deletes that image, and a new host never had it.
+`docker compose create --build` makes the empty project volumes and builds the
+image without starting a service. Do not run the setup jobs: the restored
+databases are already provisioned and activated, and PostgreSQL skips its
+initialization scripts on a restored data directory.
 
 ```bash
+for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_HOST_CLIENT%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+  [[ -d "$dir" ]] || sudo install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"

@@ -171,6 +171,41 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
   })
 }
 
+// The restore's step that makes the missing parents of the outside inputs,
+// owned by the operator, before root's tar would make them root-owned.
+function parentsStep(text) {
+  const found = /\n(for dir in [^\n]*; do\n  \[\[ -d "\$dir" \]\] \|\| sudo install -d -m 0700 -o "\$REFERENCE_UID" -g "\$REFERENCE_GID" "\$dir"\ndone)\n/
+    .exec(text)
+  assert.ok(found, 'The restore makes the missing parents of the outside inputs as the operator.')
+  return found[1]
+}
+
+for (const [readmePath, names] of Object.entries(outsideInputs)) {
+  test(readmePath + ' restores the outside inputs under parents the operator owns, and leaves existing ones', t => {
+    const readme = readFileSync(join(recipe, readmePath), 'utf8')
+    const restoreText = readme.slice(readme.indexOf('To restore, start from no instance'))
+    const step = parentsStep(restoreText)
+    assert.ok(restoreText.indexOf(step) < restoreText.indexOf(outsideInputCommands(readme).restore),
+      'The parents exist before the outside inputs are restored.')
+    assert.deepEqual([...step.split('\n')[0].matchAll(/"\$\{(\w+)%\/\*\}"/g)].map(match => match[1]), names)
+    assert.match(restoreText, /the same `REFERENCE_UID` and `REFERENCE_GID`/)
+
+    const root = scratch(t)
+    const existing = join(root, 'existing')
+    mkdirSync(existing, { mode: 0o755 })
+    const inputs = Object.fromEntries(names.map((name, index) =>
+      [name, join(index % 2 ? existing : join(root, 'new-' + index), name)]))
+    const env = { ...process.env, ...inputs, REFERENCE_UID: String(process.getuid()), REFERENCE_GID: String(process.getgid()) }
+    const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
+    assert.equal(made.status, 0, made.stderr)
+    for (const [index, name] of names.entries()) {
+      const parent = statSync(join(inputs[name], '..'))
+      assert.equal(parent.uid, process.getuid(), name)
+      assert.equal(parent.mode & 0o777, index % 2 ? 0o755 : 0o700, name + ': an existing parent keeps its mode.')
+    }
+  })
+}
+
 test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
@@ -188,6 +223,14 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
     assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
   }
   assert.ok(script.includes('\nas_root ' + archivesPrivate + '\n'), 'The restore check makes the archives owner-only.')
+  const parents = parentsStep(section).replace('sudo install', 'as_root install')
+  const restoring = script.indexOf('\nas_root_' + restore + '\n')
+  assert.ok(script.includes('\n' + parents + '\n') && script.indexOf(parents) < restoring,
+    'The restore check makes the missing parents as the section does, before the restore.')
+  const unprivileged = script.indexOf('[[ -O "$outside" && -r "$REFERENCE_ENV" && -x "$REFERENCE_ARTIFACTS/bregctl" ]]')
+  assert.ok(unprivileged > restoring, 'The restore check reads the restored inputs as the operator, not as root.')
+  assert.ok(script.indexOf('mv "$outside" "$scratch/replaced-outside"') < script.indexOf(parents),
+    'The parents do not exist when the restore check makes them.')
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
   assert.ok(create, 'The section restore creates the project.')
   assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')

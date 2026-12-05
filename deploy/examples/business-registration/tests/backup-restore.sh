@@ -117,12 +117,18 @@ install -d -m 0700 "$REFERENCE_CONFIG"
 # A new host has neither the outside inputs nor the link's release directory.
 mv "$outside" "$scratch/replaced-outside"
 
-# The README's restore.
+# The README's restore, into parents that do not exist yet.
+for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+  [[ -d "$dir" ]] || as_root install -d -m 0700 -o "$REFERENCE_UID" -g "$REFERENCE_GID" "$dir"
+done
 as_root_tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 if as_root test -L "$REFERENCE_ARTIFACTS" || ! as_root test -d "$REFERENCE_ARTIFACTS"; then
   refuse 'The backup kept REFERENCE_ARTIFACTS as a link, not its contents.'
 fi
 [[ "$before_outside" == "$(outside_digests)" ]] || refuse 'The restored outside inputs differ from what the instance read.'
+# The operator, not root, reads the environment file and runs the executables.
+[[ -O "$outside" && -r "$REFERENCE_ENV" && -x "$REFERENCE_ARTIFACTS/bregctl" ]] ||
+  refuse 'The operator cannot read the restored outside inputs without root.'
 as_root_tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
 # A linked input comes back as a file holding what the link pointed at.
 while read -r path digest; do
