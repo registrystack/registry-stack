@@ -166,9 +166,12 @@ two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
-Use Registry Stack v0.52.0 or later. Stage `breg`, `bregctl` and the
-standalone `registry-session` executable from the same release in
-`REFERENCE_ARTIFACTS`, and verify each against the release manifest. The
+This recipe declares the stable `v1` formats, which v0.52.0 and earlier
+releases refuse. Use executables and images built from the same source commit
+as this recipe, or from the first release that includes it. For v0.52.0, follow
+the recipe in that release's tagged source. Stage `breg`, `bregctl` and the standalone
+`registry-session` executable from that build or release in
+`REFERENCE_ARTIFACTS`. For a release, verify each against its manifest. The
 standalone Session executable generates and checks the Envoy configuration.
 
 Set `REFERENCE_SESSION_DIGEST` to the Session image digest from the same
