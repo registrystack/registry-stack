@@ -211,18 +211,18 @@ async function deployedRoutes(scratch, deployment) {
 
 // The functions a preview serves, as rstack dev reads them from service.yaml:
 // a function with a page caller, or with no callers, is the page's, and one
-// with a machine caller and no page caller is Coordinator's alone. rstack dev
-// refuses a function with a principal or with only a webhook caller.
+// with a machine or Coordinator caller and no page caller is Coordinator's
+// alone. rstack dev refuses a function with asService.
 function servedFunctions(service) {
   const declared = service.functions ?? {}
   assert.ok(typeof declared === 'object' && !Array.isArray(declared), 'Expected service.yaml functions as a mapping.')
   const functions = []
   const coordinatorFunctions = []
-  for (const [id, { callers, principal } = {}] of Object.entries(declared)) {
-    assert.equal(principal, undefined, 'rstack dev does not serve a function with a principal: ' + id)
+  for (const [id, { callers, asService } = {}] of Object.entries(declared)) {
+    assert.equal(asService, undefined, 'rstack dev does not serve a function with asService: ' + id)
     if (callers === undefined || callers.page !== undefined) functions.push(id)
-    else if (callers.machine !== undefined) coordinatorFunctions.push(id)
-    else assert.fail('rstack dev does not serve a function with only a webhook caller: ' + id)
+    else if (callers.machine !== undefined || callers.coordinator !== undefined) coordinatorFunctions.push(id)
+    else assert.fail('Expected a page, machine or coordinator caller: ' + id)
   }
   return { functions, coordinatorFunctions }
 }
