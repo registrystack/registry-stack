@@ -677,12 +677,14 @@ it does not try to model the rest of Envoy.
   appear either, wrapped or not: a tap writes whole requests and answers,
   cookies and bearers included, to a sink.
 - **Formats that read unnamed headers.** In every assembly, a `%CEL(...)%`,
-  `%TYPED_CEL(...)%` or `%COALESCE(...)%` command (in any letter case)
+  `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or
+  `%FILE_CONTENT(...)%` command (in any letter case)
   counts as copying a credential wherever the checks read a format: access
   and upstream log formats (text or JSON), the local reply body format and a
   mapper's override, header values and host filter configurations. CEL and
   typed CEL read by an expression, and `COALESCE` names its headers inside
-  JSON, which can escape them. A `formatters` entry is refused there too,
+  JSON, which can escape them. `SECRET` and `FILE_CONTENT` write out a secret
+  or a file, refused as defence in depth. A `formatters` entry is refused there too,
   unless it is the metadata formatter (`envoy.extensions.formatter.metadata.`)
   or the query-less request header formatter
   (`envoy.extensions.formatter.req_without_query.`), which name what they
