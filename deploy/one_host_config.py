@@ -259,6 +259,9 @@ def set_members(text, values, name):
     lines = text.split("\n")
     found = set()
     for index, path, raw in list(walk(lines)):
+        held = [key for key in values if len(path) > len(key) and path[:len(key)] == key]
+        if held:
+            raise ConfigError(f"{name}: line {index + 1} sits under {'.'.join(held[0])}, which must be one value.")
         if path in values:
             if path in found or raw is None:
                 raise ConfigError(f"{name} must set {'.'.join(path)} once, as a one-line block member.")

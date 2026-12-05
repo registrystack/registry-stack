@@ -424,6 +424,17 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("    root: /etc/breg-secrets\n", (self.scratch / "out" / "breg-runtime.yaml").read_text())
 
+    def test_a_chart_path_member_with_children_is_refused(self):
+        breg = self.scratch / "breg.yaml"
+        for children in ("      nested: bad\n", "      - /run/breg/secrets\n"):
+            with self.subTest(children=children):
+                breg.write_text(COMPOSE_BREG.read_text().replace(
+                    "    root: /run/breg/secrets\n", "    root:\n" + children))
+                result = self.generate("--breg-runtime", str(breg))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("secretProviders.file.root", result.stderr)
+                self.assertFalse((self.scratch / "out").exists())
+
     def test_check_names_a_stale_companion(self):
         self.assertEqual(self.generate(*COMPANIONS).returncode, 0)
         self.assertEqual(self.generate(*COMPANIONS, mode="--check").returncode, 0)
