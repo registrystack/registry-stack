@@ -15,4 +15,9 @@ workspace = true
 schema = ["registry-platform-config/schema"]
 
 [dependencies]
+registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
+registry-platform-yaml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

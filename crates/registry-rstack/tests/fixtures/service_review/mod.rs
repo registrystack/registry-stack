@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Synthetic owner reports for the offline service planner's process boundary.
+
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::sha256_uri;
+use serde_json::{json, Value};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output};
+
+const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+";
+pub(super) const WORKFLOW_ISSUER: &str = "https://workflow-issuer.example.test";
+const CASEWORK_EXAMPLE: &str =
+    include_str!("../../../../../products/casework/examples/canonical-review/casework.yaml");
+const CASEWORK_SCHEMA: &str =
+    include_str!("../../../../../products/casework/generated/project/project.schema.json");
+
+const BREG_TOOL: &str = r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == rstack-dev ]]; then
+    exec "$RSTACK_TEST_BREGCTL_HOST" "$@"
+fi
+case "$3" in
+    explain) cat -- "$5/explanation.json" ;;
+    generate)
+        mkdir -p -- "$7/generated/review-context-schemas"
+        cp -- "$5/context-index.json" "$7/generated/review-context-schemas/index.json"
+        cat -- "$5/generation.json"
+        ;;
+    *) exit 2 ;;
+esac
+"#;
+
+const CASEWORK_TOOL: &str = r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$3" == explain ]]
+cat -- "$4/explanation.json"
+"#;
+
+pub(super) struct ReviewFixture {
+    directory: tempfile::TempDir,
+}
+
+impl ReviewFixture {
+    pub(super) fn new(
+        name: &str,
+        authority: &str,
+        action: &str,
+        policy: &str,
+        provider: &str,
+        namespace: &str,
+    ) -> Self {
+        let fixture = Self {
+            directory: tempfile::tempdir().unwrap(),
+        };
+        let root = fixture.root();
+        fs::create_dir(root.join("registry")).unwrap();
+        fs::create_dir(root.join("casework")).unwrap();
+        fs::write(
+            root.join("service.yaml"),
+            format!(
+                "{SERVICE}products:\n  breg:\n    projects:\n      {name}: {{path: registry}}\n  casework: {{path: casework}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("registry/registry.yaml"),
+            format!(
+                "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nreviewAuthorities:\n  {authority}: {{protocol: id.registrystack.org/protocols/review/v1}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("dev.yaml"),
+            format!(
+                "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://issuer.example.test\naudiences: {{{name}: 'urn:synthetic:source', casework: 'urn:synthetic:review'}}\njourneyFile: dev-journeys.yaml\npeople: {{}}\nbindings:\n  bregReviewAuthority: {{producer: {name}-requester, identity: synthetic-producer}}\n  caseworkContextProvider: {{identity: synthetic-status}}\n"
+            ),
+        )
+        .unwrap();
+
+        let mut action_report = Self::action(action, authority, namespace, policy);
+        if name == "workshop" {
+            // This service pins a policy revision as well as a context contract.
+            let review = &mut action_report["execution"]["proposal"]["review"];
+            review["policy"]["version"] = json!("2");
+            review["policy"]["digest"] = json!(Self::digest('8'));
+        }
+        let breg = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+            "kind": "BRegCtlReport", "ok": true, "status": "complete",
+            "command": "explain", "revision": Self::digest('a'),
+            "explanation": {
+                "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v1",
+                "kind": "BRegActionsExplanation",
+                "reviewAuthorities": [Self::authority(authority)],
+                "actions": [action_report],
+            },
+        });
+        let generated = json!({
+            "apiVersion": breg["apiVersion"], "kind": breg["kind"],
+            "ok": true, "status": "complete", "command": "generate", "revision": breg["revision"],
+        });
+        let contract = Self::contract(name, action);
+        fixture.write_json("registry/explanation.json", &breg);
+        fixture.write_json("registry/generation.json", &generated);
+        fixture.write_json(
+            "registry/context-index.json",
+            &json!({(action): Self::export(action, &contract)}),
+        );
+        let mut policy_report = Self::policy(policy, provider, contract);
+        if name == "workshop" {
+            policy_report["binding"]["version"] = json!("2");
+            policy_report["binding"]["digest"] = json!(Self::digest('8'));
+        }
+        let producer = Self::producer(
+            &format!("{name}-requester"),
+            "https://issuer.example.test",
+            "synthetic-producer",
+            namespace,
+            policy,
+        );
+        fixture.write_casework(json!({
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1",
+            "kind": "CaseworkReport", "ok": true, "status": "complete", "command": "explain",
+            "reviewPolicies": [policy_report],
+            "contextProviders": [Self::provider(provider, namespace, "source-slot")],
+            "trustedProducers": [producer],
+        }));
+        for (file, script) in [("bregctl", BREG_TOOL), ("caseworkctl", CASEWORK_TOOL)] {
+            let path = root.join(file);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fixture
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        self.directory.path()
+    }
+
+    pub(super) fn run(&self, arguments: &[&str]) -> Output {
+        self.command()
+            .args(["service", "plan", "service.yaml", "--format", "json"])
+            .args(arguments)
+            .output()
+            .unwrap()
+    }
+
+    pub(super) fn run_dev(&self, action: &str) -> Output {
+        let host = Path::new(env!("CARGO_BIN_EXE_rstack")).with_file_name("bregctl");
+        assert!(host.is_file(), "build the bregctl development host first");
+        self.command()
+            .args(["--format", "json", "dev", action, "."])
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove("RSTACK_DEV_DATABASE_URL")
+            .env_remove("RSTACK_DEV_DATABASE_CA")
+            .env("RSTACK_TEST_BREGCTL_HOST", host)
+            .env("RSTACK_DEV_STATE_DIR", self.root().join("runs"))
+            .env("RSTACK_BREG_BIN", self.root().join("bregctl"))
+            .env("RSTACK_CASEWORK_BIN", self.root().join("caseworkctl"))
+            .env("RSTACK_COORDINATORCTL_BIN", self.root().join("caseworkctl"))
+            .env("RSTACK_COORDINATOR_BIN", self.root().join("caseworkctl"))
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+        command
+            .current_dir(self.root())
+            .args([
+                "--install-root",
+                "missing-install",
+                "--bin-dir",
+                "missing-bins",
+            ])
+            .env("RSTACK_BREGCTL_BIN", self.root().join("bregctl"))
+            .env("RSTACK_CASEWORKCTL_BIN", self.root().join("caseworkctl"));
+        command
+    }
+
+    pub(super) fn add_coordinator(&self, policy: &str) {
+        let mut casework: Value = serde_json::from_slice(
+            &fs::read(self.root().join("casework/explanation.json")).unwrap(),
+        )
+        .unwrap();
+        let namespace = if casework["reviewPolicies"][0]["binding"]["id"] == policy {
+            // A producer for a current-source policy must admit its provider's namespace.
+            casework["contextProviders"][0]["sourceNamespace"]
+                .as_str()
+                .unwrap()
+        } else {
+            casework["reviewPolicies"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "binding": {"id": policy, "version": "1", "digest": Self::digest('7')},
+                    "purpose": "answer",
+                    "context": {"mode": "submitted"},
+                }));
+            "workflow-items"
+        };
+        let mut producer = Self::producer(
+            "workflow-requester",
+            WORKFLOW_ISSUER,
+            "synthetic-workflow-producer",
+            namespace,
+            policy,
+        );
+        producer["completion"] = json!({"destinationId": "wake-flow", "recipientBinding": "flow"});
+        casework["trustedProducers"]
+            .as_array_mut()
+            .unwrap()
+            .push(producer);
+        self.write_casework(casework);
+
+        let service = self.root().join("service.yaml");
+        let dev = self.root().join("dev.yaml");
+        fs::create_dir(self.root().join("workflow")).unwrap();
+        fs::write(self.root().join("workflow/workflow.yaml"), "").unwrap();
+        fs::write(
+            &service,
+            format!(
+                "{}  coordinator:\n    projects:\n      flow: {{path: workflow}}\n",
+                fs::read_to_string(&service).unwrap(),
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &dev,
+            fs::read_to_string(&dev).unwrap().replace(
+                "audiences: {",
+                "audiences: {flow: 'urn:synthetic:workflow', ",
+            ),
+        )
+        .unwrap();
+    }
+
+    pub(super) fn contract(name: &str, action: &str) -> Value {
+        let revision = match name {
+            "archive" => 'b',
+            "workshop" => 'd',
+            _ => 'f',
+        };
+        json!({
+            "id": format!("urn:registry:breg:review-context:{name}:{action}:summary"),
+            "revision": Self::digest(revision),
+            "schemaDigest": sha256_uri(&canonicalize_json(&Self::display_schema()).unwrap()),
+        })
+    }
+
+    pub(super) fn add_withdrawal_export(&self, policy: &str) -> Value {
+        let mut breg: Value = serde_json::from_slice(
+            &fs::read(self.root().join("registry/explanation.json")).unwrap(),
+        )
+        .unwrap();
+        breg["explanation"]["reviewAuthorities"]
+            .as_array_mut()
+            .unwrap()
+            .push(Self::authority("adjudication"));
+        breg["explanation"]["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(Self::action(
+                "withdraw-entry",
+                "adjudication",
+                "withdrawals",
+                policy,
+            ));
+        self.write_json("registry/explanation.json", &breg);
+
+        let contract = Self::contract("withdrawals", "withdraw-entry");
+        let mut exports: Value = serde_json::from_slice(
+            &fs::read(self.root().join("registry/context-index.json")).unwrap(),
+        )
+        .unwrap();
+        exports["withdraw-entry"] = Self::export("withdraw-entry", &contract);
+        self.write_json("registry/context-index.json", &exports);
+        contract
+    }
+
+    pub(super) fn add_second_pair(&self, casework: &mut Value) {
+        let contract = self.add_withdrawal_export("withdrawal-check");
+        casework["reviewPolicies"]
+            .as_array_mut()
+            .unwrap()
+            .push(Self::policy(
+                "withdrawal-check",
+                "withdrawal-details",
+                contract,
+            ));
+        casework["contextProviders"]
+            .as_array_mut()
+            .unwrap()
+            .push(Self::provider(
+                "withdrawal-details",
+                "withdrawals",
+                "withdrawals-slot",
+            ));
+    }
+
+    fn write_json(&self, file: &str, value: &Value) {
+        fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
+    }
+
+    fn write_casework(&self, mut report: Value) {
+        let mut project: Value = serde_norway::from_str(CASEWORK_EXAMPLE).unwrap();
+        let submitted = project["reviewPolicies"]["decision"].clone();
+        let mut current_source = project["reviewPolicies"]["facility-address-review"].clone();
+        current_source["displaySchema"] = Self::display_schema();
+        current_source["stages"][0]["excludeInitiator"] = json!(false);
+        project["reviewPolicies"] = json!({});
+        project["contextProviders"] = Self::authored_entries(&report["contextProviders"]);
+        project["trustedProducers"] = Self::authored_entries(&report["trustedProducers"]);
+
+        let producers = report["trustedProducers"].clone();
+        for policy in report["reviewPolicies"].as_array_mut().unwrap() {
+            let id = policy["binding"]["id"].as_str().unwrap();
+            let mut authored = match policy["context"]["mode"].as_str().unwrap() {
+                "current-source" => current_source.clone(),
+                "submitted" => submitted.clone(),
+                mode => panic!("unexpected Casework context mode {mode}"),
+            };
+            authored["version"] = policy["binding"]["version"].clone();
+            authored["context"] = policy["context"].clone();
+            project["reviewPolicies"][id] = authored;
+
+            let trusted: Vec<_> = producers
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|producer| {
+                    producer["reviewPolicies"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(id))
+                })
+                .cloned()
+                .collect();
+            if let Some(provider) = policy["context"]["provider"].as_str() {
+                let declaration = &project["contextProviders"][provider];
+                assert!(trusted.iter().all(|producer| producer["sourceNamespaces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&declaration["sourceNamespace"])));
+                let mut dependency = declaration.as_object().unwrap().clone();
+                dependency.insert("id".into(), json!(provider));
+                policy["dependencies"]["contextProvider"] = Value::Object(dependency);
+            }
+            policy["dependencies"]["trustedProducers"] = json!(trusted);
+        }
+        for producer in producers.as_array().unwrap() {
+            for policy in producer["reviewPolicies"].as_array().unwrap() {
+                assert!(project["reviewPolicies"][policy.as_str().unwrap()].is_object());
+            }
+        }
+        let schema = serde_json::from_str(CASEWORK_SCHEMA).unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        if let Err(errors) = validator.validate(&project) {
+            let errors: Vec<_> = errors.map(|error| error.to_string()).collect();
+            panic!("invalid Casework fixture: {errors:?}");
+        }
+        fs::write(
+            self.root().join("casework/casework.yaml"),
+            serde_norway::to_string(&project).unwrap(),
+        )
+        .unwrap();
+        self.write_json("casework/explanation.json", &report);
+    }
+
+    fn authored_entries(entries: &Value) -> Value {
+        Value::Object(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let mut authored = entry.as_object().unwrap().clone();
+                    let id = authored.remove("id").unwrap();
+                    (id.as_str().unwrap().to_owned(), Value::Object(authored))
+                })
+                .collect(),
+        )
+    }
+
+    fn display_schema() -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {"summary": {"type": "string", "maxLength": 160}},
+        })
+    }
+
+    fn digest(hex: char) -> String {
+        format!("sha256:{}", hex.to_string().repeat(64))
+    }
+
+    fn authority(id: &str) -> Value {
+        json!({"id": id, "protocol": "id.registrystack.org/protocols/review/v1"})
+    }
+
+    fn action(id: &str, authority: &str, source: &str, policy: &str) -> Value {
+        json!({
+            "id": id,
+            "execution": {"mode": "proposal", "proposal": {
+                "review": {"type": "required", "authority": authority, "source": source, "policy": {"id": policy}},
+                "reviewContext": {"id": "summary", "fields": {"summary": {"type": "input", "input": "summary"}}},
+            }},
+        })
+    }
+
+    fn provider(id: &str, namespace: &str, deployment_ref: &str) -> Value {
+        json!({
+            "id": id, "sourceNamespace": namespace, "deploymentRef": deployment_ref,
+            "capabilities": ["human-display", "service-status"],
+            "serviceProfiles": {"service-status": "review-status"},
+        })
+    }
+
+    fn producer(id: &str, issuer: &str, subject: &str, namespace: &str, policy: &str) -> Value {
+        json!({
+            "id": id, "issuer": issuer, "profile": "requester", "subject": subject,
+            "sourceNamespaces": [namespace], "reviewPolicies": [policy],
+            "retention": {"receiptRetentionDays": 30},
+        })
+    }
+
+    fn policy(id: &str, provider: &str, contract: Value) -> Value {
+        json!({
+            "binding": {"id": id, "version": "1", "digest": Self::digest('9')},
+            "purpose": "approval",
+            "context": {"mode": "current-source", "provider": provider, "contract": contract},
+            "dependencies": {"trustedProducers": []},
+        })
+    }
+
+    fn export(action: &str, contract: &Value) -> Value {
+        json!({
+            "id": contract["id"], "revision": contract["revision"], "digest": contract["schemaDigest"],
+            "path": format!("generated/review-context-schemas/{action}.schema.json"),
+        })
+    }
+}

@@ -3420,7 +3420,7 @@ fn check_casework_binding(
             ))
         }
     };
-    match casework_binding_check(status.code(), &report, &binding.id) {
+    match casework_binding_check(status.code(), &report, binding.deployment_ref()) {
         BindingCheck::Accepted => Ok(()),
         BindingCheck::Refused { member, message } => Err(plan::SemanticRefusal::new(
             super::bindings::casework_binding_field(plan, binding, &member),
@@ -4935,6 +4935,7 @@ mod tests {
                 id: "proposal-context".to_owned(),
                 identity: "context-reader".to_owned(),
                 action: "review-action".to_owned(),
+                deployment_ref: None,
             }),
             coordinator_review_producer: None,
             coordinator_breg_client: None,

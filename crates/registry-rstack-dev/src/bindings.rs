@@ -124,7 +124,7 @@ pub(super) struct CoordinatorReviewProducer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct BregReviewAuthority {
-    /// Local identifier of the review authority.
+    /// Local identifier of the review authority. Omit it to use the exact review wiring of the sibling service.
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub(super) id: String,
     /// Local identifier of the review producer.
@@ -188,15 +188,29 @@ pub(super) enum RunInitiatorTrust {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct CaseworkContextProvider {
-    /// Local identifier of the context provider.
+    /// Local identifier of the context provider. Omit it to use the exact review wiring of the sibling service.
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub(super) id: String,
     /// Name of the test person, in `people`, whose BReg grant Casework uses to authenticate. That grant needs at least one scope.
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub(super) identity: String,
-    /// Local identifier of the BReg action that the provider pairs with.
+    /// Local identifier of the BReg Action that the provider pairs with. Omit it to use the exact review wiring of the sibling service.
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub(super) action: String,
+    /// Binding key projected from the Casework package when it differs from the provider ID.
+    #[serde(
+        default,
+        rename = "deploymentRef",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub(super) deployment_ref: Option<String>,
+}
+
+impl CaseworkContextProvider {
+    pub(super) fn deployment_ref(&self) -> &str {
+        self.deployment_ref.as_deref().unwrap_or(&self.id)
+    }
 }
 
 impl Bindings {
@@ -763,7 +777,7 @@ fn render(
             };
             let grant = &plan.people[&binding.identity].grants[&Product::Breg];
             let (client_id_ref, client_assertion_key_ref) = client_refs(CASEWORK_CONTEXT_CLIENT);
-            config["contextProviders"][binding.id.as_str()] = json!({
+            config["contextProviders"][binding.deployment_ref()] = json!({
                 "humanSourceAuthentication": {
                     "audience": plan.product(Product::Breg).audience,
                 },
@@ -1808,6 +1822,7 @@ mod tests {
                     id: "registry".to_owned(),
                     identity: "context-reader".to_owned(),
                     action: "reviewed-change".to_owned(),
+                    deployment_ref: None,
                 }),
                 coordinator_review_producer: None,
                 coordinator_breg_client: None,
@@ -2326,6 +2341,20 @@ mod tests {
         assert_eq!(
             output["contextProviders"]["registry"]["humanSourceAuthentication"]["audience"],
             "urn:dev:breg"
+        );
+    }
+
+    #[test]
+    fn casework_runtime_uses_the_projected_deployment_ref() {
+        let mut plan = plan();
+        let provider = plan.bindings.casework_context_provider.as_mut().unwrap();
+        provider.deployment_ref = Some("local-source-slot".into());
+        let mut output = json!({});
+        render_for_check(&plan, Product::Casework, &mut output);
+        assert!(output["contextProviders"].get("registry").is_none());
+        assert_eq!(
+            output["contextProviders"]["local-source-slot"]["statusProfile"],
+            "casework-review-status",
         );
     }
 
@@ -3811,6 +3840,7 @@ mod tests {
             id: "registry".to_owned(),
             identity: "coordinator-service".to_owned(),
             action: "reviewed-change".to_owned(),
+            deployment_ref: None,
         });
         let error = shared.bindings.validate(&shared).unwrap_err().to_string();
         assert!(

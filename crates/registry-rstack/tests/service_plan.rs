@@ -75,7 +75,7 @@ impl Fixture {
     }
 }
 
-fn assert_refusal(output: Output, code: &str, pointer: &str) {
+fn assert_refusal(output: Output, code: &str, pointer: &str) -> Value {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -85,6 +85,7 @@ fn assert_refusal(output: Output, code: &str, pointer: &str) {
     assert!(diagnostic["source"]["file"].is_string(), "{report}");
     assert!(diagnostic["source"]["line"].is_number(), "{report}");
     assert!(diagnostic["source"]["column"].is_number(), "{report}");
+    report
 }
 
 #[test]
@@ -367,6 +368,573 @@ fn changing_casework_path_projects_both_products_and_keeps_native_bindings() {
         [json!("--products"), json!("casework")],
     );
 }
+
+#[test]
+fn plan_resolves_two_independently_authored_review_services_without_dev_settings() {
+    for (name, authority, action, policy, provider, namespace) in [
+        (
+            "archive",
+            "signoff",
+            "amend-catalogue",
+            "catalogue-check",
+            "frozen-note",
+            "archive-series",
+        ),
+        (
+            "workshop",
+            "committee",
+            "accept-repair",
+            "repair-approval",
+            "job-summary",
+            "tool-desk",
+        ),
+    ] {
+        let fixture = ReviewFixture::new(name, authority, action, policy, provider, namespace);
+        let output = fixture.run(&[]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["products"][0]["id"], name);
+        assert_eq!(report["products"][1]["id"], "casework");
+        assert!(report.get("devPlan").is_none());
+        assert_eq!(
+            report["reviewWiring"],
+            json!({
+                "bregProject": name, "caseworkProject": "casework",
+                "authority": authority, "action": action, "policy": policy,
+                "contextProvider": provider, "sourceNamespace": namespace,
+                "deploymentRef": "source-slot",
+                "contextContract": ReviewFixture::contract(name, action),
+            }),
+        );
+        for value in [
+            "synthetic-producer",
+            "synthetic-status",
+            "https://issuer.example.test",
+            "journeyFile",
+        ] {
+            assert!(!report.to_string().contains(value), "{report}");
+        }
+    }
+}
+
+#[test]
+fn plans_one_local_review_pair_alongside_an_unrelated_external_selection() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    fixture.add_withdrawal_export("urn:synthetic:review:withdrawal-check");
+
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["reviewWiring"],
+        json!({
+            "bregProject": "archive", "caseworkProject": "casework",
+            "authority": "signoff", "action": "amend-catalogue", "policy": "catalogue-check",
+            "contextProvider": "frozen-note", "sourceNamespace": "archive-series",
+            "deploymentRef": "source-slot",
+            "contextContract": ReviewFixture::contract("archive", "amend-catalogue"),
+        }),
+    );
+
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let dev_report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(dev_report["reviewWiring"], report["reviewWiring"]);
+    assert_eq!(
+        dev_report["devPlan"]["bindings"]["caseworkContextProvider"]["action"],
+        "amend-catalogue",
+    );
+}
+
+#[test]
+fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_policy() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let breg = fixture.root().join("registry/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    report["explanation"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "withdraw-entry",
+            "execution": {"mode": "proposal", "proposal": {"review": {
+                "type": "required", "authority": "signoff", "source": "withdrawals",
+                "policy": {"id": "urn:synthetic:review:withdrawal-check"},
+            }}},
+        }));
+    fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+
+    let refusal = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-authority-shared",
+        "/products/breg/projects/archive/path",
+    );
+    assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+    assert_eq!(
+        refusal["diagnostics"][0]["suggestedAction"],
+        "Give the other reviewed Actions a different review authority in the BReg project.",
+    );
+}
+
+#[test]
+fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let casework = fixture.root().join("casework/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&casework).unwrap()).unwrap();
+    let providers = report["contextProviders"].as_array_mut().unwrap();
+    let mut independent = providers[0].clone();
+    independent["id"] = json!("withdrawal-details");
+    independent["sourceNamespace"] = json!("withdrawals");
+    independent["deploymentRef"] = json!("withdrawals-slot");
+    let mut other = independent.clone();
+    other["id"] = json!("withdrawal-summary");
+    providers.push(independent);
+    providers.push(other);
+    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["reviewWiring"]["contextProvider"], "frozen-note");
+    assert_eq!(
+        plan["devPlan"]["bindings"]["caseworkContextProvider"]["deploymentRef"],
+        "source-slot",
+    );
+
+    report["contextProviders"][1]["deploymentRef"] = json!("source-slot");
+    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    let refusal = assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-deployment-ref-shared",
+        "/products/casework/path",
+    );
+    assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+    assert!(refusal.get("devPlan").is_none(), "{refusal}");
+    assert_eq!(
+        refusal["diagnostics"][0]["suggestedAction"],
+        "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
+    );
+}
+
+#[test]
+fn plans_without_a_local_pair_but_refuses_abbreviated_review_bindings() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let breg = fixture.root().join("registry/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    report["explanation"]["actions"][0]["execution"]["proposal"]["review"]["policy"]["id"] =
+        json!("urn:synthetic:review:catalogue-check");
+    fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.get("reviewWiring").is_none(), "{report}");
+    assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-binding",
+        "/bindings",
+    );
+}
+
+#[test]
+fn rejects_policy_ids_outside_the_breg_report_grammar() {
+    let fixture = strict_review_fixture();
+    let breg = fixture.root().join("registry/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    let policy = "/explanation/actions/0/execution/proposal/review/policy/id";
+    let maximum = "é".repeat(64);
+    *report.pointer_mut(policy).unwrap() = json!(maximum);
+    fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(plan.get("reviewWiring").is_none(), "{plan}");
+
+    for invalid in [json!("é".repeat(65)), json!("   "), json!(42)] {
+        *report.pointer_mut(policy).unwrap() = invalid;
+        fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+        assert_refusal(
+            fixture.run(&[]),
+            "rstack.service.review-inspection",
+            "/products/breg/projects/workshop/path",
+        );
+    }
+}
+
+#[test]
+fn complete_review_bindings_project_from_service_or_legacy_dev_inventory() {
+    let fixture = strict_review_fixture();
+    let service = fixture.root().join("service.yaml");
+    let dev = fixture.root().join("dev.yaml");
+    let service_contents = fs::read_to_string(&service).unwrap();
+    let (envelope, inventory) = service_contents.split_once("products:").unwrap();
+    let full_bindings = bind_breg_run_issuer(&fs::read_to_string(&dev).unwrap(), RUN_ISSUER_GUARD)
+        .replace("{producer:", "{id: committee, producer:")
+        .replace(
+            "{identity: synthetic-status}",
+            "{id: job-summary, action: accept-repair, identity: synthetic-status}",
+        );
+    let plan = || {
+        let output = fixture.run(&["--dev-config", "dev.yaml"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    fs::write(&dev, &full_bindings).unwrap();
+    let authored = plan();
+    assert_eq!(authored["reviewWiring"]["deploymentRef"], "source-slot");
+    assert_eq!(
+        authored["devPlan"]["bindings"],
+        json!({
+            "bregReviewAuthority": {
+                "id": "committee", "producer": "workshop-requester", "identity": "synthetic-producer",
+                "runIssuerBinding": serde_json::from_str::<Value>(RUN_ISSUER_GUARD).unwrap(),
+            },
+            "caseworkContextProvider": {"id": "job-summary", "action": "accept-repair", "identity": "synthetic-status"},
+        }),
+    );
+
+    fs::write(&service, envelope).unwrap();
+    fs::write(&dev, format!("{full_bindings}products:{inventory}")).unwrap();
+    let legacy = plan();
+    assert!(legacy.get("reviewWiring").is_none(), "{legacy}");
+    assert_eq!(legacy["devPlan"], authored["devPlan"]);
+}
+
+#[test]
+fn rejects_a_wrong_policy_pin_or_source_for_a_declared_policy() {
+    let fixture = strict_review_fixture();
+    let breg = fixture.root().join("registry/explanation.json");
+    let original: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    for (field, value) in [
+        ("/policy/version", json!("1")),
+        (
+            "/policy/digest",
+            json!(format!("sha256:{}", "0".repeat(64))),
+        ),
+        ("/policy/version", Value::Null),
+        ("/policy/digest", Value::Null),
+        ("/source", json!("other-desk")),
+    ] {
+        let mut report = original.clone();
+        let review = &mut report["explanation"]["actions"][0]["execution"]["proposal"]["review"];
+        *review.pointer_mut(field).unwrap() = value;
+        fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+        assert_refusal(
+            fixture.run(&[]),
+            "rstack.service.review-unresolved",
+            "/products/casework/path",
+        );
+    }
+}
+
+const RUN_ISSUER_GUARD: &str = r#"{"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"synthetic-producer"}}"#;
+
+fn strict_review_fixture() -> ReviewFixture {
+    ReviewFixture::new(
+        "workshop",
+        "committee",
+        "accept-repair",
+        "repair-approval",
+        "job-summary",
+        "tool-desk",
+    )
+}
+
+fn bind_breg_run_issuer(settings: &str, guard: &str) -> String {
+    settings
+        .replace("issuer: https://issuer.example.test", "issuer: run")
+        .replace(
+            "identity: synthetic-producer}",
+            &format!("identity: synthetic-producer, runIssuerBinding: {guard}}}"),
+        )
+}
+
+fn bind_coordinator_run_issuer(settings: &str) -> String {
+    let settings = settings.replace("issuer: https://issuer.example.test", "issuer: run");
+    format!(
+        "{settings}  coordinatorReviewProducer:\n    connection: review\n    producer: workflow-requester\n    identity: synthetic-workflow-producer\n    completionDestination: wake-flow\n    runIssuerBinding:\n      producer:\n        expectedIssuer: {}\n        expectedProfile: requester\n        expectedSubject: synthetic-workflow-producer\n",
+        service_review::WORKFLOW_ISSUER,
+    )
+}
+
+fn assert_review_refused_before_provisioning(fixture: &ReviewFixture, pointer: &str, reason: &str) {
+    let code = "rstack.service.review-binding";
+    for checked in [
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        fixture.run_dev("check"),
+    ] {
+        let report = assert_refusal(checked, code, pointer);
+        let diagnostic = &report["diagnostics"][0];
+        assert!(diagnostic["source"]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("dev.yaml"));
+        assert!(diagnostic["message"].as_str().unwrap().contains(reason));
+        for issuer in [
+            "https://issuer.example.test",
+            service_review::WORKFLOW_ISSUER,
+        ] {
+            assert!(!report.to_string().contains(issuer));
+        }
+    }
+
+    let started = fixture.run_dev("start");
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    assert!(started.stderr.is_empty(), "{started:?}");
+    let report: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let message = report["error"]["message"].as_str().unwrap();
+    for field in [code, "dev.yaml", pointer, reason] {
+        assert!(message.contains(field), "{message}");
+    }
+    for issuer in [
+        "https://issuer.example.test",
+        service_review::WORKFLOW_ISSUER,
+    ] {
+        assert!(!report.to_string().contains(issuer));
+    }
+    assert!(!fixture.root().join("runs").exists());
+}
+
+#[test]
+fn abbreviated_review_refuses_rebinding_either_guarded_producer_in_the_policy_digest() {
+    let fixture = strict_review_fixture();
+    fixture.add_coordinator("repair-approval");
+
+    let dev = fixture.root().join("dev.yaml");
+    let authored = fs::read_to_string(&dev).unwrap();
+    for (settings, pointer) in [
+        (
+            bind_breg_run_issuer(&authored, RUN_ISSUER_GUARD),
+            "/bindings/bregReviewAuthority/runIssuerBinding",
+        ),
+        (
+            bind_coordinator_run_issuer(&authored),
+            "/bindings/coordinatorReviewProducer/runIssuerBinding",
+        ),
+    ] {
+        fs::write(&dev, settings).unwrap();
+        assert_review_refused_before_provisioning(&fixture, pointer, "digest");
+    }
+
+    fs::write(
+        &dev,
+        authored.replace(
+            "identity: synthetic-producer}",
+            "identity: synthetic-producer, runIssuerBinding: null}",
+        ),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.run_dev("check"),
+        "config.null-value",
+        "/bindings/bregReviewAuthority/runIssuerBinding",
+    );
+}
+
+#[test]
+fn abbreviated_review_requires_the_fixed_issuer_of_the_selected_producer() {
+    let fixture = strict_review_fixture();
+    fixture.add_coordinator("repair-approval");
+    let dev = fixture.root().join("dev.yaml");
+    let authored = fs::read_to_string(&dev).unwrap();
+    let alternate_issuer = authored.replace(
+        "https://issuer.example.test",
+        service_review::WORKFLOW_ISSUER,
+    );
+    fs::write(&dev, &alternate_issuer).unwrap();
+    assert_review_refused_before_provisioning(&fixture, "/issuer", "selected Casework producer");
+
+    fs::write(
+        &dev,
+        alternate_issuer.replace(
+            "producer: workshop-requester, identity: synthetic-producer",
+            "producer: workflow-requester, identity: synthetic-workflow-producer",
+        ),
+    )
+    .unwrap();
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["devPlan"]["bindings"]["bregReviewAuthority"]["producer"],
+        "workflow-requester"
+    );
+}
+
+#[test]
+fn abbreviated_review_requires_a_breg_run_guard_even_with_a_coordinator_guard() {
+    let fixture = strict_review_fixture();
+    fixture.add_coordinator("other-approval");
+
+    let dev = fixture.root().join("dev.yaml");
+    let authored = fs::read_to_string(&dev).unwrap();
+    for settings in [
+        authored.replace("issuer: https://issuer.example.test", "issuer: run"),
+        bind_coordinator_run_issuer(&authored),
+    ] {
+        fs::write(&dev, settings).unwrap();
+        assert_review_refused_before_provisioning(
+            &fixture,
+            "/bindings/bregReviewAuthority",
+            "own runIssuerBinding",
+        );
+    }
+
+    let project = |settings| {
+        fs::write(&dev, settings).unwrap();
+        let output = fixture.run(&["--dev-config", "dev.yaml"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["devPlan"]["bindings"]["bregReviewAuthority"]["id"],
+            "committee"
+        );
+        report["devPlan"]["bindings"].clone()
+    };
+    project(authored.clone());
+    let null_guard = bind_breg_run_issuer(&authored, "null")
+        .replace("issuer: run", "issuer: https://issuer.example.test");
+    assert_eq!(
+        project(null_guard)["bregReviewAuthority"].get("runIssuerBinding"),
+        Some(&Value::Null)
+    );
+    let breg = fixture.root().join("registry/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&breg).unwrap()).unwrap();
+    report["explanation"]["actions"][0]["execution"]["proposal"]["review"]["policy"] =
+        json!({"id": "repair-approval"});
+    fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
+    let breg_only = bind_breg_run_issuer(&authored, RUN_ISSUER_GUARD);
+    assert!(project(breg_only.clone())["bregReviewAuthority"]["runIssuerBinding"].is_object());
+    let paired = project(bind_coordinator_run_issuer(&breg_only));
+    assert!(paired["bregReviewAuthority"]["runIssuerBinding"].is_object());
+    assert!(paired["coordinatorReviewProducer"]["runIssuerBinding"].is_object());
+}
+
+#[test]
+fn local_settings_supply_only_the_review_identities_and_producer() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["devPlan"]["bindings"],
+        json!({
+            "bregReviewAuthority": {"id": "signoff", "producer": "archive-requester", "identity": "synthetic-producer"},
+            "caseworkContextProvider": {"id": "frozen-note", "action": "amend-catalogue", "identity": "synthetic-status", "deploymentRef": "source-slot"},
+        }),
+    );
+    assert_eq!(report["devPlan"]["journeyFile"], "dev-journeys.yaml");
+
+    let dev = fixture.root().join("dev.yaml");
+    let authored = fs::read_to_string(&dev).unwrap();
+    fs::write(
+        &dev,
+        authored.replace("archive-requester", "another-producer"),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-binding",
+        "/bindings/bregReviewAuthority/producer",
+    );
+}
+
+#[test]
+fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let casework = fixture.root().join("casework/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&casework).unwrap()).unwrap();
+    let exact = report["reviewPolicies"][0]["context"]["contract"]["schemaDigest"].clone();
+    report["reviewPolicies"][0]["context"]["contract"]["schemaDigest"] =
+        json!(format!("sha256:{}", "0".repeat(64)));
+    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-contract",
+        "/products/casework/path",
+    );
+    report["reviewPolicies"][0]["context"]["contract"]["schemaDigest"] = exact;
+    let mut conflicting = report["reviewPolicies"][0].clone();
+    conflicting["binding"]["id"] = json!("secondary-catalogue-check");
+    conflicting["context"]["contract"]["schemaDigest"] =
+        json!(format!("sha256:{}", "0".repeat(64)));
+    report["reviewPolicies"]
+        .as_array_mut()
+        .unwrap()
+        .push(conflicting);
+    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-contract",
+        "/products/casework/path",
+    );
+    report["reviewPolicies"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    fixture.add_second_pair(&mut report);
+    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-ambiguous",
+        "/products",
+    );
+}
+
+#[path = "fixtures/service_review/mod.rs"]
+mod service_review;
+use service_review::ReviewFixture;
 
 #[test]
 fn client_generate_refuses_session_with_or_without_checked_routes() {

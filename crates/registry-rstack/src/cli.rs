@@ -13,7 +13,7 @@ use registry_platform_config::{
 use registry_platform_yaml::{Diagnostic, Report};
 use registry_rstack_service as service_plan;
 use serde_json::{json, Value};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
@@ -1185,11 +1185,25 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 checked_routes: session_routes.as_deref(),
                 route_selections: session_route,
                 for_client: false,
+                inspect_review: Some(&|document, products| {
+                    service_plan::inspect_review(document, products, |product, args| {
+                        service_review_tool(&cli, product, args)
+                    })
+                }),
             },
         ) {
             Ok(plan) => match format {
                 ReportFormat::Human => {
                     reportln!("Resolved service declaration {}", file.display());
+                    if let Some(review) = &plan.review_wiring {
+                        reportln!(
+                            "BReg Action {} in {} uses Casework policy {} and context provider {}.",
+                            review.action.as_str(),
+                            review.breg_project.as_str(),
+                            review.policy.as_str(),
+                            review.context_provider.as_str(),
+                        );
+                    }
                     reportln!("Use --format json to read the development and client inputs.");
                 }
                 ReportFormat::Json => reportln!(
@@ -1458,6 +1472,14 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, F
         path: tool,
         _lease: Some(lease),
     }))
+}
+
+fn service_review_tool(cli: &Cli, product: &str, args: &[&OsStr]) -> Option<Value> {
+    let spec = identity::PRODUCTS
+        .iter()
+        .find(|spec| spec.name == product)?;
+    let tool = driven_tool(cli, spec).ok()??;
+    service_plan::run_review_tool(&tool.path, args)
 }
 
 fn product_help_request(

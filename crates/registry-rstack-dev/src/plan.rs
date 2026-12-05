@@ -120,12 +120,25 @@ pub(crate) fn schema() -> schemars::Schema {
         .expect("Plan has a properties mapping");
     properties.insert("products".to_owned(), products.to_value());
     properties.insert("audiences".to_owned(), audiences.to_value());
-    // The native product list item is internal once products is the mapping.
-    schema
+    // The local connector may leave these structural members to the service
+    // projection. Native plans and retained snapshots always carry the IDs.
+    let definitions = schema
         .get_mut("$defs")
         .and_then(Value::as_object_mut)
-        .expect("Plan has definitions")
-        .remove("ProductPlan");
+        .expect("Plan has definitions");
+    for (name, members) in [
+        ("BregReviewAuthority", &["id"][..]),
+        ("CaseworkContextProvider", &["id", "action"][..]),
+    ] {
+        definitions
+            .get_mut(name)
+            .and_then(|binding| binding.get_mut("required"))
+            .and_then(Value::as_array_mut)
+            .expect("a native review binding requires its IDs")
+            .retain(|value| !value.as_str().is_some_and(|field| members.contains(&field)));
+    }
+    // The native product list item is internal once products is the mapping.
+    definitions.remove("ProductPlan");
     let required = schema
         .get_mut("required")
         .and_then(Value::as_array_mut)
@@ -1131,7 +1144,21 @@ fn decode_authored_plan(
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    let projection = registry_platform_config::service_compiler::development_plan(root, &document)?;
+    let projection = registry_rstack_service::development_plan_with_review(
+        root,
+        &document,
+        Some(&|service, products| {
+            registry_rstack_service::inspect_review(service, products, |product, args| {
+                let product = match product {
+                    "breg" => Product::Breg,
+                    "casework" => Product::Casework,
+                    _ => return None,
+                };
+                let tool = super::product_tool(product).ok()?;
+                registry_rstack_service::run_review_tool(&tool, args)
+            })
+        }),
+    )?;
     let bytes = serde_json::to_vec(&projection.native)?;
     let decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))

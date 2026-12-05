@@ -317,7 +317,7 @@
       "properties": {
         "id": {
           "$ref": "#/$defs/LocalId",
-          "description": "Local identifier of the review authority."
+          "description": "Local identifier of the review authority. Omit it to use the exact review wiring of the sibling service."
         },
         "identity": {
           "$ref": "#/$defs/LocalId",
@@ -333,7 +333,6 @@
         }
       },
       "required": [
-        "id",
         "producer",
         "identity"
       ],
@@ -345,11 +344,11 @@
       "properties": {
         "action": {
           "$ref": "#/$defs/LocalId",
-          "description": "Local identifier of the BReg action that the provider pairs with."
+          "description": "Local identifier of the BReg Action that the provider pairs with. Omit it to use the exact review wiring of the sibling service."
         },
         "id": {
           "$ref": "#/$defs/LocalId",
-          "description": "Local identifier of the context provider."
+          "description": "Local identifier of the context provider. Omit it to use the exact review wiring of the sibling service."
         },
         "identity": {
           "$ref": "#/$defs/LocalId",
@@ -357,9 +356,7 @@
         }
       },
       "required": [
-        "id",
-        "identity",
-        "action"
+        "identity"
       ],
       "type": "object"
     },

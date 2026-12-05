@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `rstack service plan` reports a native BReg and Casework review pair from the
+  projects in `service.yaml`. The report includes the exact context contract.
+  The development plan can reuse the authority, Action and provider from that
+  pair. Keep its producer selection and local identities in `dev.yaml`.
+  Existing development plans with full bindings remain supported.
+
 - Update Wasmtime LTS to 48.0.11 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to
   RUSTSEC-2026-0648.

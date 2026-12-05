@@ -2378,6 +2378,68 @@ journeyFile: dev-journeys.yaml\n",
 }
 
 #[test]
+fn dev_check_uses_service_review_wiring_for_abbreviated_bindings() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let tool = host("caseworkctl");
+    let check = || check_with_casework_tool(&project, &state, &tool);
+
+    let legacy = check();
+    assert!(legacy.status.success(), "{legacy:?}");
+
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let dev_file = project.join("dev.yaml");
+    let service_file = project.join("service.yaml");
+    let mut dev = read(&dev_file);
+    let mut service = read(&service_file);
+    service["products"] = dev.as_object_mut().unwrap().remove("products").unwrap();
+    fs::write(service_file, serde_norway::to_string(&service).unwrap()).unwrap();
+    for (binding, field) in [
+        ("bregReviewAuthority", "id"),
+        ("caseworkContextProvider", "id"),
+        ("caseworkContextProvider", "action"),
+    ] {
+        assert!(dev["bindings"][binding]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .is_some());
+    }
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+
+    let migrated = check();
+    assert!(migrated.status.success(), "{migrated:?}");
+    assert!(migrated.stderr.is_empty(), "{migrated:?}");
+    assert!(!state.exists());
+
+    dev["bindings"]["bregReviewAuthority"]["producer"] = "untrusted-producer".into();
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+    let refused = check();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "rstack.service.review-binding"
+    );
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/bindings/bregReviewAuthority/producer"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
 fn check_and_start_resolve_casework_profiles_and_bindings_with_the_owning_report() {
     for (profile, bindings, path, message, action, supplied) in [
         (

@@ -186,11 +186,8 @@ fn an_explicit_dev_config_uses_its_own_inventory_beside_a_roles_only_service() {
     let plan = plan(
         &directory.root.join("service.yaml"),
         Options {
-            workspace_root: None,
             dev_config: Some(&dev),
-            checked_routes: None,
-            route_selections: &[],
-            for_client: false,
+            ..Default::default()
         },
     )
     .expect("the roles-only service plans with the dev inventory");
