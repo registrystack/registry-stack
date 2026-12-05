@@ -1594,6 +1594,32 @@ class OperatorRenderTest(ChartTest):
                 self.assertEqual(rendered, digest)
                 self.assertEqual(job["kind"], "Job")
 
+    def test_successor_jobs_render_the_candidate_on_the_active_runtime(self):
+        # Helm records the active release; the values file stages the successor
+        # with its own package and runtime, as the upgrade command reads them.
+        deployed = self.operator.release_values(self.target, serve=True)["breg"]
+        active_runtime = deployed["runtimeConfig"]["configMapName"]
+        active_claim = deployed["package"]["existingClaim"]
+        candidate = "sha256:" + "c" * 64
+        self.target["breg"]["package"] = {
+            **self.target["breg"]["package"], "existingClaim": "candidate-package", "expectedDigest": candidate,
+        }
+        self.target["breg"]["runtimeConfig"] = {**self.target["breg"]["runtimeConfig"], "configMapName": "staged-runtime"}
+        self.args.values.write_text(json.dumps(self.target))
+        overrides = self.operator.successor_job_values(deployed, self.target["breg"]["package"])
+        for kind in ("plan", "apply-successor"):
+            with self.subTest(kind=kind):
+                job, _, rendered = self.installation().render_job(kind, overrides)
+                self.assertEqual(rendered, candidate)
+                pod = job["spec"]["template"]["spec"]
+                command = pod["containers"][0]["args"]
+                self.assertEqual(command[command.index("--expected-digest") + 1], candidate)
+                self.assertEqual(command[command.index("--package") + 1], "/var/lib/breg/candidate")
+                volumes = {volume["name"]: volume for volume in pod["volumes"]}
+                self.assertEqual(volumes["runtime-source"]["configMap"]["name"], active_runtime)
+                self.assertEqual(volumes["package"]["persistentVolumeClaim"]["claimName"], active_claim)
+                self.assertEqual(volumes["candidate"]["persistentVolumeClaim"]["claimName"], "candidate-package")
+
     def test_every_release_state_renders(self):
         serving = self.operator.release_values(self.target, serve=True)
         states = {
