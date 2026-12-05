@@ -523,6 +523,71 @@ mod tests {
     }
 
     #[test]
+    fn prospective_pair_accepts_a_provider_without_a_review_pin() {
+        const PROVIDER: &str = "facility-proposal-context";
+        const DESCRIPTION: &str = "context-providers/facility-proposal-context.json";
+        let scratch = crate::canonical_tempdir();
+        let project = scratch.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let mut policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        let review = policy["reviewPolicies"]
+            .as_object_mut()
+            .unwrap()
+            .remove("facility-address-review")
+            .unwrap();
+        policy["trustedProducers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("facility-registry")
+            .unwrap();
+        let policy_file = project.join("casework.yaml");
+        let authored = serde_norway::to_string(&policy).unwrap();
+        fs::write(&policy_file, &authored).unwrap();
+
+        let default = crate::project::check_review_package(&project, PROVIDER).unwrap();
+        assert_eq!(default["policyBindings"].as_array().unwrap().len(), 1);
+        assert_eq!(default["policyBindings"][0]["id"], "decision");
+        assert_eq!(default["networkAccess"], false);
+        assert_eq!(default["databaseAccess"], false);
+        assert_eq!(fs::read_to_string(&policy_file).unwrap(), authored);
+        assert!(!project.join("context-providers").exists());
+
+        let export = context_export(
+            fs::read(project.join("schemas/correct-address.schema.json")).unwrap(),
+            serde_json::from_value(review["context"]["contract"].clone()).unwrap(),
+            "facility-registry",
+            "correct-address",
+        )
+        .unwrap();
+        let export = serde_json::to_vec(&export).unwrap();
+        let description = project.join(DESCRIPTION);
+        fs::create_dir(description.parent().unwrap()).unwrap();
+        fs::write(&description, &export).unwrap();
+        let collision = crate::project::check_review_package(&project, PROVIDER).unwrap_err();
+        assert!(matches!(
+            collision.downcast_ref::<crate::project::ProjectRefusal>(),
+            Some(crate::project::ProjectRefusal::ReviewPackageDestination)
+        ));
+        assert_eq!(fs::read(&description).unwrap(), export);
+        assert_eq!(fs::read_to_string(&policy_file).unwrap(), authored);
+
+        let paired =
+            policy_with_description(policy, authored.as_bytes(), PROVIDER, DESCRIPTION).unwrap();
+        fs::write(&policy_file, &paired).unwrap();
+        let declared = crate::project::check_review_package(&project, PROVIDER).unwrap();
+        assert_eq!(declared["policyBindings"], default["policyBindings"]);
+        assert_eq!(declared["networkAccess"], false);
+        assert_eq!(declared["databaseAccess"], false);
+        let package = crate::project::package_dry_run(&project, None).unwrap();
+        assert_eq!(package["files"], json!(["casework.yaml", DESCRIPTION]));
+        assert_eq!(fs::read(&description).unwrap(), export);
+        assert_eq!(fs::read(&policy_file).unwrap(), paired);
+    }
+
+    #[test]
     fn prospective_pair_checks_the_owner_package_namespace() {
         let temporary = crate::canonical_tempdir();
         let project = temporary.path().join("review");
