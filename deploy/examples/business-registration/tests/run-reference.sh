@@ -384,6 +384,9 @@ if [[ "$profile" == breg || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
     --identity "$generated/identity-receipt.json" --check
 fi
+if [[ "$profile" == coordinator ]]; then
+  node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
+fi
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
   --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \

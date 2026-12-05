@@ -132,24 +132,30 @@ test('Coordinator admission is declared only for the machine-door proof function
   assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(), Object.keys(output).sort())
 })
 
-test('the live machine-door probe checks a page-only path and a write missing its key', async () => {
+test('the live machine-door probe distinguishes scope, membership and a write missing its key', async () => {
   const calls = []
   const door = async (url, init) => {
     calls.push([new URL(url).pathname, init.method, init.headers])
-    if (calls.length === 1) return Response.json({ code: 'session.refused' }, { status: 401 })
-    if (calls.length === 2) return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
+    if (calls.length <= 2) return Response.json({ code: 'session.refused' }, { status: 401 })
+    if (calls.length === 3) return Response.json({ code: 'session.refused', detail: 'Missing idempotency-key.' }, { status: 400 })
     return new Response(null, { status: 204 })
   }
-  await checkMachineDoor('synthetic-coordinator', 'synthetic-default', door)
-  const [[page, method, pageHeaders], [machine, write, machineHeaders], [allowed, , allowedHeaders]] = calls
+  await checkMachineDoor('synthetic-coordinator', 'synthetic-unlisted', 'synthetic-default', door)
+  const [[page, method, pageHeaders], [unlisted, , unlistedHeaders],
+    [machine, write, machineHeaders], [allowed, , allowedHeaders]] = calls
   assert.deepEqual([page, method, machine, write], ['/api/machine/functions/register-business', 'POST', '/api/machine/functions/coordinator-check', 'POST'])
   assert.equal(pageHeaders.authorization, 'Bearer synthetic-coordinator')
   assert.ok(pageHeaders['idempotency-key'])
+  assert.equal(unlisted, page)
+  assert.equal(unlistedHeaders.authorization, 'Bearer synthetic-unlisted')
+  for (const name of ['idempotency-key', 'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout']) {
+    assert.ok(unlistedHeaders[name], name)
+  }
   assert.equal(machineHeaders.authorization, 'Bearer synthetic-default')
   assert.equal(machineHeaders['idempotency-key'], undefined)
   assert.equal(allowed, machine)
   assert.ok(allowedHeaders['idempotency-key'])
   assert.equal(allowedHeaders.authorization, machineHeaders.authorization)
-  await assert.rejects(checkMachineDoor('synthetic-coordinator', 'synthetic-default',
+  await assert.rejects(checkMachineDoor('synthetic-coordinator', 'synthetic-unlisted', 'synthetic-default',
     async () => new Response()), /must refuse a Coordinator call/u)
 })
