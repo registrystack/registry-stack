@@ -604,6 +604,10 @@ pub enum BaseRegistryClientError {
     Token(#[from] TokenError),
     #[error("the Base Registry Engine exchange did not complete: {kind}")]
     Transport { kind: TransportKind },
+    /// A marked refusal from the configured trusted gateway. Its body does
+    /// not participate in the Base Registry Engine Problem contract.
+    #[error("the Registry Stack gateway refused or failed the request: status {status}")]
+    GatewayAnswer { status: u16 },
     #[error("Base Registry Engine refused or failed the request: status {status}, code {code}")]
     Problem {
         status: u16,
@@ -729,6 +733,7 @@ impl BaseRegistryClientError {
             Self::InvalidRequest { .. } => "invalid-request",
             Self::Token(_) => "token",
             Self::Transport { .. } => "transport",
+            Self::GatewayAnswer { .. } => "gateway-answer",
             Self::Problem {
                 code: BRegProblemCode::ResourceNotFound,
                 ..
@@ -742,6 +747,7 @@ impl BaseRegistryClientError {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Problem { status, .. }
+            | Self::GatewayAnswer { status }
             | Self::UnrecognizedProblem { status, .. }
             | Self::Protocol { status, .. } => Some(*status),
             _ => None,
@@ -866,7 +872,9 @@ impl BaseRegistryClientError {
             Self::Configuration { .. } | Self::InvalidRequest { .. } | Self::Token(_) => false,
             Self::Transport { kind } => !matches!(kind, TransportKind::Connect),
             Self::Problem { status, code, .. } => *status >= 500 && !code.fails_before_commit(),
-            Self::UnrecognizedProblem { status, .. } => *status >= 500,
+            Self::UnrecognizedProblem { status, .. } | Self::GatewayAnswer { status } => {
+                *status >= 500
+            }
             Self::Protocol { .. } => true,
         }
     }
@@ -883,7 +891,9 @@ impl BaseRegistryClientError {
                 matches!(kind, TransportKind::Timeout | TransportKind::Exchange)
             }
             Self::Problem { status, code, .. } => *status >= 500 && !code.fails_before_commit(),
-            Self::UnrecognizedProblem { status, .. } => *status >= 500,
+            Self::UnrecognizedProblem { status, .. } | Self::GatewayAnswer { status } => {
+                *status >= 500
+            }
             Self::Protocol { status, .. } => *status >= 500,
             Self::Configuration { .. } | Self::InvalidRequest { .. } | Self::Token(_) => false,
         }

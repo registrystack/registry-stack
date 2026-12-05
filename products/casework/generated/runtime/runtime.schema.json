@@ -141,6 +141,28 @@
     "BregBinding": {
       "additionalProperties": false,
       "description": "Environment-specific transport and reader identity. Human display always replaces it.",
+      "else": {
+        "required": [
+          "humanSourceAuthentication"
+        ]
+      },
+      "if": {
+        "properties": {
+          "humanSourceReads": {
+            "properties": {
+              "mode": {
+                "const": "session"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          }
+        },
+        "required": [
+          "humanSourceReads"
+        ]
+      },
       "properties": {
         "baseUrl": {
           "$ref": "#/$defs/Url"
@@ -162,6 +184,13 @@
           "$ref": "#/$defs/HumanSourceAuthentication",
           "description": "Independently verified, same-human source credential audience."
         },
+        "humanSourceReads": {
+          "$ref": "#/$defs/HumanSourceReads",
+          "default": {
+            "mode": "pair"
+          },
+          "description": "Operator-selected human transport. Omission uses the source pair."
+        },
         "resource": {
           "type": "string"
         },
@@ -182,7 +211,6 @@
         }
       },
       "required": [
-        "humanSourceAuthentication",
         "baseUrl",
         "statusProfile",
         "tokenEndpoint",
@@ -190,6 +218,13 @@
         "clientAssertionKeyRef",
         "clientAssertionAudience"
       ],
+      "then": {
+        "not": {
+          "required": [
+            "humanSourceAuthentication"
+          ]
+        }
+      },
       "type": "object"
     },
     "CaseworkIssuer": {
@@ -580,6 +615,63 @@
       "required": [
         "audience"
       ],
+      "type": "object"
+    },
+    "HumanSourceReadMode": {
+      "enum": [
+        "pair",
+        "session"
+      ],
+      "type": "string"
+    },
+    "HumanSourceReads": {
+      "additionalProperties": false,
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "readUrl"
+              ]
+            },
+            {
+              "required": [
+                "accessProfile"
+              ]
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "session"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "properties": {
+        "accessProfile": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/HumanSourceReadMode"
+        },
+        "readUrl": {
+          "$ref": "#/$defs/Url"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "then": {
+        "required": [
+          "readUrl",
+          "accessProfile"
+        ]
+      },
       "type": "object"
     },
     "IdentityConfig": {

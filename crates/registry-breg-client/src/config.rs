@@ -24,6 +24,7 @@ pub struct BaseRegistryClientConfig {
     pub(crate) user_agent: Option<String>,
     pub(crate) trusted_root_certificates: Option<Zeroizing<Vec<u8>>>,
     pub(crate) maximum_mutation_retries: u8,
+    pub(crate) detect_gateway_answers: bool,
 }
 
 impl BaseRegistryClientConfig {
@@ -43,6 +44,7 @@ impl BaseRegistryClientConfig {
             user_agent: None,
             trusted_root_certificates: None,
             maximum_mutation_retries: DEFAULT_MUTATION_RETRIES,
+            detect_gateway_answers: false,
         }
     }
 
@@ -90,6 +92,15 @@ impl BaseRegistryClientConfig {
     #[must_use]
     pub fn with_maximum_mutation_retries(mut self, value: u8) -> Self {
         self.maximum_mutation_retries = value;
+        self
+    }
+
+    /// Recognize refusal responses from a trusted Registry Stack gateway
+    /// before interpreting them as engine Problems. Enable this only when
+    /// the gateway strips its answer marker from upstream responses.
+    #[must_use]
+    pub fn with_gateway_answer_detection(mut self) -> Self {
+        self.detect_gateway_answers = true;
         self
     }
 

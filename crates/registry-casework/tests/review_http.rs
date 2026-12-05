@@ -8047,6 +8047,7 @@ async fn ask_creation_conceals_tasks_outside_reviewer_access_across_context_mode
 
 #[derive(Clone)]
 struct RecordingSourceProvider {
+    session_profile: Option<&'static str>,
     expected_token: String,
     calls: Arc<std::sync::atomic::AtomicUsize>,
     tokens_seen: Arc<Mutex<Vec<String>>>,
@@ -8058,6 +8059,9 @@ struct RecordingSourceProvider {
 impl ReviewContextProvider for RecordingSourceProvider {
     fn provider_id(&self) -> &str {
         "registry"
+    }
+    fn session_read_profile(&self) -> Option<&str> {
+        self.session_profile
     }
     fn capabilities(&self) -> &[ReviewContextCapability] {
         &[
@@ -8100,6 +8104,98 @@ impl ReviewContextProvider for RecordingSourceProvider {
             reviewable: true,
         })
     }
+}
+
+#[tokio::test]
+async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
+    let idp = MockIdp::start().await;
+    let (base, service, _, _, _, _, database) = app_with_database(&idp).await;
+    let (_, task) = create_task(
+        &base,
+        &database,
+        &idp,
+        &review_request("session-source", &idp.issuer()),
+    )
+    .await;
+    let project = project(&idp.issuer());
+    let primary = reviewer_token(&idp);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider: Arc<dyn ReviewContextProvider> = Arc::new(RecordingSourceProvider {
+        session_profile: Some("reviewer-source"),
+        expected_token: primary.clone(),
+        calls: calls.clone(),
+        tokens_seen: Arc::new(Mutex::new(Vec::new())),
+        answers: Arc::new(Mutex::new(BTreeMap::new())),
+        fields: BTreeMap::from([("summary".into(), json!("Session source summary"))]),
+    });
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    let authenticator = CaseworkAuthenticator::new(
+        &project,
+        vec![CaseworkIssuerVerifier {
+            id: "main".into(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]),
+            keys,
+            declared: DeclaredKinds::None,
+            access_profiles: None,
+        }],
+    )
+    .unwrap();
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(service.store().clone(), project.clone(), [provider])
+            .unwrap(),
+        authenticator: Arc::new(authenticator),
+        project: Arc::new(project),
+    });
+    for path in [
+        "/v1/review-tasks".into(),
+        format!("/v1/review-tasks/{task}/context"),
+    ] {
+        let request = || {
+            Request::builder()
+                .uri(with_profile(&path, "staff"))
+                .header("authorization", format!("Bearer {primary}"))
+                .header("cookie", "session=ignored")
+        };
+        let before = calls.load(Ordering::SeqCst);
+        let refused = app
+            .clone()
+            .oneshot(
+                request()
+                    .header(
+                        SOURCE_AUTHORIZATION_HEADER,
+                        format!("Bearer {}", source_token_value(&idp)),
+                    )
+                    .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+        let admitted = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(admitted.status(), StatusCode::OK, "{path}");
+        assert!(calls.load(Ordering::SeqCst) > before, "{path}");
+        let body = to_bytes(admitted.into_body(), 32 * 1024).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains(&task.to_string()),
+            "{path}"
+        );
+    }
+    claim_task_over_http(&app, task, &primary, "session-source-claim").await;
+    idp.stop().await;
 }
 
 #[tokio::test]
@@ -8152,6 +8248,7 @@ async fn current_source_targets_without_source_token_refuse_before_io_in_both_po
     })))
     .unwrap();
     let provider = Arc::new(RecordingSourceProvider {
+        session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
         tokens_seen: tokens_seen.clone(),
@@ -8636,6 +8733,7 @@ async fn missing_source_token_conceals_unknown_and_invisible_targets_byte_identi
 
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
         tokens_seen: Arc::new(Mutex::new(Vec::new())),
@@ -9171,6 +9269,7 @@ async fn mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_befo
     .unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        session_profile: None,
         expected_token: staff_source_text,
         calls: calls.clone(),
         tokens_seen: Arc::new(Mutex::new(Vec::new())),
@@ -9416,6 +9515,7 @@ async fn decided_task_and_terminal_history_read_retained_state_without_source_to
     let source = BearerToken::new(source_text.clone()).unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let provider = Arc::new(RecordingSourceProvider {
+        session_profile: None,
         expected_token: source_text,
         calls: calls.clone(),
         tokens_seen: Arc::new(Mutex::new(Vec::new())),
@@ -9638,6 +9738,7 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
     let field_sentinel = "SENSITIVE-LIVE-SOURCE-FIELD-991";
     let answer_sentinel = "SENSITIVE-LIVE-APPLICANT-ANSWER-992";
     let provider = Arc::new(RecordingSourceProvider {
+        session_profile: None,
         expected_token: source_text.clone(),
         calls: calls.clone(),
         tokens_seen: tokens_seen.clone(),

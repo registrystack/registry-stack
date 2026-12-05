@@ -1,4 +1,4 @@
-//! Closed, invocation-local admission for a separately issued human source bearer.
+//! Invocation-local admission for human source reads.
 use super::*;
 use async_trait::async_trait;
 use axum::extract::FromRequestParts;
@@ -168,6 +168,22 @@ pub(super) async fn boundary(
         {
             return error.into_response();
         }
+        if guarded_target(request.method(), request.uri().path()).is_some()
+            && state
+                .service
+                .providers
+                .values()
+                .any(|provider| provider.session_read_profile().is_some())
+        {
+            if let Ok(token) = bearer_credential(request.headers()) {
+                let mut scoped = state;
+                scoped.service.session_source = Some(crate::service::SessionHumanSource::new(
+                    Arc::clone(&scoped.authenticator),
+                    token,
+                ));
+                request.extensions_mut().insert(ScopedState(scoped));
+            }
+        }
         return next.run(request).await;
     }
     let admitted = admit(
@@ -255,7 +271,10 @@ async fn require_source_authorization(
     else {
         return Ok(());
     };
-    if !role_matches(target, actor.role) || !state.service.has_any_current_source_policy() {
+    if !role_matches(target, actor.role)
+        || !state.service.has_any_current_source_policy()
+        || state.service.has_session_source_policy()
+    {
         return Ok(());
     }
     if state.service.has_only_current_source_policies()
@@ -286,6 +305,15 @@ async fn admit(
 ) -> Result<Option<HttpState>, HttpError> {
     reject_retired_profile_headers(headers)?;
     let target = target(method, path).ok_or(HttpError::Invalid)?;
+    if !state.service.providers.is_empty()
+        && state
+            .service
+            .providers
+            .values()
+            .all(|provider| provider.session_read_profile().is_some())
+    {
+        return Err(HttpError::Invalid);
+    }
     let source = parse_bearer_token(single_header(headers, SOURCE_AUTHORIZATION_HEADER)?)
         .map_err(bearer_refusal)?;
     registry_platform_authcommon::validate_compact_access_token(source)
@@ -315,16 +343,19 @@ async fn admit(
     match target {
         Target::Collection(_) => {
             let provider = state.service.collection_human_source_provider()?;
-            // This fatal verification precedes any inbox observation, even empty pages.
-            state
-                .authenticator
-                .verify_human_source_pair(primary, source, &provider)
-                .await?;
             let original = state
                 .service
                 .providers
                 .get(&provider)
                 .ok_or(HttpError::AuthenticationRefused(FailedCheck::AccessProfile))?;
+            if original.session_read_profile().is_some() {
+                return Err(HttpError::Invalid);
+            }
+            // This fatal verification precedes any inbox observation, even empty pages.
+            state
+                .authenticator
+                .verify_human_source_pair(primary, source, &provider)
+                .await?;
             let scoped = VerifiedSourceProvider::new(
                 Arc::clone(original),
                 Arc::new(Zeroizing::new(source.to_owned())),
@@ -350,7 +381,7 @@ async fn admit(
     }
 }
 
-/// Only constructed after cryptographic same-human and exact provider admission.
+/// Holds a verified, profile-bound bearer for one human source read.
 /// The request owns this handle; no store or process-wide cache receives it.
 pub(crate) struct VerifiedSourceProvider {
     inner: Arc<dyn ReviewContextProvider>,

@@ -16,6 +16,7 @@ pub(crate) struct Transport {
     pub(crate) http: reqwest::Client,
     pub(crate) base_url: ServiceBaseUrl,
     pub(crate) maximum_response_bytes: u64,
+    detect_gateway_answers: bool,
 }
 
 impl Transport {
@@ -38,6 +39,7 @@ impl Transport {
             http,
             base_url,
             maximum_response_bytes: config.maximum_response_bytes,
+            detect_gateway_answers: config.detect_gateway_answers,
         })
     }
 
@@ -65,6 +67,13 @@ impl Transport {
                 ),
             },
         )?;
+        let status = response.status().as_u16();
+        if self.detect_gateway_answers
+            && matches!(status, 401 | 403 | 503)
+            && response.headers().contains_key("registry-session-answer")
+        {
+            return Err(BaseRegistryClientError::GatewayAnswer { status });
+        }
         Ok(response)
     }
 
@@ -82,4 +91,69 @@ impl Transport {
 pub(crate) fn exact_media_type(headers: &HeaderMap, expected: &str) -> bool {
     let mut values = headers.get_all(CONTENT_TYPE).iter();
     matches!((values.next(), values.next()), (Some(value), None) if value.as_bytes() == expected.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BaseRegistryClient;
+    use axum::{http::StatusCode, routing::get, Router};
+
+    #[tokio::test]
+    async fn gateway_answer_detection_observes_only_opted_in_marked_refusals() {
+        for (status, marked) in [(401, true), (403, true), (503, true), (401, false)] {
+            let app = Router::new().route(
+                "/source/v1/registry",
+                get(move || async move {
+                    let mut headers = HeaderMap::new();
+                    if marked {
+                        headers.insert("registry-session-answer", "1".parse().unwrap());
+                    }
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        headers,
+                        "not a BReg Problem",
+                    )
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!(
+                "http://{}/source/",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let config = BaseRegistryClientConfig::new_without_peer_policy(url);
+            let legacy = BaseRegistryClient::new(config.clone()).unwrap();
+            let opted_in = BaseRegistryClient::new(config.with_gateway_answer_detection()).unwrap();
+            let legacy_error = legacy
+                .registry_metadata(Some("reviewer"))
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                legacy_error,
+                BaseRegistryClientError::Protocol {
+                    status: observed,
+                    failure: BRegProtocolFailure::TraceContext,
+                    trace_id: None,
+                    metadata: None,
+                } if observed == status
+            ));
+            let error = opted_in
+                .registry_metadata(Some("reviewer"))
+                .await
+                .unwrap_err();
+            if marked {
+                assert_eq!(error, BaseRegistryClientError::GatewayAnswer { status });
+                assert_eq!(error.status(), Some(status));
+            } else {
+                assert_eq!(error, legacy_error);
+                assert_eq!(
+                    error.to_string().as_bytes(),
+                    legacy_error.to_string().as_bytes()
+                );
+            }
+            task.abort();
+        }
+    }
 }

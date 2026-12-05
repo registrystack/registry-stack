@@ -158,6 +158,12 @@ pub enum ReviewRuntimeError {
     Corrupt,
     #[error("a separate source bearer token is required for current-source review work")]
     SourceAuthorizationRequired,
+    #[error("the source read session has expired")]
+    SourceAuthorizationExpired,
+    #[error(transparent)]
+    SourceAuthentication(crate::auth::AuthenticationError),
+    #[error("a separate source bearer is not accepted for this review")]
+    SourceHeaderNotAllowed,
     #[error("a source profile is required for source-context review work")]
     SourceProfileRequired,
     #[error("a source profile does not apply to submitted review work")]
@@ -333,6 +339,49 @@ impl CaseworkService {
                 .all(|policy| matches!(policy.context, ReviewContextPolicy::CurrentSource { .. }))
     }
 
+    pub(crate) fn has_session_source_policy(&self) -> bool {
+        self.project
+            .review_policies
+            .iter()
+            .any(|policy| self.session_source_profile_for(&policy.context).is_some())
+    }
+
+    fn session_source_profile(&self, provider: &str) -> Option<&str> {
+        self.providers.get(provider)?.session_read_profile()
+    }
+
+    fn session_source_profile_for(&self, context: &ReviewContextPolicy) -> Option<&str> {
+        match context {
+            ReviewContextPolicy::CurrentSource { provider, .. } => {
+                self.session_source_profile(provider)
+            }
+            ReviewContextPolicy::Submitted => None,
+        }
+    }
+
+    fn review_display_profile<'a>(
+        &'a self,
+        context: &ReviewContextPolicy,
+        selected: Option<&'a str>,
+        delegated: bool,
+    ) -> Option<&'a str> {
+        if delegated {
+            selected
+        } else {
+            self.session_source_profile_for(context).or(selected)
+        }
+    }
+
+    fn refuse_pair_on_session_source(
+        &self,
+        context: &ReviewContextPolicy,
+    ) -> Result<(), ReviewRuntimeError> {
+        if self.pending_source.is_some() && self.session_source_profile_for(context).is_some() {
+            return Err(ReviewRuntimeError::SourceHeaderNotAllowed);
+        }
+        Ok(())
+    }
+
     /// Resolves the invocation-local human source provider after Casework
     /// visibility has already succeeded. When a separate source bearer was
     /// supplied on a single-target route, cryptographic same-human
@@ -344,6 +393,21 @@ impl CaseworkService {
         provider_id: &str,
         token: &str,
     ) -> Result<std::sync::Arc<dyn ReviewContextProvider>, ReviewRuntimeError> {
+        if let Some(profile) = self.session_source_profile(provider_id) {
+            if self.pending_source.is_some() {
+                return Err(ReviewRuntimeError::SourceHeaderNotAllowed);
+            }
+            let pending =
+                self.session_source
+                    .as_ref()
+                    .ok_or(ReviewRuntimeError::SourceAuthentication(
+                        crate::auth::AuthenticationError::Refused(FailedCheck::CredentialMissing),
+                    ))?;
+            return pending
+                .verify_and_wrap(self.providers[provider_id].clone(), profile.to_owned())
+                .await
+                .map_err(ReviewRuntimeError::SourceAuthentication);
+        }
         if let Some(pending) = &self.pending_source {
             let original = self
                 .providers
@@ -791,7 +855,8 @@ impl CaseworkService {
                     Ok(observations
                         .display(
                             &record,
-                            source_profile_id,
+                            self.session_source_profile_for(&record.policy.context)
+                                .or(source_profile_id),
                             task.state != ReviewTaskState::Decided,
                             true,
                         )
@@ -1090,7 +1155,13 @@ impl CaseworkService {
                 } else {
                     self.resolve_human_source_provider(provider, token).await?
                 };
-                let profile = source_profile_id.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
+                let profile = self
+                    .review_display_profile(
+                        &record.policy.context,
+                        source_profile_id,
+                        delegated.is_some(),
+                    )
+                    .ok_or(ReviewRuntimeError::SourceProfileRequired)?;
                 let identity = ReviewContextIdentity {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
@@ -1587,6 +1658,7 @@ impl CaseworkService {
                 Ok(())
             };
         }
+        self.refuse_pair_on_session_source(&record.policy.context)?;
         if task.state == ReviewTaskState::Decided {
             Ok(())
         } else {
@@ -1628,6 +1700,7 @@ impl CaseworkService {
                 Ok(())
             };
         }
+        self.refuse_pair_on_session_source(&record.policy.context)?;
         if record.lifecycle != ReviewRequestLifecycle::Reviewing {
             Ok(())
         } else {
@@ -1716,8 +1789,9 @@ impl CaseworkService {
                 }
             }
             ReviewContextPolicy::CurrentSource { provider, contract } => {
+                let profile = self.session_source_profile(provider).or(source_profile_id);
                 let provider = self.resolve_human_source_provider(provider, token).await?;
-                let profile = source_profile_id.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
+                let profile = profile.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
                 let identity = ReviewContextIdentity {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
@@ -6878,6 +6952,9 @@ fn map_review_source_error(error: ReviewContextError) -> ReviewRuntimeError {
         ReviewContextError::VersionMismatch => ReviewRuntimeError::SourceVersionMismatch,
         ReviewContextError::VersionUnavailable => ReviewRuntimeError::SourceVersionUnavailable,
         ReviewContextError::Unavailable => ReviewRuntimeError::SourceUnavailable,
+        ReviewContextError::SourceAuthorizationExpired => {
+            ReviewRuntimeError::SourceAuthorizationExpired
+        }
         ReviewContextError::Invalid | ReviewContextError::Unsupported => {
             ReviewRuntimeError::SourceInvalid
         }
@@ -7081,6 +7158,13 @@ impl CaseworkService {
 fn review_service_error(error: ReviewRuntimeError) -> crate::ServiceError {
     match error {
         ReviewRuntimeError::Store(error) => error.into(),
+        ReviewRuntimeError::SourceAuthentication(error) => {
+            crate::ServiceError::SourceAuthentication(error)
+        }
+        ReviewRuntimeError::SourceAuthorizationExpired => {
+            ReviewContextError::SourceAuthorizationExpired.into()
+        }
+        ReviewRuntimeError::SourceHeaderNotAllowed => crate::ServiceError::SourceHeaderNotAllowed,
         ReviewRuntimeError::SourceUnavailable => ReviewContextError::Unavailable.into(),
         ReviewRuntimeError::SourceInvalid => ReviewContextError::Invalid.into(),
         ReviewRuntimeError::SourceVersionMismatch => ReviewContextError::VersionMismatch.into(),

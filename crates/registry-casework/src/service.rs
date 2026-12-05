@@ -62,6 +62,43 @@ impl PendingHumanSource {
     }
 }
 
+/// The primary credential of one invocation. Its source-specific proof is
+/// evaluated after Casework admits the operation and re-used within the call.
+#[derive(Clone)]
+pub(crate) struct SessionHumanSource {
+    authenticator: Arc<CaseworkAuthenticator>,
+    token: Arc<Zeroizing<String>>,
+    proof: Arc<tokio::sync::OnceCell<Result<(), crate::auth::AuthenticationError>>>,
+}
+
+impl SessionHumanSource {
+    pub(crate) fn new(authenticator: Arc<CaseworkAuthenticator>, token: &str) -> Self {
+        Self {
+            authenticator,
+            token: Arc::new(Zeroizing::new(token.to_owned())),
+            proof: Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+
+    pub(crate) async fn verify_and_wrap(
+        &self,
+        inner: Arc<dyn ReviewContextProvider>,
+        profile: String,
+    ) -> Result<Arc<dyn ReviewContextProvider>, crate::auth::AuthenticationError> {
+        (*self
+            .proof
+            .get_or_init(|| self.authenticator.verify_human_source_primary(&self.token))
+            .await)?;
+        Ok(Arc::new(
+            crate::http::source_credentials::VerifiedSourceProvider::new(
+                inner,
+                Arc::clone(&self.token),
+                profile,
+            ),
+        ))
+    }
+}
+
 #[derive(Clone)]
 pub struct CaseworkService {
     pub(crate) store: PostgresStore,
@@ -70,6 +107,7 @@ pub struct CaseworkService {
     pub(crate) task_authority: Option<Arc<crate::task_grants::TaskAuthority>>,
     pub(crate) source_admitted: bool,
     pub(crate) pending_source: Option<PendingHumanSource>,
+    pub(crate) session_source: Option<SessionHumanSource>,
 }
 impl std::fmt::Debug for CaseworkService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -119,6 +157,7 @@ impl CaseworkService {
             task_authority: None,
             source_admitted: false,
             pending_source: None,
+            session_source: None,
         })
     }
     pub fn store(&self) -> &PostgresStore {
@@ -146,6 +185,10 @@ pub enum ServiceError {
     Absent,
     #[error("a separate source bearer token is required for current-source review work")]
     SourceAuthorizationRequired,
+    #[error(transparent)]
+    SourceAuthentication(crate::auth::AuthenticationError),
+    #[error("a separate source bearer is not accepted for this review")]
+    SourceHeaderNotAllowed,
     #[error("the caller is not authorized")]
     Forbidden(FailedCheck),
     #[error(transparent)]

@@ -1403,9 +1403,17 @@ impl RuntimeConfig {
     /// refuse, at the member that breaks the rule, without resolving a secret.
     fn check_context_providers(&self, findings: &mut Vec<RuntimeConfigError>) {
         for (deployment, binding) in &self.context_providers {
-            if self.authentication.oidc.issuers.iter().any(|(_, entry)| {
-                binding.human_source_authentication.audience == entry.core.provider.audience
-            }) {
+            if binding
+                .human_source_authentication
+                .as_ref()
+                .is_some_and(|authentication| {
+                    self.authentication
+                        .oidc
+                        .issuers
+                        .iter()
+                        .any(|(_, entry)| authentication.audience == entry.core.provider.audience)
+                })
+            {
                 findings.push(RuntimeConfigError::InvalidContextProvider {
                     path: format!(
                         "contextProviders.{deployment}.humanSourceAuthentication.audience"
@@ -1785,12 +1793,8 @@ impl RuntimeConfig {
             .filter_map(|provider| {
                 self.context_providers
                     .get(&provider.deployment_ref)
-                    .map(|binding| {
-                        (
-                            provider.id.clone(),
-                            binding.human_source_authentication.audience.clone(),
-                        )
-                    })
+                    .and_then(|binding| binding.human_source_authentication.as_ref())
+                    .map(|authentication| (provider.id.clone(), authentication.audience.clone()))
             })
             .collect()
     }
@@ -2506,6 +2510,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["destinations", "hooks", _, "transport"] => "verified-tls",
         ["contextProviders", _, "humanSourceAuthentication", "audience"] => {
             "https://deferred-human-source.invalid"
+        }
+        ["contextProviders", _, "humanSourceReads", "readUrl"] => {
+            "https://deferred-source-read.invalid/source/"
         }
         _ => DEFAULT_STAND_IN,
     }
@@ -3933,21 +3940,13 @@ mod tests {
         );
         let startup_err = RuntimeConfig::load(&path, TEST_POSTURE)
             .expect_err("startup must refuse provider without humanSourceAuthentication");
-        assert_eq!(startup_err.code(), "config.missing-key");
-        assert_eq!(startup_err.pointer(), "/contextProviders/source-deployment");
-        assert!(
-            startup_err
-                .suggested_action()
-                .contains("humanSourceAuthentication")
-                || matches!(
-                    &startup_err,
-                    RuntimeConfigError::ReadReport(report)
-                        if report
-                            .diagnostics()
-                            .iter()
-                            .any(|d| d.message.contains("humanSourceAuthentication"))
-                ),
-            "{startup_err:?}"
+        assert_eq!(
+            startup_err.code(),
+            "casework.runtime.invalid-context-provider"
+        );
+        assert_eq!(
+            startup_err.pointer(),
+            "/contextProviders/source-deployment/humanSourceAuthentication"
         );
 
         // Equal audience to Casework issuer entry also refuses at check and startup.

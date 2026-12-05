@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Current-source bindings can select `humanSourceReads.mode: session` to send
+  human BReg reads through a private session gateway. Set its `readUrl` and
+  `accessProfile` and omit `humanSourceAuthentication` in this mode.
+  Pair mode remains the default for bindings that omit `humanSourceReads`.
+  Service-identity reads continue to use `baseUrl`.
+
 - BREAKING: Casework project, runtime, and offline fixture files use
   `id.registrystack.org/formats/casework/project/v1`,
   `id.registrystack.org/formats/casework/runtime/v1`, and

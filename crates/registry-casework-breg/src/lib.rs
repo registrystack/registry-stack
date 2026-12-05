@@ -140,6 +140,7 @@ pub struct BregContextProvider {
     id: String,
     export: BregContextExport,
     client: BaseRegistryClient,
+    session_reads: Option<(BaseRegistryClient, String)>,
     status_profile: String,
     task_grant_profile: Option<String>,
     delegated_display_exchange: Option<DelegatedDisplayExchange>,
@@ -159,6 +160,7 @@ impl BregContextProvider {
             id,
             export,
             client,
+            session_reads: None,
             status_profile,
             task_grant_profile: None,
             delegated_display_exchange: None,
@@ -167,6 +169,18 @@ impl BregContextProvider {
     fn with_delegated_display_exchange(mut self, exchange: DelegatedDisplayExchange) -> Self {
         self.delegated_display_exchange = Some(exchange);
         self
+    }
+    fn with_session_reads(mut self, client: BaseRegistryClient, profile: String) -> Self {
+        self.session_reads = Some((client, profile));
+        self
+    }
+
+    fn human_client(&self, profile: &str) -> Result<&BaseRegistryClient, ReviewContextError> {
+        match &self.session_reads {
+            Some((client, configured)) if configured == profile => Ok(client),
+            Some(_) => Err(ReviewContextError::Denied),
+            None => Ok(&self.client),
+        }
     }
     pub fn with_task_grant_profile(mut self, profile: String) -> Result<Self, ReviewContextError> {
         if !registry_casework_core::valid_profile_identifier(&profile)
@@ -484,6 +498,11 @@ impl ReviewContextProvider for BregContextProvider {
     fn provider_id(&self) -> &str {
         &self.id
     }
+    fn session_read_profile(&self) -> Option<&str> {
+        self.session_reads
+            .as_ref()
+            .map(|(_, profile)| profile.as_str())
+    }
     fn capabilities(&self) -> &[ReviewContextCapability] {
         SERVED_CAPABILITIES
     }
@@ -494,7 +513,9 @@ impl ReviewContextProvider for BregContextProvider {
         // Override every configured service token for this one exact human read.
         let token = BearerToken::new(request.credential.expose().to_owned())
             .map_err(|_| ReviewContextError::Denied)?;
-        let client = self.client.with_bearer_token(token);
+        let client = self
+            .human_client(request.source_profile_id)?
+            .with_bearer_token(token);
         self.validate_identity(request.identity)?;
         let binding = self
             .read_binding(&client, request.source_profile_id, true)
@@ -529,7 +550,10 @@ impl ReviewContextProvider for BregContextProvider {
         {
             return vec![Err(ReviewContextError::ContractChanged); identities.len()];
         }
-        let client = self.client.with_bearer_token(token);
+        let client = match self.human_client(source_profile_id) {
+            Ok(client) => client.with_bearer_token(token),
+            Err(error) => return vec![Err(error); identities.len()],
+        };
         // Metadata is current and caller-visible for this invocation only.
         // Every subject still passes its own current disclosure read.
         self.display_batch_with_client(identities, source_profile_id, &client)
@@ -780,6 +804,12 @@ fn decode_json_pointer_segment(value: &str) -> Result<String, ReviewContextError
 }
 fn map_error(error: BaseRegistryClientError) -> ReviewContextError {
     match error {
+        BaseRegistryClientError::GatewayAnswer { status: 401 } => {
+            ReviewContextError::SourceAuthorizationExpired
+        }
+        BaseRegistryClientError::GatewayAnswer { status: 403 | 503 } => {
+            ReviewContextError::Unavailable
+        }
         BaseRegistryClientError::Problem {
             status: 401 | 403 | 404,
             ..
@@ -845,6 +875,7 @@ mod version_tests {
             )
             .unwrap(),
             status_profile: "status".into(),
+            session_reads: None,
             task_grant_profile: None,
             delegated_display_exchange: None,
         }
@@ -1036,6 +1067,15 @@ mod version_tests {
 
     #[tokio::test]
     async fn delegated_display_never_requests_include_answers_over_the_wire() {
+        exercise_review_display(false).await;
+    }
+
+    #[tokio::test]
+    async fn session_display_uses_only_the_allowed_reads_and_maps_marked_answers() {
+        exercise_review_display(true).await;
+    }
+
+    async fn exercise_review_display(session: bool) {
         use registry_platform_config::sha256_uri;
         use registry_platform_testing::{
             fixtures, ExchangeProfile, TestActorKind, TestAuthorizationServer, TestClient,
@@ -1142,55 +1182,57 @@ mod version_tests {
                 .insert_header("vary", "authorization, accept")
                 .set_body_json(value)
         };
+        let metadata = json!({
+            "metadataVersion": "2",
+            "id": "registry",
+            "version": "1",
+            "revision": DIGEST,
+            "recordTypes": [],
+            "operations": [],
+            "proposals": {
+                "method": "GET",
+                "path": "/v1/proposals",
+                "accessProfiles": [],
+                "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                "actions": [{
+                    "actionId": "correct-address",
+                    "accessProfile": "reviewer",
+                    "operations": ["get-review-context"],
+                    "readableInputs": []
+                }]
+            }
+        });
+        let document = json!({
+            "id": ID,
+            "actionId": "correct-address",
+            "actionRevision": DIGEST,
+            "submissionVersion": 1,
+            "revision": 1,
+            "effectDigest": DIGEST,
+            "subject": {
+                "source": "source",
+                "subjectType": "proposal",
+                "id": ID,
+                "version": "1",
+                "digest": DIGEST
+            },
+            "context": {
+                "reference": "native-proposal",
+                "contract": contract,
+                "fields": {"reference": "REF-42"}
+            },
+            "reviewable": true
+        });
         Mock::given(method("GET"))
             .and(path("/v1/registry"))
             .and(query_param("accessProfile", "reviewer"))
-            .respond_with(reply(json!({
-                "metadataVersion": "2",
-                "id": "registry",
-                "version": "1",
-                "revision": DIGEST,
-                "recordTypes": [],
-                "operations": [],
-                "proposals": {
-                    "method": "GET",
-                    "path": "/v1/proposals",
-                    "accessProfiles": [],
-                    "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
-                    "actions": [{
-                        "actionId": "correct-address",
-                        "accessProfile": "reviewer",
-                        "operations": ["get-review-context"],
-                        "readableInputs": []
-                    }]
-                }
-            })))
+            .respond_with(reply(metadata.clone()))
             .mount(&breg)
             .await;
         Mock::given(method("GET"))
             .and(path(format!("/v1/proposals/{ID}/review-context")))
             .and(query_param("accessProfile", "reviewer"))
-            .respond_with(reply(json!({
-                "id": ID,
-                "actionId": "correct-address",
-                "actionRevision": DIGEST,
-                "submissionVersion": 1,
-                "revision": 1,
-                "effectDigest": DIGEST,
-                "subject": {
-                    "source": "source",
-                    "subjectType": "proposal",
-                    "id": ID,
-                    "version": "1",
-                    "digest": DIGEST
-                },
-                "context": {
-                    "reference": "native-proposal",
-                    "contract": contract,
-                    "fields": {"reference": "REF-42"}
-                },
-                "reviewable": true
-            })))
+            .respond_with(reply(document.clone()))
             .mount(&breg)
             .await;
         let exchange = DelegatedDisplayExchange::new(
@@ -1206,7 +1248,10 @@ mod version_tests {
         let client = BaseRegistryClient::new(
             registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(
                 breg.uri().parse().unwrap(),
-            ),
+            )
+            .with_token_provider(std::sync::Arc::new(
+                registry_breg_client::StaticToken::new("direct-service-credential").unwrap(),
+            )),
         )
         .unwrap();
         let provider = BregContextProvider::new("provider".into(), export, client, "status".into())
@@ -1222,6 +1267,196 @@ mod version_tests {
             },
             contract,
         };
+        if session {
+            let door = MockServer::start().await;
+            let config = registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(
+                format!("{}/source/", door.uri()).parse().unwrap(),
+            )
+            .with_gateway_answer_detection();
+            let provider = provider
+                .with_session_reads(BaseRegistryClient::new(config).unwrap(), "reviewer".into())
+                .with_task_grant_profile("task-context".into())
+                .unwrap();
+            let scalar_path = format!("/source/v1/proposals/{ID}/review-context");
+            let exact_query = |request: &wiremock::Request, expected: &[(&str, &str)]| {
+                request
+                    .url
+                    .query_pairs()
+                    .eq(expected.iter().map(|(name, value)| {
+                        (
+                            std::borrow::Cow::Borrowed(*name),
+                            std::borrow::Cow::Borrowed(*value),
+                        )
+                    }))
+            };
+            Mock::given(method("GET"))
+                .and(path("/source/v1/registry"))
+                .and(move |r: &wiremock::Request| exact_query(r, &[("accessProfile", "reviewer")]))
+                .respond_with(reply(metadata.clone()))
+                .mount(&door)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(scalar_path.as_str()))
+                .and(move |r: &wiremock::Request| {
+                    exact_query(
+                        r,
+                        &[
+                            ("accessProfile", "reviewer"),
+                            ("include", "answers"),
+                            ("include", "messages"),
+                        ],
+                    )
+                })
+                .respond_with(reply(document.clone()))
+                .mount(&door)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/source/v1/proposals/review-context"))
+                .and(move |r: &wiremock::Request| {
+                    exact_query(r, &[("accessProfile", "reviewer"), ("ids", ID)])
+                })
+                .respond_with(reply(
+                    json!({"items": [{"status": "visible", "id": ID, "context": document}]}),
+                ))
+                .mount(&door)
+                .await;
+            let display = || {
+                provider.human_display(HumanDisplayRequest {
+                    identity: &identity,
+                    source_profile_id: "reviewer",
+                    credential: EphemeralCredential::new(&subject),
+                    include_answers: true,
+                })
+            };
+            display().await.expect("session scalar disclosure");
+            let observations = provider
+                .human_display_batch(
+                    std::slice::from_ref(&identity),
+                    "reviewer",
+                    EphemeralCredential::new(&subject),
+                )
+                .await;
+            assert_eq!(observations.len(), 1);
+            assert!(observations[0].is_ok());
+            // Both service reads use the direct stub, under its own bearer.
+            let mut direct_metadata = metadata.clone();
+            direct_metadata["proposals"]["actions"] = json!([
+                {
+                    "actionId": "correct-address", "accessProfile": "status",
+                    "operations": ["get-review-status"], "readableInputs": []
+                },
+                {
+                    "actionId": "correct-address", "accessProfile": "task-context",
+                    "operations": ["get-task-grant-context"], "readableInputs": [],
+                    "readableContextFields": ["reference"]
+                }
+            ]);
+            Mock::given(method("GET"))
+                .and(path("/v1/registry"))
+                .and(|r: &wiremock::Request| {
+                    r.url.query_pairs().any(|(k, v)| {
+                        k == "accessProfile" && (v == "status" || v == "task-context")
+                    })
+                })
+                .respond_with(reply(direct_metadata))
+                .mount(&breg)
+                .await;
+            let mut status_document = document.clone();
+            status_document["context"]
+                .as_object_mut()
+                .unwrap()
+                .remove("fields");
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/proposals/{ID}/review-status")))
+                .and(query_param("accessProfile", "status"))
+                .respond_with(reply(status_document))
+                .mount(&breg)
+                .await;
+            assert!(provider.service_status(&identity).await.unwrap().reviewable);
+            let purpose = ServiceContextRequest {
+                identity: identity.clone(),
+                request_id: uuid::Uuid::from_u128(1),
+                task_id: uuid::Uuid::from_u128(2),
+                task_revision: 1,
+                policy: registry_casework_core::PolicyBinding {
+                    id: "review".into(),
+                    version: "1".into(),
+                    digest: ContentDigest::parse(DIGEST).unwrap(),
+                },
+                purpose: "task-grant".into(),
+                fields: vec!["reference".into()],
+            };
+            let expected = json!({
+                "expected": {"actionId": "correct-address", "subject": document["subject"], "contract": identity.contract},
+                "requestId": purpose.request_id, "taskId": purpose.task_id,
+                "taskRevision": purpose.task_revision, "policy": purpose.policy,
+                "purpose": purpose.purpose, "fields": purpose.fields
+            });
+            let mut task_document = document.clone();
+            task_document["policy"] = json!(purpose.policy);
+            task_document["authority"] = json!("casework");
+            Mock::given(method("POST"))
+                .and(path(format!("/v1/proposals/{ID}/task-grant-context")))
+                .and(query_param("accessProfile", "task-context"))
+                .and(wiremock::matchers::body_json(expected.clone()))
+                .respond_with(reply(
+                    json!({"request": expected, "proposal": task_document}),
+                ))
+                .mount(&breg)
+                .await;
+            assert!(
+                provider
+                    .task_grant_context(&purpose)
+                    .await
+                    .unwrap()
+                    .reviewable
+            );
+            let direct_requests = breg.received_requests().await.unwrap();
+            assert_eq!(direct_requests.len(), 4);
+            for request in direct_requests {
+                assert!(request
+                    .headers
+                    .get("authorization")
+                    .is_some_and(|value| value == "Bearer direct-service-credential"));
+            }
+            let requests = door.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 4);
+            let bearer = format!("Bearer {subject}");
+            for request in requests {
+                assert!(request
+                    .headers
+                    .get("authorization")
+                    .is_some_and(|v| v == bearer.as_str()));
+                for prohibited in [
+                    "cookie",
+                    "registry-source-authorization",
+                    "registry-source-profile",
+                ] {
+                    assert!(!request.headers.contains_key(prohibited), "{prohibited}");
+                }
+            }
+            for (status, expected) in [
+                (401, ReviewContextError::SourceAuthorizationExpired),
+                (403, ReviewContextError::Unavailable),
+                (503, ReviewContextError::Unavailable),
+            ] {
+                door.reset().await;
+                Mock::given(method("GET"))
+                    .and(path("/source/v1/registry"))
+                    .respond_with(reply(metadata.clone()))
+                    .mount(&door)
+                    .await;
+                Mock::given(method("GET"))
+                    .and(path(scalar_path.as_str()))
+                    .respond_with(
+                        ResponseTemplate::new(status).insert_header("registry-session-answer", "1"),
+                    )
+                    .mount(&door)
+                    .await;
+                assert!(matches!(display().await, Err(error) if error == expected));
+            }
+            return;
+        }
         let observed = provider
             .delegated_display(DelegatedDisplayRequest {
                 identity: &identity,

@@ -101,6 +101,60 @@ fn install_runtime_constraints(schema: &mut Value) {
     );
     set_secret_provider_requirements(schema);
     set_audit_destination_constraints(schema);
+    set_definition_property(
+        schema,
+        "BregBinding",
+        "humanSourceReads",
+        "default",
+        serde_json::json!({"mode": "pair"}),
+    );
+    if let Some(reads) = schema
+        .pointer_mut("/$defs/HumanSourceReads")
+        .and_then(Value::as_object_mut)
+    {
+        reads.insert(
+            "if".into(),
+            serde_json::json!({
+                "required": ["mode"],
+                "properties": {"mode": {"const": "session"}}
+            }),
+        );
+        reads.insert(
+            "then".into(),
+            serde_json::json!({"required": ["readUrl", "accessProfile"]}),
+        );
+        reads.insert(
+            "else".into(),
+            serde_json::json!({
+                "not": {"anyOf": [{"required": ["readUrl"]}, {"required": ["accessProfile"]}]}
+            }),
+        );
+    }
+    if let Some(binding) = schema
+        .pointer_mut("/$defs/BregBinding")
+        .and_then(Value::as_object_mut)
+    {
+        binding.insert(
+            "if".into(),
+            serde_json::json!({
+                "required": ["humanSourceReads"],
+                "properties": {
+                    "humanSourceReads": {
+                        "required": ["mode"],
+                        "properties": {"mode": {"const": "session"}}
+                    }
+                }
+            }),
+        );
+        binding.insert(
+            "then".into(),
+            serde_json::json!({"not": {"required": ["humanSourceAuthentication"]}}),
+        );
+        binding.insert(
+            "else".into(),
+            serde_json::json!({"required": ["humanSourceAuthentication"]}),
+        );
+    }
 }
 
 /// State the shape `AuditConfig::destination` requires: a `file`

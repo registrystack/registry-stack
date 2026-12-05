@@ -155,7 +155,11 @@ impl BregContextExport {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BregBinding {
     /// Independently verified, same-human source credential audience.
-    pub human_source_authentication: HumanSourceAuthentication,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_source_authentication: Option<HumanSourceAuthentication>,
+    /// Operator-selected human transport. Omission uses the source pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_source_reads: Option<HumanSourceReads>,
     #[serde(deserialize_with = "registry_casework_core::typed::url")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub base_url: String,
@@ -194,6 +198,33 @@ pub struct BregBinding {
 pub struct HumanSourceAuthentication {
     pub audience: String,
 }
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HumanSourceReads {
+    mode: HumanSourceReadMode,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "registry_casework_core::typed::optional_url"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::Url>")
+    )]
+    read_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    access_profile: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+enum HumanSourceReadMode {
+    Pair,
+    Session,
+}
 /// The member of a context-provider binding that provider construction would
 /// refuse, and the rule it breaks. The reason names the rule and never the
 /// configured value.
@@ -224,15 +255,60 @@ const RESOURCE_URI_RULE: &str =
     "the resource must be one absolute URI without a fragment or userinfo";
 
 impl BregBinding {
+    fn session_read_settings(&self) -> Result<Option<(&str, &str)>, BindingRefusal> {
+        let Some(reads) = &self.human_source_reads else {
+            return Ok(None);
+        };
+        match reads.mode {
+            HumanSourceReadMode::Session => {
+                let read_url = reads.read_url.as_deref().ok_or_else(|| {
+                    BindingRefusal::new(
+                        "/humanSourceReads/readUrl",
+                        "this member is required in session mode",
+                    )
+                })?;
+                let profile = reads.access_profile.as_deref().ok_or_else(|| {
+                    BindingRefusal::new(
+                        "/humanSourceReads/accessProfile",
+                        "this member is required in session mode",
+                    )
+                })?;
+                Ok(Some((read_url, profile)))
+            }
+            HumanSourceReadMode::Pair => {
+                if reads.read_url.is_some() {
+                    return Err(BindingRefusal::new(
+                        "/humanSourceReads/readUrl",
+                        "remove this member in pair mode",
+                    ));
+                }
+                if reads.access_profile.is_some() {
+                    return Err(BindingRefusal::new(
+                        "/humanSourceReads/accessProfile",
+                        "remove this member in pair mode",
+                    ));
+                }
+                Ok(None)
+            }
+        }
+    }
+
     fn client_config(
         &self,
+        posture: Posture,
+    ) -> Result<BaseRegistryClientConfig, ReviewContextError> {
+        Self::client_config_for_url(&self.base_url, posture)
+    }
+
+    fn client_config_for_url(
+        url: &str,
         posture: Posture,
     ) -> Result<BaseRegistryClientConfig, ReviewContextError> {
         let peer = match posture {
             Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
             Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
         };
-        let base_url = url::Url::parse(&self.base_url).map_err(|_| ReviewContextError::Invalid)?;
+        let base_url = url::Url::parse(url).map_err(|_| ReviewContextError::Invalid)?;
         // Keep the SDK receive budget aligned with BReg's context batch framing.
         Ok(BaseRegistryClientConfig::new(base_url, peer)
             .with_attempt_timeout(Duration::from_secs(30))
@@ -245,11 +321,28 @@ impl BregBinding {
     /// the identifier themselves are checked when the provider is built.
     pub fn check_offline(&self) -> Result<(), BindingRefusal> {
         use registry_platform_httputil::{valid_resource_uri, validate_requested_scopes};
-        if !valid_resource_uri(&self.human_source_authentication.audience) {
-            return Err(BindingRefusal::new(
-                "/humanSourceAuthentication/audience",
-                RESOURCE_URI_RULE,
-            ));
+        let session_reads = self.session_read_settings()?;
+        match (session_reads, &self.human_source_authentication) {
+            (Some(_), Some(_)) => {
+                return Err(BindingRefusal::new(
+                    "/humanSourceAuthentication",
+                    "remove this member when humanSourceReads.mode is session",
+                ));
+            }
+            (Some(_), None) => {}
+            (_, None) => {
+                return Err(BindingRefusal::new(
+                    "/humanSourceAuthentication",
+                    "this member is required in pair mode",
+                ));
+            }
+            (_, Some(authentication)) if !valid_resource_uri(&authentication.audience) => {
+                return Err(BindingRefusal::new(
+                    "/humanSourceAuthentication/audience",
+                    RESOURCE_URI_RULE,
+                ));
+            }
+            _ => {}
         }
         if !registry_casework_core::valid_profile_identifier(&self.status_profile) {
             return Err(BindingRefusal::new(
@@ -285,8 +378,31 @@ impl BregBinding {
         }
         let base_url = url::Url::parse(&self.base_url)
             .map_err(|_| BindingRefusal::new("/baseUrl", "the service base URL must be a URL"))?;
-        registry_platform_httputil::ServiceBaseUrl::new(base_url)
+        let base_url = registry_platform_httputil::ServiceBaseUrl::new(base_url)
             .map_err(|error| BindingRefusal::new("/baseUrl", error.to_string()))?;
+        if let Some((read_url, access_profile)) = session_reads {
+            let read_url = url::Url::parse(read_url).map_err(|_| {
+                BindingRefusal::new("/humanSourceReads/readUrl", "the read URL must be a URL")
+            })?;
+            let read_url =
+                registry_platform_httputil::ServiceBaseUrl::new(read_url).map_err(|error| {
+                    BindingRefusal::new("/humanSourceReads/readUrl", error.to_string())
+                })?;
+            if read_url.as_url().as_str().trim_end_matches('/')
+                == base_url.as_url().as_str().trim_end_matches('/')
+            {
+                return Err(BindingRefusal::new(
+                    "/humanSourceReads/readUrl",
+                    "the read URL must differ from baseUrl",
+                ));
+            }
+            if !registry_casework_core::valid_profile_identifier(access_profile) {
+                return Err(BindingRefusal::new(
+                    "/humanSourceReads/accessProfile",
+                    PROFILE_IDENTIFIER_RULE,
+                ));
+            }
+        }
         if let Some(delegated) = &self.delegated_display_exchange {
             delegated
                 .check_offline()
@@ -493,6 +609,16 @@ pub fn build_provider(
         client,
         binding.status_profile.clone(),
     )?;
+    if let Some((read_url, access_profile)) = binding
+        .session_read_settings()
+        .map_err(|_| ReviewContextError::Invalid)?
+    {
+        let client = BaseRegistryClient::new(
+            BregBinding::client_config_for_url(read_url, posture)?.with_gateway_answer_detection(),
+        )
+        .map_err(|_| ReviewContextError::Invalid)?;
+        provider = provider.with_session_reads(client, access_profile.to_owned());
+    }
     if let Some(delegated) = &binding.delegated_display_exchange {
         let delegated_client_id = secrets
             .resolve(&delegated.client_id_ref)
@@ -739,18 +865,65 @@ mod tests {
     }
 
     #[test]
+    fn human_source_mode_is_explicit_and_validated_at_the_member() {
+        let session = json!({
+            "mode": "session",
+            "readUrl": "https://gateway.example.test/source/",
+            "accessProfile": "reviewer"
+        });
+        let mut binding = offline_binding();
+        binding["humanSourceReads"] = json!({"mode": "pair"});
+        offline_check(binding.clone()).expect("an explicit pair is accepted");
+        binding["humanSourceReads"] = session.clone();
+        assert_eq!(
+            offline_check(binding.clone()).unwrap_err().member,
+            "/humanSourceAuthentication"
+        );
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        offline_check(binding.clone()).expect("session does not require source authentication");
+        binding["humanSourceReads"]["readUrl"] = binding["baseUrl"].clone();
+        assert_eq!(
+            offline_check(binding.clone()).unwrap_err().member,
+            "/humanSourceReads/readUrl"
+        );
+        binding["humanSourceReads"] = json!({"mode": "pair"});
+        assert_eq!(
+            offline_check(binding.clone()).unwrap_err().member,
+            "/humanSourceAuthentication"
+        );
+        for key in ["readUrl", "accessProfile"] {
+            binding["humanSourceReads"] = session.clone();
+            binding["humanSourceReads"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert_eq!(
+                offline_check(binding.clone()).unwrap_err().member,
+                format!("/humanSourceReads/{key}")
+            );
+        }
+        binding["humanSourceReads"] = session;
+        binding["humanSourceReads"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mode");
+        let error = serde_json::from_value::<BregBinding>(binding).unwrap_err();
+        assert!(error.to_string().contains("mode"));
+    }
+
+    #[test]
     fn human_source_authentication_is_required_with_no_default() {
         let mut binding = offline_binding();
         binding
             .as_object_mut()
             .unwrap()
             .remove("humanSourceAuthentication");
-        let error = serde_json::from_value::<BregBinding>(binding)
-            .expect_err("a binding without humanSourceAuthentication was accepted");
-        assert!(
-            error.to_string().contains("`humanSourceAuthentication`"),
-            "{error}"
-        );
+        let error =
+            offline_check(binding).expect_err("pair mode requires humanSourceAuthentication");
+        assert_eq!(error.member, "/humanSourceAuthentication");
     }
 
     #[test]

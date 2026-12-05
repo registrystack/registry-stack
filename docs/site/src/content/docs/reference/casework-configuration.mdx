@@ -400,10 +400,9 @@ It does not supply fields shown to a human reviewer.
 
 ### Current-source reads
 
-For a current-source review, the human request sends a separate BReg-audience bearer token in `Registry-Source-Authorization` and selects a BReg source profile with `Registry-Source-Profile`.
-Every current-source provider binding must declare `humanSourceAuthentication.audience` so Casework can verify that source token before calling BReg.
-Only the verified source token reaches BReg; Casework never forwards its own bearer token to BReg in either development or production posture.
-BReg authorises the profile, subject and disclosure.
+Use `humanSourceReads.mode` to choose how each provider authenticates human reads.
+Omit `humanSourceReads` to use pair mode, or set its `mode` to `pair` explicitly.
+BReg authorises the profile, subject and disclosure in both modes.
 
 The compiled Casework policy pins the producer's context contract and vendored schema; the verified package also includes the provider's exported description.
 `caseworkctl check --against-breg-package` compares that export with a checked native BReg package offline.
@@ -415,9 +414,27 @@ A changed BReg context contract needs a new export, schema pin and Casework pack
     crates/registry-casework/src/http/source_credentials.rs boundary;
     crates/registry-casework-breg/src/lib.rs human_display */}
 
+### Session source reads
+
+Set `humanSourceReads.mode: session` to use a gateway that exchanges the verified Casework bearer for the person's BReg bearer.
+Set `readUrl` inside `humanSourceReads` to the gateway's private source read URL. It must differ from the provider's `baseUrl`.
+Set `accessProfile` inside `humanSourceReads` to the BReg profile that the session assigns to the reviewer's sign-in kind.
+Casework refuses `humanSourceAuthentication` in this mode.
+
+Send the person's Casework bearer in `Authorization`.
+Casework verifies a direct person token with one scalar audience and refuses `Registry-Source-Authorization`.
+Casework sends the verified token and the configured access profile to `readUrl`.
+Casework uses `baseUrl` for service-status and task-grant reads.
+When the gateway marks a 401, Casework returns `source-authorization.required`. The caller can check its session and sign in again.
+Casework returns `service.unavailable` for a marked 403 or 503.
+
+{/* Evidence: crates/registry-casework-breg/src/config.rs, human_source_mode_is_explicit_and_validated_at_the_member;
+    crates/registry-casework-breg/src/lib.rs, session_display_uses_only_the_allowed_reads_and_maps_marked_answers;
+    crates/registry-casework/tests/review_http.rs, session_source_routes_use_one_casework_bearer_and_refuse_the_pair. */}
+
 ### Separate source credential
 
-Every `contextProviders` binding must declare `humanSourceAuthentication: {audience: urn:example:breg}` naming the audience BReg accepts for human reads.
+In pair mode you must declare `humanSourceAuthentication: {audience: urn:example:breg}` naming the audience BReg accepts for human reads.
 `caseworkctl check --runtime-config` and startup refuse a binding without `humanSourceAuthentication.audience` or with an audience equal to any Casework issuer entry's audience.
 Casework uses its existing issuer, signing-key trust, algorithms, access-token type, revocation and token lifetime policy to verify this source credential independently.
 It does not apply or combine Casework's `allowedClients` or `assertionIssuers` for source-client admission.
@@ -445,6 +462,8 @@ Duplicate or conflicting headers are refused.
 
 ### Which routes accept the source credential
 
+These rules apply to pair mode.
+
 The pinned task and request policy selects the provider.
 A collection invocation requires one unique current-source provider across the active project; zero or multiple providers are refused rather than filtering a bad credential into a partial page.
 Verification precedes source I/O and any output, including empty pages.
@@ -462,7 +481,7 @@ On the shared history, clocks, and notes routes, a requester who sends a well-fo
 Routes outside source-credential admission refuse `Registry-Source-Authorization` with 400 `request.invalid`. These include release, task-grant revocation, accountability, policy routes, the eight dedicated requester routes, directory routes other than caseload and clock recompute, and delegated-reader routes.
 Release, accountability, policy routes, the eight dedicated requester routes, and directory targets also explicitly refuse a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable`.
 Delegated readers can select an allowed source profile when listing tasks or reading task context.
-No fallback to the Casework token or the provider's service credential is permitted.
+Casework uses the verified source token for each pair-mode human read.
 
 Credentials live only in the current request's redacted, zeroising provider handle and its bounded source calls.
 They never enter tasks, decisions, drafts, audit, cursors, receipts or recovery objects.

@@ -2115,6 +2115,7 @@ pub enum HttpError {
     LimitOutOfRange,
     ServiceUnavailable,
     SourceAuthorizationRequired,
+    SourceAuthorizationExpired,
     SourceProfileNotApplicable,
     SourceProfileRequired,
     SourceBadGateway,
@@ -2176,6 +2177,11 @@ impl From<ServiceError> for HttpError {
             ServiceError::NotFound(check) => Self::NotFound(check),
             ServiceError::Absent => Self::Absent,
             ServiceError::SourceAuthorizationRequired => Self::SourceAuthorizationRequired,
+            ServiceError::SourceAuthentication(error) => Self::from(error),
+            ServiceError::SourceHeaderNotAllowed => Self::Invalid,
+            ServiceError::Context(ReviewContextError::SourceAuthorizationExpired) => {
+                Self::SourceAuthorizationExpired
+            }
             ServiceError::Forbidden(check) => Self::Forbidden(check),
             ServiceError::ReviewValidation(e) => Self::Validation(e),
             ServiceError::Configuration => Self::Internal,
@@ -2214,6 +2220,9 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::InitiatorExcluded => Self::ReviewInitiatorExcluded,
             ReviewRuntimeError::InitiatorRequired => Self::ReviewInitiatorRequired,
             ReviewRuntimeError::SourceAuthorizationRequired => Self::SourceAuthorizationRequired,
+            ReviewRuntimeError::SourceAuthorizationExpired => Self::SourceAuthorizationExpired,
+            ReviewRuntimeError::SourceAuthentication(error) => Self::from(error),
+            ReviewRuntimeError::SourceHeaderNotAllowed => Self::Invalid,
             ReviewRuntimeError::SourceProfileRequired => Self::SourceProfileRequired,
             ReviewRuntimeError::SourceProfileNotApplicable => Self::SourceProfileNotApplicable,
             ReviewRuntimeError::SourceUnavailable => {
@@ -2291,7 +2300,9 @@ impl HttpError {
             | Self::UnavailableRefusal(check)
             | Self::Forbidden(check)
             | Self::NotFound(check) => Some(*check),
-            Self::SourceAuthorizationRequired => Some(FailedCheck::CredentialMissing),
+            Self::SourceAuthorizationRequired | Self::SourceAuthorizationExpired => {
+                Some(FailedCheck::CredentialMissing)
+            }
             Self::DelegatedStaff(error) => Some(error.failed_check()),
             Self::ReviewDistinctApproverRequired | Self::ReviewInitiatorExcluded => {
                 Some(FailedCheck::SeparationOfDuties)
@@ -2385,7 +2396,9 @@ impl HttpError {
             Self::Invalid | Self::Validation(_) => ProblemCode::RequestInvalid,
             Self::LimitOutOfRange => ProblemCode::RequestLimitOutOfRange,
             Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
-            Self::SourceAuthorizationRequired => ProblemCode::SourceAuthorizationRequired,
+            Self::SourceAuthorizationRequired | Self::SourceAuthorizationExpired => {
+                ProblemCode::SourceAuthorizationRequired
+            }
             Self::SourceProfileNotApplicable => ProblemCode::SourceProfileNotApplicable,
             Self::SourceProfileRequired => ProblemCode::SourceProfileRequired,
             Self::SourceBadGateway => ProblemCode::SourceBadGateway,
