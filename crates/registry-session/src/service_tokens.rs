@@ -172,7 +172,7 @@ impl ServiceTokens {
                     .record_service_token(&role, &audience, expires_at)
                     .await
                 {
-                    tracing::error!(%error, "a service token acquisition could not be audited");
+                    tracing::error!(service_role = %role, %audience, %error, "a service token acquisition could not be audited");
                 }
             });
         }

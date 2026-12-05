@@ -377,6 +377,43 @@ async fn service_swaps_renew_before_expiry_and_refuse_the_wrong_audience() {
 }
 
 #[tokio::test]
+async fn a_service_token_audit_failure_identifies_the_role_and_audience() {
+    let journal = AuditSink::default();
+    let logs = AuditSink::default();
+    let sink = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let harness = service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let admitted = harness.function_call(&citizen.cookie).await;
+    let pass = admitted.header("registry-call-pass").expect("pass");
+    journal.fail_after(0);
+    let stopped = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(stopped.header("registry-session-status"), Some("503"));
+    assert_eq!(harness.issuer.service_calls(), 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(line) = logs
+                .text()
+                .lines()
+                .find(|line| line.contains("a service token acquisition could not be audited"))
+            {
+                assert!(line.contains("service_role=lookup"));
+                assert!(line.contains(&format!("audience={}", support::CASEWORK_AUDIENCE)));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the failed audit write was logged");
+}
+
+#[tokio::test]
 async fn service_swaps_fail_closed_when_the_audit_sink_stops() {
     let journal = AuditSink::default();
     let harness = service_started(&journal).await;
