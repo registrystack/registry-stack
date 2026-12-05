@@ -464,7 +464,10 @@ class PostgresRunnerTests(unittest.TestCase):
             ),
             ci_changes.BREG_CONTRACTS_LANES,
         )
-        self.assertEqual(30, job["timeout-minutes"])
+        self.assertEqual(
+            "${{ matrix.lane == 'contracts-journeys' && 40 || 30 }}",
+            job["timeout-minutes"],
+        )
         self.assertFalse(job["strategy"]["fail-fast"])
         self.assertIn("postgres", job["services"])
         # Each single-copy proof is pinned to exactly one shard, balancing
