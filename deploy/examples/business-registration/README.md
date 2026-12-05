@@ -66,11 +66,13 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Two answers at the private listeners differ from the `rstack dev` function
+Three answers at the private listeners differ from the `rstack dev` function
 host on purpose. A page function's path answers any method but `POST` with 405
-and `Allow: POST`, where `rstack dev` answers 404. The Coordinator listener
-answers 404 to a function path with a query, where `rstack dev` serves the
-path. The parity test pins both.
+and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
+404 to a Coordinator-only function before it checks the caller, where `rstack
+dev` answers 401 to a call without its key. The Coordinator listener answers
+404 to a function path with a query, where `rstack dev` serves the path. A bare
+`?` is an empty query on both hosts. The parity test pins all of these.
 
 ## Plain HTTP issuer hops
 
@@ -494,7 +496,7 @@ a staged copy of the supplied Envoy file. It installs those exact bytes after
 the export succeeds. The startup inventory is temporary. BReg runs in the
 upstream namespace and the application in its own. Session's check listener
 is in the separate gateway namespace. Three Envoy relays connect these
-namespaces over four private owner-only Unix sockets. The host app port passes TLS through to
+namespaces over five private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.
 
 ### Set ownership and modes
@@ -765,8 +767,8 @@ sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-c
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
 path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the
-same release. Set `RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ENV` and the three
-input paths as
+same release. Set `RECIPE`, `REFERENCE_CONFIG` and the three input paths,
+`BUSINESS_BUNDLE`, `REFERENCE_ARTIFACTS` and `REFERENCE_ENV`, as
 before, and the `compose` array as in the manual steps. Stop any other copy of
 the instance first, so two copies never serve the same databases. Keep the
 audit files of an instance you replace: they can hold entries newer than the
