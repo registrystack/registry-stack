@@ -75,16 +75,17 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Three answers at the private listeners differ from the `rstack dev` function
+Four answers at the private listeners differ from the `rstack dev` function
 host on purpose. A page function's path answers any method but `POST` with 405
 and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
 404 to a Coordinator-only function before it checks the caller, where `rstack
 dev` answers 401 to a call without its key. The Coordinator listener answers
-404 to a function path with a query, where `rstack dev` serves the path. A bare
-`?` is an empty query on both hosts. A page function also gets none of the
-headers that `rstack dev`'s HTTP client adds on the way to its function host:
-`Accept-Encoding`, `Accept-Language`, `Sec-Fetch-Mode` and `User-Agent`. The
-parity test pins all of these.
+404 to a function path with a query, where `rstack dev` serves the path, and
+413 to a body over 32 KiB before any function runs, where `rstack dev` hands
+that body to the function. A bare `?` is an empty query on both hosts. A page
+function also gets none of the headers that `rstack dev`'s HTTP client adds on
+the way to its function host: `Accept-Encoding`, `Accept-Language`,
+`Sec-Fetch-Mode` and `User-Agent`. The parity test pins all of these.
 
 ## Plain HTTP issuer hops
 
