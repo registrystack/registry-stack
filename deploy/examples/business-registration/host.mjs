@@ -304,15 +304,29 @@ function namesBundleFile(path) {
   }
 }
 
+// The local path a file URL names. A file URL with a host or an encoded slash names no local
+// path, so it names no bundle file: Node refuses to load it too.
+function localPath(url) {
+  try {
+    return fileURLToPath(url)
+  } catch (error) {
+    if (error.code === 'ERR_INVALID_FILE_URL_HOST' || error.code === 'ERR_INVALID_FILE_URL_PATH') return undefined
+    throw error
+  }
+}
+
 // The files a request names before Node resolves it: as a URL, as an import reads it, and as
-// a path, as a CommonJS loader reads it.
+// a path, as a CommonJS loader reads it. An absolute URL is parsed as an import parses it, so
+// a scheme in any letter case, or with control characters or spaces the parser drops, names
+// the same file. A bare package name parses as no URL.
 function namedFiles(specifier, parent) {
   const named = []
-  if (/^(?:file:|\/|\.\.?\/)/u.test(specifier) && URL.canParse(specifier, parent)) {
-    const url = new URL(specifier, parent)
-    if (url.protocol === 'file:') named.push(fileURLToPath(url))
-  }
-  if (/^(?:\/|\.\.?\/)/u.test(specifier) && parent?.startsWith('file:')) {
+  const relativePath = /^(?:\/|\.\.?\/)/u.test(specifier)
+  const url = URL.canParse(specifier) ? new URL(specifier)
+    : relativePath && URL.canParse(specifier, parent) ? new URL(specifier, parent) : undefined
+  const path = url?.protocol === 'file:' ? localPath(url) : undefined
+  if (path !== undefined) named.push(path)
+  if (relativePath && parent?.startsWith('file:')) {
     named.push(resolvePath(dirname(fileURLToPath(parent)), specifier))
   }
   return named

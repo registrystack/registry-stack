@@ -892,6 +892,46 @@ test('a loader with a parent outside the bundle cannot reach code through a bund
   assert.equal(globalThis.referenceOutside, undefined)
 })
 
+// A URL parser reads the scheme in any letter case, drops leading control characters and
+// spaces, and drops a tab or newline anywhere. An import from a module outside the bundle that
+// names a bundle file in any of those spellings is refused before Node resolves it.
+test('an import with a parent outside the bundle cannot reach code through a bundle file URL in any spelling', async t => {
+  const root = await realpath(await fixture(t))
+  const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
+  t.after(() => rm(outside, { recursive: true }))
+  await writeFile(join(outside, 'helper.mjs'), 'globalThis.referenceOutside = true\n')
+  // A module a function could write outside the bundle and load: it imports what it is given.
+  await writeFile(join(outside, 'loader.cjs'), 'module.exports = specifier => import(specifier)\n')
+  const module = `
+    import { createRequire } from 'node:module'
+    const load = createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.cjs')).href)})('./loader.cjs')
+    export default () => async request => {
+      try {
+        await load(await request.text())
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
+  const { host } = await start(t, root)
+  await symlink(join(outside, 'helper.mjs'), join(root, 'functions/helper.mjs'))
+  const url = pathToFileURL(join(root, 'functions/helper.mjs')).href
+  const call = async body => (await post(host.functionsOrigin, { body })).json()
+  for (const specifier of [
+    url.replace('file:', 'FILE:'), ' ' + url, '\t' + url, url.replace('file:', 'f\tile:'), url.replace('file:', 'fi\nle:'),
+  ]) {
+    delete globalThis.referenceOutside
+    assert.equal(await call(specifier), 'A function imports a bundle file the host did not check.', JSON.stringify(specifier))
+    assert.equal(globalThis.referenceOutside, undefined, JSON.stringify(specifier))
+  }
+  // A file URL with a host or an encoded slash names no local file, and Node refuses it itself.
+  assert.match(await call(url.replace('file://', 'file://elsewhere')), /^File URL host must be/u)
+  assert.match(await call(url.replace('/functions/', '/functions%2F')), /must not include encoded "\/" or "\\" characters/u)
+  assert.equal(globalThis.referenceOutside, undefined)
+})
+
 // Hosts in one process share Node's module hooks. A host that starts while another is still
 // loading its functions leaves the other's entries alone.
 test('hosts that start at once in one process each load their own functions', async t => {
