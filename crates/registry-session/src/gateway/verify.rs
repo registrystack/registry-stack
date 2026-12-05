@@ -2492,8 +2492,8 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// With a source pair, a finding for every typed configuration anywhere in
-/// the file, wrapped or not, whose type runs code or taps traffic. Envoy
+/// With a review door or function, a finding for every typed configuration
+/// anywhere in the file, wrapped or not, whose type runs code or taps traffic. Envoy
 /// shares its clusters across listeners, loggers and extensions, so such code
 /// could call a private Session cluster, or read a credential, without
 /// naming either where this check reads, and a tap writes credentials out
@@ -2512,7 +2512,7 @@ fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings:
             if let Some(kind) = text(value, "@type") {
                 if let Some(reason) = refused_extension(kind) {
                     findings.push(format!(
-                        "{place} is {kind}, which {reason}: with a source pair or a function \
+                        "{place} is {kind}, which {reason}: with a review door or a function \
                          nothing in the file may"
                     ));
                     return;

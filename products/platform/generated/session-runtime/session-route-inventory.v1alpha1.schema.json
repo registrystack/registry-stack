@@ -42,7 +42,7 @@
   "$id": "https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
+  "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary. Casework source reads use the gateway's separate review door when configured.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",

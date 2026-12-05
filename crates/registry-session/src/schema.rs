@@ -172,7 +172,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
+        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary. Casework source reads use the gateway's separate review door when configured.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -274,7 +274,7 @@ pub(crate) fn scopes_schema(generator: &mut SchemaGenerator) -> Schema {
     })
 }
 
-/// The source profile of each sign-in kind a source-pair module admits, keyed
+/// The source profile for each sign-in kind the review door admits, keyed
 /// by kind.
 pub(crate) fn source_profiles_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({
