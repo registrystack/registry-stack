@@ -416,6 +416,7 @@ cannot fill the audit disk. Records for a signed-in person name the
 | Field | In | Value |
 | --- | --- | --- |
 | `reason` | admit, swap | When `outcome` is not `ok`: the suffix of the problem code the caller got, such as `refused` or `busy`. |
+| `credentialWithheldFor` | function or source swap | Correlation of the authorized swap if its pass or session stopped being live before the check could release the credential. A separate refusal carries this field. |
 | `function`, `callId` | all three | The function's id, and the call id the page and the host were given. |
 | `door` | all three | `cookie` for page admissions and ends, `machine` for machine and Coordinator admissions and ends, and `pass` for swaps. |
 | `callerKind` | all three | `person` or `service`. |

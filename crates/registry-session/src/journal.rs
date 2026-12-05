@@ -241,6 +241,10 @@ impl CallFacts {
             .with("callerKind", "person")
     }
 
+    pub(crate) fn credential_withheld_for(self, authorization: &str) -> Self {
+        self.with("credentialWithheldFor", authorization)
+    }
+
     /// The end of a person's call admitted at the cookie door.
     #[must_use]
     pub fn end(ended: &EndedPass) -> Self {
@@ -455,6 +459,7 @@ impl Journal {
             .await?
             .respond(outcome, reason, None)
             .await
+            .map(drop)
     }
 
     /// Record an index hit even when no single live person can be named.
@@ -465,7 +470,7 @@ impl Journal {
         call: CallFacts,
         outcome: Outcome,
         reason: Option<&str>,
-    ) -> Result<(), JournalError> {
+    ) -> Result<String, JournalError> {
         self.begin_with(Action::SourceSwap, kind, person, call.0)
             .await?
             .respond(outcome, reason, None)
@@ -482,6 +487,7 @@ impl Journal {
             None,
         )
         .await
+        .map(drop)
     }
 
     pub(crate) async fn record_holder(
@@ -491,13 +497,15 @@ impl Journal {
         facts: CallFacts,
         outcome: Outcome,
         reason: Option<&str>,
-    ) -> Result<(), JournalError> {
+    ) -> Result<String, JournalError> {
         use crate::pass::PassHolder;
         match holder {
             PassHolder::Person {
                 kind, principal, ..
             } => {
-                self.record_call(action, kind, Some(principal), facts, outcome, reason)
+                self.begin_with(action, Some(kind), Some(principal), facts.0)
+                    .await?
+                    .respond(outcome, reason, None)
                     .await
             }
             PassHolder::Service { client, role, .. } => {
@@ -533,6 +541,7 @@ impl Journal {
             .await?
             .respond(Outcome::Ok, None, None)
             .await
+            .map(drop)
     }
 
     /// Reopen the destination through `open` once the writer in use stops,
@@ -696,7 +705,7 @@ impl Operation {
     /// Append the terminal response before the protected result is released.
     /// `person` supplies the principal learned during sign-in.
     pub async fn finish(self, outcome: Outcome, person: Option<&str>) -> Result<(), JournalError> {
-        self.respond(outcome, None, person).await
+        self.respond(outcome, None, person).await.map(drop)
     }
 
     async fn respond(
@@ -704,7 +713,7 @@ impl Operation {
         outcome: Outcome,
         reason: Option<&str>,
         person: Option<&str>,
-    ) -> Result<(), JournalError> {
+    ) -> Result<String, JournalError> {
         let person = person.or(self.person.as_deref());
         let mut response = record(
             self.action,
@@ -716,11 +725,16 @@ impl Operation {
         if let Some(reason) = reason {
             response["reason"] = Value::from(reason);
         }
+        let correlation = self.request.correlation().to_owned();
         let fault = self.fault;
-        self.request.finish(response).await.map_err(|error| {
-            fault.note();
-            JournalError::from(error)
-        })
+        self.request
+            .finish(response)
+            .await
+            .map(|()| correlation)
+            .map_err(|error| {
+                fault.note();
+                JournalError::from(error)
+            })
     }
 }
 

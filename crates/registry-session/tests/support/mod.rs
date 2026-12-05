@@ -865,6 +865,25 @@ impl AuditSink {
     pub fn text(&self) -> String {
         String::from_utf8(self.lines.lock().expect("lock").clone()).expect("utf-8")
     }
+
+    pub fn assert_withheld(&self, action: &str, reason: &str) {
+        let responses: Vec<_> = self
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == action)
+            .collect();
+        let [authorized, withheld] = &responses[responses.len().saturating_sub(2)..] else {
+            panic!("expected authorization and withheld audit responses");
+        };
+        assert_eq!(authorized["record"]["outcome"], "ok");
+        assert_eq!(withheld["record"]["outcome"], "refused");
+        assert_eq!(withheld["record"]["reason"], reason);
+        assert_eq!(
+            withheld["record"]["credentialWithheldFor"],
+            authorized["correlation"]
+        );
+    }
 }
 
 impl std::io::Write for AuditSink {
@@ -1140,6 +1159,44 @@ fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
 }
 
 impl Harness {
+    pub fn sign_out_during_next_audit_write(
+        &self,
+        journal: &AuditSink,
+        cookie: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let (writing, started) = tokio::sync::oneshot::channel();
+        let http = self.http.clone();
+        let origin = self.public.clone();
+        let cookie = cookie.to_owned();
+        let (_, value) = cookie.split_once('=').expect("session cookie");
+        let key = registry_session::store::SessionKey::of_cookie(value);
+        let store = self.store.clone();
+        let runtime = tokio::runtime::Handle::current();
+        journal.on_next_write(move || {
+            writing.send(()).expect("sign-out is waiting");
+            runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while store.still_live(&key).is_some() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("sign-out removes the session while the audit is still writing");
+            });
+        });
+        tokio::spawn(async move {
+            started.await.expect("swap is being written");
+            let answer = http
+                .post(format!("{origin}/session/sign-out"))
+                .header("origin", &origin)
+                .header("cookie", cookie)
+                .send()
+                .await
+                .expect("sign-out");
+            assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        })
+    }
+
     pub async fn start() -> Self {
         Self::start_with(Options::default()).await
     }

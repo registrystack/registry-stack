@@ -405,14 +405,7 @@ impl<G: Grants> Checker<G> {
             Lookup::SessionEnded => return (Answer::Decided(Decision::Expired), Counted::Already),
             _ => return (Answer::Decided(Decision::CallEnded), Counted::Already),
         }
-        let allowed = self.record_swap(grant, facts, decision).await;
-        if !matches!(allowed, Decision::Allow { .. }) {
-            return (Answer::Decided(allowed), Counted::Refused);
-        }
-        match swapped(allowed, &grant.call_id) {
-            answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
-            answer => (answer, Counted::Refused),
-        }
+        self.record_swap(grant, pass, facts, decision).await
     }
 
     async fn swap_service(
@@ -441,7 +434,7 @@ impl<G: Grants> Checker<G> {
             tracing::error!("a service swap was refused: the audit journal is not ready");
             return (Answer::Decided(Decision::Unavailable), Counted::Refused);
         }
-        if let Err(refusal) = self.service_swap_live(grant, pass) {
+        if let Err(refusal) = self.swap_liveness(grant, pass) {
             return self.refuse_swap(grant, facts, refusal).await;
         }
         if let Err(error) = inner.passes.charge_service_call(pass).await {
@@ -468,19 +461,14 @@ impl<G: Grants> Checker<G> {
         else {
             return self.refuse_swap(grant, facts, unavailable).await;
         };
-        if let Err(refusal) = self.service_swap_live(grant, pass) {
+        if let Err(refusal) = self.swap_liveness(grant, pass) {
             return self.refuse_swap(grant, facts, refusal).await;
         }
-        let allowed = self
-            .record_swap(grant, facts, Decision::allow(Some(token)))
-            .await;
-        match swapped(allowed, &grant.call_id) {
-            answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
-            answer => (answer, Counted::Refused),
-        }
+        self.record_swap(grant, pass, facts, Decision::allow(Some(token)))
+            .await
     }
 
-    fn service_swap_live(&self, grant: &PassGrant, pass: &str) -> Result<(), SwapRefusal> {
+    fn swap_liveness(&self, grant: &PassGrant, pass: &str) -> Result<(), SwapRefusal> {
         if let PassHolder::Person { session, .. } = &grant.holder {
             if self.inner.store.still_live(session).is_none() {
                 return Err(SwapRefusal {
@@ -517,23 +505,42 @@ impl<G: Grants> Checker<G> {
             )
             .await
         {
-            Ok(()) => refusal.answer,
+            Ok(_) => refusal.answer,
             Err(()) => Decision::Unavailable,
         };
         (Answer::Decided(answer), Counted::Refused)
     }
 
-    /// Record the swap, then let `allowed` out; a swap the journal cannot
-    /// record is unavailable.
+    /// Record authorization before releasing the credential, then check
+    /// that it still holds at release. A later refusal refers to the
+    /// authorization's audit correlation.
     async fn record_swap(
         &self,
         grant: &PassGrant,
+        pass: &str,
         facts: CallFacts,
         allowed: Decision,
-    ) -> Decision {
-        match self.journal_swap(grant, facts, Outcome::Ok, None).await {
-            Ok(()) => allowed,
-            Err(()) => Decision::Unavailable,
+    ) -> (Answer, Counted) {
+        let Ok(authorization) = self
+            .journal_swap(grant, facts.clone(), Outcome::Ok, None)
+            .await
+        else {
+            return (Answer::Decided(Decision::Unavailable), Counted::Refused);
+        };
+        if let Err(refusal) = self.swap_liveness(grant, pass) {
+            let _ = self
+                .journal_swap(
+                    grant,
+                    facts.credential_withheld_for(&authorization),
+                    refusal.outcome,
+                    Some(refusal.problem.suffix()),
+                )
+                .await; // journal_swap logs a failed write; the credential is already withheld.
+            return (Answer::Decided(refusal.answer), Counted::Refused);
+        }
+        match swapped(allowed, &grant.call_id) {
+            answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
+            answer => (answer, Counted::Refused),
         }
     }
 
@@ -543,7 +550,7 @@ impl<G: Grants> Checker<G> {
         facts: CallFacts,
         outcome: Outcome,
         reason: Option<&str>,
-    ) -> Result<(), ()> {
+    ) -> Result<String, ()> {
         let Some(journal) = &self.inner.journal else {
             tracing::error!("a pass swap was refused: the service has no audit journal");
             return Err(());

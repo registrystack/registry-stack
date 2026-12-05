@@ -170,7 +170,48 @@ impl<G: Grants> Checker<G> {
         } else {
             Decision::Refused
         };
-        audited_review(journal, Some(&live.kind), Some(&person), facts, decision).await
+        if !matches!(
+            decision,
+            Decision::Allow {
+                authorization: Some(_)
+            }
+        ) {
+            return audited_review(journal, Some(&live.kind), Some(&person), facts, decision).await;
+        }
+        let authorization = match journal
+            .record_source_swap(
+                Some(&live.kind),
+                Some(&person),
+                facts.clone(),
+                Outcome::Ok,
+                None,
+            )
+            .await
+        {
+            Ok(correlation) => correlation,
+            Err(error) => {
+                tracing::error!(%error, "the review check could not be audited");
+                return Decision::Unavailable;
+            }
+        };
+        let (refused, reason) = match store.review_session(bearer) {
+            ReviewMatch::One(current) if current == key => return decision,
+            ReviewMatch::Ambiguous => (Decision::Refused, "refused"),
+            _ => (Decision::Expired, "expired"),
+        };
+        if let Err(error) = journal
+            .record_source_swap(
+                Some(&live.kind),
+                Some(&person),
+                facts.credential_withheld_for(&authorization),
+                Outcome::Refused,
+                Some(reason),
+            )
+            .await
+        {
+            tracing::error!(%error, "the withheld review credential could not be audited");
+        }
+        refused
     }
 }
 
@@ -182,9 +223,6 @@ async fn audited_review(
     decision: Decision,
 ) -> Decision {
     let (decision, outcome, reason) = match decision {
-        allowed @ Decision::Allow {
-            authorization: Some(_),
-        } => (allowed, Outcome::Ok, None),
         Decision::Expired => (Decision::Expired, Outcome::Refused, Some("expired")),
         Decision::Refused => (Decision::Refused, Outcome::Refused, Some("refused")),
         _ => (
@@ -197,7 +235,7 @@ async fn audited_review(
         .record_source_swap(kind, person, facts, outcome, reason)
         .await
     {
-        Ok(()) => decision,
+        Ok(_) => decision,
         Err(error) => {
             tracing::error!(%error, "the review check could not be audited");
             Decision::Unavailable

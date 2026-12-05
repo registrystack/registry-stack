@@ -6,6 +6,52 @@ use axum::http::StatusCode;
 use support::{audience_of, AuditSink, Harness, Options, CASEWORK_AUDIENCE, PERSON_AUDIENCE};
 
 #[tokio::test]
+async fn sign_out_while_the_review_audit_is_written_withholds_the_source_credential() {
+    let journal = AuditSink::default();
+    let harness = Harness::start_with(Options {
+        source_reads: true,
+        audit_sink: Some(journal.clone()),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "reviewer").await;
+    let casework = support::page(
+        harness
+            .http
+            .get(format!(
+                "{}/check/api/casework/v1/review-tasks",
+                harness.check
+            ))
+            .header("cookie", &staff.cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let bearer = casework.header("authorization").expect("Casework bearer");
+    let signed_out = harness.sign_out_during_next_audit_write(&journal, &staff.cookie);
+    let review = harness.review.as_deref().unwrap();
+    let answer = support::page(
+        harness
+            .http
+            .get(format!(
+                "{review}/review/source/v1/registry?accessProfile=reviewer"
+            ))
+            .header("authorization", bearer)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    signed_out.await.expect("sign-out completed");
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert!(answer.body.contains("session.expired"));
+    assert_eq!(answer.header("authorization"), None);
+    journal.assert_withheld("source-swap", "expired");
+}
+
+#[tokio::test]
 async fn a_browser_session_binds_a_casework_read_to_its_breg_audience_until_sign_out() {
     let journal = AuditSink::default();
     let harness = Harness::start_with(Options {

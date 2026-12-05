@@ -109,6 +109,78 @@ fn bearer(page: &Page) -> &str {
 }
 
 #[tokio::test]
+async fn a_pass_expiring_during_audit_withholds_the_product_credential() {
+    let journal = AuditSink::default();
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        functions: true,
+        audit_sink: Some(journal.clone()),
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let citizen = harness.sign_in("/apply/", "citizen").await;
+    let admitted = harness.function_call(&citizen.cookie).await;
+    let pass = admitted.header("registry-call-pass").expect("pass");
+    let budget: u64 = admitted
+        .header("registry-call-timeout")
+        .unwrap()
+        .parse()
+        .unwrap();
+    journal.advance_clock_on_next_write(clock, Duration::from_millis(budget));
+    let swap = harness
+        .door("GET", "/pass/products/permits/records", Some(pass))
+        .await;
+    assert_eq!(swap.status, StatusCode::FORBIDDEN);
+    assert!(swap.body.contains("session.call-ended"));
+    assert_eq!(swap.header("authorization"), None);
+    journal.assert_withheld("function-swap", "call-ended");
+}
+
+#[tokio::test]
+async fn a_pass_released_during_audit_withholds_the_service_credential() {
+    let journal = AuditSink::default();
+    let harness = service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen").await;
+    let admitted = harness.function_call(&citizen.cookie).await;
+    let pass = admitted.header("registry-call-pass").expect("pass");
+    let path = "permits/records";
+    assert_eq!(
+        harness.service_swap(pass, path).await.status,
+        StatusCode::OK
+    );
+    journal
+        .wait_for(|audit| {
+            audit.lines().any(|line| {
+                let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                entry["phase"] == "response" && entry["record"]["action"] == "service-token"
+            })
+        })
+        .await;
+    let runtime = tokio::runtime::Handle::current();
+    let http = harness.http.clone();
+    let base = harness.pass.as_deref().unwrap();
+    let endpoint = format!("{base}/pass/registry-call-pass");
+    let released = pass.to_owned();
+    journal.on_next_write(move || {
+        runtime.block_on(async {
+            let answer = http
+                .delete(endpoint)
+                .bearer_auth(released)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        });
+    });
+    let swap = harness.service_swap(pass, path).await;
+    assert_eq!(swap.status, StatusCode::FORBIDDEN);
+    assert!(swap.body.contains("session.call-ended"));
+    assert_eq!(swap.header("authorization"), None);
+    journal.assert_withheld("function-swap", "call-ended");
+}
+
+#[tokio::test]
 async fn service_swaps_charge_each_page_call_once_per_person_and_skip_machine_calls() {
     let journal = AuditSink::default();
     let harness = service_started_with_rate(&journal, true).await;
