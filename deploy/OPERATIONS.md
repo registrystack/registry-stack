@@ -156,6 +156,15 @@ workloads and verify their readiness before reopening callers. `upgrade`
 stops Session and the page and function host before BReg and starts them
 after the products are ready, so they can stay on in the target values.
 
+A successor package's plan and apply Jobs run the target BReg image with the
+active release's runtime file. Crossing the move to stable format
+identifiers, the target BReg refuses the active `v1alpha1` runtime, so upgrade
+in two passes. First run `upgrade` with the target image and a `v1` runtime
+that keeps the active package and its digest, after the checks in
+[Move to stable format identifiers](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-to-stable-format-identifiers).
+That pass activates nothing. Then upgrade to the successor package with the
+steps below.
+
 1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` file, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
    ```bash
