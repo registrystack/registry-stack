@@ -18,8 +18,7 @@ class CaseworkOverlay(unittest.TestCase):
              "--profile", "setup", "config", "--format", "json"],
             env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                      REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64,
-                     BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
-                     REFERENCE_HOST_CLIENT="/reference/host-client"),
+                     BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64),
             capture_output=True, check=True, text=True,
         )
         services = json.loads(rendered.stdout)["services"]

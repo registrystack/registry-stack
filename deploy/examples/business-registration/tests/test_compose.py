@@ -26,7 +26,6 @@ class ComposeReference(unittest.TestCase):
     def run_config(*overlays, session_digest=SESSION_DIGEST):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                    BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
-                   REFERENCE_HOST_CLIENT="/reference/host-client",
                    REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64)
         env.pop("REFERENCE_SESSION_IMAGE", None)
         env.pop("REFERENCE_SESSION_DIGEST", None)
@@ -120,8 +119,8 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
         self.assertTrue(app["volumes"][0]["read_only"])
         self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
-        # The image takes the generated register-business client from its own build context.
-        self.assertEqual(app["build"]["additional_contexts"], {"host-client": "/reference/host-client"})
+        # The image holds the host and its locked dependencies. Every function comes from the bundle.
+        self.assertNotIn("additional_contexts", app["build"])
 
     def test_the_coordinator_overlay_gives_the_function_host_its_key_file(self):
         self.assertNotIn("FUNCTION_HOST_KEY_FILE", self.services["application"]["environment"])

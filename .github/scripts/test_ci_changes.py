@@ -3358,17 +3358,21 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
-    def test_reference_host_binding_inputs_run_the_deployment_tests(self) -> None:
+    def test_reference_host_function_inputs_run_the_reference_host_job(self) -> None:
+        # The deployment job reads no client source. The reference host job runs
+        # the service function tests against the built client.
         for path in (
-            "clients/typescript/holder-function.ts",
+            "clients/typescript/generate-service.ts",
             "clients/typescript/core.ts",
-            "clients/typescript/version.ts",
-            "clients/typescript/generated-client-version.ts",
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/preview/build.mjs",
+            "clients/typescript/preview/host.mjs",
             "clients/typescript/package.json",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(outputs["deployment"])
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertFalse(outputs["deployment"])
                 self.assertFalse(outputs["rust"])
         outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
         self.assertFalse(outputs["deployment"])
@@ -4459,10 +4463,6 @@ on:
                 "$recipe/tests/operator-steps.test.mjs",
             ],
             [
-                "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
-                "node", "--test", "$recipe/tests/build-host-client.test.mjs",
-            ],
-            [
                 "REFERENCE_CLIENT_PACKAGE=$client",
                 "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests", "-p", "test_host_node.py",
             ],
@@ -4578,7 +4578,6 @@ on:
             "deploy/examples/business-registration/host.mjs",
             "deploy/examples/business-registration/package.json",
             "deploy/examples/business-registration/package-lock.json",
-            "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
