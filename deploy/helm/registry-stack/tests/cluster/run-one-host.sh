@@ -241,18 +241,22 @@ push() {
     jq -er --arg prefix "127.0.0.1:$registry_port/one-host/$name@" '.[0].RepoDigests[] | select(startswith($prefix))')
   printf '%s\n' "${reference##*@}"
 }
+# The first name is the entrypoint. Any others sit beside it in /usr/local/bin,
+# as bregctl does in the released BReg image for the chart's operation Jobs.
 native_image() {
-  local name=$1 context="$scratch/image-$1"
+  local name=$1 context="$scratch/image-$1" binary
   install -d "$context"
-  install -m 0755 "$artifacts/$name" "$context/$name"
+  for binary in "$@"; do
+    install -m 0755 "$artifacts/$binary" "$context/$binary"
+  done
   docker build --quiet --tag "one-host-$name-$suffix" --file - "$context" >/dev/null <<EOF
 FROM $ubuntu_image
-COPY $name /usr/local/bin/$name
+COPY . /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/$name"]
 EOF
   built_images+=("one-host-$name-$suffix")
 }
-native_image breg
+native_image breg bregctl
 native_image registry-session
 docker build --quiet --tag "one-host-host-$suffix" --build-context host-client="$REFERENCE_HOST_CLIENT" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
