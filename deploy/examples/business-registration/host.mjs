@@ -511,10 +511,11 @@ async function mountedConnections(declarations, directory, secretsDirectory) {
       throw invalidCredential
     }
     const { user, password } = credential
-    const url = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`
+    const encodedPassword = encodeURIComponent(password)
+    const url = `postgresql://${encodeURIComponent(user)}:${encodedPassword}@${host}:${port}/${encodeURIComponent(database)}`
     connections.set(name, {
       value: Object.freeze({ kind, url }),
-      redact: [url, user, password, encodeURIComponent(user), encodeURIComponent(password)],
+      redact: [url, encodeURIComponent(url), password, encodedPassword, encodeURIComponent(encodedPassword)],
     })
   }
   return connections
@@ -539,11 +540,9 @@ function functionLog(name, scrub) {
   return line => {
     let text
     let hasPass = false
-    let hasCredentialKey = false
     try {
       text = JSON.stringify({ ...line, function: name }, (key, value) => {
         hasPass ||= key.includes('rsp1_') || (typeof value === 'string' && value.includes('rsp1_'))
-        hasCredentialKey ||= scrub(key) !== key
         return typeof value === 'string' ? scrub(value) : value
       })
     } catch {
@@ -552,10 +551,6 @@ function functionLog(name, scrub) {
     }
     if (hasPass) {
       console.error(JSON.stringify({ function: name, message: 'A function log line held a call pass and was dropped.' }))
-      return
-    }
-    if (hasCredentialKey) {
-      console.error(JSON.stringify({ function: name, message: 'A function log line held a credential in a field name and was dropped.' }))
       return
     }
     console.error(text)

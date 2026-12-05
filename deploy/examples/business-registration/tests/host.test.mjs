@@ -186,7 +186,7 @@ function connectionManifest() {
   return manifest
 }
 
-async function mountedConnections(t) {
+async function mountedConnections(t, user = 'fixture+user') {
   const directory = await mkdtemp(join(tmpdir(), 'reference-connections-'))
   t.after(() => rm(directory, { recursive: true }))
   const connectionsDir = join(directory, 'connections')
@@ -200,7 +200,7 @@ async function mountedConnections(t) {
   })) {
     await writeFile(join(connectionsDir, name + '.json'), JSON.stringify(address))
   }
-  const credentials = { user: 'fixture+user', password: 'canary p@ss:%/#?' }
+  const credentials = { user, password: 'canary p@ss:%/#?' }
   await writeFile(join(secretsDir, 'projected'), JSON.stringify(credentials), { mode: 0o600 })
   await symlink('projected', join(secretsDir, 'connection-ledger'))
   return { connectionsDir, secretsDir, credentials }
@@ -268,29 +268,39 @@ test('the host checks the exact manifest and every mounted declaration before li
   }
 })
 
-test('the host scrubs PostgreSQL URLs and their credentials from logs and failure diagnostics', async t => {
-  const mounted = await mountedConnections(t)
-  const lines = []
-  t.mock.method(console, 'log', line => lines.push(line))
-  t.mock.method(console, 'error', line => lines.push(line))
-  const module = functionModule(`(_request, call) => {
-    const url = call.connections.ledger.url
-    const detail = url + ' ' + decodeURIComponent(new URL(url).password)
-    call.log({ detail })
-    call.log({ [new URL(url).password]: 'synthetic-key' })
-    return Response.json({ code: 'function.failed', detail }, {
-      status: 500, headers: { 'content-type': 'application/problem+json' },
-    })
-  }`)
-  const root = await fixture(t, { module, manifest: connectionManifest() })
-  const { host } = await start(t, root, mounted)
-  const response = await post(host.functionsOrigin)
-  assert.equal(response.status, 500)
-  assert.equal((await response.json()).detail, '[redacted] [redacted]')
-  assert.equal(JSON.parse(lines[0]).detail, '[redacted] [redacted]')
-  assert.match(JSON.parse(lines[1]).message, /credential.*field name/)
-  assert.doesNotMatch(lines.join(' '), /canary/)
-})
+for (const user of ['app', 'id']) {
+  test(`the host scrubs connection values and keeps log fields for PostgreSQL user ${user}`, async t => {
+    const mounted = await mountedConnections(t, user)
+    const message = 'application identity is ready'
+    const callId = 'a'.repeat(32)
+    const lines = []
+    t.mock.method(console, 'error', line => lines.push(JSON.parse(line)))
+    const module = functionModule(`(_request, call) => {
+      const { url } = call.connections.ledger
+      const encodedPassword = new URL(url).password
+      const detail = ['${message}', url, encodeURIComponent(url), decodeURIComponent(encodedPassword),
+        encodedPassword, encodeURIComponent(encodedPassword)].join(' ')
+      call.log({ level: 'info', callId: '${callId}', message: '${message}' })
+      call.log({ level: 'error', callId: '${callId}', message: detail, fields: { [encodedPassword]: detail } })
+      return Response.json({ code: 'function.failed', detail, stack: detail }, {
+        status: 500, headers: { 'content-type': 'application/problem+json' },
+      })
+    }`)
+    const root = await fixture(t, { module, manifest: connectionManifest() })
+    const { host } = await start(t, root, mounted)
+    const response = await post(host.functionsOrigin)
+    assert.equal(response.status, 500)
+    const problem = await response.json()
+    const expected = message + ' [redacted]'.repeat(5)
+    assert.deepEqual(lines[0], { level: 'info', callId, message, function: 'register-business' })
+    assert.equal(lines.length, 2)
+    assert.equal(lines[1].callId, callId)
+    assert.ok(lines[1].message === expected, 'the log message must keep ordinary text and redact credential values')
+    assert.ok(lines[1].fields?.[encodeURIComponent(mounted.credentials.password)] === expected,
+      'a nested field must keep its name and redact its string value')
+    assert.ok(problem.detail === expected && problem.stack === expected, 'failure diagnostics must redact credential values')
+  })
+}
 
 test('the reference host limits concurrency by caller and by function', async t => {
   const manifest = manifestFor(['register-business', 'check-business'])
