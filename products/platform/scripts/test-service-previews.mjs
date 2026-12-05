@@ -937,21 +937,53 @@ async function main() {
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
-      const source = await readFile(entry, 'utf8')
       // Keep the normal function binding and use distinctive data to prove the edit was built.
-      const edited = source.replace(
+      await replaceIn(entry,
         "businesses.invoke('register-business', input,",
         "businesses.invoke('register-business', { ...input, legalName: 'Rebuilt Service Cooperative' },",
       )
-      assert.notEqual(source, edited)
-      await writeFile(entry, edited)
+      const declaration = "export default defineFunction('register-business', async (request, ctx) => {"
+      const exception = 'Synthetic preview handler diagnostic.'
+      await replaceIn(entry, declaration, [
+        declaration,
+        "  if (new URL(request.url).pathname.endsWith('/fixture-handler-throw')) {",
+        `    throw new Error(${JSON.stringify(exception)})`,
+        '  }',
+      ].join('\n'))
       const restoreNativeSource = await editAfterBuild(businessProject)
       const editedRun = await runProject(businessProject, 'register-business',
-        (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource)
+        (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource,
+        async (browser, url, journey, report) => {
+          const result = await exercise(browser, url, journey)
+          const thrown = await actorCall(url, '/api/functions/register-business/fixture-handler-throw')
+          assert.equal(thrown.status, 500)
+          assert.equal(thrown.body?.code, 'function.failed')
+          assert.ok(thrown.body?.detail === exception, 'The preview did not return the handler diagnostic.')
+          assert.ok(thrown.body?.stack?.includes(exception), 'The preview did not return the handler stack.')
+          const log = await readFile(join(report.logs, 'application-runtime.log'), 'utf8')
+          assert.ok(log.includes('The function failed: ' + exception), 'The preview did not log the handler diagnostic.')
+          return { ...result, handlerThrow: true }
+        })
       results.push({ name: 'business-registration', rebuiltSource: true, capturedNativeSource: true,
         ...editedRun.result, directAnonymousStatus: 401, wrongOriginStatus: 403 })
 
-      for (const phase of ['preview-build', 'post-breg', 'changed-native']) {
+      const buildFailures = {
+        'preview-build': {
+          name: 'preview-build',
+          edit: (entry, source) => writeFile(entry, source + '\nconst syntheticBuildRefusal: string = 1\n'),
+          diagnostic: /Preview TypeScript check failed\.\r?\nfunctions\/register-business\/index\.ts:\d+:\d+ TS2322/u,
+        },
+        'preview-bundle': {
+          name: 'preview-bundle',
+          async edit(entry, source) {
+            // A declaration satisfies TypeScript, but esbuild must find the runtime import.
+            await writeFile(join(dirname(entry), 'fixture-types-only.d.ts'), 'export declare function buildProbe(): void\n')
+            await writeFile(entry, "import { buildProbe } from './fixture-types-only.js'\nbuildProbe()\n" + source)
+          },
+          diagnostic: /Preview bundle failed\. Check the page and function imports\./u,
+        },
+      }
+      for (const phase of ['preview-build', 'preview-bundle', 'post-breg', 'changed-native']) {
         const project = await installProject('business-registration', phase)
         const failureState = join(scratch, phase + '-state')
         await mkdir(failureState, { mode: 0o700 })
@@ -960,6 +992,7 @@ async function main() {
         const probe = phase === 'changed-native' ? editBeforeCapture : failedStart
         results.push(await probe({
           project, state: failureState, env: failureEnv, afterBreg: phase === 'post-breg',
+          buildFailure: buildFailures[phase],
           start: [rstack, ...devArgs('start', project, '--ttl', '5m')],
           stop: run => command(rstack, devArgs('stop', run, '--clean'), failureEnv),
           docker: (...args) => command('docker', args, failureEnv),
