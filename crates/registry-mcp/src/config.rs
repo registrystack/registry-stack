@@ -368,14 +368,25 @@ impl RuntimeConfig {
         }
         if self.secret_providers.check().is_err()
             || self.audit.key.check(&self.secret_providers).is_err()
-            || self.audit.destination().is_err()
         {
             reject(
                 "audit-invalid",
                 "/audit",
-                "The audit destination or declared secret providers are invalid.",
-                "Check the audit destination and declare the hash key's secret provider.",
+                "The declared audit secret providers or hash key reference are invalid.",
+                "Declare and enable the hash key's secret provider.",
             );
+        }
+        if let Err(error) = self.audit.destination() {
+            if let Some((message, action)) = error.basename_diagnostic() {
+                reject("audit-invalid", "/audit/path", &message, action);
+            } else {
+                reject(
+                    "audit-invalid",
+                    "/audit",
+                    "The audit destination settings are invalid.",
+                    "Use stdout without file settings, or an absolute file path with supported rotation and retention values.",
+                );
+            }
         }
         let resource = self.resource_server.resource_url(development).ok();
         if self

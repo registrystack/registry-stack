@@ -349,6 +349,30 @@ pub enum AuditDestinationError {
     },
 }
 
+impl AuditDestinationError {
+    /// The reason and repair for an invalid basename, without the supplied name.
+    #[must_use]
+    pub fn basename_diagnostic(&self) -> Option<(String, &'static str)> {
+        let message = match self {
+            Self::PathNamesReservedCompanion {
+                suffix, companion, ..
+            } => {
+                format!("the audit file name ends in `{suffix}`, which names the {companion} of another audit stream")
+            }
+            Self::NoFileName
+            | Self::FileNameTooLong { .. }
+            | Self::NonPortableFileName
+            | Self::PathNamesReservedStaging
+            | Self::PathEndsReservedSuffix { .. } => self.to_string(),
+            _ => return None,
+        };
+        Some((
+            message,
+            "Choose an unused audit file name that meets the stated rule.",
+        ))
+    }
+}
+
 /// Where the writer sends entries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuditDestination {

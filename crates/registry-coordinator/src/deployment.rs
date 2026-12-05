@@ -185,11 +185,18 @@ impl DeploymentConfig {
                 "name the lowercase runtime PostgreSQL role within 63 bytes",
             ));
         }
-        if FileDestination::new(&self.audit_path).is_err() {
-            errors.push(config_fail(
-                "deployment.auditFile",
-                "use an absolute audit file path without . or .. components whose file name is short enough to rotate and is not reserved for an audit companion or segment",
-            ));
+        if let Err(error) = FileDestination::new(&self.audit_path) {
+            let finding = if let Some((message, action)) = error.basename_diagnostic() {
+                let mut finding = config_fail("deployment.auditFile", action);
+                finding.message = message;
+                finding
+            } else {
+                config_fail(
+                    "deployment.auditFile",
+                    "Use an absolute audit file path without . or .. components.",
+                )
+            };
+            errors.push(finding);
         }
         if self.active_state_key == 0
             || self.state_keys.is_empty()

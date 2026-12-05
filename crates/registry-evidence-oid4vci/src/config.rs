@@ -616,7 +616,10 @@ impl DeliveryConfig {
                 .map(|metrics| (metrics.bind, metrics.network_exposure)),
         )
         .first()
-        .map(|finding| finding.message)
+        .map(|finding| match &finding.message {
+            std::borrow::Cow::Borrowed(message) => *message,
+            std::borrow::Cow::Owned(_) => "the listener bindings are invalid",
+        })
     }
 }
 
@@ -1225,7 +1228,7 @@ struct Finding {
     severity: Severity,
     code: &'static str,
     pointer: String,
-    message: &'static str,
+    message: std::borrow::Cow<'static, str>,
     action: String,
     /// Members besides `pointer` whose value decided the finding.
     reads: &'static [&'static str],
@@ -1235,14 +1238,14 @@ impl Finding {
     fn error(
         code: &'static str,
         pointer: impl Into<String>,
-        message: &'static str,
+        message: impl Into<std::borrow::Cow<'static, str>>,
         action: impl Into<String>,
     ) -> Self {
         Self {
             severity: Severity::Error,
             code,
             pointer: pointer.into(),
-            message,
+            message: message.into(),
             action: action.into(),
             reads: &[],
         }
@@ -1481,6 +1484,15 @@ impl DeliveryDocument {
 
     fn audit_findings(&self, findings: &mut Vec<Finding>) {
         if let Err(error) = self.audit.destination() {
+            if let Some((message, action)) = error.basename_diagnostic() {
+                findings.push(Finding::error(
+                    "evidence.oid4vci.invalid-audit",
+                    "/audit/path",
+                    message,
+                    action,
+                ));
+                return;
+            }
             let pointer = match error {
                 AuditDestinationError::MissingPath
                 | AuditDestinationError::RelativePath
@@ -1899,7 +1911,7 @@ fn positioned(check: &RuntimeFileCheck<DeliveryDocument>, finding: &Finding) -> 
         OID4VCI_RUNTIME_KIND,
         finding.code,
         &finding.pointer,
-        finding.message,
+        finding.message.as_ref(),
         &finding.action,
     );
     diagnostic.severity = finding.severity;
@@ -3391,6 +3403,30 @@ store:
                 .find(|finding| finding.code == "evidence.oid4vci.invalid-audit")
                 .expect("the audit refusal is reported");
             assert_eq!(finding.path, pointer, "member {member}");
+        }
+    }
+
+    #[test]
+    fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
+        for (basename, reason) in [
+            ("legacy audit canary.jsonl", "ASCII letters"),
+            ("legacy-audit-canary.seq", "sequence companion"),
+        ] {
+            let text = VALID.replace(
+                "  destination: stdout",
+                &format!("  destination: file\n  path: '/var/lib/{basename}'"),
+            );
+            let error = load_from(&text).expect_err("refuse an invalid basename");
+            let found = error
+                .diagnostics()
+                .iter()
+                .find(|finding| finding.code == "evidence.oid4vci.invalid-audit")
+                .expect("audit refusal");
+            assert_eq!(found.path, "/audit/path");
+            assert!(found.message.contains(reason), "{}", found.message);
+            assert!(found.suggested_action.contains("Choose"));
+            assert!(!found.message.contains("canary"));
+            assert!(!found.suggested_action.contains("canary"));
         }
     }
 
