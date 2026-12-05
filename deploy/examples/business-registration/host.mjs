@@ -138,7 +138,13 @@ async function readBundle(directory) {
   const assetPaths = staticRoutes(paths, manifest.staticOutput)
   const retained = new Map()
   const required = new Set([...modulePaths, ...assetPaths].map(([, path]) => path))
-  if (!assetPaths.some(([route]) => route === page)) required.add(join(manifest.staticOutput, page))
+  // The page is one of the files the host serves, as the rstack dev gateway requires. One the
+  // bundle holds outside them would answer 404 at /.
+  if (!assetPaths.some(([route]) => route === page)) {
+    const pagePath = join(manifest.staticOutput, page)
+    if (paths.includes(pagePath)) throw new HostError('The preview page is a file the host does not serve.')
+    required.add(pagePath)
+  }
   // Use only the bytes hashed here for the manifest, modules and served assets.
   const hashes = []
   for (const path of paths) {
