@@ -951,6 +951,55 @@ try {
 `, compile(), join(root, 'preview', 'call-pass.mjs'))
 })
 
+test('EOF, cancellation and errors all release a function call pass', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const released = []
+globalThis.fetch = async (_url, init) => {
+  assert.equal(init.method, 'DELETE')
+  released.push(new Headers(init.headers).get('traceparent').split('-')[1])
+  return new Response(null, { status: 204 })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const outcomes = {}
+for (const [i, mode] of ['done', 'head', 'oversized', 'error', 'deadline'].entries()) {
+  const id = String(i + 1).repeat(32)
+  const request = new Request('https://app.example/api/functions/renew', {
+    method: mode === 'head' ? 'HEAD' : 'GET',
+    headers: platformHeaders({ 'registry-call-id': id, 'registry-call-timeout': mode === 'deadline' ? '50' : '1000' }),
+  })
+  let authorBody
+  let cancelled = false
+  const handle = defineFunction('renew', () => new Response(new ReadableStream({
+    start(controller) {
+      authorBody = controller
+      if (mode === 'done' || mode === 'oversized') controller.enqueue(new Uint8Array(5))
+      if (mode === 'done') controller.close()
+    },
+    cancel() { cancelled = true },
+  })))
+  const answer = await handle.handle(request, hostCall())
+  if (mode === 'done') assert.equal((await answer.arrayBuffer()).byteLength, 5)
+  if (mode === 'head') await answer.body.cancel()
+  if (mode === 'oversized') {
+    const reader = answer.body.getReader()
+    assert.ok((await reader.read()).value.byteLength > 4)
+    await reader.cancel('answer too large')
+  }
+  if (mode === 'error') authorBody.error(new Error('fixture stream failure'))
+  if (mode === 'deadline') await assert.rejects(answer.arrayBuffer(), { name: 'TimeoutError' })
+  await settle()
+  outcomes[mode] = released.filter(releasedId => releasedId === id).length
+  if (mode === 'head' || mode === 'oversized' || mode === 'deadline') assert.equal(cancelled, true)
+  if (mode === 'error') await assert.rejects(answer.arrayBuffer(), /fixture stream failure/u)
+}
+assert.deepEqual(outcomes, { done: 1, head: 1, oversized: 1, error: 1, deadline: 1 })
+`, compile())
+})
+
 test('a door-refused generated write does not count against another live handler', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',

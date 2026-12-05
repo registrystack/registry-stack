@@ -856,46 +856,45 @@ async function releasePass(name: string, callId: string, pass: string, host: Hos
   }
 }
 
-// The function's answer body as its caller reads it: the same bytes, until the call's hard
-// deadline. A body that has not ended by then errors there, so the call ends on time.
-function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>, log: CallContext["log"],
-    host: HostCall): ReadableStream<Uint8Array> {
+// Forward the answer until the hard deadline and signal every way its body can end.
+function trackAnswerBody(body: ReadableStream<Uint8Array>, ended: Promise<unknown> | undefined, log: CallContext["log"],
+    host: HostCall, sent: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader()
   let open = true
+  const finish = () => {
+    open = false
+    sent()
+  }
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      void ended.then(() => {
+      void reader.closed.catch(error => {
         if (!open) return
-        open = false
+        finish()
+        controller.error(error)
+      })
+      void ended?.then(() => {
+        if (!open) return
+        finish()
         log.error("The function's answer did not end by the call's deadline.")
         controller.error(new DOMException("The answer did not end by the call's deadline.", "TimeoutError"))
         reader.cancel().catch(error => log.warn(exceptionMessage(host, "The answer's body did not stop", error)))
       })
     },
     async pull(controller) {
-      let next: ReadableStreamReadResult<Uint8Array>
-      try {
-        next = await reader.read()
-      } catch (error) {
-        if (open) {
-          open = false
-          controller.error(error)
-        }
-        return
-      }
+      const next = await reader.read()
       if (!open) return
       if (next.done) {
-        open = false
+        finish()
         controller.close()
       } else {
         controller.enqueue(next.value)
       }
     },
     cancel(reason) {
-      open = false
+      finish()
       return reader.cancel(reason)
     },
-  })
+  }, { highWaterMark: 0 })
 }
 
 // Read at most the configured bytes before handing the handler a body. This
@@ -1108,6 +1107,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   // The handler gets a fresh request: none of the call's credentials or the platform's headers,
   // and none of a host's own request object.
   let answer: Response
+  let answerDeadline: Promise<unknown> | undefined
   let started = false
   try {
     const invoke = async () => {
@@ -1146,7 +1146,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
           { "retry-after": result.headers.get("retry-after") ?? "1" })
       } else {
-        answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log, host),
+        answerDeadline = ended
+        answer = new Response(result.body,
           { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
       }
     }
@@ -1202,10 +1203,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   } finally {
     outboundTracking?.active.delete(dispatch)
   }
-  // The call ends after the answer's last byte and the work passed to afterResponse, or at the deadline.
+  // The call ends after the answer body and afterResponse work settle, or at the deadline.
   let sent!: () => void
   const answerSent = new Promise<void>(resolve => { sent = resolve })
-  const body = answer.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ flush: () => sent() })) ?? null
+  const body = answer.body === null ? null : trackAnswerBody(answer.body, answerDeadline, log, host, sent)
   if (body === null) sent()
   const final = new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers })
   const settled = (async () => {
