@@ -4812,22 +4812,31 @@ fn casework_run_issuer_binding_needs_no_run_source_command() {
     let output = run.start(&run.bin.join("bregctl"), &caseworkctl);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     run.stop(&report);
+    assert!(
+        output.status.success(),
+        "native start exited with {}: {report}",
+        output.status
+    );
     let calls = run.calls("caseworkctl");
     assert!(
         !calls.contains("run-source"),
         "the runner must not call generate run-source: {calls}\n{report}"
     );
     let state = run.state.canonicalize().unwrap_or(run.state);
-    let prepared = calls
-        .lines()
-        .filter_map(|line| line.strip_prefix("--format json check "))
-        .find(|path| path.contains(utf8(&state)) && path.ends_with("/casework-bound"))
+    let mut invocations = calls.lines();
+    let prepared = invocations
+        .by_ref()
+        .filter_map(|line| line.strip_prefix("check ")?.strip_suffix(" --format json"))
+        .find(|path| {
+            let path = std::path::Path::new(path);
+            path.starts_with(&state) && path.ends_with("casework-bound")
+        })
         .unwrap_or_else(|| panic!("the runner did not check the bound copy: {calls}\n{report}"));
     for (command, argument) in [("provider pair", "--provider-id"), ("package", "--output")] {
         let invocation = format!("{command} {prepared} {argument} ");
         assert!(
-            calls.lines().any(|line| line.starts_with(&invocation)),
-            "the runner did not reuse the prepared copy: {calls}\n{report}"
+            invocations.any(|line| line.starts_with(&invocation)),
+            "{command} did not reuse the prepared copy: {calls}\n{report}"
         );
     }
 }
