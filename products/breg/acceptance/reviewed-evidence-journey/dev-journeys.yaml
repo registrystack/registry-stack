@@ -15,7 +15,7 @@ journeys:
         body:
           teamId: reviewers
           staff:
-            - issuer: https://issuer.example.test
+            - issuer: "{{run.issuer}}"
               subject: staff
           supervisors: []
           queueId: reviews
