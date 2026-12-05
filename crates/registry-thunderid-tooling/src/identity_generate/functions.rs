@@ -198,14 +198,6 @@ pub(super) fn bind(
         if let Some(callers) = &declaration.callers {
             let scope = function_caller::scope(function);
             if let Some(machine) = &callers.machine {
-                let default = bindings
-                    .caller
-                    .get_or_insert_with(|| format!("{id}-functions-caller"));
-                bindings
-                    .clients
-                    .entry(default.clone())
-                    .or_default()
-                    .insert(scope.clone());
                 bindings.scopes.insert(scope.clone());
                 if let Some(machine_roles) = &machine.roles {
                     for (index, role) in machine_roles.iter().enumerate() {
@@ -237,6 +229,15 @@ pub(super) fn bind(
                                 .insert(scope.clone());
                         }
                     }
+                } else {
+                    let default = bindings
+                        .caller
+                        .get_or_insert_with(|| format!("{id}-functions-caller"));
+                    bindings
+                        .clients
+                        .entry(default.clone())
+                        .or_default()
+                        .insert(scope.clone());
                 }
             }
             if callers.coordinator.is_some() {

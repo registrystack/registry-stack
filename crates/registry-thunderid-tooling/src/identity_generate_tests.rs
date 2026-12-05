@@ -222,8 +222,10 @@ fn machine_service_deployment(
     let mut service: Value = serde_json::from_slice(&service).unwrap();
     deployment["publicOrigin"] = json!("https://portal.example.test");
     service["service"] = json!({"manifest": "manifest.yaml", "publicService": "permits"});
-    service["functions"] =
-        json!({"draft-notice": {"callers": {"machine": {"roles": ["clients-1"]}}}});
+    service["functions"] = json!({
+        "draft-notice": {"callers": {"machine": {"roles": ["clients-1"]}}},
+        "daily-check": {"callers": {"machine": {}}}
+    });
     edit(&mut deployment, &mut service, &mut fixture);
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path();
@@ -259,12 +261,12 @@ fn machine_service_deployment(
         None,
         FunctionKeyOptions::default(),
     )?;
-    assert!(summary
-        .files
-        .iter()
-        .any(|path| path.ends_with("function-caller.yaml")));
     let receipt: Value =
         serde_json::from_slice(&fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
+    let Some(client) = receipt["clients"].get("permits-functions-caller") else {
+        inspect(&output, &receipt);
+        return Ok(summary);
+    };
     assert_eq!(
         receipt["clients"]["permits-functions-caller"]["kind"],
         "machine"
@@ -275,7 +277,6 @@ fn machine_service_deployment(
             .expect("the generated caller file reads back");
     assert_eq!(caller.audience, "urn:registry:service:permits:functions");
     assert_eq!(caller.base_url.as_str(), "https://portal.example.test");
-    let client = &receipt["clients"]["permits-functions-caller"];
     let private_path = output
         .join("secrets/caller")
         .join(caller.signing_key_ref.name());
@@ -313,7 +314,7 @@ fn machine_function_deployment_generates_a_default_caller() {
                 grants("permits-functions-caller"),
                 BTreeMap::from([(
                     functions,
-                    json!(["function:draft-notice", "function:send-reminder"])
+                    json!(["function:daily-check"])
                 )])
             );
             let agent = output.join(format!(
@@ -338,6 +339,25 @@ fn machine_function_deployment_generates_a_default_caller() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn role_restricted_functions_do_not_create_a_default_caller() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["functions"].as_object_mut().unwrap().remove("daily-check");
+        },
+        |output, receipt| {
+            assert!(receipt["clients"].get("permits-functions-caller").is_none());
+            assert!(!output.join("secrets/caller").exists());
+            let documents = deployment_resources(output);
+            let allowed = &receipt["clients"]["case-portal"]["sub"];
+            assert_eq!(
+                grants_for(&documents, allowed)["urn:registry:service:permits:functions"],
+                json!(["function:draft-notice"])
+            );
+        },
+    ).unwrap();
 }
 
 #[test]

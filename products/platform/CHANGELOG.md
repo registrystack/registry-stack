@@ -18,6 +18,9 @@
   client assertion audience. The default caller and Session role keys are
   written to separate directories. Regenerate caller files and set the
   declared file root when deploying them to another host.
+- The default function caller receives scopes for machine functions
+  declared without roles. Machine functions that list roles admit clients
+  holding one of those roles.
 
 - Hosted identity generation reads `publicOrigin` and client
   `coordinatorProject` bindings from `identity-deployment.yaml`. It renders the

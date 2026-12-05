@@ -265,6 +265,10 @@ For a service with machine or Coordinator callable functions, set
 same origin. Set `coordinatorProject` on the client that each Coordinator
 project uses to call the machine door.
 
+The generator gives the default caller access to functions whose
+`callers.machine` has no roles. Use a client holding a listed role when the
+function declares `callers.machine.roles`.
+
 Run `rstack function call --caller /absolute/private/identity-out/secrets/caller/function-caller.yaml <functionId>`.
 The launcher uses a product CLI from the selected installation to generate
 function keys and make authenticated calls.
