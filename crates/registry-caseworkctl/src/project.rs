@@ -965,11 +965,6 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
         .ok_or(crate::provider_pair::PairingFailure::ProviderNotDeclared)?;
     let relative = crate::provider_pair::pairing_description(provider)?;
     let destination = Path::new(&relative);
-    if decoded.value.context_providers.iter().any(|other| {
-        other.id != provider.id && other.description.as_deref().map(Path::new) == Some(destination)
-    }) {
-        return Err(ProjectRefusal::ReviewPackageDestination.into());
-    }
     // The projected export is its own package input. A display schema at
     // this destination would be overwritten by the producer export envelope.
     if CaseworkProject::schema_references(&name, &original)?
@@ -994,7 +989,8 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
         }
         (projected.value, bytes)
     };
-    let inputs = capture_package_inputs(project, &policy, bytes, Some(&relative))?;
+    let pending = (!declared).then_some(relative.as_str());
+    let inputs = capture_package_inputs(project, &policy, bytes, pending)?;
     plan_package(project, &inputs, None, &package_limits(), PACKAGE_COMMAND)
         .map_err(|_| refused())?;
     if !file_destination_available(project, destination, declared) {
