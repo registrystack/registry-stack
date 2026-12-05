@@ -34,6 +34,14 @@ PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
 PROFILES = ("breg", "casework", "coordinator", "workflow", "source")
 MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
+# The completion the recipe's Coordinator proof requires (coordinator/prove.mjs): the
+# fixture issuer, and the status and message register-business answers a Coordinator
+# call before any registry call.
+COORDINATOR_OUTPUT = {
+    "issuer": "https://identity.reference.test:9443",
+    "functionStatus": 400,
+    "functionMessage": "Send the registration attempt key.",
+}
 RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (
     RECIPE,
@@ -191,12 +199,14 @@ def verify_coordinator_receipt(stage, receipt):
         "runId": run_id,
         "state": "finished",
         "outcome": "issuer-checked",
-        "output": {"issuer": "https://identity.reference.test:9443"},
+        "output": COORDINATOR_OUTPUT,
         "uncertain": False,
         "restoreReviewRequired": False,
     }
+    # Compare JSON text, not values, so 400.0 or true never passes for 400 or 1.
     if (
-        runtime != expected_runtime
+        not isinstance(runtime, dict)
+        or json.dumps(runtime, sort_keys=True) != json.dumps(expected_runtime, sort_keys=True)
         or runtime["uncertain"] is not False
         or runtime["restoreReviewRequired"] is not False
     ):
