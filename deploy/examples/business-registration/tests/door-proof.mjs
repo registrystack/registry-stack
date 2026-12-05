@@ -59,12 +59,31 @@ const reachScript = targets => `
 const registrar = new Browser()
 await registrar.signIn('/apply/', 'reference-registrar', readFileSync(join(passwords, 'REGISTRAR_PASSWORD'), 'utf8').trim())
 const sessionCookie = registrar.cookies.get('__Host-registry-session')
-const registered = await registrar.app(route, {
+const recordsPath = '/registry/businesses/v1/records/businesses'
+async function registeredIds() {
+  const answer = await registrar.app(recordsPath, { headers: { 'Registry-Access-Profile': 'business-registrar' } })
+  assert.equal(answer.status, 200, 'The registrar must be able to list the businesses.')
+  const { items, pageInfo } = json(answer)
+  assert.equal(pageInfo.nextCursor, null, 'The disposable register must fit on one page.')
+  return items.map(record => record.recordId).sort()
+}
+
+const beforeRegistration = await registeredIds()
+const registration = {
   method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
   body: { legalName: 'Synthetic business for the door proof', registrationNumber: 'DOOR-' + randomUUID().slice(0, 8) },
-})
+}
+const registered = await registrar.app(route, registration)
 assert.equal(registered.status, 200, 'The function did not register the business.')
 const { recordId } = json(registered)
+assert.match(recordId, /^[0-9a-f-]{36}$/iu)
+const replay = await registrar.app(route, registration)
+assert.equal(replay.status, 200, 'The same attempt key must return a successful registration.')
+assert.equal(json(replay).recordId, recordId, 'The retry must return the same committed Record.')
+for (const response of [registered, replay]) assert.match(response.headers['registry-call-id'], /^[0-9a-f]{32}$/u)
+assert.notEqual(registered.headers['registry-call-id'], replay.headers['registry-call-id'])
+assert.deepEqual(await registeredIds(), [...beforeRegistration, recordId].sort(),
+  'Two successful calls with one attempt key must add exactly one Record.')
 
 const proveFaults = process.env.REFERENCE_JOURNAL_PROOF === 'true'
 const journal = join(config, 'session/audit')
@@ -119,4 +138,6 @@ try {
   if (stand) docker('stop', stand)
   compose('start', 'application')
 }
-console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length, hostFailure, journalRecovery }))
+
+console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length,
+  registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, hostFailure, journalRecovery }))
