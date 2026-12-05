@@ -2993,6 +2993,24 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn page_caller_header_matches_the_golden_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/caller-headers.json")).unwrap();
+        let person = &fixture["person"];
+        let claims = serde_json::json!({"name": "Fixture Person"});
+        let header = caller_header(
+            "https://id.example",
+            "fixture-person",
+            "citizen",
+            claims.as_object().unwrap().clone(),
+        );
+        assert_eq!(Some(header.as_str()), person["header"].as_str());
+        let decoded: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+        assert_eq!(decoded, person["decoded"]);
+    }
+
     #[tokio::test]
     async fn a_page_call_to_a_function_gets_a_pass_and_never_a_token() {
         let lines = AuditLines::default();
