@@ -4424,7 +4424,8 @@ on:
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow", "source"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"],
+                         ["breg", "casework", "coordinator", "workflow", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4447,7 +4448,10 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
-        self.assertEqual("matrix.profile == 'breg' || matrix.profile == 'casework'", browser["if"])
+        self.assertEqual(
+            "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
+            browser["if"],
+        )
         run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
@@ -4460,7 +4464,7 @@ on:
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
-                "$recipe/tests/operator-steps.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
             ],
             [
                 "REFERENCE_CLIENT_PACKAGE=$client",
