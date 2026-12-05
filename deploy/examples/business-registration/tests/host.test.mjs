@@ -810,8 +810,8 @@ test('a loader with a parent outside the bundle cannot load a bundle file, named
   assert.equal(globalThis.referenceOutside, undefined)
 })
 
-// The functions of one host share the query of their entry URLs, so a function can name
-// another's exact entry URL, itself or through a loader whose parent lies outside the bundle.
+// A function names another's entry URL with its own query, itself or through a loader whose
+// parent lies outside the bundle.
 test('a function imports no other function, even by its exact entry URL', async t => {
   const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
   t.after(() => rm(outside, { recursive: true }))
@@ -835,6 +835,27 @@ test('a function imports no other function, even by its exact entry URL', async 
   const call = async body => (await post(host.functionsOrigin, { path: '/functions/first', body })).json()
   assert.equal(await call('import'), 'A function imports a module other than a Node builtin.')
   assert.equal(await call('require'), 'A function imports a bundle file the host did not check.')
+})
+
+// The host imports each entry for itself, so a loader made from the host's own URL is the one
+// parent the entry shortcut admits. Each entry has an identity of its own, so a function cannot
+// derive another's entry URL from its own.
+test('a function cannot derive another function\'s entry URL through a loader on the host', async t => {
+  const hostUrl = new URL('../host.mjs', import.meta.url).href
+  const module = `
+    import { createRequire } from 'node:module'
+    export default () => async () => {
+      try {
+        createRequire(${JSON.stringify(hostUrl)})(import.meta.url.replace('/first.mjs?', '/second.mjs?'))
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  const { host } = await start(t, await fixture(t, { module, manifest: manifestFor(['first', 'second']) }))
+  const answer = await post(host.functionsOrigin, { path: '/functions/first' })
+  assert.equal(await answer.json(), 'A function imports a bundle file the host did not check.')
 })
 
 // A CommonJS loader takes any parent its caller names. A request that names a bundle file is

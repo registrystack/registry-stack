@@ -258,8 +258,9 @@ function coordinatorAuthorizer(key) {
 }
 
 // Each function loads under its own file URL in the bundle, as rstack dev loads it, from the
-// bytes hashed at start. The URL carries a query unique to its host, so no module the process
-// imported earlier from the same file, by this host or any other, stands in for those bytes.
+// bytes hashed at start. The URL carries a query unique to its host and function, so no module
+// the process imported earlier from the same file, by this host or any other, stands in for
+// those bytes.
 // A function's build bundles everything but Node's builtins into it, so a function imports
 // only builtins. This guarantees the source bytes the host imports, and no more: it is not a
 // sandbox, since a function holds Node's builtins and can read and run other code by its own
@@ -348,10 +349,11 @@ function moduleHooksFor() {
   })
 }
 
+// Each entry's query is a random identity of its own, so no function derives another's entry
+// URL from its own.
 function checkedModules(root, modules) {
-  const identity = '?reference-host=' + randomUUID()
   const urls = new Map(Array.from(modules.keys(), name => [
-    name, pathToFileURL(join(root, 'functions', name + '.mjs')).href + identity,
+    name, pathToFileURL(join(root, 'functions', name + '.mjs')).href + '?reference-host=' + randomUUID(),
   ]))
   for (const [name, url] of urls) checkedEntries.set(url, modules.get(name))
   bundleRoots.set(root, (bundleRoots.get(root) ?? 0) + 1)
