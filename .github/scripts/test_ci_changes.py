@@ -4479,6 +4479,11 @@ on:
                 "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests", "-p", "test_host_node.py",
             ],
             [
+                "REFERENCE_COMPOSE_REQUIRED=1",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests",
+                "-p", "test_function_host_network.py",
+            ],
+            [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
