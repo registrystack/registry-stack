@@ -156,7 +156,7 @@ struct FunctionDeclaration {
 struct CallersDeclaration {
     /// A signed-in person on a page of this service.
     page: Option<PageCallersDeclaration>,
-    /// A machine client of this service. Under `rstack dev`, the preview's Coordinator plays every machine caller.
+    /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator.
     machine: Option<MachineCallersDeclaration>,
     /// Every Coordinator project of this service. Write `{}`.
     coordinator: Option<CoordinatorCallersDeclaration>,
@@ -178,7 +178,7 @@ struct PageCallersDeclaration {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct MachineCallersDeclaration {
-    /// Service roles from this file whose machine clients may also call the function, beside the service's own caller client. Omit to admit only that client.
+    /// Service roles allowed to call the function. When this list is present, only clients holding one of these roles may call. Omit roles to admit only the service's generated caller client.
     #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     roles: Option<UniqueList<LocalId>>,
 }

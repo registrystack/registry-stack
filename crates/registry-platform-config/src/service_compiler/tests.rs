@@ -1536,3 +1536,21 @@ fn the_declaration_digest_is_the_lower_case_hex_sha256_of_the_service_file() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
+
+#[cfg(feature = "schema")]
+#[test]
+fn service_schema_explains_who_may_call_from_a_machine_or_coordinator() {
+    let schema = serde_json::to_value(service_schema()).unwrap();
+    assert_eq!(
+        schema.pointer("/$defs/CallersDeclaration/properties/machine/description"),
+        Some(&serde_json::json!(
+            "Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator."
+        ))
+    );
+    assert_eq!(
+        schema.pointer("/$defs/MachineCallersDeclaration/properties/roles/description"),
+        Some(&serde_json::json!(
+            "Service roles allowed to call the function. When this list is present, only clients holding one of these roles may call. Omit roles to admit only the service's generated caller client."
+        ))
+    );
+}

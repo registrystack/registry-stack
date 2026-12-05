@@ -20,7 +20,7 @@
         },
         "machine": {
           "$ref": "#/$defs/MachineCallersDeclaration",
-          "description": "A machine client of this service. Under `rstack dev`, the preview's Coordinator plays every machine caller."
+          "description": "Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator."
         },
         "page": {
           "$ref": "#/$defs/PageCallersDeclaration",
@@ -142,7 +142,7 @@
       "additionalProperties": false,
       "properties": {
         "roles": {
-          "description": "Service roles from this file whose machine clients may also call the function, beside the service's own caller client. Omit to admit only that client.",
+          "description": "Service roles allowed to call the function. When this list is present, only clients holding one of these roles may call. Omit roles to admit only the service's generated caller client.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
