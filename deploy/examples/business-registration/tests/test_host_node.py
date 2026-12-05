@@ -34,7 +34,13 @@ class ReferenceHost(unittest.TestCase):
     def run_suite(self, script, env):
         # Install the locked dependencies in a scratch copy so the recipe stays unchanged.
         with tempfile.TemporaryDirectory(prefix="reference-host-") as scratch:
-            work = Path(scratch)
+            source_root = EXAMPLE.parents[2]
+            root = Path(scratch)
+            work = root / EXAMPLE.relative_to(source_root)
+            work.mkdir(parents=True)
+            shared_fixture = Path("clients/typescript/preview/tests/route-parity-fixtures.mjs")
+            (root / shared_fixture).parent.mkdir(parents=True)
+            shutil.copy2(source_root / shared_fixture, root / shared_fixture)
             for name in ("package.json", "package-lock.json", "host.mjs"):
                 shutil.copy2(EXAMPLE / name, work / name)
             shutil.copytree(EXAMPLE / "tests", work / "tests")
