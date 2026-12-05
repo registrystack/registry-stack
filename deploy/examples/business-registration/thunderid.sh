@@ -11,6 +11,10 @@ for path in /run/identity-secrets/*; do
     printf 'Unexpected ThunderID input name.\n' >&2
     exit 1
   fi
+  if [[ -L "$path" || ! -f "$path" ]]; then
+    printf 'ThunderID input %s is not a regular file.\n' "$name" >&2
+    exit 1
+  fi
   value=$(<"$path")
   if [[ -z "$value" ]]; then
     printf 'Missing ThunderID input %s.\n' "$name" >&2

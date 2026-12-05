@@ -11,6 +11,9 @@ EXAMPLE = Path(__file__).resolve().parents[1]
 DOCKER = shutil.which("docker")
 UBUNTU = "ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8"
 # The stand-ins print the names of the exported inputs, never their values.
+# An input given as DIRECTORY is a directory; one given as LINK:target links to
+# target inside the secrets folder.
+DIRECTORY = object()
 STAND_IN = """#!/usr/bin/env bash
 printf '%s %s\\n' "$0" "$(env | sed -n 's/^\\([A-Z][A-Z0-9_]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')"
 """
@@ -22,7 +25,12 @@ class ThunderIdLauncher(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         (root / "secrets").mkdir()
         for name, value in secrets.items():
-            (root / "secrets" / name).write_text(value)
+            if value is DIRECTORY:
+                (root / "secrets" / name).mkdir()
+            elif value.startswith("LINK:"):
+                (root / "secrets" / name).symlink_to(value.removeprefix("LINK:"))
+            else:
+                (root / "secrets" / name).write_text(value)
         (root / "work").mkdir()
         for script in ("start.sh", "setup.sh"):
             (root / "work" / script).write_text(STAND_IN)
@@ -58,6 +66,10 @@ class ThunderIdLauncher(unittest.TestCase):
 
     def test_the_base_launcher_refuses_an_empty_input_a_bad_name_and_no_database_password(self):
         for secrets, message in (
+            ({"DB_CONFIG_PASSWORD": "database", "REGISTRAR_PASSWORD": DIRECTORY},
+             "ThunderID input REGISTRAR_PASSWORD is not a regular file."),
+            ({"DB_CONFIG_PASSWORD": "database", "OTHER_SECRET": "secret", "REGISTRAR_PASSWORD": "LINK:OTHER_SECRET"},
+             "ThunderID input REGISTRAR_PASSWORD is not a regular file."),
             ({"DB_CONFIG_PASSWORD": "database", "REGISTRAR_PASSWORD": ""}, "Missing ThunderID input REGISTRAR_PASSWORD."),
             ({"DB_CONFIG_PASSWORD": "database", "lower-case": "x"}, "Unexpected ThunderID input name."),
             ({"REGISTRAR_PASSWORD": "one"}, "Missing ThunderID input DB_CONFIG_PASSWORD."),
