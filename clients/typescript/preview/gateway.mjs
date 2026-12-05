@@ -11,6 +11,7 @@ import {
 } from './config.mjs'
 import { coordinatorHeaders, coordinatorRun, machineCaller } from './function-identity.mjs'
 import { previewCallerHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
+import { singleLogLine } from './log.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
 // A page's own product call.
@@ -364,8 +365,9 @@ export async function startPreviewGateway({
   // The person behind this gateway as the run names them: a subject, an
   // issuer and the sign-in kind. A gateway that serves a page function needs one.
   person = null,
-  log = message => console.error(message),
+  log: writeLog = message => console.error(message),
 }) {
+  const log = message => writeLog(singleLogLine(message))
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   const verifyMachine = machine === undefined ? undefined : machineCaller(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the

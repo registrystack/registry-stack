@@ -121,12 +121,13 @@ test('a service identity read failure logs its cause and audience without the cr
     } },
     products: { permits: product }, functionProducts: {}, declarationDigest,
     functionServiceProducts: { draft: { role: 'writer', products: ['permits'] } },
-    serviceProducts: { writer: { permits: { ...product, audience: 'urn:example:permits',
+    serviceProducts: { writer: { permits: { ...product, audience: 'urn:example:\r\n\t\u009b\u2029permits',
       authorization: () => { throw unavailable } } } },
   })
   assert.equal((await run.page('/api/functions/draft')).status, 204)
-  assert.match(run.logs.join('\n'), /writer.*urn:example:permits.*EACCES/u)
-  assert.doesNotMatch(run.logs.join('\n'), /synthetic-credential-should-stay-private/u)
+  assert.equal(run.logs.length, 1)
+  assert.match(run.logs[0], /writer.*urn:example:permits.*EACCES/u)
+  assert.doesNotMatch(run.logs[0], /[\p{Cc}\u2028\u2029]|synthetic-credential-should-stay-private/u)
 })
 
 const officerProducts = (bregOrigin, caseworkOrigin, extra = {}) => ({
