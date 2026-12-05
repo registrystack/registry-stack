@@ -725,6 +725,28 @@ test('the preview admits a page HEAD without Origin just as Session does', async
   assert.deepEqual(seen.map(call => call.method), ['HEAD'])
 })
 
+test('the preview refuses foreign origins on function writes before lookup, like Envoy', async t => {
+  const { gateway, seen } = await pageFunctionParity(t)
+  const call = (name, method, origin) => fetch(gateway.origin + '/api/functions/' + name, {
+    method, headers: { 'registry-client': 'page', origin },
+  })
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    for (const name of ['draft', 'missing']) {
+      const response = await call(name, method, 'https://other.invalid')
+      assert.equal(response.status, 403, method + ' ' + name)
+      assert.equal(response.headers.get('registry-session-answer'), null)
+      assert.equal(response.headers.get(functionCallHeaders.id), null)
+      await response.body.cancel()
+    }
+  }
+  for (const [method, origin] of [['POST', gateway.origin], ['GET', 'https://other.invalid']]) {
+    const missing = await call('missing', method, origin)
+    assert.equal(missing.status, 404)
+    assert.deepEqual(await missing.json(), sessionFunctionNotFound)
+  }
+  assert.deepEqual(seen, [])
+})
+
 test('the preview relays the function outcome header only on answers', async t => {
   const { header, status, value } = sessionFunctionOutcome
   const { gateway, seen } = await pageFunctionParity(t, {}, (request, response) => {

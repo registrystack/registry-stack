@@ -26,6 +26,7 @@ const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/sou
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
+const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 // Session permits a final slash and URL path segments, without path parameters or encoded NUL.
 function cleanFunctionPath(path) {
@@ -670,6 +671,11 @@ export async function startPreviewGateway({
         machineRoute ? { 'www-authenticate': 'Bearer' } : {})
       return
     }
+    const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
+    // Envoy's CSRF filter runs before Session looks up the page function.
+    if (functionPrefix === pageFunctionPrefix && csrfMethods.has(method) && foreignOrigin) {
+      throw new RequestError(403, 'Open the service page to make this request')
+    }
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
     if (machineRoute) {
@@ -733,7 +739,7 @@ export async function startPreviewGateway({
       }
     }
     if (headers['registry-client'] !== 'page'
-      || (headers.origin !== undefined && headers.origin !== origin)
+      || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
       || (!['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')

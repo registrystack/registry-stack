@@ -364,7 +364,7 @@ async function permitReview(browser, url, report, coordinatorOnly) {
       method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
     })
     assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
-    assert.deepEqual(refused.body, { message: 'Unknown preview route' })
+    assert.equal(refused.body?.code, 'session.not-found')
     // The page function service.yaml opens to officers names the officer from
     // the run's own records, and refuses the actors without that role.
     const officerCall = await actorCall(officerUrl, '/api/functions/whoami', { method: 'POST' })
