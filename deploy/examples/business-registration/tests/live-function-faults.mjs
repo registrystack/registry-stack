@@ -20,7 +20,7 @@ function records(folder) {
   })
 }
 
-async function eventually(check, detail, milliseconds = 5000) {
+export async function eventually(check, detail, milliseconds = 5000) {
   const deadline = Date.now() + milliseconds
   do {
     const result = await check()

@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cookieLines, forbidden } from './door-probe.mjs'
-import { proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
+import { eventually, proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
 import { json, referenceHost } from './reference-browser.mjs'
 
 const [config, passwords, bundle, bundleDigest, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
@@ -139,5 +139,38 @@ try {
   compose('start', 'application')
 }
 
+const rolloutBundle = process.env.REFERENCE_ROLLOUT_BUNDLE
+const rolloutDigest = process.env.REFERENCE_ROLLOUT_SHA256
+assert.ok(rolloutBundle, 'The runner must export a code-only rollout bundle.')
+assert.match(rolloutDigest, /^[0-9a-f]{64}$/u)
+assert.notEqual(rolloutDigest, bundleDigest, 'A code-only export must change the bundle digest.')
+const rolledManifest = JSON.parse(readFileSync(join(rolloutBundle, 'manifest.json'), 'utf8'))
+assert.equal(rolledManifest.declarationDigest, declarationDigest, 'The declaration digest must survive the code-only export.')
+const marker = route + '/__reference-rollout'
+const servedMarker = (status, detail) => eventually(async () => {
+  const answer = await registrar.app(marker)
+  if (answer.status === 503 && json(answer).code === 'function.not-started') return undefined
+  assert.equal(answer.status, status, detail)
+  return answer
+}, detail)
+await servedMarker(405, 'The original registration code must be serving before the rollout.')
+const sessionSnapshot = () => {
+  const container = compose('ps', '--status', 'running', '-q', 'session').trim()
+  assert.match(container, /^[0-9a-f]{12,64}$/u, 'Session must be running.')
+  const startedAt = docker('inspect', '--format', '{{.State.StartedAt}}', container)
+  assert.ok(Number.isFinite(Date.parse(startedAt)), 'Session must have a start time.')
+  return { container, startedAt }
+}
+const beforeRollout = sessionSnapshot()
+process.env.REGISTRY_FUNCTIONS_BUNDLE = rolloutBundle
+process.env.REGISTRY_FUNCTIONS_BUNDLE_SHA256 = rolloutDigest
+compose('up', '--wait', '--wait-timeout', '60', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', 'application')
+const rolled = await servedMarker(200, 'The existing sign-in must reach the rolled function code.')
+assert.deepEqual(json(rolled), { revision: 'code-only-rollout' })
+assert.deepEqual(sessionSnapshot(), beforeRollout, 'A code-only rollout must keep the same Session container and start time.')
+assert.ok(registrar.cookies.get('__Host-registry-session') === sessionCookie, 'The original session cookie must remain in use.')
+assert.ok((await registeredIds()).includes(recordId), 'The original session must still authorize BReg reads after the rollout.')
+const codeOnlyRollout = { changedBundle: true, unchangedDeclaration: true, unchangedSession: true, existingSignIn: true }
+
 console.log(JSON.stringify({ doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length,
-  registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, hostFailure, journalRecovery }))
+  registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, codeOnlyRollout, hostFailure, journalRecovery }))

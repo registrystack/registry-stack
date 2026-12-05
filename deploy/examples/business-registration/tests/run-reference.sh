@@ -283,6 +283,28 @@ if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDL
 fi
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
 
+# Keep the declaration and build inputs and change only the staged handler source.
+phase 'export code-only rollout bundle'
+function_entry="$preview/functions/register-business/index.ts"
+node --input-type=module - "$function_entry" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+const path = process.argv[2]
+const source = readFileSync(path, 'utf8')
+const handler = "defineFunction('register-business', async (request, ctx) => {"
+if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
+writeFileSync(path, source.replace(handler, handler + `
+  if (new URL(request.url).pathname === '/api/functions/register-business/__reference-rollout') {
+    return Response.json({ revision: 'code-only-rollout' })
+  }`))
+JS
+export REFERENCE_ROLLOUT_BUNDLE="$scratch/rollout-bundle"
+if ! "$rstack" dev export-preview "$preview" --output "$REFERENCE_ROLLOUT_BUNDLE" --format json >"$scratch/rollout-export.json"; then
+  jq -r '.error.message // "Code-only preview export failed."' "$scratch/rollout-export.json" >&2
+  exit 1
+fi
+export REFERENCE_ROLLOUT_SHA256
+REFERENCE_ROLLOUT_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/rollout-export.json")
+
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
 install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors/functions,machine-edge}
@@ -597,7 +619,7 @@ phase 'prove the call pass doors from the function host and products positions'
 REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
   "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
   refuse 'The call pass door proof failed.'
-if "$mounted_journal"; then jq -c '{hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2; fi
+jq -c '{registrationReplay,codeOnlyRollout,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")
