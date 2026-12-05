@@ -80,7 +80,7 @@
   bounds one call: 10 seconds by default, at most 60 with a page caller and
   900 otherwise. `limits.bodyBytes`, 1 MiB by default and at most 8 MiB, and
   `limits.concurrency`, 8 calls at once per caller and 32 in all by default,
-  are checked here and not yet applied by a host. A service with functions
+  are checked in the service plan and applied by `rstack dev`. A service with functions
   must name its `service.publicService`. Every product and role resolves in
   the same file, an empty list is refused, and `rstack service plan` reports
   every finding at once under a `rstack.service.function-*` code.
