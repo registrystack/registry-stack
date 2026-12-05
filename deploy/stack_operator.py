@@ -6,6 +6,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -287,14 +288,6 @@ def decode_job_report(output, kind, name):
     return report
 
 
-def owners(resource, kind):
-    """The names of the objects of one kind that own a Kubernetes object."""
-    return {
-        reference.get("name") for reference in resource.get("metadata", {}).get("ownerReferences") or ()
-        if reference.get("kind") == kind
-    }
-
-
 def rendered_operation(output):
     """Read kubectl's individual JSON objects or List for an operation."""
     documents = []
@@ -512,80 +505,47 @@ class Installation:
             if recorded != front_stopped:
                 self.apply_values(front_stopped, "Stop Session and the application host")
             if any(recorded.get(module, {}).get("enabled") for module in FRONT):
-                self.wait_for_front(f"{self.selector},app.kubernetes.io/component in (session,application)")
+                front = f"{self.selector},app.kubernetes.io/component in (session,application)"
+                self.refuse_surviving_front(front)
+                # Helm's wait does not cover the Pods of removed Deployments,
+                # a terminating front Pod can still forward to BReg, and a
+                # ReplicaSet left by Helm's background deletion can start one.
+                self.wait_for_pods(
+                    front, "Session and application host Pods did not terminate. The products still serve.",
+                    ("replicasets", "pods"),
+                )
             self.apply_values(stopped, "Stop the Helm release")
         self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
 
-    def owns(self, resource):
-        """Whether Helm records this object as part of the release."""
-        annotations = resource["metadata"].get("annotations") or {}
-        return (
-            annotations.get("meta.helm.sh/release-name") == self.args.release
-            and annotations.get("meta.helm.sh/release-namespace") == self.args.namespace
-        )
-
-    def wait_for_front(self, selector):
-        """Wait until nothing of the release's front can serve or start again.
-
-        Helm's wait does not cover the Pods of removed Deployments, a
-        terminating front Pod can still forward to BReg, and a ReplicaSet left
-        by Helm's background deletion can still start one. Workloads that only
-        share the labels belong to someone else and are neither touched nor
-        awaited. A front Deployment of this release that Helm no longer
-        renders and is not deleting outlived a failed apply: the operator
-        refuses rather than delete it.
-        """
-        deadline = time.monotonic() + self.args.timeout
-        while (deployments := self.list_items("deployments", selector, deadline)) is not None:
-            surviving = [item for item in deployments if self.owns(item) and not item["metadata"].get("deletionTimestamp")]
-            if surviving:
-                name = surviving[0]["metadata"]["name"]
+    def refuse_surviving_front(self, selector):
+        """Refuse a front Deployment of this release that a failed apply left behind."""
+        deployments = decode_json(self.kubectl("get", "deployments", "-l", selector, "-o", "json"), "Deployments")
+        for deployment in deployments["items"]:
+            annotations = deployment["metadata"].get("annotations") or {}
+            owner = (annotations.get("meta.helm.sh/release-name"), annotations.get("meta.helm.sh/release-namespace"))
+            if owner == (self.args.release, self.args.namespace):
+                name = deployment["metadata"]["name"]
                 raise OperationError(
                     f"Deployment {name} of this release outlived its stopped front. The products still serve. "
                     f"Run `kubectl delete deployment {name} -n {self.args.namespace}`, then retry stop."
                 )
-            foreign = {item["metadata"]["name"] for item in deployments if not self.owns(item)}
-            replicasets = self.list_items("replicasets", selector, deadline)
-            if replicasets is None:
-                break
-            foreign_sets = {item["metadata"]["name"] for item in replicasets if owners(item, "Deployment") & foreign}
-            pods = self.list_items("pods", selector, deadline)
-            if pods is None:
-                break
-            waiting = (
-                len(deployments) > len(foreign)
-                or any(item["metadata"]["name"] not in foreign_sets for item in replicasets)
-                or any(
-                    pod.get("status", {}).get("phase") not in {"Succeeded", "Failed"}
-                    and not owners(pod, "ReplicaSet") & foreign_sets
-                    for pod in pods
-                )
-            )
-            if not waiting and time.monotonic() < deadline:
-                return
-            time.sleep(min(2, max(0, deadline - time.monotonic())))
-        raise OperationError("Session and application host workloads did not terminate. The products still serve.")
 
-    def list_items(self, resource, selector, deadline):
-        """List labelled objects within the wait budget, or None once it has passed."""
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        # Bound the request and the kubectl process by the budget left, and
-        # accept no answer that arrives after it.
-        output = self.kubectl(
-            "get", resource, "-l", selector, "-o", "json",
-            f"--request-timeout={max(1, int(remaining * 1000))}ms", timeout=remaining,
-        )
-        if time.monotonic() >= deadline:
-            return None
-        return decode_json(output, resource)["items"]
-
-    def wait_for_pods(self, selector, message):
+    def wait_for_pods(self, selector, message, resources=("pods",)):
         deadline = time.monotonic() + self.args.timeout
-        while (pods := self.list_items("pods", selector, deadline)) is not None:
-            terminal = all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods)
-            if terminal and time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
+            items = []
+            for resource in resources:
+                # Bound each request by the budget left, and accept no answer
+                # that arrives after it.
+                output = self.kubectl(
+                    "get", resource, "-l", selector, "-o", "json",
+                    f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
+                )
+                items += decode_json(output, resource)["items"]
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    raise OperationError(message)
+            # A listed ReplicaSet has no phase, so it holds the wait.
+            if all(item.get("status", {}).get("phase") in {"Succeeded", "Failed"} for item in items):
                 return
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)
