@@ -413,6 +413,58 @@ pub(super) fn field_key_file(root: &Path) -> Option<PathBuf> {
     fs::symlink_metadata(&path).is_ok().then_some(path)
 }
 
+struct PreviewReviewDoor {
+    reservation: RefCell<Option<TcpListener>>,
+    origin: String,
+    actors: BTreeMap<String, bool>,
+    profile: String,
+}
+
+impl PreviewReviewDoor {
+    fn reserve(input: &RunInput) -> Result<Option<Self>> {
+        let plan = &input.plan;
+        if input.preview.is_none() || plan.bindings.casework_context_provider.is_none() {
+            return Ok(None);
+        }
+        let mut actors = BTreeMap::new();
+        let mut profiles = BTreeSet::new();
+        for (actor, routes) in plan
+            .preview
+            .iter()
+            .flat_map(|preview| preview.actors.iter())
+            .flatten()
+        {
+            let person = &plan.people[actor.as_str()];
+            let human = |product| {
+                person.grant_for(plan.product(product)).filter(|grant| {
+                    grant.claims.get(ACTOR_KIND_CLAIM).and_then(Value::as_str)
+                        == Some(ActorKind::Human.as_str())
+                })
+            };
+            if routes.reaches_casework() && human(Product::Casework).is_some() {
+                let source = human(Product::Breg);
+                actors.insert(actor.as_str().to_owned(), source.is_some());
+                if let Some(grant) = source {
+                    profiles.insert(grant.profile.clone());
+                }
+            }
+        }
+        ensure!(
+            profiles.len() == 1,
+            "A current-source Casework preview needs human Casework actors with a shared BReg access profile."
+        );
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .context("reserve the preview review door")
+            .map_err(operational)?;
+        Ok(Some(Self {
+            origin: format!("http://{}", reservation.local_addr()?),
+            reservation: RefCell::new(Some(reservation)),
+            actors,
+            profile: profiles.pop_first().expect("one review profile"),
+        }))
+    }
+}
+
 pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
@@ -434,6 +486,7 @@ pub(super) struct ProductRunner<'a> {
     jwks: Option<evidence::JwksServer>,
     coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
+    review_door: Option<PreviewReviewDoor>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
@@ -480,6 +533,7 @@ impl<'a> ProductRunner<'a> {
             jwks: None,
             coordinator_issuers: BTreeMap::new(),
             function_host: None,
+            review_door: None,
             gateway: None,
             hook_sink: None,
             signed_hook_sinks: BTreeMap::new(),
@@ -771,6 +825,7 @@ impl<'a> ProductRunner<'a> {
             }
         }
         self.reserve_function_host()?;
+        self.review_door = PreviewReviewDoor::reserve(&self.input)?;
         // Keep the reservations for later products until each is ready to bind.
         let ports: Vec<_> = self
             .input
@@ -1029,6 +1084,19 @@ impl<'a> ProductRunner<'a> {
                 "declarationDigest": build.declaration_digest,
             });
             self.add_preview_function_host(&mut run_preview)?;
+            if let Some(door) = &self.review_door {
+                let listener = door
+                    .reservation
+                    .borrow_mut()
+                    .take()
+                    .context("missing preview review listener")?;
+                run_preview["reviewDoor"] = json!({
+                    "port": listener.local_addr()?.port(),
+                    "actors": door.actors,
+                    "profile": door.profile,
+                });
+                held.push(listener);
+            }
             if build.serves_functions() {
                 run_preview["bundleDigest"] = json!(super::preview_export::bundle_digest(root)?);
             }
@@ -2294,6 +2362,18 @@ impl<'a> ProductRunner<'a> {
         config["audit"]["path"] = json!(self.audit_path(name));
         if let Some(bindings) = &self.bindings {
             bindings.configure(product, &mut config);
+            if let Some(door) = self
+                .review_door
+                .as_ref()
+                .filter(|_| product == Product::Casework)
+            {
+                super::bindings::render_preview_review(
+                    plan,
+                    &door.origin,
+                    &door.profile,
+                    &mut config,
+                );
+            }
         }
         let path = self.root.join(format!("{name}-runtime.yaml"));
         write_private(&path, &generated_yaml(&config)?)?;

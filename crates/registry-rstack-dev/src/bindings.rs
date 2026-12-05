@@ -732,6 +732,28 @@ impl RuntimeBindings {
     }
 }
 
+/// Human reads go through the run's review listener. The direct BReg
+/// endpoint and its service credential remain in use for status reads.
+pub(super) fn render_preview_review(plan: &Plan, origin: &str, profile: &str, config: &mut Value) {
+    let binding = plan
+        .bindings
+        .casework_context_provider
+        .as_ref()
+        .expect("preview review door requires a context provider");
+    let provider = config["contextProviders"][binding.deployment_ref()]
+        .as_object_mut()
+        .expect("rendered Casework context provider");
+    provider.remove("humanSourceAuthentication");
+    provider.insert(
+        "humanSourceReads".into(),
+        json!({
+            "mode": "session",
+            "readUrl": format!("{origin}/source/"),
+            "accessProfile": profile,
+        }),
+    );
+}
+
 /// Writes the binding the plan configures for `product` into its runtime
 /// configuration. The issuer is resolved for the current phase: a static
 /// preflight URL during check, or the captured issuer during the run.
@@ -2539,6 +2561,26 @@ mod tests {
             output["contextProviders"]["local-source-slot"]["statusProfile"],
             "casework-review-status",
         );
+    }
+
+    #[test]
+    fn preview_casework_uses_the_private_review_door_for_human_reads() {
+        let plan = plan();
+        let mut output = json!({});
+        render_for_check(&plan, Product::Casework, &mut output);
+        render_preview_review(&plan, "http://127.0.0.1:8091", "reviewer", &mut output);
+        let provider = &output["contextProviders"]["registry"];
+        assert_eq!(
+            provider["humanSourceReads"],
+            json!({
+                "mode": "session",
+                "readUrl": "http://127.0.0.1:8091/source/",
+                "accessProfile": "reviewer",
+            }),
+        );
+        assert!(provider.get("humanSourceAuthentication").is_none());
+        assert_eq!(provider["statusProfile"], "casework-review-status");
+        assert_ne!(provider["baseUrl"], provider["humanSourceReads"]["readUrl"]);
     }
 
     #[test]

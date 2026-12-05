@@ -101,6 +101,10 @@ pub(super) struct ActorRoutes {
 }
 
 impl ActorRoutes {
+    pub(super) fn reaches_casework(&self) -> bool {
+        !self.casework.is_empty()
+    }
+
     fn by_product(&self) -> [(Product, &Routes); 3] {
         [
             (Product::Breg, &self.breg),
@@ -162,6 +166,9 @@ pub(super) struct BuildPlan {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
     pub product: PreviewProduct,
+    /// Profiles of the primary BReg's actors with a declared Proposal start.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    proposal_author_profiles: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registers: Vec<PreviewRegister>,
     pub declaration_digest: String,
@@ -879,6 +886,22 @@ impl Preview {
                     "Use distinct development product audiences and client identifiers.").map_err(Into::into);
             }
         }
+        let proposal_author_profiles =
+            self.actors
+                .iter()
+                .flatten()
+                .filter(|(_, routes)| {
+                    routes.breg.post.iter().any(|path| {
+                        path.starts_with("/v1/actions/") && path.ends_with("/proposals")
+                    })
+                })
+                .filter_map(|(actor, _)| {
+                    native.people[actor.as_str()]
+                        .grant_for(native.product(Product::Breg))
+                        .map(|grant| grant.profile.clone())
+                })
+                .collect();
+
         Ok(BuildPlan {
             file: service.file,
             workspace_root: service.workspace_root,
@@ -902,6 +925,7 @@ impl Preview {
             },
             declaration_digest: service::declaration_digest(&declaration),
             warnings: service.warnings,
+            proposal_author_profiles,
             registers,
             route_products,
             adapter_project,
