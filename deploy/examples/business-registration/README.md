@@ -15,7 +15,8 @@ The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
 The Node host hands each page call to the function's binding as the `rstack
 dev` gateway relays it: with that token and only the `Accept`, `Content-Type`,
-`If-Match` and `Idempotency-Key` request headers. The binding gives the
+`If-Match` and `Idempotency-Key` request headers, and `Accept: */*` when the
+page sends none, as the gateway's own HTTP client does. The binding gives the
 function a product client that carries the token, and a copy of the request
 without its `Authorization`, `Cookie` and `Proxy-Authorization` headers. The
 browser gets the function's status and body with only its `Content-Type`,
@@ -52,8 +53,8 @@ bundle files no function can import. It does not cover code a function builds
 while it runs, such as a `data:` module, which Node allows. The host reads
 the whole request body before any function runs, and refuses one over 32 KiB
 with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
-function's whole answer to a page too, and answers 502 to one over 4 MiB, as
-that gateway does.
+function's whole answer to a page too, and answers 502 to one over 4 MiB or to
+a redirect (301, 302, 303, 307 or 308), as that gateway does.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
@@ -80,7 +81,10 @@ and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
 404 to a Coordinator-only function before it checks the caller, where `rstack
 dev` answers 401 to a call without its key. The Coordinator listener answers
 404 to a function path with a query, where `rstack dev` serves the path. A bare
-`?` is an empty query on both hosts. The parity test pins all of these.
+`?` is an empty query on both hosts. A page function also gets none of the
+headers that `rstack dev`'s HTTP client adds on the way to its function host:
+`Accept-Encoding`, `Accept-Language`, `Sec-Fetch-Mode` and `User-Agent`. The
+parity test pins all of these.
 
 ## Plain HTTP issuer hops
 

@@ -230,10 +230,10 @@ test('only rstack dev hands a page function its HTTP client\'s own headers', { s
   assert.deepEqual(JSON.parse(ref.body), {})
 })
 
-test('a page function redirect answers alike', { skip }, async t => {
+test('a page function redirect or empty answer answers alike', { skip }, async t => {
   const logged = t.mock.method(console, 'error', () => {})
   const answered = []
-  for (const status of [300, 301, 302, 303, 304, 307, 308]) {
+  for (const status of [204, 205, 300, 301, 302, 303, 304, 307, 308]) {
     const body = json({ status })
     const browser = await seen(gateway.origin + '/api/functions/redirect-answer', { ...pageHeaders, origin: gateway.origin }, body)
     const ref = await seen(reference.functionsOrigin + '/functions/redirect-answer', { ...pageHeaders, authorization: person }, body)
@@ -242,7 +242,7 @@ test('a page function redirect answers alike', { skip }, async t => {
   }
   // fetch refuses a redirect status when it may not follow it, so the rstack dev gateway
   // answers 502 for each.
-  assert.deepEqual(answered, [300, 502, 502, 502, 304, 502, 502])
+  assert.deepEqual(answered, [204, 205, 300, 502, 502, 502, 304, 502, 502])
   assert.deepEqual(logged.mock.calls.map(call => call.arguments), Array(5).fill(['The preview could not complete a request.']))
 })
 
