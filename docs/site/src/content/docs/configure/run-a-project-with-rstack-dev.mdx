@@ -870,8 +870,8 @@ Set each `identity` to a test person whose role grants the matching access profi
 The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
 If the producer pins the human initiator, use the same issuer as BReg and its selected principal claim. Include an initiator guard in `runIssuerBinding` when using `issuer: run`.
 You can also keep an existing `dev.yaml` with its own `products` and complete explicit bindings.
-When upgrading a policy that sets `trustedInitiatorIssuer`, also set `trustedInitiatorPrincipalClaim`.
-Use the [claim your human Casework profiles and BReg already share](../casework/#read-the-review-policy-and-its-producer).
+When upgrading a policy that sets `trustedInitiatorIssuer`, read BReg's principal claim from `bregctl explain access --format json PROJECT`.
+Use the same claim in the Casework producer's `trustedInitiatorPrincipalClaim` and [all human Casework access profiles](../casework/#read-the-review-policy-and-its-producer).
 `rstack dev check` refuses a binding that names a review authority or action the BReg project does not declare, or a producer or context provider the Casework project does not declare.
 `start` refuses it before it provisions anything.
 `check` also writes each binding's product configuration exactly as `start` does.
