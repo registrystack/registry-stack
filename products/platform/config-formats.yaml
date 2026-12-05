@@ -1733,8 +1733,12 @@ formats:
         whenOmitted: closed
       - pointer: /authentication/oidc/delegatedStaffReaders/*/representedHuman
         whenOmitted: refused
+      # Pair mode requires this member. Session mode refuses it.
       - pointer: /contextProviders/*/humanSourceAuthentication
-        whenOmitted: refused
+        whenOmitted: closed
+      # Omission selects pair mode.
+      - pointer: /contextProviders/*/humanSourceReads
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /authentication/oidc/delegatedStaffReaders/*/representedHuman, /contextProviders/*/humanSourceAuthentication]

@@ -1277,6 +1277,21 @@ mod version_tests {
                 .with_session_reads(BaseRegistryClient::new(config).unwrap(), "reviewer".into())
                 .with_task_grant_profile("task-context".into())
                 .unwrap();
+            let mismatch = provider
+                .human_display(HumanDisplayRequest {
+                    identity: &identity,
+                    source_profile_id: "other-reviewer",
+                    credential: EphemeralCredential::new(&subject),
+                    include_answers: true,
+                })
+                .await;
+            assert!(
+                breg.received_requests().await.unwrap().is_empty(),
+                "a session profile mismatch must not reach the direct client"
+            );
+            assert!(door.received_requests().await.unwrap().is_empty());
+            assert!(matches!(mismatch, Err(ReviewContextError::Denied)));
+
             let scalar_path = format!("/source/v1/proposals/{ID}/review-context");
             let exact_query = |request: &wiremock::Request, expected: &[(&str, &str)]| {
                 request

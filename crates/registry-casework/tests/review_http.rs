@@ -8106,6 +8106,28 @@ impl ReviewContextProvider for RecordingSourceProvider {
     }
 }
 
+fn session_source_test_authenticator(
+    idp: &MockIdp,
+    project: &CaseworkProject,
+) -> CaseworkAuthenticator {
+    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+        idp.jwks_uri(),
+        JwksFetcherConfig::defaults(),
+        FetchUrlPolicy::https_or_loopback(),
+    ));
+    CaseworkAuthenticator::new(
+        project,
+        vec![CaseworkIssuerVerifier {
+            id: "main".into(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]),
+            keys,
+            declared: DeclaredKinds::None,
+            access_profiles: None,
+        }],
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
     let idp = MockIdp::start().await;
@@ -8128,22 +8150,18 @@ async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
         answers: Arc::new(Mutex::new(BTreeMap::new())),
         fields: BTreeMap::from([("summary".into(), json!("Session source summary"))]),
     });
-    let keys = Arc::new(JwksFetcher::new_with_fetch_url_policy(
-        idp.jwks_uri(),
-        JwksFetcherConfig::defaults(),
-        FetchUrlPolicy::https_or_loopback(),
-    ));
-    let authenticator = CaseworkAuthenticator::new(
-        &project,
-        vec![CaseworkIssuerVerifier {
-            id: "main".into(),
-            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]),
-            keys,
-            declared: DeclaredKinds::None,
-            access_profiles: None,
-        }],
-    )
-    .unwrap();
+    let authenticator = session_source_test_authenticator(&idp, &project);
+    let multiple_audiences = idp.mint_token(json!({
+        "aud": [AUDIENCE, "urn:test:another-audience"],
+        "sub": "reviewer",
+        "registry_principal": "reviewer",
+        "scope": "casework:staff",
+        "registry_actor_kind": "human"
+    }));
+    assert!(authenticator
+        .authenticate(&multiple_audiences, "staff")
+        .await
+        .is_ok());
     let app = router(HttpState {
         posture: PostureReport::new(DeclaredPosture {
             posture: Posture::Production,
@@ -8154,6 +8172,31 @@ async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
         authenticator: Arc::new(authenticator),
         project: Arc::new(project),
     });
+    let before = calls.load(Ordering::SeqCst);
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(with_profile(
+                    format!("/v1/review-tasks/{task}/context"),
+                    "staff",
+                ))
+                .header("authorization", format!("Bearer {multiple_audiences}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        before,
+        "the primary token must be checked before the provider reads"
+    );
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let problem: Value =
+        serde_json::from_slice(&to_bytes(refused.into_body(), 32 * 1024).await.unwrap()).unwrap();
+    assert_eq!(problem["code"], "authentication.refused");
+
     for path in [
         "/v1/review-tasks".into(),
         format!("/v1/review-tasks/{task}/context"),
@@ -8195,6 +8238,158 @@ async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
         );
     }
     claim_task_over_http(&app, task, &primary, "session-source-claim").await;
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
+    use registry_casework_breg::{build_provider, BregBinding, BregContextExport};
+    use std::os::unix::fs::PermissionsExt;
+    use wiremock::{
+        matchers::{method, path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    let idp = MockIdp::start().await;
+    let mut project = project(&idp.issuer());
+    let policy = project
+        .review_policies
+        .iter_mut()
+        .find(|policy| policy.id == "registry-correction")
+        .unwrap();
+    let ReviewContextPolicy::CurrentSource { contract, .. } = &mut policy.context else {
+        panic!("expected a current-source policy");
+    };
+    let mut schema = display_schema();
+    schema["$id"] = json!("urn:registry:breg:review-context:registry:correct-address:address");
+    schema["x-registry-review-context"] = json!({
+        "sourceNamespace": "registry", "actionId": "correct-address", "contextId": "address"
+    });
+    let revision = ContentDigest::for_bytes(
+        &registry_platform_canonical_json::canonicalize_json(&schema).unwrap(),
+    );
+    schema["x-registry-definition-revision"] = json!(revision);
+    let schema_bytes = schema.to_string();
+    *contract = ReviewContextContract {
+        id: schema["$id"].as_str().unwrap().to_owned(),
+        revision,
+        schema_digest: ContentDigest::for_bytes(schema_bytes.as_bytes()),
+    };
+    let export = BregContextExport {
+        api_version: registry_casework_breg::DESCRIPTION_API_VERSION.into(),
+        kind: registry_casework_breg::DESCRIPTION_KIND.into(),
+        source_namespace: "registry".into(),
+        action_id: "correct-address".into(),
+        context_id: "address".into(),
+        contract: contract.clone(),
+        schema,
+        schema_bytes,
+    };
+    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+    let mut request = review_request_for_subject(
+        &Uuid::new_v4().to_string(),
+        "session-door-refusal",
+        &idp.issuer(),
+    );
+    request.subject.subject_type = "proposal".into();
+    let (_, task) = create_task(&base, &database, &idp, &request).await;
+    let door = MockServer::start().await;
+    let direct = MockServer::start().await;
+    let binding: BregBinding = serde_json::from_value(json!({
+        "baseUrl": direct.uri(),
+        "humanSourceReads": {
+            "mode": "session", "readUrl": format!("{}/source/", door.uri()),
+            "accessProfile": "reviewer-source"
+        },
+        "statusProfile": "status-reader",
+        "tokenEndpoint": format!("{}/token", direct.uri()),
+        "clientAssertionAudience": "https://identity.example.test",
+        "clientIdRef": "secret:file/client-id",
+        "clientAssertionKeyRef": "secret:file/client-key"
+    }))
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    for (name, contents) in [
+        ("client-id", "status-reader"),
+        (
+            "client-key",
+            registry_platform_testing::fixtures::ED25519_PRIVATE_JWK,
+        ),
+    ] {
+        let file = root.path().join(name);
+        std::fs::write(&file, contents).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let secrets =
+        SecretResolver::new([SecretProvider::File], root.path().canonicalize().unwrap()).unwrap();
+    let provider: Arc<dyn ReviewContextProvider> = Arc::new(
+        build_provider(
+            &binding,
+            &project.context_providers[0],
+            &export,
+            &secrets,
+            Posture::Production,
+        )
+        .unwrap(),
+    );
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(service.store().clone(), project.clone(), [provider])
+            .unwrap(),
+        authenticator: Arc::new(session_source_test_authenticator(&idp, &project)),
+        project: Arc::new(project),
+    });
+    let primary = reviewer_token(&idp);
+    for (door_status, status, code) in [
+        (
+            401,
+            StatusCode::UNAUTHORIZED,
+            "source-authorization.required",
+        ),
+        (403, StatusCode::SERVICE_UNAVAILABLE, "service.unavailable"),
+        (503, StatusCode::SERVICE_UNAVAILABLE, "service.unavailable"),
+    ] {
+        door.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/source/v1/registry"))
+            .and(query_param("accessProfile", "reviewer-source"))
+            .respond_with(
+                ResponseTemplate::new(door_status).insert_header("registry-session-answer", "1"),
+            )
+            .mount(&door)
+            .await;
+        for route in [
+            format!("/v1/review-tasks/{task}/context"),
+            format!("/v1/review-tasks/{task}"),
+            "/v1/review-tasks".to_owned(),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(with_profile(&route, "staff"))
+                        .header("authorization", format!("Bearer {primary}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                status,
+                "{route} after marked {door_status}"
+            );
+            let problem: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 32 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(problem["code"], code, "{route} after marked {door_status}");
+        }
+        assert_eq!(door.received_requests().await.unwrap().len(), 3);
+    }
+    assert!(direct.received_requests().await.unwrap().is_empty());
     idp.stop().await;
 }
 

@@ -417,7 +417,9 @@ A changed BReg context contract needs a new export, schema pin and Casework pack
 ### Session source reads
 
 Set `humanSourceReads.mode: session` to use a gateway that exchanges the verified Casework bearer for the person's BReg bearer.
-Set `readUrl` inside `humanSourceReads` to the gateway's private source read URL. It must differ from the provider's `baseUrl`.
+Set `readUrl` inside `humanSourceReads` to the gateway's private source read URL.
+The read URL and the provider's `baseUrl` must have different origins.
+The scheme, host and port define the origin.
 Set `accessProfile` inside `humanSourceReads` to the BReg profile that the session assigns to the reviewer's sign-in kind.
 Casework refuses `humanSourceAuthentication` in this mode.
 

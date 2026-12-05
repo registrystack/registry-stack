@@ -388,12 +388,10 @@ impl BregBinding {
                 registry_platform_httputil::ServiceBaseUrl::new(read_url).map_err(|error| {
                     BindingRefusal::new("/humanSourceReads/readUrl", error.to_string())
                 })?;
-            if read_url.as_url().as_str().trim_end_matches('/')
-                == base_url.as_url().as_str().trim_end_matches('/')
-            {
+            if read_url.as_url().origin() == base_url.as_url().origin() {
                 return Err(BindingRefusal::new(
                     "/humanSourceReads/readUrl",
-                    "the read URL must differ from baseUrl",
+                    "the read URL must have a different origin (scheme, host or port) from baseUrl",
                 ));
             }
             if !registry_casework_core::valid_profile_identifier(access_profile) {
@@ -912,6 +910,62 @@ mod tests {
             .remove("mode");
         let error = serde_json::from_value::<BregBinding>(binding).unwrap_err();
         assert!(error.to_string().contains("mode"));
+    }
+
+    #[test]
+    fn session_read_url_uses_a_distinct_origin() {
+        let mut binding = offline_binding();
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        binding["baseUrl"] = json!("http://127.0.0.1:80/registry/");
+        binding["humanSourceReads"] = json!({
+            "mode": "session",
+            "readUrl": "http://127.0.0.1/source/",
+            "accessProfile": "reviewer"
+        });
+        let refusal =
+            offline_check(binding.clone()).expect_err("a path on the BReg origin is refused");
+        assert_eq!(refusal.member, "/humanSourceReads/readUrl");
+        assert!(refusal.reason.contains("origin"));
+        for distinct in [
+            "https://127.0.0.1:80/source/",
+            "http://127.0.0.1:8081/source/",
+            "http://127.0.0.2/source/",
+        ] {
+            binding["humanSourceReads"]["readUrl"] = json!(distinct);
+            offline_check(binding.clone()).expect("a distinct scheme, port or host is accepted");
+        }
+    }
+
+    #[test]
+    fn pair_refuses_session_members_and_session_refuses_an_invalid_profile() {
+        for (member, value) in [
+            ("readUrl", json!("https://gateway.example.test/source/")),
+            ("accessProfile", json!("reviewer")),
+        ] {
+            let mut binding = offline_binding();
+            binding["humanSourceReads"] = json!({"mode": "pair"});
+            binding["humanSourceReads"][member] = value;
+            let refusal = offline_check(binding).expect_err("pair refuses session settings");
+            assert_eq!(refusal.member, format!("/humanSourceReads/{member}"));
+        }
+
+        let mut binding = offline_binding();
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        binding["humanSourceReads"] = json!({
+            "mode": "session",
+            "readUrl": "https://gateway.example.test/source/",
+            "accessProfile": "invalid profile"
+        });
+        let refusal =
+            offline_check(binding).expect_err("the session profile identifier is invalid");
+        assert_eq!(refusal.member, "/humanSourceReads/accessProfile");
+        assert!(refusal.reason.contains("profile identifier"));
     }
 
     #[test]

@@ -7,6 +7,10 @@
   `accessProfile` and omit `humanSourceAuthentication` in this mode.
   Pair mode remains the default for bindings that omit `humanSourceReads`.
   Service-identity reads continue to use `baseUrl`.
+  A pair binding missing `humanSourceAuthentication` now reports
+  `casework.runtime.invalid-context-provider` at
+  `/contextProviders/<id>/humanSourceAuthentication`. It previously reported
+  `config.missing-key` at `/contextProviders/<id>`.
 
 - BREAKING: Casework project, runtime, and offline fixture files use
   `id.registrystack.org/formats/casework/project/v1`,
